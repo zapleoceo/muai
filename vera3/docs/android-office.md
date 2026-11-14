@@ -75,3 +75,16 @@ but post-fix independent review and execution remain pending. No deployment or A
 Background refresh uses JobScheduler; network requests have a 9-second disconnect
 deadline. Rotation preserves the native Activity, but process-death send receipt
 handling needs device acceptance; never automatically retry a lost response.
+
+## Second security review follow-up
+
+SnapshotGate serializes the entire launcher publication (snapshot read through
+updateAppWidget) with logout/401 invalidation. POST 401 clears the snapshot before
+any follow-up refresh; older in-flight GET results cannot restore it. Deep links
+carry both room and task ID. All task/reply/login-popup windows use FLAG_SECURE.
+
+Standalone Java gate tests compiled with --release 17 and ran successfully:
+stale GET after logout, pending GET after POST-401 invalidation, and a latch-driven
+old-render versus logout ordering test. This is not an Android UI/device test.
+A real PostgreSQL concurrent-answer test was added to test_room_pg.py and remains
+NOT RUN until Python/PostgreSQL execution is available.

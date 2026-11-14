@@ -9,45 +9,45 @@ import org.json.*;
 
 public final class OfficeWidget extends AppWidgetProvider {
     static final String PREFS = "office_snapshot";
-    private static final Object CACHE_LOCK = new Object();
-    private static long generation;
+    private static final SnapshotGate GATE = new SnapshotGate();
     static void clear(Context context) {
-        synchronized (CACHE_LOCK) {
-            generation++;
+        GATE.invalidate(() -> {
             context.getSharedPreferences(PREFS, 0).edit().clear().apply();
-        }
-        render(context);
+            render(context);
+        });
     }
     static void refresh(Context context) {
-        final long started;
-        synchronized (CACHE_LOCK) { started = generation; }
+        final long started = GATE.start();
         try {
             JSONObject data = OfficeApi.list();
             if (data.optInt("schema") != 1 || data.optJSONArray("tasks") == null)
                 throw new JSONException("Unsupported Office response");
-            synchronized (CACHE_LOCK) {
-                if (generation != started) return;
-            context.getSharedPreferences(PREFS, 0).edit().putString("data", data.toString())
-                .putLong("at", System.currentTimeMillis()).remove("error").apply();
-            }
+            GATE.publish(started, () -> {
+                context.getSharedPreferences(PREFS, 0).edit().putString("data", data.toString())
+                    .putLong("at", System.currentTimeMillis()).remove("error").apply();
+                render(context);
+            });
         } catch (Exception error) {
-            synchronized (CACHE_LOCK) {
-                if (generation != started) return;
-            boolean unauthorized = error instanceof OfficeApi.Failure && ((OfficeApi.Failure) error).status == 401;
-            android.content.SharedPreferences.Editor edit = context.getSharedPreferences(PREFS, 0).edit();
-            if (unauthorized) edit.remove("data").remove("at");
-            edit.putString("error", unauthorized ? "Войдите в Vera Office" : "Нет обновления · данные могут устареть").apply();
-            }
+            GATE.publish(started, () -> {
+                boolean unauthorized = error instanceof OfficeApi.Failure && ((OfficeApi.Failure) error).status == 401;
+                if (unauthorized) { clear(context); return; }
+                context.getSharedPreferences(PREFS, 0).edit()
+                    .putString("error", "Нет обновления · данные могут устареть").apply();
+                render(context);
+            });
         }
-        render(context);
     }
-    static PendingIntent open(Context context, String task) {
+    static PendingIntent open(Context context, String room, String task) {
         Intent intent = new Intent(context, OfficeActivity.class);
-        intent.setData(Uri.parse("vera-office://task/" + OfficeApi.segment(task)));
+        intent.setData(Uri.parse("vera-office://task/" + OfficeApi.segment(room) + "/" + OfficeApi.segment(task)));
         intent.putExtra("task", task);
+        intent.putExtra("room", room);
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
     static void render(Context context) {
+        GATE.read(() -> renderLocked(context));
+    }
+    private static void renderLocked(Context context) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, OfficeWidget.class));
         android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, 0);
@@ -55,7 +55,7 @@ public final class OfficeWidget extends AppWidgetProvider {
         int height = manager.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200);
         int visibleRows = Math.max(1, Math.min(5, (height - 104) / 48));
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
-        views.setOnClickPendingIntent(R.id.header, open(context, ""));
+        views.setOnClickPendingIntent(R.id.header, open(context, "", ""));
         views.removeAllViews(R.id.rows);
         String state = prefs.getString("error", "");
         long at = prefs.getLong("at", 0);
@@ -70,7 +70,7 @@ public final class OfficeWidget extends AppWidgetProvider {
                     RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row);
                     String marker = card.isNull("question") ? "" : "Ответ нужен · ";
                     row.setTextViewText(R.id.row, marker + card.getString("title") + "\n" + card.getString("status"));
-                    row.setOnClickPendingIntent(R.id.row, open(context, card.getString("id")));
+                    row.setOnClickPendingIntent(R.id.row, open(context, card.getString("room"), card.getString("id")));
                     views.addView(R.id.rows, row);
                 }
                 if (cards.length() == 0) state = "Открытых задач нет" + state;

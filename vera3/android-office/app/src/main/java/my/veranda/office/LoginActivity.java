@@ -43,7 +43,9 @@ public final class LoginActivity extends Activity {
                 WebView popup = createWebView();
                 Dialog window = new Dialog(LoginActivity.this);
                 popups.add(window);
-                window.setContentView(popup); window.show();
+                window.setContentView(popup);
+                window.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                window.show();
                 window.getWindow().setLayout(-1, -1);
                 popup.setWebChromeClient(new WebChromeClient() {
                     @Override public void onCloseWindow(WebView closing) { window.dismiss(); }
