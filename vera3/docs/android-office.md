@@ -88,3 +88,22 @@ stale GET after logout, pending GET after POST-401 invalidation, and a latch-dri
 old-render versus logout ordering test. This is not an Android UI/device test.
 A real PostgreSQL concurrent-answer test was added to test_room_pg.py and remains
 NOT RUN until Python/PostgreSQL execution is available.
+
+## Network permission regression (2026-11-16, Room fence 3)
+
+ACCESS_NETWORK_STATE is required by Android 14+ for RefreshJob's network
+constraint; INTERNET alone is insufficient. The manifest now declares both.
+Reference: https://developer.android.com/about/versions/14/behavior-changes-14
+
+SDK-free check (existing JDK, no Gradle or SDK installation): compile
+`tests/my/veranda/office/ManifestContractTest.java` with `javac --release 17`
+and run `my.veranda.office.ManifestContractTest app/src/main/AndroidManifest.xml`
+using the compiled classes on the classpath. It passes with the fix and rejects
+the original manifest. This checks source XML, not the merged APK manifest.
+
+Source review: SnapshotGate still serializes widget publication with logout/401;
+backup remains disabled, cleartext forbidden, and job service unexported and
+protected by BIND_JOB_SERVICE. RefreshJob.onStopJob does not interrupt its worker;
+a stopped job can finish its bounded network request. Validate stop/restart,
+logout during refresh, login popup and stale native dialogs on Android before
+acceptance. No Android build/lint/device or Python/PostgreSQL tests ran here.
