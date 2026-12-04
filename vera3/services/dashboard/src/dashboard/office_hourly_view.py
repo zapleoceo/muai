@@ -232,7 +232,8 @@ def report_body(report: HourlyReport, show_closed: bool = False) -> str:
     active = ' aria-current="page"'
     filters = (f'<nav class="kb-filter" aria-label="Фильтр задач">'
                f'<a href="/office/hourly"{active if not show_closed else ""}>Текущие</a>'
-               f'<a href="/office/hourly?show_closed=true"{active if show_closed else ""}>С готовыми и отменёнными</a></nav>')
+               f'<a href="/office/hourly?show_closed=true"{active if show_closed else ""}>С готовыми и отменёнными</a>'
+               '<a href="/office/files">Передать файл</a></nav>')
     summary = (f'<details class="kb-info"><summary>Сводка и источник данных</summary>'
                f'<p>Карточки — данные Room на {local_dt(report.as_of)}. Актуальность показана отдельно от статуса.</p>'
                f'{scope_note(report)}{_runtime(report)}{_projects(report)}</details>')

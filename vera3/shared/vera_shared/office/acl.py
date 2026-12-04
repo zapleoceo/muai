@@ -31,6 +31,13 @@ class OfficePrincipal:
     own_tasks: bool = True
 
 
+# A local authenticated dashboard source, never constructed by the service registry.
+DASHBOARD_UPLOAD_PRINCIPAL = OfficePrincipal(
+    "office_dashboard", "Vera", type="dashboard_owner",
+)
+DASHBOARD_UPLOAD_RECEIVER = "claude"
+
+
 def parse_registry(raw: str | None) -> dict[str, OfficePrincipal]:
     """{токен: принципал}. Битая запись или короткий токен — исключение: сервис не стартует."""
     registry: dict[str, OfficePrincipal] = {}
@@ -64,6 +71,8 @@ def resolve(provided: str | None, registry: Mapping[str, OfficePrincipal],
 
 
 def authorize(principal: OfficePrincipal, action: str) -> None:
+    if principal == DASHBOARD_UPLOAD_PRINCIPAL and action == "create":
+        return
     if (principal.type != SERVICE_TYPE or not principal.own_tasks
             or action not in ACTIONS):
         raise OfficeForbidden(f"action {action!r} is not allowed")
