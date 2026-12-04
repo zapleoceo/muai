@@ -15,7 +15,7 @@ from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.voice_help.result_state import log_delivery_mode
 
-from bot_telegram import dispatcher, stall_worker, voice_worker
+from bot_telegram import dispatcher, office_notice_worker, stall_worker, voice_worker
 from bot_telegram.brain import BrainError, ask_brain, save_event
 from bot_telegram.formatting import format_error, format_reply, plain_fallback
 
@@ -190,6 +190,9 @@ async def main():
     dispatch_worker = asyncio.create_task(dispatcher.run_forever(OWNER_ID),
                                           name="office-dispatcher")
     workers = [worker, dispatch_worker]
+    if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
+        workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
+                                           name="office-closure-notices"))
     if stall_worker.enabled():
         workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
                                            name="stall-board"))
