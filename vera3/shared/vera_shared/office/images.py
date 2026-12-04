@@ -9,7 +9,7 @@ from typing import Any
 from PIL import Image, UnidentifiedImageError
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_office import OfficeImageRow
+from vera_shared.db.models_office import OfficeImageRow, RoomTaskOriginRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import repository as repo
 from vera_shared.office.acl import (
@@ -118,7 +118,16 @@ async def read_attachment(agent: str, room: str, task_id: str, index: int,
         if (task is None or task.lease_holder != agent or task.lease_until is None
                 or task.lease_until <= utc_naive_now() or task.status != "in_progress"):
             raise LookupError("image not available to this executor")
-        if task.created_by == DASHBOARD_UPLOAD_PRINCIPAL.name and agent != DASHBOARD_UPLOAD_RECEIVER:
+        origin = await s.get(RoomTaskOriginRow, (room, task_id))
+        local_source = DASHBOARD_UPLOAD_PRINCIPAL.name
+        is_dashboard_file = task.created_by == local_source or (
+            origin is not None and origin.creator_principal == local_source
+        )
+        if is_dashboard_file and (
+            origin is None or origin.creator_principal != local_source
+            or origin.creator_project != DASHBOARD_UPLOAD_PRINCIPAL.project
+            or task.created_by != local_source or agent != DASHBOARD_UPLOAD_RECEIVER
+        ):
             raise LookupError("image not available to this executor")
         row = await s.get(OfficeImageRow, (room, task_id, index))
         if row is None or (row.expires_at is not None and row.expires_at <= utc_naive_now()):

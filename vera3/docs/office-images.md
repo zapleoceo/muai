@@ -122,3 +122,12 @@ bytes. Other Office sources keep their prior authorization. The dashboard
 shows availability and SHA, not a read receipt. For live acceptance, compare
 one new synthetic file with the bytes actually received by Claude through
 `room_message_get`; do not close until the hashes agree.
+
+The menu and intake are off by default (`office_upload_enabled`). Set
+`OFFICE_DASHBOARD_FILE_UPLOADS=1` in the dashboard only after all MCP
+readers run the fixed recipient ACL, including any preview or replica
+pointing to the same database. A rollback must first close intake and
+preserve the updated read guard until all uploaded bytes are pruned. Do not
+roll back the read guard while any of these files may still be retrievable.
+When enabling, verify the dashboard reverse proxy accepts this route's 4 MiB
+limit, without raising upload limits for unrelated routes.

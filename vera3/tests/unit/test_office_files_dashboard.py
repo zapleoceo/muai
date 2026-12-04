@@ -4,15 +4,16 @@ import hashlib
 
 import pytest
 import pytest_asyncio
+from dashboard.auth import issue_session
+from dashboard.office_files_routes import router
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from vera_mcp import room_tools
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import images
 from vera_shared.office.acl import DASHBOARD_UPLOAD_RECEIVER
 from vera_shared.room import messages, tasks
-
-from dashboard.auth import issue_session
-from dashboard.office_files_routes import router
 
 _ROOM = "office-dashboard-files-test"
 _DATA = b"Office dashboard verification synthetic file.\n"
@@ -26,6 +27,7 @@ async def client(monkeypatch, sqlite_db):
     monkeypatch.setenv("OFFICE_ROOM", _ROOM)
     monkeypatch.setenv("ROOM_NAMES", _ROOM)
     monkeypatch.setenv("OFFICE_AUTO_PICKUP", "1")
+    monkeypatch.setenv("OFFICE_DASHBOARD_FILE_UPLOADS", "1")
     app = FastAPI()
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://dashboard.test") as value:
@@ -33,7 +35,7 @@ async def client(monkeypatch, sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_private_file_path_checks_owner_origin_and_size(client):
+async def test_private_file_path_checks_owner_origin_and_size(client, monkeypatch):
     path = "/office/files"
     assert (await client.get(path)).is_redirect
     assert (await client.post(path, headers=_HEADERS, content=_DATA)).status_code == 401
@@ -43,6 +45,9 @@ async def test_private_file_path_checks_owner_origin_and_size(client):
                               content=_DATA)).status_code == 403
     assert (await client.post(path, headers=_HEADERS, content=b"")).status_code == 422
     assert (await client.post(path, headers=_HEADERS, content=b"a" * (4 * 1024 * 1024 + 1))).status_code == 413
+    monkeypatch.delenv("OFFICE_DASHBOARD_FILE_UPLOADS")
+    assert (await client.get(path)).status_code == 404
+    assert (await client.post(path, headers=_HEADERS, content=_DATA)).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -88,3 +93,11 @@ async def test_private_file_is_ready_and_only_named_executor_reads_it(client, mo
     attachment = result["attachments"][0]
     assert attachment["content"].encode() == _DATA
     assert attachment["sha256"] == digest
+
+    # A leased task whose Room provenance disagrees with the upload origin
+    # cannot be read, even by the named actor.
+    async with get_session() as session:
+        task = await session.get(RoomTaskRow, (_ROOM, task_id))
+        task.created_by = "different_source"
+    with pytest.raises(LookupError, match="not available"):
+        await images.read_attachment(DASHBOARD_UPLOAD_RECEIVER, _ROOM, task_id, 0)

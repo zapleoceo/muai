@@ -10,10 +10,15 @@ from vera_shared.office import images, intake
 from vera_shared.office.acl import DASHBOARD_UPLOAD_PRINCIPAL, DASHBOARD_UPLOAD_RECEIVER
 from vera_shared.office.file_repository import StorageFull
 from vera_shared.office.intake_common import IntakeBusy, IntakeConflict
-from vera_shared.office.intake_input import DOCUMENT_MIMES, IMAGE_MIMES, MAX_IMAGE_BYTES, InvalidInput
+from vera_shared.office.intake_input import (
+    DOCUMENT_MIMES,
+    IMAGE_MIMES,
+    MAX_IMAGE_BYTES,
+    InvalidInput,
+)
 
 from dashboard.csrf import owner_post_gate
-from dashboard.office_files_view import office_upload_body
+from dashboard.office_files_view import office_upload_body, office_upload_enabled
 from dashboard.render import _render, owner_or_redirect
 
 router = APIRouter()
@@ -31,6 +36,8 @@ def _error(message: str, status: int) -> JSONResponse:
 async def office_files_page(request: Request) -> Response:
     if (denied := owner_or_redirect(request)) is not None:
         return denied
+    if not office_upload_enabled():
+        return HTMLResponse("Загрузка сейчас недоступна.", status_code=404, headers=_HEADERS)
     return HTMLResponse(_render("tasks", office_upload_body()), headers=_HEADERS)
 
 
@@ -38,6 +45,8 @@ async def office_files_page(request: Request) -> Response:
 async def office_files_upload(request: Request) -> JSONResponse:
     if (denied := owner_post_gate(request)) is not None:
         return denied
+    if not office_upload_enabled():
+        return _error("Загрузка сейчас недоступна.", 404)
     key = request.headers.get("X-Office-Upload-Id", "")
     if not _KEY.fullmatch(key):
         return _error("Некорректный идентификатор отправки.", 422)
