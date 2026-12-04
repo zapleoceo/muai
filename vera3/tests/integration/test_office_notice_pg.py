@@ -292,6 +292,17 @@ async def test_late_attestation_never_claimed_even_after_ordinary_permit(db, act
     assert await n.claim_notice(active_permits) is None
 
 
+@pytest.mark.parametrize("marker", ["receipt_id", "attestation_event_id"])
+async def test_late_receipt_marker_never_claimed(db, active_permits, marker):
+    e = await _add(db)
+    await _permit(e)
+    await db.execute("UPDATE room_task_events SET data=$2::jsonb WHERE id=$1", e,
+                     json.dumps({marker: "17"}))
+    send = AsyncMock(return_value=42)
+    assert not await w.send_next_notice(send, active_permits)
+    send.assert_not_awaited()
+
+
 async def test_mcp_http_private_command_never_emits_room_message(db, active_permits, monkeypatch):
     from secrets import token_hex
 
@@ -337,6 +348,8 @@ async def test_mcp_http_private_command_never_emits_room_message(db, active_perm
                 return response.json()["result"]
 
             assert (await call(other, args))["isError"]
+            for malformed in (args["body"], "quoted: " + args["body"], args["body"].lower()):
+                assert (await call(dot, {"task_id": "sample", "body": malformed}))["isError"]
             first = await call(dot, args)
             assert first["structuredContent"]["private_permit"]["state"] == "ready"
             assert "message" not in first["structuredContent"]

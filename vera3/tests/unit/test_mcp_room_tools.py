@@ -385,6 +385,9 @@ async def test_closure_attestation_route_auth_validation_and_no_push(sqlite_db, 
     with pytest.raises(ValueError, match="invalid"):
         await r.room_post(body.replace('"spent": "', '"spent": "password: fakecredential '),
                           ctx("dot"), **options)
+    for malformed in (body, " \nquoted: " + body, body.lower(), body.replace("\n", " ", 1)):
+        with pytest.raises(ValueError, match="reserved"):
+            await r.room_post(malformed, ctx("dot"), task_id="T-notice")
     first = await r.room_post(body, ctx("dot"), **options)
     retry = await r.room_post(body, ctx("dot"), **options)
     assert not first["deduped"] and retry["deduped"]

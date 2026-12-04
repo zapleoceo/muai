@@ -77,7 +77,7 @@ async def room_post(
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
     me = client_of(ctx)
-    if reserved_room_permit(to, message_id):
+    if reserved_room_permit(body, to, message_id):
         if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
                 or task_id is None or message_id is None or status != "request"
                 or in_reply_to is not None):

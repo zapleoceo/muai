@@ -9,7 +9,8 @@ from datetime import UTC, datetime, timedelta
 from vera_shared.redact import redact_secrets
 
 DESTINATION = "office-closure-sender"
-PREFIX = "OFFICE_CLOSURE_PERMIT_V1\n"
+MAGIC = "OFFICE_CLOSURE_PERMIT_V1"
+PREFIX = MAGIC + "\n"
 ID_PREFIX = "office-closure-permit-v1-"
 MAX_AGE = timedelta(minutes=10)
 ID_PATTERN = re.compile(r"office-closure-permit-v1-([1-9][0-9]{0,18})-([1-3])-([a-z0-9]{8,32})")
@@ -28,8 +29,9 @@ class RoomPermit:
     spent: str
 
 
-def reserved_room_permit(to: str | None, message_id: str | None) -> bool:
-    return to == DESTINATION or bool(message_id and message_id.startswith(ID_PREFIX))
+def reserved_room_permit(body: str, to: str | None, message_id: str | None) -> bool:
+    return (MAGIC in body.upper() or to == DESTINATION
+            or bool(message_id and message_id.startswith(ID_PREFIX)))
 
 
 def _unique_pairs(pairs: list[tuple[str, str]]) -> dict[str, str]:

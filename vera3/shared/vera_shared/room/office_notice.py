@@ -71,7 +71,8 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime] | None:
                 SELECT n.event_id FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
                 WHERE n.state='ready' AND n.attempts<3 AND n.permit_until>clock_timestamp() + interval '1 second' AND t.status='done'
-                AND e.at>=:cut AND e.room='main'
+                AND e.at>=:cut AND e.room='main' AND e.kind='done' AND e.task_id=n.task_id
+                AND NOT (COALESCE(e.data,'{}'::jsonb) ?| ARRAY['receipt_id','attestation_event_id'])
                 AND t.task_id NOT LIKE 'help-%'
                 AND NOT EXISTS (SELECT 1 FROM voice_command_queue v WHERE v.task_id=n.task_id)
                 AND NOT EXISTS (SELECT 1 FROM room_task_events a WHERE a.room=e.room

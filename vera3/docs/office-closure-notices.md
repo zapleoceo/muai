@@ -53,7 +53,9 @@ and `message_id=office-closure-permit-v1-<done-event-id>-<next-attempt>-<receipt
 The key is 8–32 lowercase alphanumerics, stable for that verified request.
 Retry an ambiguous *permit* request with the identical ID and body only; it
 never extends expiry. The response has `private_permit` rather than a Room
-message and is not a Telegram receipt.
+message and is not a Telegram receipt. The envelope marker is reserved even
+when the label and request ID are missing, misspelled or quoted: malformed
+private payloads are rejected, never treated as ordinary posts.
 
 The body starts with `OFFICE_CLOSURE_PERMIT_V1` and a newline, followed by one
 JSON object with exactly the string keys `result`, `check`, `start`, `spent`,
@@ -70,8 +72,10 @@ latest ordinary done event after cutoff, voice/help/delegated exclusions,
 window, and next attempt. A manual hold revokes an unsent permit; neither a
 same-ID retry nor an older verification with a different ID can resurrect it.
 The report and request fingerprint are immutable, and concurrent replicas
-share the database row lock. The bot claims only once, rechecks expiry before
-sending, and uses the same configured private destination. `room_task_history`
+share the database row lock. The bot repeats the exact event and receipt/attestation
+exclusions at claim, rechecks expiry before sending, and uses the same private
+destination. Holds act before claim only; once marked sending, an external
+effect may already be in progress and must be checked by receipt. `room_task_history`
 returns only event ID, state, attempt count and positive Telegram message ID
 in the Dot-only `ordinary_notice` receipt. Never replay uncertain effects.
 
