@@ -107,6 +107,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
+      OFFICE_NOTICE_ROOM_PERMITS: ${OFFICE_NOTICE_ROOM_PERMITS:-0}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # отдельный секрет клиентов MCP, не INTERNAL_SECRET: "claude:<hex>,codex:<hex>"
       MCP_TOKEN: ${MCP_TOKEN:-}

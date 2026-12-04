@@ -21,6 +21,11 @@ from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
 from vera_shared.room import messages, task_queue
+from vera_shared.room.office_room_attestation import (
+    DESTINATION as CLOSURE_DESTINATION,
+)
+from vera_shared.room.office_room_attestation import reserved_room_permit
+from vera_shared.room.office_room_permit import stage_room_permit
 
 from vera_mcp import room_push, room_wake
 from vera_mcp.auth import client_of
@@ -64,8 +69,21 @@ async def room_post(
                     "blocked"] = "info",
     message_id: Ident | None = None, session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Написать в комнату (to=None — всем; to — адресация, не приватность). Повтор message_id с тем же содержимым — не дубль, с другим — ошибка. session — метка твоего runtime для аудита. Post a message; the same message_id is idempotent."""
+    """Post an idempotent shared Room message. to= is routing, not privacy.
+
+    Reserved exception: authenticated Dot can submit OFFICE_CLOSURE_PERMIT_V1
+    to office-closure-sender, status=request, under the explicit server opt-in.
+    This records a private permit and returns only its state, not a Room post
+    or a Telegram receipt. See office-closure-notices.md for the schema.
+    """
     me = client_of(ctx)
+    if reserved_room_permit(body, to, message_id):
+        if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
+                or task_id is None or message_id is None or status != "request"
+                or in_reply_to is not None):
+            raise ValueError("reserved closure permit command")
+        permit = await stage_room_permit(agent=me, task_id=task_id, message_id=message_id, body=body)
+        return {"ok": True, "deduped": permit["deduped"], "private_permit": permit}
     runtime_snapshot = me == "dot" and to == "office-dashboard" and body.startswith(PREFIX)
     if runtime_snapshot:
         if room != "main" or task_id is not None or status != "info":
