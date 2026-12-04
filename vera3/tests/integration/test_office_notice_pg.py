@@ -152,3 +152,14 @@ async def test_definite_rejection_limit_and_missing_schema(db):
         await _manage(e)
     await db.execute("DROP TABLE office_notice")
     assert (await _manage(e))["state"] == "migration_required"
+
+
+async def test_event_first_flush_and_late_voice_metadata(db):
+    await db.execute("INSERT INTO room_tasks(task_id,status) VALUES('sample','in_progress')")
+    async with db.transaction():
+        e = await db.fetchval("INSERT INTO room_task_events(task_id) VALUES('sample') RETURNING id")
+        await db.execute("UPDATE room_tasks SET status='done' WHERE task_id='sample'")
+    assert (await _manage(e))["state"] == "ready"
+    await db.execute("UPDATE room_tasks SET refs=$1::jsonb WHERE task_id='sample'",
+                     '[{"kind":"voice_command"}]')
+    assert await n.claim_notice(datetime.now(UTC) - timedelta(seconds=10)) is None

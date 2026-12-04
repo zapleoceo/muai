@@ -16,7 +16,7 @@ BEGIN
     IF NEW.room = 'main' AND NEW.kind = 'done' AND NEW.task_id NOT LIKE 'help-%'
        AND NOT (COALESCE(NEW.data, '{}'::jsonb) ?| ARRAY['receipt_id','attestation_event_id'])
        AND EXISTS (SELECT 1 FROM room_tasks t WHERE t.room=NEW.room AND t.task_id=NEW.task_id
-                   AND t.status='done' AND NOT EXISTS (
+                   AND NOT EXISTS (
                      SELECT 1 FROM jsonb_array_elements(COALESCE(t.refs,'[]'::jsonb)) r
                      WHERE r->>'kind' IN ('voice_event','voice_command')))
        AND NOT EXISTS (SELECT 1 FROM voice_command_queue v WHERE v.task_id=NEW.task_id)

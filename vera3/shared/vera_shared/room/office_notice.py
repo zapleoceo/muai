@@ -66,6 +66,10 @@ async def claim_notice(since: datetime) -> tuple[int, str] | None:
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
                 WHERE n.state='ready' AND n.attempts<3 AND n.permit_until>now() AND t.status='done'
                 AND e.at>=:cut AND e.room='main'
+                AND t.task_id NOT LIKE 'help-%'
+                AND NOT EXISTS (SELECT 1 FROM voice_command_queue v WHERE v.task_id=n.task_id)
+                AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(t.refs,'[]'::jsonb)) r
+                     WHERE r->>'kind' IN ('voice_event','voice_command'))
                 AND NOT EXISTS (SELECT 1 FROM room_task_events x WHERE x.room=e.room
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
