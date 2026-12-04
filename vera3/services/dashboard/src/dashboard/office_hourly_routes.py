@@ -1,12 +1,18 @@
 """Owner-only live hourly report within the Vera dashboard."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from vera_shared.room.owner_task_actions import cancel_by_owner
+from vera_shared.room.tasks import TaskBusy, TaskNotFound
 
 from dashboard.csrf import owner_gate, owner_post_gate
 from dashboard.office_card_details import safe_text
-from dashboard.office_hourly_service import load_recent_task_events, load_report
+from dashboard.office_hourly_service import (
+    HourlyCard,
+    load_recent_task_events,
+    load_report,
+)
 from dashboard.office_hourly_view import modal_body, report_body
 from dashboard.office_owner_cancel import apply_pending_cancellations
 from dashboard.render import _render, owner_or_blank_401, owner_or_redirect
@@ -44,6 +50,7 @@ async def office_apply_cancellations(request: Request):
     await apply_pending_cancellations()
     return RedirectResponse("/office/hourly", status_code=303)
 
+
 @router.get("/office/hourly/mobile", response_model=None)
 async def office_mobile(request: Request) -> Response:
     """Minimal native-widget projection; same owner gate and Office scope."""
@@ -70,3 +77,71 @@ async def office_mobile(request: Request) -> Response:
         {"schema": 1, "as_of": report.as_of.isoformat(), "tasks": tasks},
         headers={"Cache-Control": "private, no-store", "Vary": "Cookie"},
     )
+
+
+# Keep raw event data, session/account identifiers, and questions out of this projection.
+_MOBILE_HISTORY_KINDS = frozenset({
+    "progress", "done", "blocked", "unblocked", "paused", "resumed",
+    "waiting", "handoff_accept", "metadata_updated", "cancelled",
+})
+_UTC_OFFSET = "+00:00"
+_MOBILE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
+
+
+def _mobile_error(code: int, error: str) -> JSONResponse:
+    return JSONResponse({"error": error}, status_code=code, headers=_MOBILE_HEADERS)
+
+
+async def _mobile_scoped_card(room: str, task_id: str) -> HourlyCard | None:
+    report = await load_report(include_closed=False)
+    return next((c for c in report.cards if (c.row.room, c.row.task_id) == (room, task_id)), None)
+
+
+def _mobile_guard(response: JSONResponse) -> JSONResponse:
+    response.headers.update(_MOBILE_HEADERS)
+    return response
+
+
+@router.get("/office/hourly/mobile/{room}/{task_id}", response_model=None)
+async def office_mobile_detail(request: Request, room: str, task_id: str) -> Response:
+    if (denied := owner_gate(request)) is not None:
+        return _mobile_guard(denied)
+    card = await _mobile_scoped_card(room, task_id)
+    if card is None:
+        return _mobile_error(404, "task_not_found")
+    events = await load_recent_task_events(room, task_id)
+    executor = card.details.executor if card.details else None
+    return JSONResponse({
+        "schema": 1,
+        "updated_at": card.row.updated_at.isoformat(),
+        "responsible": safe_text(card.row.responsible, 128) or None,
+        "executor": {"name": safe_text(executor.name, 128), "label": executor.label} if executor else None,
+        "events": [{
+            "at": event.at.isoformat() + ("" if event.at.tzinfo else _UTC_OFFSET),
+            "kind": event.kind,
+            "text": safe_text(event.text, 1000),
+        } for event in events if event.kind in _MOBILE_HISTORY_KINDS][:30],
+    }, headers=_MOBILE_HEADERS)
+
+
+@router.post("/office/hourly/mobile/{room}/{task_id}/cancel", response_model=None)
+async def office_mobile_cancel(request: Request, room: str, task_id: str,
+                               updated_at: str = Form(""), reason: str = Form(""),  # noqa: B008
+                               confirm: str = Form("")) -> Response:  # noqa: B008
+    if (denied := owner_post_gate(request)) is not None:
+        return _mobile_guard(denied)
+    if confirm != "cancel" or not (1 <= len(reason.strip()) <= 2000) or not (1 <= len(updated_at) <= 40):
+        return _mobile_error(422, "confirmation_and_reason_required")
+    if await _mobile_scoped_card(room, task_id) is None:
+        return _mobile_error(404, "task_not_found")
+    try:
+        result = await cancel_by_owner(room=room, task_id=task_id, reason=reason,
+                                       expected_updated_at=updated_at, via="office_android")
+    except TaskNotFound:
+        return _mobile_error(404, "task_not_found")
+    except TaskBusy:
+        return _mobile_error(409, "refresh_or_contact_coordinator")
+    except ValueError:
+        return _mobile_error(422, "confirmation_and_reason_required")
+    return JSONResponse({"schema": 1, "status": "cancelled", "changed": bool(result["changed"])},
+                        headers=_MOBILE_HEADERS)
