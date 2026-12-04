@@ -336,3 +336,78 @@ async def test_open_task_is_unclaimed_and_listed(sqlite_db):
         ("T2", "codex", None)]
     await r.room_task_claim("T2", CLAUDE)
     assert (await r.room_tasks(status="open"))["tasks"] == []
+
+
+def closure_permit_wire():
+    from datetime import UTC, datetime
+
+    from vera_shared.room.office_room_attestation import DESTINATION, ID_PREFIX, PREFIX
+
+    stamp = datetime.now(UTC)
+    body = PREFIX + json.dumps({"allow_until": (stamp + timedelta(minutes=3)).isoformat(),
+                                "verified_at": stamp.isoformat(), "result": "Результат", "check": "Відкрити", "start": "невідомо",
+                                "spent": "невідомо"})
+    return body, {"message_id": ID_PREFIX + "23-1-verifyroom", "to": DESTINATION,
+                  "status": "request", "task_id": "T-notice"}
+
+
+async def test_closure_attestation_route_auth_validation_and_no_push(sqlite_db, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    body, options = closure_permit_wire()
+    push, wake = Mock(), AsyncMock()
+    from datetime import UTC, datetime
+
+    from vera_shared.room.office_room_attestation import parse_room_permit
+
+    staged = []
+
+    async def stage(*, agent, task_id, message_id, body):
+        parsed = parse_room_permit(body, message_id, datetime.now(UTC))
+        assert agent == "dot" and task_id == "T-notice"
+        retried = bool(staged)
+        staged.append(parsed.event_id)
+        return {"event_id": parsed.event_id, "state": "ready", "deduped": retried}
+
+    monkeypatch.setattr(r, "stage_room_permit", stage)
+    monkeypatch.setattr(r.room_push, "schedule_push", push)
+    monkeypatch.setattr(r.room_wake, "bump", wake)
+    for client, changes in ((CLAUDE, {}), (ctx("dot"), {"room": "other"}),
+                            (ctx("dot"), {"to": "another"}), (ctx("dot"), {"status": "info"}),
+                            (ctx("dot"), {"task_id": None}), (ctx("dot"), {"in_reply_to": "msg"})):
+        with pytest.raises(ValueError, match="reserved"):
+            await r.room_post(body, client, **(options | changes))
+    with pytest.raises(ValueError, match="invalid"):
+        await r.room_post("plain result", ctx("dot"), **options)
+    with pytest.raises(ValueError, match="invalid"):
+        await r.room_post(body.replace('"spent": "', '"extra": "field", "spent": "'),
+                          ctx("dot"), **options)
+    with pytest.raises(ValueError, match="invalid"):
+        await r.room_post(body.replace('"spent": "', '"spent": "password: fakecredential '),
+                          ctx("dot"), **options)
+    first = await r.room_post(body, ctx("dot"), **options)
+    retry = await r.room_post(body, ctx("dot"), **options)
+    assert not first["deduped"] and retry["deduped"]
+    assert first["private_permit"]["event_id"] == retry["private_permit"]["event_id"]
+    assert "message" not in first and "message" not in retry
+    assert (await r.room_history())["messages"] == []
+    assert await messages.get_message(room="main", id=1) is None
+    push.assert_not_called()
+    wake.assert_not_awaited()
+    assert (await r.room_post("Normal note", CLAUDE))["ok"]
+    push.assert_called_once()
+    wake.assert_awaited_once()
+
+
+async def test_existing_history_receipt_is_available_only_to_dot(sqlite_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from vera_shared.room import office_notice
+
+    receipt = {"event_id": 17, "state": "sent", "attempts": 1, "message_id": 2468}
+    read = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(office_notice, "notice_status", read)
+    assert "ordinary_notice" not in await r.room_task_history("test", ctx=CLAUDE)
+    assert "ordinary_notice" not in await r.room_task_history("test", room="other", ctx=ctx("dot"))
+    assert (await r.room_task_history("test", ctx=ctx("dot")))["ordinary_notice"] == receipt
+    read.assert_awaited_once_with("test")

@@ -40,14 +40,20 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         if action == "status" or state not in {"pending", "ready", "rejected"}:
             return {"state": state, "message_id": row["message_id"]}
         if action == "hold":
-            await db.execute(text("UPDATE office_notice SET state='pending',permit_until=NULL "
-                                  "WHERE event_id=:id"), {"id": event_id})
+            room_permits = await db.scalar(text("""
+                SELECT EXISTS (SELECT 1 FROM pg_attribute
+                    WHERE attrelid=to_regclass('office_notice')
+                    AND attname='room_allow_after' AND NOT attisdropped)
+            """))
+            hold_stamp = ",room_allow_after=clock_timestamp() AT TIME ZONE 'UTC'" if room_permits else ""
+            await db.execute(text("UPDATE office_notice SET state='pending',permit_until=NULL"
+                                  + hold_stamp + " WHERE event_id=:id"), {"id": event_id})
             return {"state": "pending"}
         if row["attempts"] >= 3:
             raise ValueError("definite-rejection limit reached")
         if row["status"] != "done":
             raise ValueError("task is not done")
-        body = _report(row["title"], result, check, start, row["at"], spent)
+        body = _report(row["title"] or task_id, result, check, start, row["at"], spent)
         if row["body"] is not None and row["body"] != body:
             raise ValueError("a prepared report is immutable")
         await db.execute(text("UPDATE office_notice SET state='ready',body=:body, "
@@ -56,7 +62,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str] | None:
+async def claim_notice(since: datetime) -> tuple[int, str, datetime] | None:
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
@@ -64,19 +70,21 @@ async def claim_notice(since: datetime) -> tuple[int, str] | None:
             WITH picked AS (
                 SELECT n.event_id FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
-                WHERE n.state='ready' AND n.attempts<3 AND n.permit_until>now() AND t.status='done'
+                WHERE n.state='ready' AND n.attempts<3 AND n.permit_until>clock_timestamp() + interval '1 second' AND t.status='done'
                 AND e.at>=:cut AND e.room='main'
                 AND t.task_id NOT LIKE 'help-%'
                 AND NOT EXISTS (SELECT 1 FROM voice_command_queue v WHERE v.task_id=n.task_id)
+                AND NOT EXISTS (SELECT 1 FROM room_task_events a WHERE a.room=e.room
+                     AND a.task_id=e.task_id AND a.kind='delegated_attestation')
                 AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(t.refs,'[]'::jsonb)) r
                      WHERE r->>'kind' IN ('voice_event','voice_command'))
                 AND NOT EXISTS (SELECT 1 FROM room_task_events x WHERE x.room=e.room
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
             UPDATE office_notice n SET state='sending',attempts=n.attempts+1 FROM picked p WHERE n.event_id=p.event_id
-            RETURNING n.event_id,n.body
+            RETURNING n.event_id,n.body,n.permit_until
         """), {"cut": since.astimezone(UTC).replace(tzinfo=None)})).one_or_none()
-        return (row[0], row[1]) if row else None
+        return (row[0], row[1], row[2]) if row else None
 
 
 async def settle_notice(event_id: int, state: str, receipt: int | None = None) -> None:
@@ -88,3 +96,14 @@ async def settle_notice(event_id: int, state: str, receipt: int | None = None) -
         await db.execute(text("UPDATE office_notice SET state=:state,message_id=:receipt "
                               "WHERE event_id=:id AND state='sending'"),
                          {"state": state, "receipt": receipt, "id": event_id})
+
+
+async def notice_status(task_id: str) -> dict[str, Any] | None:
+    """Read only receipt/state, without reading the report or Telegram recipient."""
+    async with get_session() as db:
+        if db.bind.dialect.name != 'postgresql' or not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):
+            return None
+        row = (await db.execute(text("""
+            SELECT event_id,state,attempts,message_id FROM office_notice WHERE task_id=:task
+        """), {"task": task_id})).mappings().one_or_none()
+        return dict(row) if row else None

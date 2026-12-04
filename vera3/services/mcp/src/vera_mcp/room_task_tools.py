@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room import (
+    office_notice,
     task_cancel,
     task_inventory,
     task_metadata,
@@ -155,11 +156,16 @@ async def room_task_next(
 async def room_task_history(
     task_id: Ident, room: Room = "main", since_id: Annotated[int | None, Field(ge=0)] = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 100,
+    ctx: Context = None,
 ) -> dict[str, Any]:
-    """Журнал событий задачи по возрастанию id (только чтение, после since_id). Task event log, oldest first."""
-    return {"room": room, "task_id": task_id, "events": events_view(await task_progress.history(
-        room=_room(room), task_id=task_id, since_id=since_id, limit=limit)),
-        "voice_status": await voice_status_for_task(_room(room), task_id)}
+    """Task event log, oldest first; Dot also sees the ordinary owner-notice receipt."""
+    room = _room(room)
+    result = {"room": room, "task_id": task_id, "events": events_view(await task_progress.history(
+        room=room, task_id=task_id, since_id=since_id, limit=limit)),
+        "voice_status": await voice_status_for_task(room, task_id)}
+    if ctx is not None and room == "main" and client_of(ctx) == "dot":
+        result["ordinary_notice"] = await office_notice.notice_status(task_id)
+    return result
 
 
 async def room_task_release(

@@ -5,7 +5,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from html import escape
 
 from vera_shared.room.office_notice import claim_notice, settle_notice
@@ -28,7 +28,10 @@ async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: da
     row = await claim_notice(since)
     if row is None:
         return False
-    event_id, body = row
+    event_id, body, deadline = row
+    if deadline <= datetime.now(UTC):
+        await settle_notice(event_id, "rejected")
+        return True
     try:
         receipt = await send(escape(body, quote=False), body)
     except Exception as exc:
