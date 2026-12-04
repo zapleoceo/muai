@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -15,8 +16,11 @@ import pytest_asyncio
 from bot_telegram import office_notice_worker as w
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.room import office_notice as n
+from vera_shared.room import office_room_permit as rp
+from vera_shared.room.office_room_attestation import DESTINATION, ID_PREFIX, PREFIX
 
 MIGRATION = Path(__file__).resolve().parents[2] / "infra/migrations/065_office_notice.sql"
+MIGRATION_ROOM = MIGRATION.with_name("066_office_notice_room_permits.sql")
 URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
     not (os.getenv("RUN_INTEGRATION_TESTS") or os.getenv("TEST_DATABASE_URL")),
@@ -37,6 +41,7 @@ async def db(monkeypatch):
             yield s
 
     monkeypatch.setattr(n, "get_session", session)
+    monkeypatch.setattr(rp, "get_session", session)
     try:
         await c.execute("""
             CREATE TABLE room_task_events(id bigserial primary key, at timestamp default
@@ -45,10 +50,15 @@ async def db(monkeypatch):
             CREATE TABLE room_tasks(room text default 'main', task_id text, title text default 'QA',
                 status text default 'done', refs jsonb default '[]');
             CREATE TABLE voice_command_queue(task_id text);
+            CREATE TABLE room_messages(id bigserial primary key, created_at timestamp default
+                (now() at time zone 'UTC'), room text default 'main', task_id text, message_id text,
+                from_agent text, to_agent text, status text default 'request', body text,
+                in_reply_to text, UNIQUE(room,message_id));
             INSERT INTO room_tasks(task_id) VALUES('before');
             INSERT INTO room_task_events(task_id) VALUES('before');
         """)
         await c.execute(MIGRATION.read_text())
+        await c.execute(MIGRATION_ROOM.read_text())
         yield c
     finally:
         await engine.dispose()
@@ -163,3 +173,95 @@ async def test_event_first_flush_and_late_voice_metadata(db):
     await db.execute("UPDATE room_tasks SET refs=$1::jsonb WHERE task_id='sample'",
                      '[{"kind":"voice_command"}]')
     assert await n.claim_notice(datetime.now(UTC) - timedelta(seconds=10)) is None
+
+
+async def _post_permit(db, event, *, task="sample", actor="dot", room="main", key="verifyroom",
+                       attempt=1, deadline=None, status="request", to=DESTINATION,
+                       result="Виправлено"):
+    expiry = deadline or datetime.now(UTC) + timedelta(minutes=3)
+    message_id = f"{ID_PREFIX}{event}-{attempt}-{key}"
+    body = PREFIX + json.dumps({"result": result, "check": "Відкрити", "start": "невідомо",
+                                "spent": "невідомо", "allow_until": expiry.isoformat()})
+    return await db.fetchval("""
+        INSERT INTO room_messages(room,task_id,message_id,from_agent,to_agent,status,body)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id
+    """, room, task, message_id, actor, to, status, body)
+
+
+async def test_room_entry_disabled_then_verified_single_receipt(db, monkeypatch):
+    e = await _add(db)
+    cut = datetime.now(UTC) - timedelta(seconds=30)
+    await _post_permit(db, e)
+    send = AsyncMock(return_value=1234)
+    monkeypatch.delenv("OFFICE_NOTICE_ROOM_PERMITS", raising=False)
+    assert not await w.notice_once(send, cut)
+    send.assert_not_awaited()
+    monkeypatch.setenv("OFFICE_NOTICE_ROOM_PERMITS", "1")
+    results = await asyncio.gather(w.notice_once(send, cut), w.notice_once(send, cut))
+    assert results.count(True) == 1
+    assert not await w.notice_once(send, cut)
+    send.assert_awaited_once()
+    assert await n.notice_status("sample") == {
+        "event_id": e, "state": "sent", "attempts": 1, "message_id": 1234}
+
+
+@pytest.mark.parametrize("invalid", ["actor", "room", "task", "to", "status", "event", "try",
+                                     "expiry", "far_expiry", "cut", "voice", "receipt", "unclosed"])
+async def test_room_entry_rejects_untrusted_or_noneligible(db, invalid):
+    e = await _add(db)
+    cut = datetime.now(UTC) - timedelta(seconds=30)
+    opts = {
+        "actor": {"actor": "claude"}, "room": {"room": "other"},
+        "task": {"task": "wrong"}, "to": {"to": "somewhere"},
+        "status": {"status": "info"}, "try": {"attempt": 2},
+        "expiry": {"deadline": datetime.now(UTC) - timedelta(seconds=1)},
+        "far_expiry": {"deadline": datetime.now(UTC) + timedelta(hours=1)},
+    }.get(invalid, {})
+    await _post_permit(db, e + int(invalid == "event"), **opts)
+    if invalid == "cut":
+        cut = datetime.now(UTC)
+    elif invalid == "voice":
+        await db.execute("INSERT INTO voice_command_queue VALUES ('sample')")
+    elif invalid == "receipt":
+        await db.execute("UPDATE room_task_events SET data='{\"receipt_id\": \"123\"}' WHERE id=$1", e)
+    elif invalid == "unclosed":
+        await db.execute("UPDATE room_tasks SET status='in_progress' WHERE task_id='sample'")
+    assert await rp.import_room_permits(cut) == 0
+    assert await n.claim_notice(cut) is None
+
+
+async def test_hold_rejects_already_posted_permit_before_or_after_import(db):
+    e = await _add(db)
+    cut = datetime.now(UTC) - timedelta(seconds=30)
+    await _post_permit(db, e)
+    await _manage(e, "hold")
+    assert await rp.import_room_permits(cut) == 0
+    await _post_permit(db, e, key="verifiedretry")
+    assert await rp.import_room_permits(cut) == 1
+    await _manage(e, "hold")
+    assert await rp.import_room_permits(cut) == 0
+    assert await n.claim_notice(cut) is None
+
+
+async def test_expired_authorization_is_not_a_send_and_fresh_same_report_allowed(db):
+    e = await _add(db)
+    cut = datetime.now(UTC) - timedelta(seconds=30)
+    await _post_permit(db, e)
+    assert await rp.import_room_permits(cut) == 1
+    await db.execute("UPDATE office_notice SET permit_until=now()-interval '1 second'")
+    assert await rp.import_room_permits(cut) == 0
+    assert await n.claim_notice(cut) is None
+    await _post_permit(db, e, key="modifiedresult", result="Не той результат")
+    assert await rp.import_room_permits(cut) == 0
+    await _post_permit(db, e, key="renewedpermit")
+    assert await rp.import_room_permits(cut) == 1
+    assert await n.claim_notice(cut) is not None
+    await n.settle_notice(e, "rejected")
+    assert await rp.import_room_permits(cut) == 0
+    await _post_permit(db, e, key="renewedpermit", attempt=2)
+    assert await rp.import_room_permits(cut) == 1
+    assert await n.claim_notice(cut) is not None
+    await n.settle_notice(e, "unknown")
+    await _post_permit(db, e, key="renewedpermit", attempt=3)
+    assert await rp.import_room_permits(cut) == 0
+    assert await n.claim_notice(cut) is None

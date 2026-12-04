@@ -16,11 +16,19 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
+from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
 from vera_shared.room import messages, task_queue
+from vera_shared.room.office_room_attestation import (
+    DESTINATION as CLOSURE_DESTINATION,
+)
+from vera_shared.room.office_room_attestation import (
+    parse_room_permit,
+    reserved_room_permit,
+)
 
 from vera_mcp import room_push, room_wake
 from vera_mcp.auth import client_of
@@ -66,6 +74,11 @@ async def room_post(
 ) -> dict[str, Any]:
     """Написать в комнату (to=None — всем; to — адресация, не приватность). Повтор message_id с тем же содержимым — не дубль, с другим — ошибка. session — метка твоего runtime для аудита. Post a message; the same message_id is idempotent."""
     me = client_of(ctx)
+    closure_permit = reserved_room_permit(to, message_id)
+    if closure_permit and (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
+                           or task_id is None or message_id is None or status != "request"
+                           or in_reply_to is not None):
+        raise ValueError("reserved closure permit channel")
     runtime_snapshot = me == "dot" and to == "office-dashboard" and body.startswith(PREFIX)
     if runtime_snapshot:
         if room != "main" or task_id is not None or status != "info":
@@ -78,15 +91,20 @@ async def room_post(
         if prior is None:
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
+    def _validate(row: RoomMessageRow) -> None:
+        if closure_permit:
+            parse_room_permit(row.body, row.message_id, row.created_at.replace(tzinfo=UTC))
+        elif runtime_snapshot:
+            validate_runtime_publication(row.body, datetime.now(UTC), created_at=row.created_at)
+
     msg, deduped = await messages.post_message(
         room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
         from_agent=me, body=body, to_agent=to, task_id=task_id,
         in_reply_to=reply_id,
         status=status, from_session=check_session(me, session),
-        validate_row=(lambda row: validate_runtime_publication(
-            row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
+        validate_row=_validate if closure_permit or runtime_snapshot else None)
     view = message_view(msg)
-    if not deduped:
+    if not deduped and not closure_permit:
         room_push.schedule_push(view)
         await room_wake.bump()
     return {"ok": True, "deduped": deduped, "message": view}
