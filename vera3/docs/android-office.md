@@ -107,3 +107,30 @@ protected by BIND_JOB_SERVICE. RefreshJob.onStopJob does not interrupt its worke
 a stopped job can finish its bounded network request. Validate stop/restart,
 logout during refresh, login popup and stale native dialogs on Android before
 acceptance. No Android build/lint/device or Python/PostgreSQL tests ran here.
+
+
+## Native task detail and explicit cancellation (backend contract)
+
+The separately versioned owner dashboard detail route (`office_mobile_detail`) is
+`GET /office/hourly/mobile/{room}/{task_id}`. It accepts only the existing
+owner session and exact keys in the current Office mobile list; hidden tasks
+are indistinguishable from missing tasks. Schema 1 contains the opaque
+`updated_at` token, the responsible person, the current executor if any, and
+up to 30 newest redacted status/progress events. Only whitelisted event kinds,
+timestamps and redacted text are returned, not raw event data, receipts,
+session/account identifiers, questions or attachments. The response is not
+cacheable and the launcher must not display it.
+
+`POST /office/hourly/mobile/{room}/{task_id}/cancel` is handled by `office_mobile_cancel`. It requires the existing owner session
+and same-origin checks and accepts form fields `updated_at`
+(from the latest successful GET), `confirm=cancel` and `reason` (1–2000
+characters after trimming). Show a deliberate confirmation, no background
+mutation and no automatic retry. The existing owner cancellation mechanism
+runs under the task lock and rejects stale versions, completed tasks and
+voice-attested tasks. On 404/409 or an ambiguous network response, refresh the
+list and distinguish actual closure from an error; do not assume success.
+
+Assignment is read-only for the native app. The existing metadata correction
+requires the authenticated DOT actor, and this feature does not mint or
+impersonate an agent or add an owner assignment role. Existing mobile APKs
+do not call these endpoints; native client wiring and S24 acceptance are separate.

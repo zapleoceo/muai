@@ -28,7 +28,8 @@ def _who(actor: str, via: str) -> dict[str, Any]:
 
 
 async def cancel_by_owner(*, room: str, task_id: str, reason: str,
-                          actor: str = OWNER_AGENT, via: str = "dashboard") -> dict[str, Any]:
+                          actor: str = OWNER_AGENT, via: str = "dashboard",
+                          expected_updated_at: str | None = None) -> dict[str, Any]:
     """Отмена любой незавершённой задачи, в том числе под чужой арендой: её держатель
     при следующей записи получит StaleLease. Аттестованная задача — только через dot."""
     reason = _clean_reason(reason)
@@ -36,6 +37,8 @@ async def cancel_by_owner(*, room: str, task_id: str, reason: str,
         row = await _locked(s, room, task_id)
         if row is None:
             raise TaskNotFound(room, task_id)
+        if expected_updated_at is not None and row.updated_at.isoformat() != expected_updated_at:
+            raise TaskBusy("task changed since confirmation")
         if row.status == "cancelled":
             return {**task_dict(row), "changed": False}
         if row.status == "done":
