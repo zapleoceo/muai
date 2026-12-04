@@ -26,6 +26,7 @@ from dashboard.hub_routes import router as hub_router
 from dashboard.instagram_login import router as instagram_login_router
 from dashboard.journal_routes import router as journal_router
 from dashboard.merge_routes import router as merge_router
+from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_hourly_routes import router as office_hourly_router
 from dashboard.progress_routes import router as progress_router
 from dashboard.render import FAVICON_SVG
@@ -62,7 +63,7 @@ for router in (
     telegram_login_router, slack_connect_router, source_actions_router,
     assets_router, connection_router, journal_router, merge_router,
     room_oauth_router, tasks_router, tasks_owner_router, office_hourly_router,
-    approvals_router, hub_router,
+    approvals_router, hub_router, office_files_router,
 ):
     app.include_router(router)
 

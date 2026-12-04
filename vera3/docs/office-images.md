@@ -101,3 +101,33 @@ The checked Veranda branch still has `cron/office_poll.php` commented out in
 `OFFICE_API_URL` / `OFFICE_SERVICE_TOKEN` configuration. Verify the actual
 production schedule and credentials through the approved deployment process
 before claiming an operational pickup time. Do not create a second poller.
+
+
+## Private dashboard source
+
+The owner can use the existing dashboard session to select a local file at
+`/office/files` (including one independently downloaded from their Library).
+`office_files_page` renders the `office_upload_body` form.
+`office_files_upload` requires the owner cookie and existing same-origin POST
+gate before reading the request stream. A random submission ID makes retries
+idempotent. The route creates no new external credentials, fetches no links,
+does not accept identity or recipient from the browser, and never generates
+a share link. It accepts one file up to 4 MiB; existing validation, digest,
+capacity and expiry still apply. No filename or file bytes go into Room history.
+
+The dedicated local source does not grant a Telegram owner attestation or
+enable auto-pickup. Room addresses the request to the existing Claude
+executor; the task lease **and** this fixed actor are required to retrieve
+bytes. Other Office sources keep their prior authorization. The dashboard
+shows availability and SHA, not a read receipt. For live acceptance, compare
+one new synthetic file with the bytes actually received by Claude through
+`room_message_get`; do not close until the hashes agree.
+
+The menu and intake are off by default (`office_upload_enabled`). Set
+`OFFICE_DASHBOARD_FILE_UPLOADS=1` in the dashboard only after all MCP
+readers run the fixed recipient ACL, including any preview or replica
+pointing to the same database. A rollback must first close intake and
+preserve the updated read guard until all uploaded bytes are pruned. Do not
+roll back the read guard while any of these files may still be retrievable.
+When enabling, verify the dashboard reverse proxy accepts this route's 4 MiB
+limit, without raising upload limits for unrelated routes.
