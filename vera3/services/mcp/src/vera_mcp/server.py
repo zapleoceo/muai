@@ -30,6 +30,7 @@ from vera_mcp.auth import (
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
+from vera_mcp.office_notice_tool import room_closure_notice
 from vera_mcp.office_routes import office_app
 from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
@@ -97,6 +98,7 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     mcp = _server("vera-room", ROOM_INSTRUCTIONS, **auth_kwargs)
     for tool in (*ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS):
         mcp.tool()(tool)
+    mcp.tool()(room_closure_notice)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":
         mcp.tool()(room_task_metadata_correct)
     register_events(mcp)
