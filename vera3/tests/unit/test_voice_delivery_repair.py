@@ -50,7 +50,7 @@ async def test_help_has_one_final_owner_and_brain_does_not_run():
     row, sender, brain = await opened()
     brain.assert_not_awaited()
     assert row.answered_at is None and "delivery" not in row.source
-    assert row.status == "opened" and len(sender.sent) == 1
+    assert row.status == "opened" and sender.sent == []
 
 
 async def test_accepted_work_is_not_a_terminal_voice_command():
@@ -193,7 +193,43 @@ async def test_external_result_requires_fresh_executor_evidence(valid):
     await help_worker.track_help(sender, now)
     current = await queue_row(row.command_id)
     assert current.help_state == ("closed" if valid else "result_review")
-    assert len(sender.sent) == int(valid)
+    assert sender.sent == (["Synthetic test observation\n\nИсточник: https://bank.gov.ua/"] if valid else [])
+
+
+async def test_verified_voice_has_one_clean_final_with_receipt():
+    import json
+
+    from vera_shared.voice_help.fact_route import PREFIX
+
+    query = "Какая завтра утром погода?"
+    await accept_voice_command(help_cmd(instruction=query), x_internal_secret=SECRET)
+    sent = []
+
+    async def send(_html, plain):
+        current = await queue_row("vc-help1")
+        assert current.help_state == "result_pending" and current.status != "done"
+        sent.append(plain)
+        return 802
+
+    await voice_worker.process_one(send, OWNER)
+    row = await queue_row("vc-help1")
+    now = row.task_opened_at + timedelta(seconds=30)
+    await hand_to(ROOM, TASK, "codex")
+    await help_worker.track_help(send, now)
+    assert sent == []
+    body = "Утром около +27 °C. Прогноз: https://example.com/weather#page=2"
+    evidence = PREFIX + json.dumps({
+        "answer": body, "available": True, "checked_at": now.isoformat() + "Z",
+        "as_of": now.isoformat() + "Z", "source_url": "https://example.com/weather#page=2",
+        "rate_type": "weather",
+    })
+    await finished(evidence)
+    await help_worker.track_help(send, now)
+    await help_worker.track_help(send, now + timedelta(seconds=1))
+    current = await queue_row("vc-help1")
+    assert sent == [body]
+    assert current.help_state == "closed" and current.status == "done"
+    assert current.source["delivery"]["message_id"] == 802
 
 
 async def test_late_real_receipt_resolves_unknown_without_second_send():
@@ -247,22 +283,19 @@ async def test_long_request_keeps_last_constraints_in_room_body(uncertain):
     assert "Read the complete original request" in task.next_action
 
 
-@pytest.mark.parametrize("accepted", [False, True])
 @pytest.mark.parametrize("receipt", [0, TimeoutError("unknown outcome")])
-async def test_unknown_phase_notice_is_not_replayed(accepted, receipt):
+async def test_unknown_phase_notice_is_not_replayed(receipt):
     row, _, _ = await opened()
-    if accepted:
-        await hand_to(ROOM, TASK, "codex")
     send = AsyncMock(side_effect=receipt) if isinstance(receipt, Exception) else AsyncMock(return_value=receipt)
     await help_worker.track_help(send, row.task_opened_at + timedelta(minutes=5))
     await help_worker.track_help(send, row.task_opened_at + timedelta(minutes=6))
     assert send.await_count == 1
     current = await queue_row(row.command_id)
-    key = "help_notice_taken" if accepted else "help_notice_escalate"
+    key = "help_notice_escalate"
     assert current.source[key]["state"] == "unknown" and "delivery" not in current.source
     from vera_shared.voice_help.status_read import voice_status_for_task
     status = await voice_status_for_task(ROOM, TASK)
-    assert status["phase_notices"]["taken" if accepted else "escalate"] == "unknown"
+    assert status["phase_notices"]["escalate"] == "unknown"
 
 
 async def test_definitely_unsent_phase_notice_can_retry_without_duplicate():
@@ -275,14 +308,14 @@ async def test_definitely_unsent_phase_notice_can_retry_without_duplicate():
     assert current.source["help_notice_escalate"]["message_id"] == 81
 
 
-async def test_restart_with_claimed_phase_notice_never_replays():
+async def test_restart_with_legacy_claimed_taken_notice_never_replays():
     from vera_shared.voice_help.delivery_claim import claim
     row, _, _ = await opened()
     await hand_to(ROOM, TASK, "codex")
     await claim(row.command_id, "help_notice", row.task_opened_at, "help_notice_taken")
     sender = Recorder()
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=1))
-    assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "opened"
+    assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "taken"
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=6))
     assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "taken"
 
@@ -290,7 +323,6 @@ async def test_restart_with_claimed_phase_notice_never_replays():
 async def test_concurrent_phase_tracker_waits_for_definite_send_outcome():
     import asyncio
     row, _, _ = await opened()
-    await hand_to(ROOM, TASK, "codex")
     started, proceed = asyncio.Event(), asyncio.Event()
 
     async def rejected(_h, _p):
@@ -298,19 +330,19 @@ async def test_concurrent_phase_tracker_waits_for_definite_send_outcome():
         await proceed.wait()
         raise ConnectionRefusedError()
 
-    first = asyncio.create_task(help_worker.track_help(rejected, row.task_opened_at + timedelta(minutes=1)))
+    first = asyncio.create_task(help_worker.track_help(rejected, row.task_opened_at + timedelta(minutes=5)))
     await asyncio.wait_for(started.wait(), 5)
     second = Recorder()
     try:
-        await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=1))
+        await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=5))
         assert (await queue_row(row.command_id)).help_state == "opened"
     finally:
         proceed.set()
         await first
-    await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=2))
+    await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=6))
     current = await queue_row(row.command_id)
-    assert len(second.sent) == 1 and current.help_state == "taken"
-    assert current.source["help_notice_taken"]["state"] == "sent"
+    assert second.sent == [help_worker.ESCALATED_TEXT] and current.help_state == "escalated"
+    assert current.source["help_notice_escalate"]["state"] == "sent"
 
 
 async def test_stale_phase_snapshot_cannot_replace_newer_proven_failure():

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -108,7 +108,7 @@ async def test_accept_done_then_brain_loses_and_executor_sends_once(pg_db, monke
             row = await s.get(VoiceCommandRow, "vc-race1")
             s.expunge(row)
         await help_worker.deliver_result(send, row, datetime(2026, 1, 2))
-    assert sent == [f"Результат по задаче {TASK} (codex): готово"]
+    assert sent == ["готово"]
 
 
 async def _done_row():
@@ -194,13 +194,14 @@ async def test_concurrent_phase_trackers_wait_for_live_sender_and_retry_proven_f
     from bot_telegram import help_worker
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
-    from vera_shared.room import handoff
     from vera_shared.timeutil import utc_naive_now
     await _offered_task()
-    await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
     started, proceed = asyncio.Event(), asyncio.Event()
     calls = []
     now = utc_naive_now()
+    async with get_session() as session:
+        row = await session.get(VoiceCommandRow, "vc-race1")
+        row.task_opened_at = now - timedelta(minutes=6)
 
     async def rejected(_h, _p):
         started.set()
@@ -224,6 +225,6 @@ async def test_concurrent_phase_trackers_wait_for_live_sender_and_retry_proven_f
     await help_worker.track_help(sent, now)
     async with get_session() as session:
         row = await session.get(VoiceCommandRow, "vc-race1")
-        assert row.help_state == "taken" and len(calls) == 1
-        assert row.source["help_notice_taken"]["message_id"] == 901
+        assert row.help_state == "escalated" and calls == [help_worker.ESCALATED_TEXT]
+        assert row.source["help_notice_escalate"]["message_id"] == 901
         assert "delivery" not in row.source

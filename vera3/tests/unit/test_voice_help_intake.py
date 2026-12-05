@@ -80,8 +80,7 @@ async def test_owner_verified_opens_urgent_task_without_mark():
     assert kinds["source"] == "s-9@5.0-9.0" and "voice_event" in kinds
     [post] = await messages_in(ROOM)
     assert (post.status, post.task_id) == ("request", "help-vc-help1")
-    assert rec.sent[0] == f"Открыл задачу help-vc-help1: {INSTRUCTION}"
-    assert len(rec.sent) == 1
+    assert rec.sent == []
     row = await queue_row("vc-help1")
     assert (row.status, row.help_state) == ("opened", "opened")
     assert await tasks_in("main") == [] and await messages_in("main") == []
@@ -112,7 +111,8 @@ async def test_uncertain_source_is_marked_and_nothing_is_executed(why):
     post, question = await messages_in(ROOM)
     assert post.body.splitlines()[0] == UNCERTAIN_NOTE
     assert question.status == "question"
-    assert rec.sent == [f"Источник не подтверждён. Открыл задачу help-vc-u: {INSTRUCTION}"]
+    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION)]
+    assert "повтори" in rec.sent[0] and "help-vc" not in rec.sent[0]
     row = await queue_row("vc-u")
     assert (row.status, row.help_state) == ("opened", "opened")
 
@@ -131,7 +131,7 @@ async def test_repeat_and_bot_restart_give_one_task_and_one_notice():
     assert await _run(rec, 2) == [True, False]
     # пост-request и один вопрос владельцу — повтор не задаёт второй
     assert len(await tasks_in(ROOM)) == 1 and len(await messages_in(ROOM)) == 2
-    assert rec.sent == [f"Источник не подтверждён. Открыл задачу help-vc-help1: {INSTRUCTION}"]
+    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION)]
 
 
 @uses_db
@@ -256,7 +256,7 @@ async def test_non_own_guard_never_opens_owner_task(guard):
     assert task.auto_pickup is False
     assert len(_uncertain_refs(task)) == 1
     assert len(await messages_in(ROOM)) == 2  # request and owner question
-    assert rec.sent[0].startswith("Источник не подтверждён.")
+    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION)]
 
 
 @pytest.mark.parametrize("version", [None, 1, 3])
@@ -272,4 +272,4 @@ async def test_legacy_guard_version_cannot_open_owner_task(version):
     assert task.title.startswith(UNCERTAIN_TITLE)
     assert task.auto_pickup is False
     assert len(_uncertain_refs(task)) == 1
-    assert rec.sent[0].startswith("Источник не подтверждён.")
+    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION)]

@@ -64,13 +64,8 @@ Send = Callable[[str, str], Awaitable[int]]
 REPROMPT_TEXT = "Не расслышала поручение, повтори."
 
 
-def opened_text(task_id: str, instruction: str, *, uncertain: bool = False) -> str:
-    prefix = "Источник не подтверждён. " if uncertain else ""
-    return f"{prefix}Открыл задачу {task_id}: {instruction}"
-
-
-def taken_text(agent: str) -> str:
-    return f"Взял: {agent}"
+def uncertain_source_text(instruction: str) -> str:
+    return f"Не уверена, что это твоё поручение: «{redact_secrets(instruction)}». Если это ты, повтори его."
 
 
 ESCALATED_TEXT = "Пока никто не взял, эскалировала dot."
@@ -82,11 +77,9 @@ async def say(send: Send, text: str) -> None:
     await send(escape(text, quote=False), text)
 
 
-def result_text(task_id: str, agent: str, text: str) -> str:
-    head = f"Результат по задаче {task_id} ({agent}): "
+def result_text(text: str) -> str:
     body = redact_secrets(text)
-    room_left = TELEGRAM_MAX_CHARS - len(head)
-    return head + (body if len(body) <= room_left else body[:room_left - 1] + "…")
+    return body if len(body) <= TELEGRAM_MAX_CHARS else body[:TELEGRAM_MAX_CHARS - 1] + "…"
 
 
 async def _result_unknown(command_id: str, why: str, now: datetime) -> None:
@@ -120,12 +113,13 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     if found is None:
         await review_result(row.command_id, "missing_final_text", now)
         return False
+    body = found[1]
     if external_facts(row.instruction):
-        checked = fresh_result(found[1], now)
+        checked = fresh_result(body, now)
         if checked is None:
             await review_result(row.command_id, "unverified_external_result", now)
             return False
-        found = (found[0], checked)
+        body = checked
     errors = result_errors(row)
     if errors >= RESULT_MAX_ERRORS:
         return False
@@ -134,7 +128,7 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         if held.get("owner") == "brain":
             await review_result(row.command_id, "legacy_brain_final", now)
         return False
-    text = result_text(row.task_id, *found)
+    text = result_text(body)
     try:
         message_id = await send(escape(text, quote=False), text)
     except Exception as e:
@@ -188,10 +182,10 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
     elapsed = now - (row.task_opened_at or now)
     step = next_step(row.help_state, elapsed, holder, status)
     if step == TAKEN and row.help_state in ("taken", ERROR):
-        return None  # «Взял» уже сказано; строку держим ради результата
+        return None  # Принятие уже отмечено; ждём только итог.
     if step == TAKEN and holder:
-        if await send_help_notice(send, row.command_id, TAKEN, taken_text(holder), now):
-            await mark_taken(row.command_id, holder, now)
+        # Исполнитель виден в Офисе; не прерываем владельца служебным статусом.
+        await mark_taken(row.command_id, holder, now)
     elif step == ESCALATE:
         await escalate(task_id=row.task_id)
         if await send_help_notice(send, row.command_id, ESCALATE, ESCALATED_TEXT, now):

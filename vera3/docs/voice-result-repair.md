@@ -1,6 +1,8 @@
 # Listener result ownership and current facts
 
-Help commands open the existing Room task and send one intake notice. They never
+Verified help commands open the existing Room task silently. The usual success
+path sends one final answer; doubts about the source, escalation and reminders
+retain separate notices. Help commands never
 run the personal-memory brain as a second final executor. `deliver_answer` also
 rejects help finals at its delivery boundary, including after restart.
 `claim_unless_accepted` retains Room-first lock ordering and reserves help finals
@@ -49,8 +51,9 @@ checked_at, and (when available) as_of, HTTPS source_url and rate_type. Checks a
 be within 30 minutes **at delivery**, never future-dated. Only an explicit
 rate_type=official NBU with HTTPS hostname exactly bank.gov.ua permits a daily
 observation (up to 24 hours); cash/buy/sell and other sources do not get this exception.
-Unavailable sources produce an explicit unavailable result, without substituting
-old memory. Official, cash, buy and sell rates must be distinguished by the
+Unavailable sources use the executor’s explicit unavailable result, without substituting
+old memory. Telegram shows the answer and the validated source once; checking times
+and source type remain in the original Room evidence, not in the Telegram message. Official, cash, buy and sell rates must be distinguished by the
 executor. A malformed/stale result goes to review without owner delivery. There
 is no arbitrary URL fetching, new network credential or paid lookup. This bounded
 classifier is not a general natural-language fact verifier.
@@ -86,8 +89,8 @@ before acting, so trailing owner constraints are not lost. Persisted request tim
 keeps the idempotent opening message body identical if the worker restarts after
 Room commit but before queue acknowledgement.
 
-`send_help_notice` uses separate per-phase reservations for taken, escalation and
-reminder notices. Timeout/no receipt never replays that phase; a proven rejection
+`send_help_notice` uses separate per-phase reservations for escalation and reminder
+notices. Acceptance is recorded in the queue without a Telegram notice. Timeout/no receipt never replays that phase; a proven rejection
 may retry. Phase state reflects actual execution/dispatch facts, not a final
 Telegram receipt. These keys never claim the executor final delivery key.
 
