@@ -379,6 +379,10 @@ def test_ready_voice_is_visible_until_receipt_and_owned_notice_is_separate():
         assert report.cards[0].last_confirmed is None
         assert report.results == []
         assert row.status == "done"
+        if phase == SENDING:
+            snapshot = parse_runtime_snapshot(runtime_message(), NOW)
+            rendered = report_body(replace(report, runtime=snapshot))
+            assert "Room «В работе» = 0 живых lease · ещё 1 в доставке Telegram" in rendered
     report = build_report(*payload, include_closed=True, voice_delivery={key: DELIVERED})
     assert report.cards[0].status == "Готово"
     assert report.cards[0].evidence == VOICE_STATUS_TEXT[DELIVERED]
