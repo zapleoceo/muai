@@ -140,3 +140,7 @@ Late wakes after a completed release return `already_completed` (executor state,
 `not_runnable`. Neither state is retried.
 `room_ack` only advances the inbox cursor. The owner sees the existing single
 final through its existing delivery receipt, not these internal ACKs.
+
+`receive_state` is the server-side check behind the opt-in receiver. It validates
+source and addressability, records the deduplicated ACK, and classifies the task
+state without granting a lease. Lease authority stays with the standard handoff.
