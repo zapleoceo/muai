@@ -356,3 +356,107 @@ async def test_expired_lease_holder_must_be_ours_pg(pg_db):
     report = await load_report()
     assert set(cards_by_id(report)) == {"E2", "E3"}
     assert report.hidden_inactive == 1
+
+
+async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db, monkeypatch):
+    from dashboard.office_hourly_service import load_report
+    from dashboard.office_hourly_view import modal_body
+    from dashboard.tasks_service import load_detail, load_tabs
+    from dashboard.tasks_view import task_detail
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_voice import VoiceCommandRow
+    from vera_shared.room import questions, task_events, tasks
+    from vera_shared.timeutil import utc_naive_now
+    from vera_shared.voice_commands import GUARD_VERSION
+    from vera_shared.voice_help.hold import ask_owner_once, lift_hold
+    from vera_shared.voice_help.policy import SOURCE_ATTESTED, SOURCE_CONFIRMED
+    from vera_shared.voice_help.result_delivery import store_result_receipt
+
+    monkeypatch.setenv("VOICE_HELP_ROOM", "main")
+    command = "vc-test-projection"
+    task_id = "help-" + command
+    fake_id = "help-vc-other"
+    ref = {"kind": "voice_command", "ref": command}
+    guard = {"guard": "own", "guard_version": GUARD_VERSION}
+
+    async def done(key, *, creator="vera", refs=None):
+        await tasks.open_task(room="main", task_id=key, agent=creator, title="Test only",
+                              refs=refs, paths=None, project="Vera")
+        token = await held(key)
+        await tasks.release(room="main", task_id=key, agent="claude", fencing_token=token,
+                            status="done", note="Synthetic result is ready.")
+
+    await done(task_id, refs=[ref])
+    await done(fake_id, refs=[ref])  # name/command pairing is deliberately not exact
+    await done("help-vc-missing", refs=[{"kind": "voice_command", "ref": "vc-missing"}])
+    await done("help-vc-other-creator", creator="claude",
+               refs=[{"kind": "voice_command", "ref": "vc-other-creator"}])
+    now = utc_naive_now()
+    async with get_session() as s:
+        s.add(VoiceCommandRow(command_id=command, task_id=task_id, spoken_at=now,
+                              help_state="result_pending", status="opened", confidence=0.95,
+                              source={**guard, "delivery": {"owner": "executor", "state": "claimed"}}))
+    report = await load_report()
+    assert cards_by_id(report)[task_id].status == "В работе"
+    assert cards_by_id(report)["help-vc-missing"].status == "Ревью"
+    assert fake_id not in cards_by_id(report)
+    assert "help-vc-other-creator" not in cards_by_id(report)
+    assert not any(event.task_id == task_id for event in report.results)
+    tabs = await load_tabs()
+    assert task_id in {item.row.task_id for item in tabs["work"]}
+    item, events, detail_questions = await load_detail("main", task_id)
+    assert "Отправляем в Telegram" in modal_body(item, events, detail_questions)
+    assert "Исполнитель подготовил результат" in task_detail(item, events, questions=detail_questions)
+    assert item.row.status == "done"
+
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command)
+        row.help_state = "result_unknown"
+        row.source = {**guard, "delivery": {"owner": "executor", "state": "unknown"}}
+    assert cards_by_id(await load_report())[task_id].status == "Ревью"
+    assert task_id in {item.row.task_id for item in (await load_tabs())["me"]}
+
+    assert await store_result_receipt(command, 8, utc_naive_now())
+    assert task_id not in cards_by_id(await load_report())
+    closed = cards_by_id(await load_report(include_closed=True))[task_id]
+    assert closed.status == "Готово" and closed.voice_delivery == "delivered"
+    tabs = await load_tabs()
+    assert task_id in {item.row.task_id for item in tabs["done"]}
+
+    manual_id, forged_id, attested_id = ("help-vc-manual", "help-vc-false", "help-vc-attested")
+    await tasks.open_task(room="main", task_id=manual_id, agent="vera", title="Manual",
+                          refs=[{"kind": "voice_command", "ref": "vc-manual"}], paths=None)
+    assert await ask_owner_once("main", manual_id)
+    [question] = await questions.questions_of("main", manual_id)
+    await questions.answer(room="main", task_id=manual_id, qid=question["qid"], text="да, я")
+    assert await lift_hold("main", manual_id, "Test only")
+    token = await held(manual_id)
+    await tasks.release(room="main", task_id=manual_id, agent="claude", fencing_token=token,
+                        status="done", note="Synthetic manual result")
+    await done(forged_id, refs=[{"kind": "voice_command", "ref": "vc-false"},
+                               {"kind": "source", "ref": SOURCE_CONFIRMED}])
+    await tasks.open_task(room="main", task_id=attested_id, agent="vera", title="Attested",
+                          refs=[{"kind": "voice_command", "ref": "vc-attested"},
+                                {"kind": "source", "ref": SOURCE_ATTESTED}], paths=None)
+    async with get_session() as s:
+        attestation = await task_events.record_event(
+            s, room="main", task_id=attested_id, kind="delegated_attestation", agent="dot",
+            data={"allowed_reply": "test"})
+        attestation_id = attestation.id
+        assert attestation_id
+        for vid, tid in (("vc-manual", manual_id), ("vc-false", forged_id)):
+            s.add(VoiceCommandRow(command_id=vid, task_id=tid, spoken_at=utc_naive_now(),
+                                  help_state="result_pending", status="opened", confidence=0.3,
+                                  source={"guard": "blind", "delivery":
+                                          {"owner": "executor", "state": "claimed"}}))
+    claim = await tasks.claim(room="main", task_id=attested_id, agent="dot", lease_seconds=300)
+    await tasks.complete_attested(room="main", task_id=attested_id, agent="dot",
+                                  fencing_token=claim["fencing_token"], reply_text="test",
+                                  receipt_id="synthetic-test-receipt")
+    assert await store_result_receipt("vc-manual", 9, utc_naive_now())
+    assert await store_result_receipt("vc-false", 10, utc_naive_now())
+    report = await load_report(include_closed=True)
+    assert cards_by_id(report)[manual_id].voice_delivery == "delivered"
+    assert cards_by_id(report)[attested_id].status == "Готово"
+    assert cards_by_id(report)[attested_id].voice_delivery is None
+    assert cards_by_id(report)[forged_id].status == "Ревью"
