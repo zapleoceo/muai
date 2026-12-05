@@ -71,11 +71,18 @@ def test_only_explicit_official_nbu_has_daily_age_exception(kind, url, accepted)
 
 
 def test_valid_and_unavailable_reports_are_explicit():
-    assert "official NBU" in fresh_result(report(), NOW)
+    assert fresh_result(report(), NOW) == "Test observation, not a real quote\n\nИсточник: https://bank.gov.ua/"
     missing = PREFIX + json.dumps({"answer": "Source refused access; no current value verified.",
                                     "available": False, "checked_at": NOW.isoformat()})
-    assert "unavailable" in fresh_result(missing, NOW)
+    assert fresh_result(missing, NOW) == (
+        "Не удалось проверить актуальные данные.\n\nSource refused access; no current value verified.")
     assert fresh_result("Old memory says a value", NOW) is None
+
+
+def test_answer_with_source_does_not_repeat_its_link():
+    answer = "Сводка: (https://example.com/forecast?id=94#page=2)."
+    result = fresh_result(report(answer=answer, source_url="https://example.com/forecast?id=94#page=2"), NOW)
+    assert result == answer
 
 
 def test_handoff_carries_actual_reference_time_and_source_contract():

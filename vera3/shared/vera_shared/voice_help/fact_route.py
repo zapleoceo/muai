@@ -12,6 +12,7 @@ _CURRENT = re.compile(r"\b(сейчас|текущ\w*|актуаль\w*|сего
 _CURRENCY = re.compile(r"(курс|стоит|стоимост|цена|rate|price).*(доллар|долар|грив|usd|uah)|(доллар|долар|грив|usd|uah).*(курс|стоит|стоимост|цена|rate|price)|(доллар|usd).*(грив|uah)", re.I | re.S)
 _PUBLIC = re.compile(r"\b(погод\w*|новост\w*|weather|news)\b", re.I)
 PREFIX = "FRESH_FACTS_V1\n"
+_LINK = re.compile(r"https://[^\s<>\x22\x27\)\]]+")
 
 
 def external_facts(query: str) -> bool:
@@ -48,7 +49,7 @@ def _time(raw: object) -> datetime:
 
 
 def fresh_result(text: str, now: datetime) -> str | None:
-    """Validate executor-attested observation; this is not an independent source fetch."""
+    """Validate executor evidence and render only the answer and one source for chat."""
     if not text.startswith(PREFIX):
         return None
     try:
@@ -61,7 +62,7 @@ def fresh_result(text: str, now: datetime) -> str | None:
         if not isinstance(body, str) or not body.strip() or len(body) > 3000:
             return None
         if data.get("available") is False:
-            return f"Current external data unavailable (checked {checked.isoformat()}). {body}"
+            return f"Не удалось проверить актуальные данные.\n\n{body.strip()}"
         if data.get("available") is not True:
             return None
         as_of = _time(data["as_of"])
@@ -75,7 +76,10 @@ def fresh_result(text: str, now: datetime) -> str | None:
         max_age = timedelta(hours=24) if official else timedelta(minutes=30)
         if as_of > checked or not timedelta(0) <= at - as_of <= max_age:
             return None
-        return (f"{body}\nSource: {url.geturl()}\nType: {kind}; "
-                f"as of {as_of.isoformat()}; checked {checked.isoformat()}")
+        body = body.strip()
+        source = url.geturl()
+        if source in {link.rstrip(".,;") for link in _LINK.findall(body)}:
+            return body
+        return f"{body}\n\nИсточник: {source}"
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

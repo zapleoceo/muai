@@ -1,4 +1,4 @@
-"""Срочная задача после заведения: «Взял», эскалация dot, напоминание, один держатель.
+"""Срочная задача: тихое принятие, эскалация dot, напоминание, один держатель.
 
 Часы подменены: `track_help(send, now)` получает время аргументом.
 """
@@ -65,16 +65,16 @@ async def test_escalation_and_reminder_by_the_clock():
     assert row.escalated_at and row.reminded_at and row.help_state == "reminded"
     await hand_to(ROOM, TASK, "codex")
     assert await help_worker.track_help(rec, opened + timedelta(minutes=41)) == 1
-    assert rec.sent[-1] == help_worker.taken_text("codex")
+    assert rec.sent == [help_worker.ESCALATED_TEXT, help_worker.REMIND_TEXT]
 
 
 @uses_db
-async def test_taken_is_reported_once_and_no_escalation():
+async def test_taken_is_recorded_silently_without_escalation():
     rec, opened = await _opened()
     await hand_to(ROOM, TASK, "claude")
     assert await help_worker.track_help(rec, opened + timedelta(minutes=1)) == 1
     assert await help_worker.track_help(rec, opened + timedelta(minutes=30)) == 0
-    assert rec.sent == [help_worker.taken_text("claude")]
+    assert rec.sent == []
     assert [m for m in await messages_in(ROOM) if m.to_agent == "dot"] == []
     assert (await queue_row("vc-help1")).taken_by == "claude"
 
@@ -95,7 +95,7 @@ async def test_attested_live_claim_by_dot_is_taken_once_without_escalation():
     await tasks.claim(room=ROOM, task_id=TASK, agent="dot", lease_seconds=900)
     assert await help_worker.track_help(rec, opened + timedelta(minutes=6)) == 1
     assert await help_worker.track_help(rec, opened + timedelta(minutes=30)) == 0
-    assert rec.sent == [help_worker.taken_text("dot")]
+    assert rec.sent == []
     assert [m for m in await messages_in(ROOM) if m.to_agent == "dot"] == []
 
 

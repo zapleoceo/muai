@@ -367,13 +367,15 @@ async def test_vera_claim_sends_no_taken_to_owner():
     assert await task_holder(ROOM, "help-vc-help1") == (None, "in_progress")
     assert await help_worker.track_help(rec, utc_naive_now()) == 0
     assert not any("Взял" in s for s in rec.sent)
-    # получатель принял передачу — «Взял: dot», один раз
+    # После принятия держатель должен быть виден в состоянии, но не в Telegram.
     await handoff.accept(room=ROOM, task_id="help-vc-help1", agent="dot")
     assert await task_holder(ROOM, "help-vc-help1") == ("dot", "in_progress")
     later = utc_naive_now() + timedelta(seconds=1)
     await help_worker.track_help(rec, later)
     await help_worker.track_help(rec, later + timedelta(seconds=1))
-    assert rec.sent == ["Взял: dot"]
+    assert rec.sent == []
+    from voice_help_kit import queue_row
+    assert (await queue_row("vc-help1")).taken_by == "dot"
 
 
 async def _offered(task_id: str = "T1") -> None:

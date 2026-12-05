@@ -50,9 +50,9 @@ from bot_telegram.help_worker import (
     assigned_text,
     failure_route,
     offered_text,
-    opened_text,
     say,
     track_help,
+    uncertain_source_text,
 )
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _ms(since: datetime | None, now: datetime) -> str:
 
 
 async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime) -> bool:
-    """Открыть задачу и сообщить владельцу. → неподтверждён ли источник.
+    """Открыть задачу. В Telegram уведомлять только о неподтверждённом источнике.
 
     Неподтверждённый источник — только задача с пометкой и уведомление:
     ответ мозга не запускается, ничего не исполняется.
@@ -110,10 +110,10 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime) -> bo
     if row.help_state != "opened":
         await mark_opened(row.command_id, task_id, now)
     opened = utc_naive_now()
-    if row.acked_at is None:
+    if uncertain and row.acked_at is None:
         held = await claim(row.command_id, "intake", now, "intake_notice")
         if held is None:
-            text = opened_text(task_id, row.instruction, uncertain=uncertain)
+            text = uncertain_source_text(row.instruction)
             try:
                 msg_id = await send(escape(text, quote=False), text)
             except Exception as exc:
@@ -123,9 +123,8 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime) -> bo
                          msg_id, key="intake_notice")
             if msg_id:
                 await mark_acked(row.command_id)
-    log.info("voice-worker: %s очередь→задача %s мс, →уведомление %s мс%s",
+    log.info("voice-worker: %s очередь→задача %s мс%s",
              row.command_id, _ms(row.created_at, opened),
-             _ms(row.created_at, utc_naive_now()),
              " (источник не подтверждён)" if uncertain else "")
     return uncertain
 

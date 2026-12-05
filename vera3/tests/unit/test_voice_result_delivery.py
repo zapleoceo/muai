@@ -78,10 +78,6 @@ async def _finish(note: str | None, agent: str = "codex") -> None:
                         fencing_token=held["fencing_token"], status="done", note=note)
 
 
-def _results(rec: Recorder) -> list[str]:
-    return [m for m in rec.sent if m.startswith("Результат по задаче")]
-
-
 @uses_db
 async def test_result_sent_once_across_ticks_and_restart():
     opened, _ = await _opened()
@@ -89,7 +85,7 @@ async def test_result_sent_once_across_ticks_and_restart():
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     await help_worker.track_help(rec, opened + timedelta(minutes=2))
-    assert _results(rec) == [f"Результат по задаче {TASK} (codex): готово: логи чистые"]
+    assert rec.sent == ["готово: логи чистые"]
     row = await queue_row("vc-help1")
     assert row.source["result_message_id"] == 1 and row.help_state == "closed"
     assert row.status == "done"
@@ -102,11 +98,11 @@ async def test_taken_then_done_delivers_result():
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     await help_worker.track_help(rec, opened + timedelta(minutes=2))
-    assert rec.sent == [help_worker.taken_text("codex")]
+    assert rec.sent == []
     await _finish("сделано")
     await help_worker.track_help(rec, opened + timedelta(minutes=3))
     await help_worker.track_help(rec, opened + timedelta(minutes=4))
-    assert len(_results(rec)) == 1
+    assert len(rec.sent) == 1
     assert (await queue_row("vc-help1")).help_state == "closed"
 
 
@@ -120,7 +116,7 @@ async def test_failed_send_keeps_row_then_one_receipt():
     assert row.help_state == "result_error" and row.source["result_errors"] == 1
     await help_worker.track_help(rec, opened + timedelta(minutes=2))
     await help_worker.track_help(rec, opened + timedelta(minutes=3))
-    assert len(_results(rec)) == 1 and rec.calls == 2
+    assert len(rec.sent) == 1 and rec.calls == 2
     assert (await queue_row("vc-help1")).help_state == "closed"
 
 
@@ -169,7 +165,7 @@ async def test_empty_result_not_sent_and_closed(note):
     await _finish(note)
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert _results(rec) == []
+    assert rec.sent == []
     row = await queue_row("vc-help1")
     assert row.help_state == "result_review" and "result_message_id" not in (row.source or {})
 
@@ -182,7 +178,7 @@ async def test_brain_answer_is_not_resent_and_secret_is_redacted():
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     assert not any("Смотрю логи." in m for m in rec.sent)
-    assert _results(rec) == []  # ответ мозга считается доставкой
+    assert rec.sent == []  # ответ мозга считается доставкой
     assert (await queue_row("vc-help1")).help_state == "result_review"
 
 
@@ -192,7 +188,7 @@ async def test_secret_is_redacted_in_result():
     await _finish("ключ sk-ant-api03-" + "A" * 40 + " найден")
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert len(_results(rec)) == 1 and "sk-ant-api03" not in _results(rec)[0]
+    assert len(rec.sent) == 1 and "sk-ant-api03" not in rec.sent[0]
 
 
 @uses_db
@@ -212,7 +208,7 @@ async def test_late_brain_after_executor_sent_does_not_send():
     await _finish("итог")
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
-    assert len(_results(rec)) == 1
+    assert len(rec.sent) == 1
     async with get_session() as s:
         row = await s.get(VoiceCommandRow, "vc-help1")
         row.status, row.answered_at, row.help_state = "pending", None, "closed"
@@ -306,7 +302,7 @@ async def test_already_closed_row_is_untouched():
 
 def test_result_text_is_bounded():
     from bot_telegram.formatting import TELEGRAM_MAX_CHARS
-    assert len(help_worker.result_text(TASK, "codex", "я" * 9000)) <= TELEGRAM_MAX_CHARS
+    assert len(help_worker.result_text("я" * 9000)) <= TELEGRAM_MAX_CHARS
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -461,12 +457,12 @@ async def _open_with(side_effect=None):
 async def test_help_never_calls_brain_even_if_it_would_succeed():
     rec = await _open_with()
     row = await queue_row("vc-help1")
-    assert len(rec.sent) == 1 and row.answered_at is None
+    assert rec.sent == [] and row.answered_at is None
     assert "delivery" not in row.source
     await _finish("executor final")
     out = Recorder()
     await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
-    assert len(_results(out)) == 1
+    assert len(out.sent) == 1
 
 
 @uses_db
@@ -568,7 +564,7 @@ async def test_brain_claim_before_accept_wins_and_executor_then_sends_nothing():
     await _finish("итог")
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
-    assert len(_results(out)) == 1
+    assert len(out.sent) == 1
 
 
 async def _offer_accept_done(note: str = "итог исполнителя") -> None:
@@ -606,7 +602,7 @@ async def test_executor_result_sent_once_after_done_and_late_brain():
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
     await help_worker.track_help(out, opened + timedelta(minutes=2))
-    assert _results(out) == [f"Результат по задаче {TASK} (codex): текст исполнителя"]
+    assert out.sent == ["текст исполнителя"]
 
 
 @uses_db
@@ -628,4 +624,4 @@ async def test_executor_takes_over_definite_brain_error():
     await delivery_claim.settle("vc-help1", "brain", "error")
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
-    assert len(_results(out)) == 1
+    assert len(out.sent) == 1

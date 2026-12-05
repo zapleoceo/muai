@@ -77,7 +77,7 @@ async def test_queue_row_waits_for_claim_then_closes():
     assert (await queue_row("vc-h")).status == "opened"
     await hand_to(ROOM, "help-vc-h", "claude")
     assert await help_worker.track_help(rec, now + timedelta(minutes=2)) == 1
-    assert rec.sent[-1] == help_worker.taken_text("claude")
+    assert rec.sent == []
     row = await queue_row("vc-h")
     assert (row.status, row.help_state) == ("opened", "taken") and row.instruction
 
