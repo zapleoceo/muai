@@ -356,3 +356,65 @@ async def test_expired_lease_holder_must_be_ours_pg(pg_db):
     report = await load_report()
     assert set(cards_by_id(report)) == {"E2", "E3"}
     assert report.hidden_inactive == 1
+
+
+async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db, monkeypatch):
+    from dashboard.office_hourly_service import load_report
+    from dashboard.office_hourly_view import modal_body
+    from dashboard.tasks_service import load_detail, load_tabs
+    from dashboard.tasks_view import task_detail
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_voice import VoiceCommandRow
+    from vera_shared.room import tasks
+    from vera_shared.timeutil import utc_naive_now
+    from vera_shared.voice_help.result_delivery import store_result_receipt
+
+    monkeypatch.setenv("VOICE_HELP_ROOM", "main")
+    command = "vc-test-projection"
+    task_id = "help-" + command
+    fake_id = "help-vc-other"
+    ref = {"kind": "voice_command", "ref": command}
+
+    async def done(key, *, creator="vera", refs=None):
+        await tasks.open_task(room="main", task_id=key, agent=creator, title="Test only",
+                              refs=refs, paths=None, project="Vera")
+        token = await held(key)
+        await tasks.release(room="main", task_id=key, agent="claude", fencing_token=token,
+                            status="done", note="Synthetic result is ready.")
+
+    await done(task_id, refs=[ref])
+    await done(fake_id, refs=[ref])  # name/command pairing is deliberately not exact
+    await done("help-vc-missing", refs=[{"kind": "voice_command", "ref": "vc-missing"}])
+    await done("help-vc-other-creator", creator="claude",
+               refs=[{"kind": "voice_command", "ref": "vc-other-creator"}])
+    now = utc_naive_now()
+    async with get_session() as s:
+        s.add(VoiceCommandRow(command_id=command, task_id=task_id, spoken_at=now,
+                              help_state="result_pending", status="opened",
+                              source={"delivery": {"owner": "executor", "state": "claimed"}}))
+    report = await load_report()
+    assert cards_by_id(report)[task_id].status == "В работе"
+    assert cards_by_id(report)["help-vc-missing"].status == "Ревью"
+    assert fake_id not in cards_by_id(report)
+    assert "help-vc-other-creator" not in cards_by_id(report)
+    assert not any(event.task_id == task_id for event in report.results)
+    tabs = await load_tabs()
+    assert task_id in {item.row.task_id for item in tabs["work"]}
+    item, events, questions = await load_detail("main", task_id)
+    assert "Отправляем в Telegram" in modal_body(item, events, questions)
+    assert "Исполнитель подготовил результат" in task_detail(item, events, questions=questions)
+    assert item.row.status == "done"
+
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command)
+        row.help_state = "result_unknown"
+        row.source = {"delivery": {"owner": "executor", "state": "unknown"}}
+    assert cards_by_id(await load_report())[task_id].status == "Ревью"
+    assert task_id in {item.row.task_id for item in (await load_tabs())["me"]}
+
+    assert await store_result_receipt(command, 8, utc_naive_now())
+    assert task_id not in cards_by_id(await load_report())
+    closed = cards_by_id(await load_report(include_closed=True))[task_id]
+    assert closed.status == "Готово" and closed.voice_delivery == "delivered"
+    tabs = await load_tabs()
+    assert task_id in {item.row.task_id for item in tabs["done"]}

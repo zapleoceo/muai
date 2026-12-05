@@ -69,6 +69,21 @@ and time. Unknown provider/model remain null. It does not expose queue listings,
 source windows, private events, instructions, secrets or owner Telegram IDs.
 Existing Room read authorization and redaction remain in place.
 
+## Owner-facing completion
+
+A Room done event is executor readiness and stays in the Room audit log. On the
+Office board, mobile views, and owner task views a verified voice request stays
+open until its linked executor delivery receipt is present. A definite retry
+stays in progress; a missing/unknown receipt, exhausted retry, or review is
+shown as needing verification. The non-executor legacy/cutoff paths and
+ordinary tasks retain their previous status. Delivery is never reattempted from
+a dashboard read.
+
+`load_voice_delivery` batches only rows created by Vera in the configured
+help room with an exact command/task binding. `voice_delivery_phase` returns
+display status, not receipt IDs, commands, source evidence, or Telegram user
+identifiers. A forged binding cannot make a different row look delivered.
+
 ## Verification and release
 
 Unit regressions first reproduce competing final, premature completion, false

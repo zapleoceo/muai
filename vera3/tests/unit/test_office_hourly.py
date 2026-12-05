@@ -358,3 +358,28 @@ def test_modal_escapes_task_history_and_offers_only_owner_actions() -> None:
     assert actions and all(a.startswith("/tasks/main/modal/") for a in actions)
     assert "Вопросов нет" not in html
     assert "Вопросов нет" in modal_body(SimpleNamespace(row=row), [], [])
+
+
+def test_ready_voice_is_visible_until_receipt_and_owned_notice_is_separate():
+    from dashboard.office_voice_delivery import (
+        CHECK,
+        DELIVERED,
+        SENDING,
+        VOICE_STATUS_TEXT,
+    )
+
+    row = task("voice", "done")
+    key = (row.room, row.task_id)
+    ev = event("voice", "done", 1)
+    payload = ([row], {key: attention("done")}, [], [ev], NOW)
+    for phase, label in ((SENDING, "В работе"), (CHECK, "Ревью")):
+        report = build_report(*payload, voice_delivery={key: phase})
+        assert report.cards[0].status == label
+        assert VOICE_STATUS_TEXT[phase] in report_body(report)
+        assert report.cards[0].last_confirmed is None
+        assert report.results == []
+        assert row.status == "done"
+    report = build_report(*payload, include_closed=True, voice_delivery={key: DELIVERED})
+    assert report.cards[0].status == "Готово"
+    assert report.cards[0].evidence == VOICE_STATUS_TEXT[DELIVERED]
+    assert report.results == [ev]

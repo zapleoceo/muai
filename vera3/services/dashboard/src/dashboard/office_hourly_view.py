@@ -17,6 +17,7 @@ from dashboard.office_owner_actions_view import (
 )
 from dashboard.office_runtime_summary import runtime_count, source_summaries
 from dashboard.office_status import CANCELLED, DONE, STATUSES
+from dashboard.office_voice_delivery import VOICE_PREPARED, VOICE_STATUS_TEXT
 from dashboard.render import esc, local_dt
 
 
@@ -28,7 +29,7 @@ def _projects(report: HourlyReport) -> str:
     parts = []
     for project, cards in sorted(groups.items(), key=lambda x: x[0].casefold()):
         counts = Counter(c.status for c in cards)
-        active = [c for c in cards if c.status == "В работе"]
+        active = [c for c in cards if c.status == "В работе" and c.voice_delivery is None]
         active_text = ", ".join(esc(c.row.title or c.row.task_id) for c in active[:2]) or "нет подтверждённой живой аренды"
         overflow = f' · ещё {len(active) - 2} в работе — проверьте лимит' if len(active) > 2 else ""
         seen = fresh and any(e.project.casefold() == project.casefold()
@@ -82,10 +83,13 @@ def _runtime(report: HourlyReport) -> str:
         f'<p class="oh-meta">Источник: {esc(entry.source)} {esc(entry.source_id or "без id")}; '
         'связь с карточкой Room не подтверждена</p></article>'
         for entry in snapshot.entries)
+    sending = sum(c.status == "В работе" and c.voice_delivery is not None for c in report.cards)
+    waiting = f' · ещё {sending} в доставке Telegram' if sending else ""
     return (f'<h2>Внешние исполнения</h2><p class="oh-note">{count}. '
             f'Проверено dot: {local_dt(snapshot.checked_at)}; запись Room '
-            f'{esc(snapshot.message_id)}. Room «В работе» = {report.counts["В работе"]} '
-            'живых lease. Общую сумму без подтверждённой связи не выводим.</p>'
+            f'{esc(snapshot.message_id)}. Room «В работе» = '
+            f'{report.counts["В работе"] - sending} живых lease{waiting}. '
+            'Общую сумму без подтверждённой связи не выводим.</p>'
             f'{note}<ul class="oh-meta">{by_source}</ul>'
             f'<div class="oh-projects">{items}</div>')
 
@@ -150,6 +154,7 @@ def _kanban_card(card: HourlyCard) -> str:
     executor = (card.details.executor.name if card.details and card.details.executor else
                 row.responsible or row.lease_holder or "не назначен")
     action = (card.question.question if card.info.open_question and card.question else
+              VOICE_STATUS_TEXT[card.voice_delivery] if card.voice_delivery else
               card.info.wait_reason if card.status == "Блокер" else row.next_action)
     action = _short(action or card.info.dependency or "Следующий шаг не указан")
     url = f"/office/hourly/detail/{quote(row.room, safe='')}/{quote(row.task_id, safe='')}"
@@ -259,16 +264,17 @@ setInterval(()=>{if(!dialog.open)location.reload()},300000);
 def modal_body(item, events, questions) -> str:
     """Read-only detail fragment. Escape and redact every source field before injecting it."""
     row = item.row
+    phase = getattr(item, "voice_delivery", None)
     result = (f'{local_dt(row.last_progress_at)} · {esc(safe_text(row.last_progress_text, 4000))}'
               if row.last_progress_at else 'Подтверждённого результата нет')
     refs = ', '.join(f'{safe_text(str(ref.get("kind")), 40)}: {safe_text(str(ref.get("ref")), 300)}'
                      for ref in (row.refs or []) if isinstance(ref, dict)) or 'не указан'
     fields = [
         ('Описание', row.note or 'не указано'),
-        ('Состояние записи Room', row.status),
+        ('Статус', VOICE_STATUS_TEXT[phase]) if phase else ('Состояние записи Room', row.status),
         ('Исполнитель', row.responsible or row.lease_holder or 'не назначен'),
         ('Последний подтверждённый результат', result),
-        ('Следующий шаг', row.next_action or 'не указан'),
+        ('Следующий шаг', VOICE_STATUS_TEXT[phase] if phase else row.next_action or 'не указан'),
         ('Блокер / ожидание', row.waiting_reason or 'не указан'),
         ('Зависимости', ', '.join(map(str, row.depends_on or [])) or 'нет'),
         ('Источник', refs),
@@ -278,7 +284,7 @@ def modal_body(item, events, questions) -> str:
                          for label, value in fields)
     question_html = ''.join(f'<li>{esc(safe_text(q.question, 2000))} · {esc(q.status)}</li>'
                             for q, _ in questions)
-    history = ''.join(f'<li><span class="kb-meta">{local_dt(e.at)} · {esc(e.kind)} · {esc(e.agent or "—")}</span><br>{esc(safe_text(e.text, 2000))}</li>'
+    history = ''.join(f'<li><span class="kb-meta">{local_dt(e.at)} · {esc(VOICE_PREPARED if phase and e.kind == "done" else e.kind)} · {esc(e.agent or "—")}</span><br>{esc(safe_text(e.text, 2000))}</li>'
                       for e in reversed(events)) or '<li>Событий нет</li>'
     return (f'{owner_actions_bar(item)}<dl class="kb-fields">{field_html}</dl>'
             f'<h3>Вопросы</h3><ul class="kb-history">{question_html or "<li>Вопросов нет</li>"}</ul>'

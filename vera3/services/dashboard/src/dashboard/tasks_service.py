@@ -1,7 +1,7 @@
 """Вкладки `/tasks`: раскладка задач по attention, той же функцией, что у MCP."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from vera_shared.db.engine import get_session
@@ -14,6 +14,7 @@ from vera_shared.room.attention import (
     NEEDS_OWNER,
     RECOVERY_HOLD,
     STALE_PROGRESS,
+    WAITING,
     Attention,
 )
 from vera_shared.room.intervals import Segment, build_segments
@@ -22,6 +23,12 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo
+from dashboard.office_voice_delivery import (
+    CHECK,
+    SENDING,
+    VOICE_STATUS_TEXT,
+    load_voice_delivery,
+)
 from dashboard.tasks_gantt import GanttRow
 from dashboard.tasks_questions_view import Questions
 
@@ -40,6 +47,14 @@ PERSONAL_BLOCK = "Личное и Vera"
 class TaskItem:
     row: RoomTaskRow
     attention: Attention
+    voice_delivery: str | None = None
+
+
+def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None) -> TaskItem:
+    if delivery in (SENDING, CHECK):
+        att = replace(att, state=WAITING if delivery == SENDING else NEEDS_OWNER,
+                      label_ru=VOICE_STATUS_TEXT[delivery])
+    return TaskItem(row, att, delivery)
 
 
 def classify(att: Attention) -> str:
@@ -107,7 +122,9 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
     async with get_session() as s:
         rows = await tasks_repo.all_tasks(s)
         amap = await attention_map(s, rows, now)
-    return split_tabs([TaskItem(r, amap[(r.room, r.task_id)]) for r in rows])
+        delivery = await load_voice_delivery(s, rows, now)
+    return split_tabs([_task_item(r, amap[(r.room, r.task_id)], delivery.get((r.room, r.task_id)))
+                       for r in rows])
 
 
 async def load_detail(room: str, task_id: str, now: datetime | None = None,
@@ -120,7 +137,9 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None,
         amap = await attention_map(s, [row], now)
         events = await tasks_repo.task_events(s, room, task_id)
         qs = await load_questions(s, room, task_id)
-    return TaskItem(row, amap[(row.room, row.task_id)]), events, qs
+        delivery = await load_voice_delivery(s, [row], now)
+    key = (row.room, row.task_id)
+    return _task_item(row, amap[key], delivery.get(key)), events, qs
 
 
 async def submit_answer(room: str, task_id: str, qid: int, text: str,

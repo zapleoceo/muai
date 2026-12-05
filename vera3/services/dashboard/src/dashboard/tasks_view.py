@@ -8,6 +8,7 @@ from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room.attention import humanize
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.office_voice_delivery import VOICE_PREPARED, VOICE_STATUS_TEXT
 from dashboard.render import esc
 from dashboard.tasks_gantt import CSS as GANTT_CSS
 from dashboard.tasks_gantt import DEFAULT_SPAN, GanttRow, task_gantt, tasks_gantt
@@ -102,10 +103,11 @@ def _actor(e: RoomTaskEventRow) -> str:
     return f"{who} · {VIA_LABELS.get(str(via), str(via))}" if via else who
 
 
-def _event(e: RoomTaskEventRow, now: datetime) -> str:
+def _event(e: RoomTaskEventRow, now: datetime, voice_delivery: str | None = None) -> str:
+    kind = VOICE_PREPARED if voice_delivery and e.kind == "done" else e.kind
     text = f" — {esc(e.text)}" if e.text else ""
     return (f'<div class="tk-ev"><span class="muted">{esc(f"{e.at:%Y-%m-%d %H:%M}")} UTC · '
-            f'{esc(ago(e.at, now))}</span> <b>{esc(e.kind)}</b> '
+            f'{esc(ago(e.at, now))}</span> <b>{esc(kind)}</b> '
             f'<span class="muted">{esc(_actor(e))}</span>{text}</div>')
 
 
@@ -117,7 +119,8 @@ def task_detail(item: TaskItem, events: list[RoomTaskEventRow],
                        for x in (r.refs or []) if isinstance(x, dict)) or "—"
     fields = "".join((
         _field("Задача", esc(r.task_id)), _field("Комната", esc(r.room)),
-        _field("Статус", f"{esc(r.status)} · {esc(a.label_ru)}"),
+        _field("Статус", esc(VOICE_STATUS_TEXT[item.voice_delivery]) if item.voice_delivery
+               else f"{esc(r.status)} · {esc(a.label_ru)}"),
         _field("Приоритет", esc(PRIORITY.get(r.priority, r.priority))),
         _field("Держатель", esc(r.lease_holder or "—")),
         _field("Аккаунт", esc(r.holder_account or "—")),
@@ -128,7 +131,7 @@ def task_detail(item: TaskItem, events: list[RoomTaskEventRow],
         _field("Последний результат", esc(r.last_progress_text or "—")),
         _field("Ссылки", refs),
     ))
-    log = "".join(_event(e, now) for e in events) or '<p class="muted">Событий нет</p>'
+    log = "".join(_event(e, now, item.voice_delivery) for e in events) or '<p class="muted">Событий нет</p>'
     return (f'<article class="tk-detail"><h2>{esc(r.title or r.task_id)}</h2>'
             f'<dl>{fields}</dl>{questions_block(questions or [])}'
             f'{task_gantt(segments_of(r, events, now), plan_of(r))}'

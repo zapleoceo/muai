@@ -15,6 +15,7 @@ from dashboard.office_hourly_service import (
 )
 from dashboard.office_hourly_view import modal_body, report_body
 from dashboard.office_owner_cancel import apply_pending_cancellations
+from dashboard.office_voice_delivery import CHECK, SENDING, VOICE_STATUS_TEXT
 from dashboard.render import _render, owner_or_blank_401, owner_or_redirect
 from dashboard.tasks_service import load_detail
 
@@ -66,7 +67,8 @@ async def office_mobile(request: Request) -> Response:
             "id": card.row.task_id,
             "title": safe_text(card.row.title or card.row.task_id, 300),
             "status": card.status,
-            "next_action": safe_text(card.row.next_action, 2000),
+            "next_action": safe_text(VOICE_STATUS_TEXT.get(getattr(card, "voice_delivery", None),
+                                                     card.row.next_action), 2000),
             "question": {
                 "id": question.qid,
                 "text": safe_text(question.question, 16000),
@@ -120,7 +122,8 @@ async def office_mobile_detail(request: Request, room: str, task_id: str) -> Res
             "at": event.at.isoformat() + ("" if event.at.tzinfo else _UTC_OFFSET),
             "kind": event.kind,
             "text": safe_text(event.text, 1000),
-        } for event in events if event.kind in _MOBILE_HISTORY_KINDS][:30],
+        } for event in events if event.kind in _MOBILE_HISTORY_KINDS
+           and (event.kind != "done" or getattr(card, "voice_delivery", None) not in (SENDING, CHECK))][:30],
     }, headers=_MOBILE_HEADERS)
 
 
@@ -132,8 +135,11 @@ async def office_mobile_cancel(request: Request, room: str, task_id: str,
         return _mobile_guard(denied)
     if confirm != "cancel" or not (1 <= len(reason.strip()) <= 2000) or not (1 <= len(updated_at) <= 40):
         return _mobile_error(422, "confirmation_and_reason_required")
-    if await _mobile_scoped_card(room, task_id) is None:
+    card = await _mobile_scoped_card(room, task_id)
+    if card is None:
         return _mobile_error(404, "task_not_found")
+    if getattr(card, "voice_delivery", None) in (SENDING, CHECK):
+        return _mobile_error(409, "refresh_or_contact_coordinator")
     try:
         result = await cancel_by_owner(room=room, task_id=task_id, reason=reason,
                                        expected_updated_at=updated_at, via="office_android")

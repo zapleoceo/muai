@@ -39,9 +39,12 @@ from dashboard.office_scope_record import (
 from dashboard.office_status import (
     CANCELLED,
     DONE,
+    REVIEW,
     STATUSES,
+    WORKING,
     StatusInfo,
 )
+from dashboard.office_voice_delivery import CHECK, DELIVERED, SENDING, VOICE_STATUS_TEXT
 
 __all__ = [
     "SCOPE_PREFIX",
@@ -76,6 +79,7 @@ class HourlyCard:
     runtime_mapping: str
     coordination_note: str
     details: CardDetails | None = None
+    voice_delivery: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,12 +110,14 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
                  pending_decisions: dict[tuple[str, str], str] | None = None,
                  scope_message_id: str | None = None,
                  excluded_backlog: dict[tuple[str, str], str] | None = None,
-                 current_handoffs: dict[tuple[str, str], str] | None = None) -> HourlyReport:
+                 current_handoffs: dict[tuple[str, str], str] | None = None,
+                 voice_delivery: dict[tuple[str, str], str] | None = None) -> HourlyReport:
     scope = scope or env_config()
     control_events = {(e.room, e.task_id): e for e in (controls or [])}
     control_by_task = {k: e.kind for k, e in control_events.items()}
     pending_decisions = pending_decisions or {}
     excluded_backlog = excluded_backlog or {}
+    voice_delivery = voice_delivery or {}
     open_questions = {(q.room, q.task_id): q for q in questions if q.status == "open"}
     pending = [(r, pending_decisions[(r.room, r.task_id)]) for r in rows
                if (r.room, r.task_id) in pending_decisions
@@ -135,6 +141,8 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
                  (not event.text or "next_checkpoint_seconds" not in (event.data or {})))):
             continue
         key = (event.room, event.task_id)
+        if event.kind == "done" and voice_delivery.get(key) in (SENDING, CHECK):
+            continue
         if key not in latest or (event.at, event.id) > (latest[key].at, latest[key].id):
             latest[key] = event
         if start <= event.at <= now:
@@ -151,6 +159,10 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
         last = latest.get(key)
         info = status_info_of(row, att, question, now, control, last.at if last else None,
                               control_events.get(key), next_events.get(key))
+        phase = voice_delivery.get(key)
+        if phase in (SENDING, CHECK) and row.status == "done":
+            info = replace(info, status=WORKING if phase == SENDING else REVIEW,
+                           waiting=True, wait_reason=VOICE_STATUS_TEXT[phase])
         status = info.status
         info = mask_hidden_deps(row, info, split.hidden_keys)
         infos[key] = info
@@ -163,8 +175,10 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
         key = (row.room, row.task_id)
         details = all_details[key]
         cards.append(HourlyCard(row, status, info, att, question, last,
-                                evidence_of(last, now), "Не установлена",
-                                "Пауза зафиксирована" if control == "paused" else "", details))
+                                VOICE_STATUS_TEXT[DELIVERED] if voice_delivery.get(key) == DELIVERED
+                                else evidence_of(last, now), "Не установлена",
+                                "Пауза зафиксирована" if control == "paused" else "", details,
+                                voice_delivery.get(key)))
     cards.sort(key=lambda c: (STATUS_LABELS.index(c.status), c.row.priority,
                               (c.row.project or "").casefold(), c.row.task_id))
     visible = {(c.row.room, c.row.task_id) for c in cards}
@@ -201,6 +215,7 @@ async def load_report(now: datetime | None = None,
                           pending_decisions=pending_decisions,
                           scope_message_id=scope_message_id,
                           excluded_backlog=excluded_backlog,
-                          current_handoffs=current_handoffs)
+                          current_handoffs=current_handoffs,
+                          voice_delivery=inputs.voice_delivery)
     runtime, hidden_runtime = scope_runtime(latest_runtime_snapshot(inputs.runtime_rows, now))
     return replace(report, runtime=runtime, hidden_runtime=hidden_runtime)

@@ -248,3 +248,29 @@ def test_owner_cancel_checks_version_after_row_lock_and_before_writes() -> None:
                                        expected_updated_at="older"))
     lock.assert_awaited_once_with(session, "main", "T")
     cancel.assert_not_awaited()
+
+
+def test_mobile_pending_voice_shows_delivery_without_raw_done_event_or_cancel():
+    from dashboard.office_voice_delivery import SENDING, VOICE_STATUS_TEXT
+
+    item = detail_card()
+    item.row.title, item.row.next_action = "Voice", "Old action"
+    item.voice_delivery, item.status, item.question = SENDING, "В работе", None
+    report = SimpleNamespace(as_of=datetime(2030, 1, 1), cards=[item])
+    done = SimpleNamespace(kind="done", at=report.as_of, text="not delivered")
+    with patch("dashboard.office_hourly_routes.owner_gate", return_value=None), patch(
+        "dashboard.office_hourly_routes.load_report", AsyncMock(return_value=report)
+    ), patch("dashboard.office_hourly_routes.load_recent_task_events",
+             AsyncMock(return_value=[done])), patch(
+        "dashboard.office_hourly_routes.owner_post_gate", return_value=None
+    ), patch("dashboard.office_hourly_routes.cancel_by_owner", AsyncMock()) as cancel:
+        listing = json.loads(finish(office_mobile(request())).body)
+        detail = json.loads(finish(office_mobile_detail(request(), "main", "T")).body)
+        response = finish(office_mobile_cancel(request(), "main", "T",
+                                              updated_at="2030-01-01T00:00:00",
+                                              reason="stop", confirm="cancel"))
+    assert listing["tasks"][0]["next_action"] == VOICE_STATUS_TEXT[SENDING]
+    assert listing["tasks"][0]["status"] == "В работе"
+    assert detail["events"] == []
+    assert response.status_code == 409
+    cancel.assert_not_awaited()

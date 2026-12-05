@@ -15,6 +15,7 @@ from vera_shared.db.models_room import (
 
 from dashboard.office_card_queries import load_transitions
 from dashboard.office_scope_record import SCOPE_PREFIX
+from dashboard.office_voice_delivery import load_voice_delivery
 
 _CONTROL_KINDS = ("paused", "review", "resumed", "claimed", "handoff_accept", "unblocked",
                   "released", "blocked", "waiting", "ack_answer")
@@ -30,6 +31,7 @@ class HourlyInputs:
     runtime_rows: list[RoomMessageRow]
     scope_rows: list[RoomMessageRow]
     transitions: list[RoomTaskEventRow]
+    voice_delivery: dict[tuple[str, str], str]
 
 
 async def load_hourly_inputs(now: datetime, window: timedelta) -> HourlyInputs:
@@ -86,8 +88,9 @@ async def load_hourly_inputs(now: datetime, window: timedelta) -> HourlyInputs:
         runtime_rows = list(runtime_result.scalars().all())
         scope_rows = list(scope_result.scalars().all())
         transitions = await load_transitions(s, now, window)
+        voice_delivery = await load_voice_delivery(s, rows, now)
     return HourlyInputs(rows, questions, events, controls, control_next,
-                        runtime_rows, scope_rows, transitions)
+                        runtime_rows, scope_rows, transitions, voice_delivery)
 
 
 async def load_recent_task_events(room: str, task_id: str) -> list[RoomTaskEventRow]:
