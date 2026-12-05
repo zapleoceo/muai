@@ -1,11 +1,13 @@
 """MCP-инструменты передачи задачи: предложение, приём, отказ, отмена."""
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room import handoff
+from vera_shared.voice_help.fast_receive import receive_state
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import check_session
@@ -30,11 +32,35 @@ async def room_task_handoff_accept(
     lease_seconds: Annotated[int, Field(ge=60, le=MAX_LEASE_S)] = handoff.DEFAULT_HANDOFF_LEASE_S,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
+    receive_voice_dispatch: bool = False,
 ) -> dict[str, Any]:
-    """Принять переданную тебе задачу: аренда переходит к тебе, fencing_token растёт на 1 (токен отправителя устаревает). Верни новый токен во все правки. Accept a handoff offered to you."""
-    task = await handoff.accept(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                                session=check_session(client_of(ctx), session),
-                                account=account, lease_seconds=lease_seconds)
+    """Accept an offered handoff. For an authenticated Dot on a verified help-vc ready event,
+    receive_voice_dispatch=true acknowledges the actual Vera dispatch, waits up to 6 seconds
+    for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
+    Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
+    """
+    room, actor = _room(room), client_of(ctx)
+    session = check_session(actor, session)
+    if receive_voice_dispatch:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 6
+        while True:
+            state = await receive_state(room=room, task_id=task_id, actor=actor)
+            if state == "offered":
+                break
+            remaining = deadline - loop.time()
+            if state not in {"waiting_for_dispatch", "waiting_for_offer"} or remaining <= 0:
+                return {"ok": False, "state": state}
+            await asyncio.sleep(min(0.4, remaining))
+    try:
+        task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
+                                    account=account, lease_seconds=lease_seconds)
+    except handoff.HandoffError:
+        if receive_voice_dispatch:
+            state = await receive_state(room=room, task_id=task_id, actor=actor)
+            if state in {"already_taken", "already_completed", "not_runnable"}:
+                return {"ok": False, "state": state}
+        raise
     return {"ok": True, "task": task_view(task)}
 
 

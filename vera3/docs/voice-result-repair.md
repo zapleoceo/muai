@@ -118,3 +118,29 @@ phase while the first sender may still return a definite rejection. Stranded
 claims become unknown after five minutes without replay; real execution state
 may then advance independently of the notice receipt. PostgreSQL covers the
 concurrent-tracker / pre-send-rejection / successful-retry sequence.
+
+### Parallel receiver: verified voice dispatch
+
+For a real, owner-verified `help-vc-…` in the configured help Room, a dedicated
+**authenticated Dot receiver** can call `room_task_handoff_accept(task_id,
+receive_voice_dispatch=true)` as its first action on the existing `ready` wake.
+Run a distinct handler per task ID instead of awaiting unrelated work in the
+interactive root. This is an opt-in input on the existing tool, not a new
+credential, route, daemon or permission. Without a receiver actually scheduled
+on that first wake, **there is no acknowledgment and no time guarantee**.
+
+The call waits up to six seconds between state checks for the genuine Vera
+dispatch/offer. It writes one addressed ACK only when the command, verified
+source, task, live Vera lease, sender and recipient match. The normal dispatcher
+still makes the offer; only the ordinary gated accept returns a fenced lease.
+`waiting_for_dispatch` or `waiting_for_offer` can be retried for that same ID.
+`already_taken` is a no-op: no token, second worker, result or Telegram send.
+Late wakes after a completed release return `already_completed` (executor state,
+**not** proof of owner delivery); cancelled/blocked/recovery rows return
+`not_runnable`. Neither state is retried.
+`room_ack` only advances the inbox cursor. The owner sees the existing single
+final through its existing delivery receipt, not these internal ACKs.
+
+`receive_state` is the server-side check behind the opt-in receiver. It validates
+source and addressability, records the deduplicated ACK, and classifies the task
+state without granting a lease. Lease authority stays with the standard handoff.
