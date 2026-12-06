@@ -148,3 +148,10 @@ count and SHA-256 to the upload result; report the actual task and message IDs.
 Then disable the probe. A local test or upload response is not a live receipt.
 
 Code map: `fixed_probe_enabled` reads the opt-in; `fixed_probe_body` renders the test-only control.
+
+The shipped Compose manifest passes only the fixed-probe setting to the
+dashboard. Unset and empty values both mean disabled. General file intake
+is not wired by this change. Deploying the manifest is not authorization to
+open a test window. Before any opt-in, verify a live owner session and the
+fixed reader; arm and verify an independent timed rollback before opening
+the window. Verify the effective value is off again, including after errors.
