@@ -17,3 +17,11 @@ def test_mcp_environment_has_office_vars() -> None:
     assert env["OFFICE_OWNER_DISPATCH_CHATS"] == "${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}"
     bot_env = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["bot-telegram"]["environment"]
     assert bot_env["OFFICE_OWNER_DISPATCH_CHATS"] == env["OFFICE_OWNER_DISPATCH_CHATS"]
+
+
+def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    flag = "OFFICE_DASHBOARD_FIXED_FILE_PROBE"
+    assert services["dashboard"]["environment"][flag] == "${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}"
+    assert "OFFICE_DASHBOARD_FILE_UPLOADS" not in services["dashboard"]["environment"]
+    assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
