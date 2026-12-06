@@ -42,11 +42,15 @@ def receive(task: str, actor: str = "dot"):
                                     receive_voice_dispatch=True)
 
 
-async def test_ready_before_dispatch_one_call_gets_real_offer(sqlite_db):
+@pytest.mark.parametrize("legacy_client", [False, True])
+async def test_ready_before_dispatch_one_call_gets_real_offer(sqlite_db, legacy_client):
     task = await open_voice("a")
     assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_dispatch"
     assert not await messages_in(ROOM)
-    active = asyncio.create_task(receive(task))
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={"mcp_client": "dot"})))
+    active = asyncio.create_task(room_task_handoff_accept(
+        task, ctx, ROOM, session="voice-dispatch-fast") if legacy_client else receive(task))
     try:
         for _ in range(15):
             await dispatcher.dispatch_one()
@@ -82,6 +86,10 @@ async def test_wrong_actor_or_unverified_source_never_ack(sqlite_db):
     for actor in ("claude", "dot"):
         with pytest.raises(handoff.HandoffError):
             await receive(task, actor)
+        ctx = SimpleNamespace(request_context=SimpleNamespace(
+            request=SimpleNamespace(scope={"mcp_client": actor})))
+        with pytest.raises(handoff.HandoffError):
+            await room_task_handoff_accept(task, ctx, ROOM, session="voice-dispatch-fast")
     assert not [m for m in await messages_in(ROOM) if m.status == "ack"]
 
 
