@@ -7,6 +7,11 @@ import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
 
+
+def test_chat_meta_null_cost_from_subscription_route_is_zero():
+    assert bc._chat_meta({"provider": "sub", "cost_usd": None})["cost_usd"] == 0.0
+
+
 # ─── _log_usage — null-coalescing (found under concurrent-load testing) ────
 
 

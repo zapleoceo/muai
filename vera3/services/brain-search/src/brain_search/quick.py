@@ -50,4 +50,4 @@ async def quick_answer(question: str) -> AnswerResponse:
     if not text or QUICK_DECLINE in text:
         return _declined()
     return AnswerResponse(answer=redact_view(text), results=[],
-                          provider=meta.get("provider"), cost_usd=meta.get("cost_usd", 0.0))
+                          provider=meta.get("provider"), cost_usd=meta.get("cost_usd") or 0.0)

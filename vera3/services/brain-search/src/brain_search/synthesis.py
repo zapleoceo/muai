@@ -189,7 +189,7 @@ async def answer(
                        temperature=0.5, workflow="search"),
             timeout=90,
         )
-        provider, cost = meta.get("provider"), meta.get("cost_usd", 0.0)
+        provider, cost = meta.get("provider"), meta.get("cost_usd") or 0.0
     except (TimeoutError, LLMCallFailed) as e:
         log.warning("Synth failed: %s", e)
         answer_text = ("Не могу обратиться к LLM (провайдеры заняты или "

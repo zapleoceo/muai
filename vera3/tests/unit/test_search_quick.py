@@ -23,6 +23,13 @@ async def test_answer_uses_fast_capability_without_retrieval():
     assert "17 в квадрате сколько" in kwargs["messages"][0]["content"]
 
 
+async def test_null_cost_from_subscription_route_is_zero():
+    llm = AsyncMock(return_value=("289", {"provider": "sub", "cost_usd": None}))
+    with patch.object(quick, "chat_async", llm):
+        out = await quick.quick_answer("17 в квадрате")
+    assert (out.answer, out.cost_usd) == ("289", 0.0)
+
+
 @pytest.mark.parametrize("result", [
     (f"{QUICK_DECLINE}", {}), ("", {}), LLMCallFailed("busy"), TimeoutError(),
 ])

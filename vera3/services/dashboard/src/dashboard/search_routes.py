@@ -50,7 +50,7 @@ async def search_ui(request: Request, q: str = Form(...)):  # noqa: B008
     data = r.json()
     answer = render_markdown(str(data.get("answer") or "—"))
     provider = esc(data.get("provider") or "—")
-    cost = float(data.get("cost_usd", 0.0))
+    cost = float(data.get("cost_usd") or 0.0)
     results = data.get("results", [])
     return HTMLResponse(
         f'<div class="answer">{answer}</div>'
