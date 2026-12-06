@@ -1,0 +1,73 @@
+"""Предварительный ответ Веры на голосовую команду и его проверка исполнителем.
+
+Решение владельца 06.12.2026: Вера отвечает сразу сама (одно сообщение, ≤10 с),
+а задача всё равно уходит исполнителю — на проверку и дополнение. Исполнитель
+закрывает задачу `done`:
+
+* первая строка текста ровно `CONFIRM_MARK` — предварительный ответ верен,
+  второго сообщения нет (`confirm_preliminary`, исход `CONFIRMED_OUTCOME`);
+* любой другой текст — дополнение/исправление, уходит владельцу одним
+  сообщением через обычную квитанцию исполнителя.
+
+Подтверждать можно только реально доставленный (`sent` с message_id) ответ по
+сути (`ANSWER`). «Передала Dot» (`HANDOFF`) и неясная отправка — не ответ:
+подтверждение без результата уходит на проверку, а не молча закрывается.
+Квитанция — ключ `PRELIMINARY_KEY` в `voice_command_queue.source`, отдельный от
+`delivery` финала исполнителя (те же `claim`/`settle`).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from vera_shared.redact import redact_secrets
+from vera_shared.voice_help.delivery_claim import update_source
+
+PRELIMINARY_KEY = "preliminary"
+CONFIRM_MARK = "VERA_PRELIMINARY_CONFIRMED"
+CONFIRMED_OUTCOME = "preliminary_confirmed"
+ANSWER, HANDOFF = "answer", "handoff"
+PREVIEW_CHARS = 400
+TEXT_CHARS = 3000
+
+
+def handoff_text(instruction: str) -> str:
+    return f"Поняла: «{redact_secrets(instruction)[:200]}». Передала Dot, результат пришлю сюда."
+
+
+def confirms_preliminary(text: str) -> bool:
+    lines = (text or "").strip().splitlines()
+    return bool(lines) and lines[0].strip() == CONFIRM_MARK
+
+
+def confirmable(source: dict[str, Any] | None) -> bool:
+    prelim = (source or {}).get(PRELIMINARY_KEY)
+    if not isinstance(prelim, dict):
+        return False
+    message_id = prelim.get("message_id")
+    return (prelim.get("kind") == ANSWER and prelim.get("state") == "sent"
+            and type(message_id) is int and message_id > 0)
+
+
+def preliminary_note(prelim: dict[str, Any] | None) -> str:
+    """Строка для задачи в комнате: что владелец уже получил и как закрыть задачу."""
+    if not prelim:
+        return ""
+    text = redact_secrets(str(prelim.get("text") or ""))
+    if len(text) > PREVIEW_CHARS:
+        text = text[:PREVIEW_CHARS - 1] + "…"
+    if confirmable({PRELIMINARY_KEY: prelim}):
+        return (f"Вера уже отправила владельцу предварительный ответ: «{text}». "
+                "Проверь и при необходимости дополни. Верно — done с первой строкой "
+                f"{CONFIRM_MARK} (владельцу ничего не уйдёт). Нужна правка или "
+                "дополнение — done с текстом дополнения, он уйдёт владельцу одним сообщением.")
+    return ("Вера сообщила владельцу только, что поручение передано (ответа по сути нет "
+            "или его доставка не подтверждена). Выполни и закрой done с полным результатом; "
+            f"{CONFIRM_MARK} здесь не годится.")
+
+
+async def confirm_preliminary(command_id: str, state: str, now: datetime) -> bool:
+    """Исполнитель подтвердил ответ: закрыть строку без второй отправки и без delivery."""
+    return await update_source(command_id, {"execution_outcome": CONFIRMED_OUTCOME},
+                               only_state=state, help_state="closed", status="done",
+                               answered_at=now, instruction="", updated_at=now)

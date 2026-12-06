@@ -49,15 +49,17 @@ async def _swap(command_id: str, mutate: Any, key: str = KEY) -> dict[str, Any] 
 
 
 async def claim(command_id: str, owner: str, now: datetime,
-                key: str = KEY) -> dict[str, Any] | None:
-    """→ None, если заявку взяли мы (отправляем); иначе текущая заявка (не отправляем)."""
+                key: str = KEY, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """→ None, если заявку взяли мы (отправляем); иначе текущая заявка (не отправляем).
+
+    `extra` ложится в заявку рядом с состоянием (вид и текст предварительного ответа)."""
     seen: dict[str, Any] = {}
 
     def take(current: dict[str, Any] | None) -> dict[str, Any] | None:
         if current is not None and current["state"] != "error":
             seen.update(current)
             return None
-        return {"owner": owner, "state": "claimed", "at": now.isoformat()}
+        return {**(extra or {}), "owner": owner, "state": "claimed", "at": now.isoformat()}
 
     won = await _swap(command_id, take, key)
     return None if won is not None else (seen or {"owner": "?", "state": "unknown"})

@@ -17,6 +17,7 @@ from vera_shared.voice_help.policy import (
     help_task_id,
     source_uncertain,
 )
+from vera_shared.voice_help.preliminary import CONFIRMED_OUTCOME, confirmable
 from vera_shared.voice_help.result_state import RESULT_MAX_ERRORS, parse_since
 
 SENDING, CHECK, DELIVERED = "sending", "check", "delivered"
@@ -50,6 +51,9 @@ def voice_delivery_phase(help_state: str | None, status: str,
             and type(message_id) is int and message_id > 0
             and receipt_at is not None and receipt_at <= current):
         return DELIVERED
+    if (help_state == "closed" and status == "done"
+            and source.get("execution_outcome") == CONFIRMED_OUTCOME and confirmable(source)):
+        return DELIVERED  # исполнитель подтвердил уже доставленный ответ Веры
 
     errors = source.get("result_errors", 0)
     if (help_state in ("result_review", "result_unknown", "closed", "cancelled", None)

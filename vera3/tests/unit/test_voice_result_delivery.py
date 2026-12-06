@@ -12,8 +12,10 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import tasks
 from vera_shared.voice_help import delivery_claim, result_state
+from vera_shared.voice_help.preliminary import handoff_text
 from vera_shared.voice_help.result_state import PENDING, RESULT_MAX_ERRORS
 from voice_help_kit import (
+    INSTRUCTION,
     OWNER,
     ROOM,
     SECRET,
@@ -457,7 +459,7 @@ async def _open_with(side_effect=None):
 async def test_help_never_calls_brain_even_if_it_would_succeed():
     rec = await _open_with()
     row = await queue_row("vc-help1")
-    assert rec.sent == [] and row.answered_at is None
+    assert rec.sent == [handoff_text(INSTRUCTION)] and row.answered_at is None
     assert "delivery" not in row.source
     await _finish("executor final")
     out = Recorder()

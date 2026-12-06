@@ -16,6 +16,7 @@ SELECT'ов, алгоритм скоринга, кэш самоописания 
     synthesis.py       промпт и получение ответа (агент или прямой синтез)
     reports.py         точная SQL-агрегация вместо пересказа top-N
     search_service.py  ветки /search: отчёт, точные id, цитата, время, эмбеддинг
+    quick.py           быстрый ответ на короткий голосовой вопрос (quick=true)
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from vera_shared.auth import internal_secret_ok
 from vera_shared.db.engine import close_engine, init_engine
 
 from brain_search.models import AnswerResponse, SearchQuery
+from brain_search.quick import quick_answer
 from brain_search.search_service import InvalidSearchFilters, run_search
 
 log = logging.getLogger(__name__)
@@ -69,6 +71,8 @@ async def search(
 ) -> AnswerResponse:
     """Гибридный поиск + LLM-синтез ответа."""
     check_internal_secret(x_internal_secret)
+    if query.quick:
+        return await quick_answer(query.q)
     try:
         return await run_search(query)
     except InvalidSearchFilters as e:

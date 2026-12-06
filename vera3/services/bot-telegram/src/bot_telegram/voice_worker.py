@@ -1,5 +1,9 @@
 """Voice intake: help belongs to the existing Room executor; non-help uses memory.
 
+A verified help command first gets Vera's own preliminary answer (`preliminary`,
+one message within seconds); the Room task then goes to the executor for review
+and an optional supplement, carrying what the owner already received.
+
 Help intake notices and finals use separate conservative delivery reservations.
 Uncertain sources remain on the existing owner-confirmation hold. No historic
 command is replayed and no Room ACK/offer is treated as acceptance."""
@@ -27,6 +31,7 @@ from vera_shared.voice_commands import (
 )
 from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
 from vera_shared.voice_help.policy import source_uncertain
+from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
 from vera_shared.voice_help.queue_state import (
     WATCHED,
     hold_command,
@@ -54,6 +59,7 @@ from bot_telegram.help_worker import (
     track_help,
     uncertain_source_text,
 )
+from bot_telegram.preliminary import send_preliminary
 
 log = logging.getLogger(__name__)
 
@@ -93,8 +99,9 @@ def _ms(since: datetime | None, now: datetime) -> str:
     return "?" if since is None else f"{(now - since).total_seconds() * 1000:.0f}"
 
 
-async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime) -> bool:
-    """Открыть задачу. В Telegram уведомлять только о неподтверждённом источнике.
+async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
+                          owner_id: int = 0) -> bool:
+    """Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
 
     Неподтверждённый источник — только задача с пометкой и уведомление:
     ответ мозга не запускается, ничего не исполняется.
@@ -103,10 +110,14 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime) -> bo
     uncertain = (source.get("guard_version") != GUARD_VERSION
                  or source.get("guard") != "own"
                  or source_uncertain(row.confidence, source.get("doubts") or []))
+    prelim = source.get(PRELIMINARY_KEY)
+    if not uncertain and not row.task_id and (prelim is None or prelim.get("state") == "error"):
+        prelim = await send_preliminary(send, row.command_id, owner_id, row.instruction, now)
     task_id = await open_help_task(
         command_id=row.command_id, event_id=row.event_id,
         instruction=row.instruction, source=row.source, uncertain=uncertain,
-        reference_at=row.created_at)
+        reference_at=row.created_at,
+        preliminary="" if uncertain else preliminary_note(prelim))
     if row.help_state != "opened":
         await mark_opened(row.command_id, task_id, now)
     opened = utc_naive_now()
@@ -155,7 +166,7 @@ async def process_one(send: Send, owner_id: int) -> bool:
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
                 held = True
-                await open_and_notify(send, row, now)
+                await open_and_notify(send, row, now, owner_id)
                 await hold_command(row.command_id, now)
                 return True
             if row.help_state:

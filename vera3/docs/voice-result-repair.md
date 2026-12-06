@@ -1,8 +1,11 @@
 # Listener result ownership and current facts
 
-Verified help commands open the existing Room task silently. The usual success
-path sends one final answer; doubts about the source, escalation and reminders
-retain separate notices. Help commands never
+Verified help commands first get Vera's preliminary answer (quick brain mode or
+"passed to Dot", separate `preliminary` receipt; see
+[voice-preliminary.md](voice-preliminary.md)), then open the existing Room task for
+executor review. The executor either confirms (`VERA_PRELIMINARY_CONFIRMED`, no
+second message) or supplements (one final). Doubts about the source, escalation and
+reminders retain separate notices. Help commands never
 run the personal-memory brain as a second final executor. `deliver_answer` also
 rejects help finals at its delivery boundary, including after restart.
 `claim_unless_accepted` retains Room-first lock ordering and reserves help finals

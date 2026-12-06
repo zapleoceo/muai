@@ -12,8 +12,22 @@ from vera_shared.room.messages import has_reply
 from vera_shared.voice_commands import GUARD_VERSION
 from vera_shared.voice_help.fact_route import external_facts
 from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.preliminary import ANSWER, CONFIRMED_OUTCOME, HANDOFF, PRELIMINARY_KEY
 from vera_shared.voice_help.result_state import executor_result, parse_since
 from vera_shared.voice_help.tracking import holder_of
+
+
+def _preliminary(source: dict[str, Any]) -> dict[str, Any] | None:
+    """Вид, состояние и квитанция предварительного ответа Веры — без его текста."""
+    prelim = source.get(PRELIMINARY_KEY)
+    if not isinstance(prelim, dict):
+        return None
+    receipt = prelim.get("message_id")
+    state = prelim.get("state")
+    return {"kind": prelim.get("kind") if prelim.get("kind") in (ANSWER, HANDOFF) else None,
+            "state": state if state in ("claimed", "unknown", "error", "sent") else None,
+            "receipt": str(receipt) if type(receipt) is int and receipt > 0 and state == "sent" else None,
+            "confirmed": source.get("execution_outcome") == CONFIRMED_OUTCOME}
 
 
 async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | None:
@@ -44,7 +58,8 @@ async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | Non
         receipt_time = parse_since(receipt_time) if isinstance(receipt_time, str) else None
         reason = source.get("result_review_reason")
         if reason not in ("delivery_cutoff", "missing_final_text", "legacy_brain_final", "source_unverified",
-                          "execution_ended_without_delivery", "unverified_external_result", "stale_unopened"):
+                          "execution_ended_without_delivery", "unverified_external_result", "stale_unopened",
+                          "confirm_without_preliminary"):
             reason = None
         verified = (source.get("guard_version") == GUARD_VERSION
                     and source.get("guard") == "own"
@@ -65,6 +80,7 @@ async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | Non
             "receipt": receipt,
             "receipt_at": receipt_time.isoformat() + "Z" if receipt_time else None,
             "review_reason": reason,
+            "preliminary": _preliminary(source),
             "phase_notices": {phase: source[f"help_notice_{phase}"]["state"]
                               for phase in ("taken", "escalate", "remind")
                               if isinstance(source.get(f"help_notice_{phase}"), dict)
