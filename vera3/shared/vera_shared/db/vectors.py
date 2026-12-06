@@ -94,14 +94,28 @@ def ann_candidates_sql(*, dims: int, where: str = "TRUE",
 ANN_SETTINGS_SQL = text(
     "SELECT set_config('hnsw.ef_search', :ef, true),"
     " set_config('hnsw.iterative_scan', 'relaxed_order', true),"
+    " set_config('hnsw.max_scan_tuples', :max_scan, true),"
     " set_config('statement_timeout', :timeout, true)"
 )
+#: Потолок iterative scan: сколько кортежей индекса HNSW вправе перебрать,
+#: добирая LIMIT под фильтр. По умолчанию pgvector — 20000, и каждый кортеж —
+#: случайное чтение строки event_embeddings (2 КБ) плюс строки events. При
+#: фильтре по проекту/автору/окну (под него проходит 1-10% корпуса) скан шёл
+#: до потолка: 7-13 с на холодном кэше (shared_buffers 128 МБ меньше индекса
+#: 222 МБ) — дольше statement_timeout, и смысловой шаг на проде отваливался
+#: OperationalError (QueryCanceled) в каждом проектном поиске (06.12.2026).
+#: Замер на проде, 554 тыс. векторов, фильтр по проекту: потолок 5000 —
+#: хвост ≤1.5 с, recall@10 на уровне ann_k 500/1000 с тем же потолком.
+#: Без фильтра скан берёт ~ann_k кортежей, и потолок его не трогает.
+ANN_MAX_SCAN_TUPLES = 5000
 #: Потолок одного смыслового запроса. Штатно HNSW отвечает за доли секунды;
 #: если индекс снесли, а brain-search не перезапустили, процесс по кэшу думает,
 #: что индекс есть, и запрос ушёл бы seq scan'ом по ~1 ГБ halfvec в контейнере
 #: на 768m — минуты на КАЖДЫЙ поиск (ревью 13.09.2026). Все настройки — только
 #: на транзакцию (третий аргумент set_config = true), в пул не утекают.
-ANN_STATEMENT_TIMEOUT_MS = 5000
+#: 8 с, а не 5: холодный проход ef_search=1000 по индексу, который не помещается
+#: в shared_buffers, на проде занимает до ~3.7 с, плюс куски и выборка строк.
+ANN_STATEMENT_TIMEOUT_MS = 8000
 
 
 #: Потолок ожидания блокировки в поиске: пока `VACUUM FULL event_embeddings`
@@ -115,8 +129,10 @@ def lock_timeout_params() -> dict[str, str]:
 
 
 def ann_settings_params(ann_k: int) -> dict[str, str]:
-    """ef_search в пределах pgvector: 1..1000."""
+    """ef_search в пределах pgvector: 1..1000. max_scan_tuples не меньше
+    ann_k — иначе потолок обрезал бы и нефильтрованный скан."""
     return {"ef": str(min(max(ann_k, 40), 1000)),
+            "max_scan": str(max(ANN_MAX_SCAN_TUPLES, ann_k)),
             "timeout": str(ANN_STATEMENT_TIMEOUT_MS)}
 
 
