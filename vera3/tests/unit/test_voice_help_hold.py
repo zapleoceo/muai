@@ -30,6 +30,7 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_HOLD,
     routes_to_dot,
 )
+from vera_shared.voice_help.preliminary import handoff_text
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -77,7 +78,7 @@ async def test_queue_row_waits_for_claim_then_closes():
     assert (await queue_row("vc-h")).status == "opened"
     await hand_to(ROOM, "help-vc-h", "claude")
     assert await help_worker.track_help(rec, now + timedelta(minutes=2)) == 1
-    assert rec.sent == []
+    assert rec.sent == [handoff_text(row.instruction)]  # only Vera's preliminary
     row = await queue_row("vc-h")
     assert (row.status, row.help_state) == ("opened", "taken") and row.instruction
 

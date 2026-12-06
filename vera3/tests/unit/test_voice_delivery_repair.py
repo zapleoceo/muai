@@ -9,6 +9,7 @@ from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import tasks
+from vera_shared.voice_help.preliminary import handoff_text
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -50,7 +51,8 @@ async def test_help_has_one_final_owner_and_brain_does_not_run():
     row, sender, brain = await opened()
     brain.assert_not_awaited()
     assert row.answered_at is None and "delivery" not in row.source
-    assert row.status == "opened" and sender.sent == []
+    assert row.status == "opened" and sender.sent == [handoff_text(row.instruction)]
+    assert row.source["preliminary"]["kind"] == "handoff"
 
 
 async def test_accepted_work_is_not_a_terminal_voice_command():

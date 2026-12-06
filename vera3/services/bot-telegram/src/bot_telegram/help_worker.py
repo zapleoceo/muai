@@ -19,6 +19,11 @@ from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
 from vera_shared.voice_help.hold import is_confirmed, lift_hold
 from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.preliminary import (
+    confirm_preliminary,
+    confirmable,
+    confirms_preliminary,
+)
 from vera_shared.voice_help.queue_state import (
     mark_escalated,
     mark_reminded,
@@ -114,6 +119,12 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         await review_result(row.command_id, "missing_final_text", now)
         return False
     body = found[1]
+    if confirms_preliminary(body):
+        # «Подтверждаю» без второго сообщения — только поверх доставленного ответа по сути.
+        if not confirmable(row.source):
+            await review_result(row.command_id, "confirm_without_preliminary", now)
+            return False
+        return await confirm_preliminary(row.command_id, row.help_state or "", now)
     if external_facts(row.instruction):
         checked = fresh_result(body, now)
         if checked is None:

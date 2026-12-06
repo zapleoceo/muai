@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 SEARCH_URL = os.environ.get("SEARCH_URL", "http://brain-search:8000")
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://gateway:8000")
 INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
+#: Быстрый вопрос: брокер ждёт до 8+2 с, дольше — исполнителю, а не голосовой цикл.
+QUICK_TIMEOUT_S = 15.0
 
 
 class BrainError(RuntimeError):
@@ -37,20 +39,22 @@ class BrainAnswer:
     n_history: int
 
 
-async def ask_brain(query: str, chat_id: int, user_id: int) -> BrainAnswer:
+async def ask_brain(query: str, chat_id: int, user_id: int, *,
+                    quick: bool = False) -> BrainAnswer:
     if external_facts(query):
         return BrainAnswer(
             raw="Актуальные внешние сведения нельзя подтвердить по личной памяти. "
                 "Нужен свежий источник с датой, временем и типом курса. "
                 "Передайте проверку существующему уполномоченному исполнителю.",
             provider="external-source-required", cost_usd=0, n_results=0, n_history=0)
-    async with httpx.AsyncClient(timeout=120.0) as c:
+    async with httpx.AsyncClient(timeout=QUICK_TIMEOUT_S if quick else 120.0) as c:
         r = await c.post(
             f"{SEARCH_URL}/search",
             json={
                 "q": query,
                 "limit": 15,
                 "conversation": {"chat_id": chat_id, "user_id": user_id},
+                **({"quick": True} if quick else {}),
             },
             headers={"X-Internal-Secret": INTERNAL_SECRET},
         )

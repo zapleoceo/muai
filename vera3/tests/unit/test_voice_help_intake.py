@@ -28,6 +28,7 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_TITLE,
     source_uncertain,
 )
+from vera_shared.voice_help.preliminary import HANDOFF, handoff_text, preliminary_note
 from voice_help_kit import (
     INSTRUCTION,
     OWNER,
@@ -73,14 +74,16 @@ async def test_owner_verified_opens_urgent_task_without_mark():
     assert task.title == f"Срочно: {INSTRUCTION}"
     assert (task.priority, task.auto_pickup, task.responsible) == (0, True, "Claude")
     assert task.project == "Vera"
-    assert task.next_action == f"{INSTRUCTION}\n\n{SAFETY_NOTE}"
+    note = preliminary_note({"kind": HANDOFF, "text": handoff_text(INSTRUCTION)})
+    assert task.next_action == f"{INSTRUCTION}\n\n{SAFETY_NOTE}\n\n{note}"
     assert _uncertain_refs(task) == []
     kinds = {r["kind"]: r["ref"] for r in task.refs}
     assert kinds["voice_command"] == "vc-help1"
     assert kinds["source"] == "s-9@5.0-9.0" and "voice_event" in kinds
     [post] = await messages_in(ROOM)
     assert (post.status, post.task_id) == ("request", "help-vc-help1")
-    assert rec.sent == []
+    assert note in post.body
+    assert rec.sent == [handoff_text(INSTRUCTION)]
     row = await queue_row("vc-help1")
     assert (row.status, row.help_state) == ("opened", "opened")
     assert await tasks_in("main") == [] and await messages_in("main") == []

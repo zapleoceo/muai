@@ -1,0 +1,218 @@
+"""Предварительный ответ Веры сразу + проверка/дополнение исполнителем (решение 06.12.2026).
+
+Закрепляем: подтверждённый владелец получает ответ Веры одним сообщением до задачи;
+задача всё равно уходит исполнителю и несёт этот ответ; `CONFIRM_MARK` закрывает
+без второго сообщения, иной текст — одно дополнение; неподтверждённый источник —
+без предварительного ответа; повтор и рестарт не шлют второй раз.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from bot_telegram import help_worker, preliminary, voice_worker
+from bot_telegram.brain import BrainAnswer, BrainError
+from dashboard.office_voice_delivery import DELIVERED, voice_delivery_phase
+from gateway.voice_command import accept_voice_command
+from vera_shared.room import tasks
+from vera_shared.voice_help import result_state
+from vera_shared.voice_help.preliminary import (
+    ANSWER,
+    CONFIRM_MARK,
+    CONFIRMED_OUTCOME,
+    HANDOFF,
+    confirmable,
+    confirms_preliminary,
+    handoff_text,
+    preliminary_note,
+)
+from vera_shared.voice_help.quick_route import (
+    QUICK_DECLINE,
+    quick_declined,
+    quick_question,
+)
+from vera_shared.voice_help.status_read import voice_status_for_task
+from voice_help_kit import OWNER, ROOM, SECRET, Recorder, help_cmd, queue_row, tasks_in
+
+QUESTION = "17 в квадрате сколько"
+TASK = "help-vc-q1"
+
+
+def uses_db(test):
+    return pytest.mark.asyncio(pytest.mark.usefixtures("sqlite_db")(test))
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    monkeypatch.setenv(result_state.SINCE_ENV, "2000-01-01T00:00:00Z")
+
+
+def _brain(raw: str = "17² = 289.") -> AsyncMock:
+    return AsyncMock(return_value=BrainAnswer(raw=raw, provider="p", cost_usd=0.0,
+                                              n_results=0, n_history=0))
+
+
+async def _open(instruction: str = QUESTION, quick: AsyncMock | None = None,
+                send: Recorder | None = None, **kw) -> tuple[Recorder, AsyncMock, AsyncMock]:
+    await accept_voice_command(help_cmd("vc-q1", instruction=instruction, **kw),
+                               x_internal_secret=SECRET)
+    rec, quick, memory = send or Recorder(), quick or _brain(), AsyncMock()
+    with patch.object(preliminary, "ask_brain", quick), \
+         patch.object(voice_worker, "ask_brain", memory):
+        await voice_worker.process_one(rec, OWNER)
+    return rec, quick, memory
+
+
+async def _done(note: str) -> None:
+    held = await tasks.claim(room=ROOM, task_id=TASK, agent="dot", lease_seconds=900)
+    await tasks.release(room=ROOM, task_id=TASK, agent="dot",
+                        fencing_token=held["fencing_token"], status="done", note=note)
+
+
+@pytest.mark.parametrize(("text", "quick"), [
+    (QUESTION, True), ("Срочно: сколько будет 12 умножить на 7", True),
+    ("что такое фотосинтез", True), ("переведи на английский доброе утро", True),
+    ("корень из 144", True), ("упал деплой бота, посмотри логи", False),
+    ("напиши Паше что опоздаю", False), ("какой курс доллара", False),
+    ("какая погода", False), ("что мы решили про сайт", False),
+    ("переведи 100 гривен Маше", False), ("сколько стоит биткоин", False),
+    ("какое сегодня число", False), ("спроси у dot что с задачей", False),
+    ("x" * 200 + "?", False), ("", False),
+])
+def test_quick_classifier_only_shapes_the_preliminary(text, quick):
+    assert quick_question(text) is quick
+
+
+def test_markers():
+    assert confirms_preliminary(f"  {CONFIRM_MARK}\nвсё верно")
+    assert not confirms_preliminary(f"Дополнение. {CONFIRM_MARK}") and not confirms_preliminary("")
+    assert quick_declined(QUICK_DECLINE) and quick_declined("  ") and not quick_declined("289")
+    assert not confirmable({}) and not confirmable({"preliminary": "x"})
+    sent = {"kind": ANSWER, "state": "sent", "message_id": 5, "text": "289"}
+    assert confirmable({"preliminary": sent})
+    assert not confirmable({"preliminary": {**sent, "kind": HANDOFF}})
+    assert not confirmable({"preliminary": {**sent, "state": "unknown"}})
+    assert CONFIRM_MARK in preliminary_note(sent) and "289" in preliminary_note(sent)
+    assert "не годится" in preliminary_note({**sent, "state": "unknown"})
+    assert preliminary_note(None) == ""
+
+
+@uses_db
+async def test_quick_question_answered_first_then_task_carries_answer():
+    rec, quick, memory = await _open()
+    assert rec.sent == ["17² = 289."]
+    quick.assert_awaited_once()
+    assert quick.await_args.kwargs == {"quick": True}
+    memory.assert_not_awaited()
+    row = await queue_row("vc-q1")
+    prelim = row.source["preliminary"]
+    assert (prelim["kind"], prelim["state"], prelim["message_id"]) == (ANSWER, "sent", 1)
+    assert "delivery" not in row.source and row.answered_at is None
+    [task] = await tasks_in(ROOM)
+    assert "17² = 289." in task.next_action and CONFIRM_MARK in task.next_action
+    assert task.auto_pickup and row.help_state == "opened"
+    status = await voice_status_for_task(ROOM, TASK)
+    assert status["preliminary"] == {"kind": ANSWER, "state": "sent", "receipt": "1",
+                                     "confirmed": False}
+
+
+@uses_db
+async def test_confirmation_closes_without_second_message():
+    _, _, _ = await _open()
+    await _done(f"{CONFIRM_MARK}\nпроверил: 289")
+    out = Recorder()
+    row = await queue_row("vc-q1")
+    await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
+    await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=2))
+    assert out.sent == []
+    row = await queue_row("vc-q1")
+    assert (row.help_state, row.status) == ("closed", "done")
+    assert row.source["execution_outcome"] == CONFIRMED_OUTCOME and "delivery" not in row.source
+    now = datetime.now(UTC)
+    assert voice_delivery_phase(row.help_state, row.status, row.source, now,
+                                verified_source=True) == DELIVERED
+
+
+@uses_db
+async def test_supplement_is_one_more_message():
+    await _open()
+    await _done("Дополнение: 17³ = 4913.")
+    out = Recorder()
+    row = await queue_row("vc-q1")
+    await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
+    await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=2))
+    assert out.sent == ["Дополнение: 17³ = 4913."]
+    row = await queue_row("vc-q1")
+    assert row.help_state == "closed" and row.source["delivery"]["state"] == "sent"
+
+
+@uses_db
+async def test_action_gets_handoff_and_confirmation_needs_review():
+    rec, quick, _ = await _open("упал деплой бота, посмотри логи")
+    quick.assert_not_awaited()
+    assert rec.sent == [handoff_text("упал деплой бота, посмотри логи")]
+    await _done(CONFIRM_MARK)
+    out = Recorder()
+    row = await queue_row("vc-q1")
+    await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
+    assert out.sent == []
+    row = await queue_row("vc-q1")
+    assert (row.help_state, row.source["result_review_reason"]) == (
+        "result_review", "confirm_without_preliminary")
+
+
+@pytest.mark.parametrize("brain", [
+    _brain(QUICK_DECLINE), AsyncMock(side_effect=BrainError("HTTP 500")),
+    AsyncMock(side_effect=httpx.ReadTimeout("slow")),
+])
+@uses_db
+async def test_decline_or_failure_falls_back_to_handoff(brain):
+    rec, _, _ = await _open(quick=brain)
+    assert rec.sent == [handoff_text(QUESTION)]
+    assert (await queue_row("vc-q1")).source["preliminary"]["kind"] == HANDOFF
+
+
+@uses_db
+async def test_uncertain_source_gets_no_preliminary():
+    rec, quick, memory = await _open(doubts=["blind"])
+    quick.assert_not_awaited()
+    memory.assert_not_awaited()
+    assert "preliminary" not in (await queue_row("vc-q1")).source
+    assert len(rec.sent) == 1 and "17" in rec.sent[0] and "289" not in rec.sent[0]
+
+
+@uses_db
+async def test_restart_does_not_resend_preliminary():
+    rec, quick, _ = await _open()
+    row = await queue_row("vc-q1")
+    with patch.object(preliminary, "ask_brain", quick):
+        await voice_worker.open_and_notify(rec, row, row.created_at, OWNER)
+    assert rec.sent == ["17² = 289."] and quick.await_count == 1
+
+
+class TelegramBadRequest(Exception):
+    pass
+
+
+class Broken(Recorder):
+    def __init__(self, exc: Exception) -> None:
+        super().__init__()
+        self.exc = exc
+
+    async def __call__(self, html: str, plain: str) -> int:
+        raise self.exc
+
+
+@pytest.mark.parametrize(("exc", "state"), [
+    (TelegramBadRequest("bad"), "error"), (httpx.ReadTimeout("lost"), "unknown"),
+])
+@uses_db
+async def test_send_failure_is_recorded_and_task_still_opens(exc, state):
+    await _open(send=Broken(exc))
+    row = await queue_row("vc-q1")
+    assert row.source["preliminary"]["state"] == state and row.task_id == TASK
+    [task] = await tasks_in(ROOM)
+    assert "не годится" in task.next_action

@@ -30,6 +30,9 @@ class SearchQuery(BaseModel):
     #: Фильтр по людям / виду / периоду (`vera_shared.links.filters.to_dict`): сужает
     #: кандидатов ДО ранжирования. Неверный фильтр — 422, а не молча пустой ответ.
     filters: dict[str, Any] | None = None
+    #: Короткий справочный голосовой вопрос: один быстрый вызов LLM без поиска
+    #: (`brain_search.quick`); отказ — маркер `QUICK_DECLINE`.
+    quick: bool = False
 
 
 class SearchResult(BaseModel):

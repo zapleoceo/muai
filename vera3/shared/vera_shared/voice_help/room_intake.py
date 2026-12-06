@@ -93,8 +93,12 @@ def help_texts(clean: str, *, uncertain: bool, doubts: str,
 async def open_help_task(*, command_id: str, event_id: int | None, instruction: str,
                          source: dict[str, Any] | None, uncertain: bool = False,
                          reference_at: datetime | None = None,
+                         preliminary: str = "",
                          ) -> str:
-    """→ task_id. Повторный вызов ничего не создаёт и не публикует второй раз."""
+    """→ task_id. Повторный вызов ничего не создаёт и не публикует второй раз.
+
+    `preliminary` — `preliminary.preliminary_note`: что владелец уже получил от Веры
+    и как исполнителю подтвердить или дополнить (только подтверждённый источник)."""
     room, task_id = help_room(), help_task_id(command_id)
     clean = redact_secrets(instruction)
     src = source or {}
@@ -109,6 +113,10 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
         refs.insert(0, {"kind": "voice_event", "ref": str(event_id)})
     title, action, body = help_texts(clean, uncertain=uncertain, doubts=doubts,
                                     reference_at=reference_at)
+    if preliminary and not uncertain:
+        note = redact_secrets(preliminary)
+        action = f"{action[:max(0, NEXT_ACTION_CHARS - len(note) - 2)]}\n\n{note}"
+        body += f"\n\n{note}"
     if clean not in body:
         pointer = "\nRead the complete original request in this task's opening Room message before acting."
         if "Read the complete original request" not in action:
