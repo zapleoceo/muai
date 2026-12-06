@@ -77,6 +77,22 @@ capability — существующие (`chat:fast` уже у triage).
 `result_review` с причиной `confirm_without_preliminary`, владельцу ничего не
 шлётся (в задаче об этом сказано заранее).
 
+## Служебные маркеры не уходят владельцу (06.12.2026, vc-f0bcdb336602057d)
+
+Вопрос «что сегодня на веранде» не попал в шаблоны `external_facts`, Dot ответил
+`FRESH_FACTS_V1\n{json}`, и владелец получил сырой JSON. Теперь
+`help_worker.deliver_result` узнаёт контракт по самому телу: текст, начинающийся с
+`fact_route.PREFIX`, всегда проходит `fresh_result` (валидно — ответ и источник,
+иначе `result_review` / `unverified_external_result`), независимо от инструкции.
+Последний рубеж перед заявкой на отправку — `internal_marker`: любая строка текста,
+начинающаяся с `FRESH_FACTS_V1` или `VERA_PRELIMINARY_CONFIRMED`
+(`INTERNAL_MARKERS`), — не отправка, а `result_review` / `internal_marker_in_result`.
+Быстрый ответ мозга с маркером заменяется на «передала Dot».
+
+Пустой `instruction` в закрытой строке очереди — штатная очистка при записи
+квитанции (`store_result_receipt`, `confirm_preliminary`); на момент доставки текст
+был, на предварительный ответ и проверку это не влияет.
+
 ## Где видно
 
 `room_task_history.voice_status.preliminary` (`status_read`): `kind`, `state`,

@@ -16,6 +16,7 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.voice_commands import GUARD_VERSION
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
+from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
 from vera_shared.voice_help.hold import is_confirmed, lift_hold
 from vera_shared.voice_help.policy import help_room, source_uncertain
@@ -23,6 +24,7 @@ from vera_shared.voice_help.preliminary import (
     confirm_preliminary,
     confirmable,
     confirms_preliminary,
+    internal_marker,
 )
 from vera_shared.voice_help.queue_state import (
     mark_escalated,
@@ -125,12 +127,18 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
             await review_result(row.command_id, "confirm_without_preliminary", now)
             return False
         return await confirm_preliminary(row.command_id, row.help_state or "", now)
-    if external_facts(row.instruction):
+    # Контракт FRESH_FACTS_V1 узнаём по самому телу: шаблоны external_facts не ловят
+    # всё (06.12.2026 «что сегодня на веранде» ушло владельцу сырым JSON).
+    if body.startswith(FRESH_PREFIX) or external_facts(row.instruction):
         checked = fresh_result(body, now)
         if checked is None:
             await review_result(row.command_id, "unverified_external_result", now)
             return False
         body = checked
+    if internal_marker(body):
+        # Последний рубеж до заявки: после reserve_result review уже не сработал бы.
+        await review_result(row.command_id, "internal_marker_in_result", now)
+        return False
     errors = result_errors(row)
     if errors >= RESULT_MAX_ERRORS:
         return False

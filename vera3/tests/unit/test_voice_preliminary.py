@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,8 @@ from bot_telegram import help_worker, preliminary, voice_worker
 from bot_telegram.brain import BrainAnswer, BrainError
 from dashboard.office_voice_delivery import DELIVERED, voice_delivery_phase
 from gateway.voice_command import accept_voice_command
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import tasks
 from vera_shared.voice_help import result_state
 from vera_shared.voice_help.preliminary import (
@@ -216,3 +219,62 @@ async def test_send_failure_is_recorded_and_task_still_opens(exc, state):
     assert row.source["preliminary"]["state"] == state and row.task_id == TASK
     [task] = await tasks_in(ROOM)
     assert "не годится" in task.next_action
+
+
+VERANDA = "Что сегодня на веранде? Какие события"
+NOW = datetime.now(UTC).replace(tzinfo=None)
+
+
+def _fresh(at: datetime, **over) -> str:
+    data = {"answer": "Сегодня вечер живой музыки, начало в 19:00.", "available": True,
+            "checked_at": at.isoformat(), "as_of": at.isoformat(),
+            "source_url": "https://veranda.my/ru/", "rate_type": "официальная афиша", **over}
+    return "FRESH_FACTS_V1\n" + json.dumps(data, ensure_ascii=False)
+
+
+async def _deliver(note: str, instruction: str = VERANDA, *, wipe: bool = False) -> Recorder:
+    await _open(instruction)
+    await _done(note)
+    if wipe:
+        async with get_session() as s:
+            (await s.get(VoiceCommandRow, "vc-q1")).instruction = ""
+    out = Recorder()
+    await help_worker.track_help(out, NOW)
+    await help_worker.track_help(out, NOW + timedelta(seconds=1))
+    return out
+
+
+@pytest.mark.parametrize("wipe", [False, True])
+@uses_db
+async def test_fresh_contract_detected_by_body_not_by_instruction(wipe):
+    out = await _deliver(_fresh(NOW.replace(tzinfo=UTC)), wipe=wipe)
+    assert out.sent == ["Сегодня вечер живой музыки, начало в 19:00.\n\n"
+                        "Источник: https://veranda.my/ru/"]
+    assert (await queue_row("vc-q1")).help_state == "closed"
+
+
+@uses_db
+async def test_invalid_fresh_contract_goes_to_review_without_message():
+    out = await _deliver(_fresh(NOW.replace(tzinfo=UTC) - timedelta(hours=2)))
+    assert out.sent == []
+    row = await queue_row("vc-q1")
+    assert (row.help_state, row.source["result_review_reason"]) == (
+        "result_review", "unverified_external_result")
+
+
+@pytest.mark.parametrize("note", [
+    f"Проверил.\n{CONFIRM_MARK}", 'FRESH_FACTS_V1 {"answer": "x"}', "Итог:\n  FRESH_FACTS_V1",
+])
+@uses_db
+async def test_protocol_marker_never_reaches_owner(note):
+    out = await _deliver(note)
+    assert out.sent == []
+    row = await queue_row("vc-q1")
+    assert row.source["result_review_reason"] == "internal_marker_in_result"
+    assert "delivery" not in row.source
+
+
+@uses_db
+async def test_quick_answer_with_marker_falls_back_to_handoff():
+    rec, _, _ = await _open(quick=_brain(f"{CONFIRM_MARK}\n289"))
+    assert rec.sent == [handoff_text(QUESTION)]

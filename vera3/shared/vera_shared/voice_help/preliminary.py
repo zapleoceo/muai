@@ -22,17 +22,25 @@ from typing import Any
 
 from vera_shared.redact import redact_secrets
 from vera_shared.voice_help.delivery_claim import update_source
+from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 
 PRELIMINARY_KEY = "preliminary"
 CONFIRM_MARK = "VERA_PRELIMINARY_CONFIRMED"
 CONFIRMED_OUTCOME = "preliminary_confirmed"
 ANSWER, HANDOFF = "answer", "handoff"
+#: Строки протокола исполнителя; владельцу их не показываем ни по какому пути.
+INTERNAL_MARKERS = (FRESH_PREFIX.strip(), CONFIRM_MARK)
 PREVIEW_CHARS = 400
 TEXT_CHARS = 3000
 
 
 def handoff_text(instruction: str) -> str:
     return f"Поняла: «{redact_secrets(instruction)[:200]}». Передала Dot, результат пришлю сюда."
+
+
+def internal_marker(text: str) -> bool:
+    """Служебный маркер протокола в тексте для владельца — такое не отправляется."""
+    return any(line.lstrip().startswith(INTERNAL_MARKERS) for line in (text or "").splitlines())
 
 
 def confirms_preliminary(text: str) -> bool:
