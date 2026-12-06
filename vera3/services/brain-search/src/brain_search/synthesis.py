@@ -126,6 +126,12 @@ def _redacted(r: SearchResult) -> SearchResult:
     return r.model_copy(update=redact_fields(r.model_dump(include=_PREVIEW), text_keys=_PREVIEW))
 
 
+def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int) -> list[SearchResult]:
+    """Скоринг и первые `limit`, превью без секретов: общее у синтеза и `retrieve_only`."""
+    return [_redacted(SearchResult(score=score, **info))
+            for score, info in score_rows(rows, q_vec, acc_words or [])[:limit]]
+
+
 async def answer(
     query: SearchQuery, rows, q_vec, *,
     acc_words: list[str] | None = None,
@@ -134,9 +140,7 @@ async def answer(
     project: str | None = None,
 ) -> AnswerResponse:
     """Скоринг → промпт → ответ. Общий хвост всех retrieval-веток."""
-    candidates = score_rows(rows, q_vec, acc_words or [])
-    top = candidates[:(eff_limit or query.limit)]
-    results = [_redacted(SearchResult(score=score, **info)) for score, info in top]
+    results = ranked_results(rows, q_vec, acc_words, eff_limit or query.limit)
     full_text_by_id = {c.id: c.content_text for c in (Candidate.of(row) for row in rows)}
 
     self_ctx = await self_context()

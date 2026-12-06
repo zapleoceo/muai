@@ -125,6 +125,14 @@ Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 выборки (`LinkScope`, `links_clause`); неверный или неизвестный ключ — 422 (`_link_scope`),
 а не молча пустой ответ. Подробнее — `links.md`.
 
+Необязательное поле `retrieve_only` (по умолчанию `false`): та же выборка, фильтры и
+ранжирование, но без синтеза ответа LLM и без помесячных отчётов — `answer` пустой,
+`provider` = `null`, `cost_usd` = 0, в `results` найденные события (превью ≤ 400 символов,
+секреты вычищены, `ranked_results`). Честные отказы точного поиска (id, цитата, тема письма)
+остаются. Нужен сервисам, которым важны сами записи и время: SIM берёт так память СимДимы
+(`filters.author_ids` = владелец, только его собственные сообщения) с таймаутом в секунды, а
+синтез идёт десятки секунд. `quick` важнее `retrieve_only`.
+
 ## Dashboard (`vera3-dashboard`, internal port 8000)
 
 | Path | Method | Auth | Description |

@@ -37,6 +37,7 @@ from brain_search.reports import (
 )
 from brain_search.retrieval import Candidates, LinkScope, fetch_candidates
 from brain_search.synthesis import answer as synthesize
+from brain_search.synthesis import ranked_results
 
 log = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ def _no_exact_hit(question: str, found: Candidates, *, exact_ids: list[int],
 async def run_search(query: SearchQuery) -> AnswerResponse:
     """Гибридный поиск + LLM-синтез ответа."""
     exact_ids = explicit_event_ids(query.q)
-    report = None if exact_ids else await try_report(query.q)
+    report = None if exact_ids or query.retrieve_only else await try_report(query.q)
     if report is not None:
         return report
 
@@ -152,6 +153,9 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
                             title=title, time_range=time_range, phrase=phrase)
     if refusal is not None:
         return refusal
+    if query.retrieve_only:
+        return AnswerResponse(answer="", provider=None, cost_usd=0.0, results=ranked_results(
+            found.rows, q_vec, found.acc_words, eff_limit))
 
     return await synthesize(
         query.model_copy(update={"use_agent": False}) if phrase else query,
