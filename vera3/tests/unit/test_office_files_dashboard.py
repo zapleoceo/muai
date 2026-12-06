@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from vera_mcp import room_tools
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office import OfficeImageRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import images
 from vera_shared.office.acl import DASHBOARD_UPLOAD_RECEIVER
@@ -101,3 +102,50 @@ async def test_private_file_is_ready_and_only_named_executor_reads_it(client, mo
         task.created_by = "different_source"
     with pytest.raises(LookupError, match="not available"):
         await images.read_attachment(DASHBOARD_UPLOAD_RECEIVER, _ROOM, task_id, 0)
+
+
+@pytest.mark.asyncio
+async def test_fixed_probe_same_private_route_only_one_constant(client, monkeypatch):
+    from dashboard.office_files_routes import _PROBE_BYTES, _PROBE_KEY
+    path = "/office/files"
+    headers = {"Origin": _HEADERS["Origin"], "X-Office-Fixed-Probe": "1"}
+    monkeypatch.delenv("OFFICE_DASHBOARD_FILE_UPLOADS")
+    monkeypatch.delenv("OFFICE_DASHBOARD_FIXED_FILE_PROBE", raising=False)
+    assert (await client.get(path)).is_redirect
+    assert (await client.post(path, headers=headers)).status_code == 401
+    client.cookies.set("vera3_session", issue_session()[0])
+    assert (await client.post(path, headers=headers)).status_code == 404
+    monkeypatch.setenv("OFFICE_DASHBOARD_FIXED_FILE_PROBE", "1")
+    page = await client.get(path)
+    assert page.status_code == 200 and 'type="file"' not in page.text
+    assert (await client.post(path, headers=_HEADERS, content=_DATA)).status_code == 404
+    assert (await client.post(path, headers={**headers, "Origin": "https://else.invalid"})).status_code == 403
+    assert (await client.post(path, headers=headers, content=b"custom bytes")).status_code == 422
+    assert (await client.post(path + "?receiver=other", headers=headers)).status_code == 422
+    assert (await client.post(path, headers={**_HEADERS, **headers})).status_code == 422
+    first = await client.post(path, headers=headers)
+    assert first.status_code == 201
+    task_id = first.json()["task_id"]
+    async with get_session() as session:
+        original_expiry = (await session.get(OfficeImageRow, (_ROOM, task_id, 0))).expires_at
+    second = await client.post(path, headers=headers)
+    assert second.status_code == 200
+    async with get_session() as session:
+        unchanged_expiry = (await session.get(OfficeImageRow, (_ROOM, task_id, 0))).expires_at
+    assert unchanged_expiry == original_expiry and original_expiry is not None
+    assert first.json() == second.json()
+    assert first.json()["sha256"] == hashlib.sha256(_PROBE_BYTES).hexdigest()
+    history = await messages.history(room=_ROOM, task_id=task_id, limit=5)
+    assert len(history) == 1 and history[0]["to"] == DASHBOARD_UPLOAD_RECEIVER
+    with pytest.raises(LookupError):
+        await images.read_attachment(DASHBOARD_UPLOAD_RECEIVER, _ROOM, task_id, 0)
+    await tasks.claim(room=_ROOM, task_id=task_id, agent=DASHBOARD_UPLOAD_RECEIVER, lease_seconds=60)
+    monkeypatch.setattr(room_tools, "client_of", lambda ctx: DASHBOARD_UPLOAD_RECEIVER)
+    msg = await room_tools.room_message_get(history[0]["id"], _ROOM, task_id, object())
+    att = msg["attachments"][0]
+    assert att["content"].encode() == _PROBE_BYTES and att["sha256"] == first.json()["sha256"]
+    monkeypatch.delenv("OFFICE_DASHBOARD_FIXED_FILE_PROBE")
+    assert (await client.post(path, headers=headers)).status_code == 404
+    monkeypatch.setenv("OFFICE_DASHBOARD_FILE_UPLOADS", "1")
+    assert (await client.post(path, headers={**_HEADERS, "X-Office-Upload-Id": _PROBE_KEY},
+                              content=b"custom bytes")).status_code == 422
