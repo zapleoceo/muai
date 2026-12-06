@@ -144,3 +144,10 @@ final through its existing delivery receipt, not these internal ACKs.
 `receive_state` is the server-side check behind the opt-in receiver. It validates
 source and addressability, records the deduplicated ACK, and classifies the task
 state without granting a lease. Lease authority stays with the standard handoff.
+
+A Dot client whose installed tool schema does not yet expose the boolean can call
+`room_task_handoff_accept(task_id, session="voice-dispatch-fast")` instead.
+Use this only on a genuine addressed voice-ready wake. The exact session label is
+an explicit selector, not authentication; both forms use the same server-side
+origin, actor, Room, dispatch and offer checks. Ordinary handoffs are unchanged.
+Do not call both variants or invent an event just to measure the route.

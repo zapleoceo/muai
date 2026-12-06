@@ -35,12 +35,16 @@ async def room_task_handoff_accept(
     receive_voice_dispatch: bool = False,
 ) -> dict[str, Any]:
     """Accept an offered handoff. For an authenticated Dot on a verified help-vc ready event,
-    receive_voice_dispatch=true acknowledges the actual Vera dispatch, waits up to 6 seconds
+    receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
+    acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
     session = check_session(actor, session)
+    # Some installed clients cache the older schema; use an explicit opt-in in an
+    # existing supported field. This is a mode selector, never a source of identity.
+    receive_voice_dispatch = receive_voice_dispatch or session == "voice-dispatch-fast"
     if receive_voice_dispatch:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 6

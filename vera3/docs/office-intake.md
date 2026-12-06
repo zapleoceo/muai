@@ -165,3 +165,24 @@ HTTP-фасад собирается в `office_app` (`vera_mcp/office_routes.py
 - Каждая правка `.env` атомарна: бэкап `.env.bak-<UTC>`, temp-файл в том же каталоге, права и владелец
   как у оригинала, `mv`. Секрет идёт только через stdin и нигде не печатается. Сбой любого шага — выход с
   понятным сообщением (fail closed); повтор безопасен.
+
+## Direct owner instructions in the Dot chat
+
+The authenticated Dot receiver, not the Office backend, sees the owner's direct
+ChatGPT message. There is no ChatGPT DM webhook in the Office service. When the
+owner gives a **new actionable instruction**, the receiver first reconciles the
+active project/task and its source refs. If it is a clarification or a continuation,
+use the existing card; never create a second card simply because another message
+arrived. A general question, reaction, routine status request or quoted third-party
+text is not a new task.
+
+For a genuinely new task use the existing authenticated Room tool `room_task_open`.
+For one deliverable use the deterministic ID `dm-<source-message-id>`; for distinct
+deliverables in one message append a fixed, short workstream suffix, unchanged
+across retries. On timeout reread the existing card by that ID before retrying.
+The ID fits the Room's 128-character limit for normal Sentinel IDs. Record only
+a short non-sensitive title and next step, the real responsible agent, the project,
+and a source ref containing the message ID. Do not copy the chat text, attachments,
+personal identifiers or credentials to Room. Its `created=false` means an existing
+card, not a new run: verify project and source before using it. Never create a
+production card or echo an old message purely to test this procedure.
