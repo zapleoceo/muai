@@ -309,7 +309,7 @@ brain-search отбирал ≤200 кандидатов полнотекстом
   (`QueryCanceledError`, `LockNotAvailableError`…), время и `ann_k`. Замер на
   проде (554 тыс. векторов, проекты veranda/itstep, по 10 запросов): с
   потолком 5000 хвост ≤1.5 с, recall@10 у `ann_k` 300, 500 и 1000 одинаков,
-  поэтому сужённый шаг (`retrieval_filters.is_scoped`) берёт 300.
+  поэтому сужённый шаг (`retrieval_filters.is_scoped`) берёт 300 (`ann.oversample`).
   Нефильтрованный шаг перебирает ~`ann_k` кортежей, и потолок его не режет
   (`max_scan` ≥ `ann_k`). Таймаут шага — 8 с
   (`ANN_STATEMENT_TIMEOUT_MS`): холодный проход `ef_search` 1000 сам по
