@@ -33,6 +33,10 @@ class SearchQuery(BaseModel):
     #: Короткий справочный голосовой вопрос: один быстрый вызов LLM без поиска
     #: (`brain_search.quick`); отказ — маркер `QUICK_DECLINE`.
     quick: bool = False
+    #: Только найденные события, без синтеза ответа LLM: та же выборка и ранжирование,
+    #: `answer` пустой. Для сервисов, которым нужны сами записи (SIM: память СимДимы,
+    #: таймаут в секунды, а синтез идёт десятки секунд). `quick` важнее.
+    retrieve_only: bool = False
 
 
 class SearchResult(BaseModel):

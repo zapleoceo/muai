@@ -714,6 +714,10 @@ free text: callers must pass supported structured filters for strict scoping.
 The internal `/search` model supports account/project in `filters`; MCP `search`
 supports source/start/end/people/kind, while the gateway `/v1/search` bridge currently
 accepts only q/limit/use_agent. The external ChatGPT wrapper is outside this repo.
+`retrieve_only: true` stops after retrieval and scoring: the same candidates, filters and
+ranking (`synthesis.ranked_results`, shared with the synthesis path), no LLM answer and no
+monthly report; exact-search refusals still apply. SIM uses it for СимДима's memory
+(`api.md`, `/search`).
 
 Any additional quotation (including a quoted chat name), unmatched/nested quote
 delimiters, escaped/newline quotations, quotations longer than 500 characters, and
