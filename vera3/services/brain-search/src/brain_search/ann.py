@@ -15,6 +15,7 @@ villa»), не находился никогда — до косинуса он 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from sqlalchemy import text
@@ -39,6 +40,11 @@ log = logging.getLogger(__name__)
 #: секунды это ничто. Фактический recall на всём корпусе —
 #: `backfill_pgvector.py --recall`.
 ANN_OVERSAMPLE = 1000
+#: То же при фильтре проекта/окна/источника/людей. Под фильтр проходит малая
+#: доля корпуса, и iterative scan добирает LIMIT перебором до
+#: `vectors.ANN_MAX_SCAN_TUPLES`; при этом потолке recall@10 на проде у 300
+#: тот же, что у 500 и 1000 (замер 06.12.2026), а первый проход графа втрое дешевле.
+ANN_OVERSAMPLE_SCOPED = 300
 #: Сколько смысловых строк добавляется к основной выборке.
 ANN_POOL = 200
 
@@ -77,12 +83,25 @@ def ann_rows_sql(where: str, with_chunks: bool = False) -> Any:
     """)
 
 
-def ann_params(q_vec: list[float]) -> dict[str, Any]:
-    return {"q": as_pg_vector(q_vec), "ann_k": ANN_OVERSAMPLE, "ann_top": ANN_POOL}
+def oversample(scoped: bool) -> int:
+    return ANN_OVERSAMPLE_SCOPED if scoped else ANN_OVERSAMPLE
+
+
+def ann_params(q_vec: list[float], ann_k: int = ANN_OVERSAMPLE) -> dict[str, Any]:
+    return {"q": as_pg_vector(q_vec), "ann_k": ann_k, "ann_top": ANN_POOL}
+
+
+def _db_error_name(e: DBAPIError) -> str:
+    """Имя исходной ошибки драйвера: адаптер SQLAlchemy сворачивает и
+    statement_timeout, и lock_timeout, и нехватку памяти в один
+    OperationalError — по нему причину не отличить."""
+    cause = e.orig.__cause__ if e.orig is not None else None
+    return type(cause or e.orig or e).__name__
 
 
 async def fetch_ann_rows(session: AsyncSession, q_vec: list[float],
-                         where: str, params: dict[str, Any]) -> list[Any]:
+                         where: str, params: dict[str, Any],
+                         *, scoped: bool = False) -> list[Any]:
     """`where` — тот же фильтр, что у основной выборки (без FTS-условия).
 
     Внутри точки сохранения: смысловой шаг — добавка к основной выборке, и его
@@ -90,16 +109,18 @@ async def fetch_ann_rows(session: AsyncSession, q_vec: list[float],
     должен ронять поиск целиком. Откат к точке сохранения заодно снимает
     транзакционные настройки hnsw/statement_timeout."""
     with_chunks = await chunk_ann_available()
+    ann_k = oversample(scoped)
+    started = time.monotonic()
     try:
         async with session.begin_nested():
             await session.execute(vectors.ANN_SETTINGS_SQL,
-                                  vectors.ann_settings_params(ANN_OVERSAMPLE))
+                                  vectors.ann_settings_params(ann_k))
             stmt = ann_rows_sql(where, with_chunks=with_chunks)
             return list((await session.execute(
-                stmt, {**params, **ann_params(q_vec)})).all())
+                stmt, {**params, **ann_params(q_vec, ann_k)})).all())
     except DBAPIError as e:
-        log.warning("ann: смысловой шаг пропущен (%s) — поиск без него",
-                    type(e.orig).__name__ if e.orig is not None else type(e).__name__)
+        log.warning("ann: смысловой шаг пропущен (%s, %d мс, ann_k=%d) — поиск без него",
+                    _db_error_name(e), (time.monotonic() - started) * 1000, ann_k)
         return []
 
 

@@ -365,3 +365,79 @@ async def test_ann_success_runs_inside_a_savepoint():
     rows = await ann.fetch_ann_rows(s, [0.1, 0.2, 0.3], "TRUE", {})
     assert rows == [("row",)]
     assert s.nested_entered == 1
+
+
+# ─── потолок перебора при фильтре (прод 06.12.2026) ─────────────────────────
+
+
+def test_iterative_scan_is_capped_per_transaction():
+    """Без потолка pgvector перебирает до 20000 кортежей под фильтр проекта —
+    7-13 с холодного heap, дольше statement_timeout: смысловой шаг на проде
+    отваливался в каждом проектном поиске."""
+    sql = str(vectors.ANN_SETTINGS_SQL)
+    assert "set_config('hnsw.max_scan_tuples', :max_scan, true)" in sql
+    assert vectors.ann_settings_params(300)["max_scan"] == str(vectors.ANN_MAX_SCAN_TUPLES)
+    # нефильтрованный скан потолок не режет
+    assert int(vectors.ann_settings_params(9000)["max_scan"]) == 9000
+
+
+@pytest.mark.parametrize(("kw", "scoped"), [
+    ({}, False),
+    ({"source": "any"}, False),
+    ({"source": "gmail"}, True),
+    ({"project": SimpleNamespace(name="itstep")}, True),
+    ({"time_range": (datetime(2026, 9, 1), datetime(2026, 9, 2))}, True),
+])
+def test_scoped_means_a_filter_beyond_the_world_event_guard(kw, scoped):
+    from brain_search.retrieval_filters import is_scoped
+    args = {"project": None, "time_range": None, **kw}
+    assert is_scoped(args.pop("project"), args.pop("time_range"), **args) is scoped
+
+
+class _RecordingSession(_NestedSession):
+    def __init__(self):
+        super().__init__(fail=False)
+        self.params: list[dict] = []
+
+    async def execute(self, stmt, params=None):
+        self.params.append(params or {})
+        return await super().execute(stmt, params)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scoped", "ann_k"), [(False, ann.ANN_OVERSAMPLE),
+                                                (True, ann.ANN_OVERSAMPLE_SCOPED)])
+async def test_scoped_ann_takes_the_smaller_oversample(scoped, ann_k):
+    s = _RecordingSession()
+    await ann.fetch_ann_rows(s, [0.1, 0.2, 0.3], "TRUE", {"pname": "x"}, scoped=scoped)
+    settings, query = s.params
+    assert settings["ef"] == str(ann_k)
+    assert query["ann_k"] == ann_k and query["pname"] == "x"
+
+
+@pytest.mark.asyncio
+async def test_project_search_asks_for_a_scoped_ann(monkeypatch):
+    fetch = _patch_fetch(monkeypatch, semantic=[])
+    await retrieval.fetch_candidates(
+        ts_query="x:*", acc_words=[], time_range=None,
+        project=SimpleNamespace(name="itstep"), q_vec=[0.1], limit=15)
+    assert fetch.await_args.kwargs["scoped"] is True
+
+
+def test_skip_log_names_the_driver_error_not_the_adapter_class():
+    """SQLAlchemy сворачивает QueryCanceled, LockNotAvailable и OOM в один
+    OperationalError — в логе должна быть исходная причина."""
+    from sqlalchemy.exc import OperationalError
+
+    class QueryCanceledError(Exception):
+        pass
+
+    class _Adapted(Exception):
+        pass
+
+    try:
+        raise _Adapted("canceling statement") from QueryCanceledError()
+    except _Adapted as adapted:
+        err = OperationalError("SELECT", {}, adapted)
+    assert ann._db_error_name(err) == "QueryCanceledError"
+    assert ann._db_error_name(OperationalError("SELECT", {}, _Adapted())) == "_Adapted"

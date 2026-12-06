@@ -88,3 +88,11 @@ def semantic_filter(project, time_range, source: str | None = None,
         return (f"occurred_at >= :t_start AND occurred_at < :t_end"
                 f"{NOT_A_WORLD_EVENT}{src_sql}", params)
     return f"TRUE{NOT_A_WORLD_EVENT}{src_sql}", params
+
+
+def is_scoped(project, time_range, source: str | None = None,
+              links: LinkScope | None = None) -> bool:
+    """Сужен ли смысловой шаг сверх «не разговор с Верой»: тогда ANN
+    добирает LIMIT перебором и берёт меньший запас (`ann.oversample`)."""
+    return bool(project is not None or time_range or source_clause(source)[0]
+                or links_clause(links)[0])

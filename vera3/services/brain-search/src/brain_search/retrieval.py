@@ -28,6 +28,7 @@ from brain_search.retrieval_filters import (
     NOT_A_WORLD_EVENT,
     LinkScope,
     account_clause,
+    is_scoped,
     links_clause,
     project_clause,
     semantic_filter,
@@ -120,7 +121,9 @@ async def fetch_candidates(
             project=project, q_vec=q_vec, limit=limit, source=source, links=links)
         if with_vec and q_vec is not None:
             where, params = semantic_filter(project, time_range, source, links)
-            semantic = await fetch_ann_rows(s, q_vec, where, params)
+            semantic = await fetch_ann_rows(
+                s, q_vec, where, params,
+                scoped=is_scoped(project, time_range, source, links))
             before = len(found.rows)
             found.rows = merge_candidates(found.rows, semantic)
             log.info("retrieval=%s+ann: %d → %d", found.mode, before, len(found.rows))
