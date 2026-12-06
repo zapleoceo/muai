@@ -63,8 +63,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    # shared_buffers 128m + work_mem на бэкенд + кэш; крупнейший потребитель
-    mem_limit: 768m
+    # shared_buffers 512 МБ: HNSW-индекс эмбеддингов 222 МБ должен жить в кэше,
+    # иначе смысловой поиск под фильтр читает с диска и упирается в таймаут
+    # (06.12.2026, docs/brain.md). Потолок поднят под буферы + work_mem бэкендов.
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1GB"]
+    mem_limit: 1280m
     restart: unless-stopped
     logging: *default-logging
 

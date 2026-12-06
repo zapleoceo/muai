@@ -301,7 +301,7 @@ def _backfill():
 
 def test_index_build_is_serial_and_memory_capped():
     """Параллельные воркеры строят граф в /dev/shm (256mb) — выключены;
-    maintenance_work_mem ограничен, чтобы не упереться в mem_limit 768m."""
+    maintenance_work_mem ограничен, чтобы не упереться в mem_limit postgres."""
     stmts = _backfill().index_build_statements(1024, 192)
     assert stmts[0] == "SET maintenance_work_mem = '192MB'"
     assert stmts[1] == "SET max_parallel_maintenance_workers = 0"
