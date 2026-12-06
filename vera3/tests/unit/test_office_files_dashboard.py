@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from vera_mcp import room_tools
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office import OfficeImageRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import images
 from vera_shared.office.acl import DASHBOARD_UPLOAD_RECEIVER
@@ -123,10 +124,16 @@ async def test_fixed_probe_same_private_route_only_one_constant(client, monkeypa
     assert (await client.post(path + "?receiver=other", headers=headers)).status_code == 422
     assert (await client.post(path, headers={**_HEADERS, **headers})).status_code == 422
     first = await client.post(path, headers=headers)
-    second = await client.post(path, headers=headers)
-    assert (first.status_code, second.status_code) == (201, 200)
-    assert first.json() == second.json()
+    assert first.status_code == 201
     task_id = first.json()["task_id"]
+    async with get_session() as session:
+        original_expiry = (await session.get(OfficeImageRow, (_ROOM, task_id, 0))).expires_at
+    second = await client.post(path, headers=headers)
+    assert second.status_code == 200
+    async with get_session() as session:
+        unchanged_expiry = (await session.get(OfficeImageRow, (_ROOM, task_id, 0))).expires_at
+    assert unchanged_expiry == original_expiry and original_expiry is not None
+    assert first.json() == second.json()
     assert first.json()["sha256"] == hashlib.sha256(_PROBE_BYTES).hexdigest()
     history = await messages.history(room=_ROOM, task_id=task_id, limit=5)
     assert len(history) == 1 and history[0]["to"] == DASHBOARD_UPLOAD_RECEIVER
