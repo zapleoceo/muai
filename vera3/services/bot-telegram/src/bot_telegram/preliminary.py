@@ -21,6 +21,7 @@ from vera_shared.voice_help.preliminary import (
     PRELIMINARY_KEY,
     TEXT_CHARS,
     handoff_text,
+    internal_marker,
 )
 from vera_shared.voice_help.quick_route import (
     quick_declined,
@@ -43,7 +44,7 @@ async def compose_preliminary(instruction: str, owner_id: int) -> tuple[str, str
         except (BrainError, httpx.HTTPError) as e:
             log.warning("voice-worker: быстрый ответ не получен (%s)", type(e).__name__)
         else:
-            if not quick_declined(answer.raw):
+            if not quick_declined(answer.raw) and not internal_marker(answer.raw):
                 return ANSWER, answer.raw.strip()[:TEXT_CHARS]
     return HANDOFF, handoff_text(instruction)
 
