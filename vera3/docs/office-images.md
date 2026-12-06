@@ -131,3 +131,20 @@ preserve the updated read guard until all uploaded bytes are pruned. Do not
 roll back the read guard while any of these files may still be retrievable.
 When enabling, verify the dashboard reverse proxy accepts this route's 4 MiB
 limit, without raising upload limits for unrelated routes.
+
+### One fixed smoke fixture (operator opt-in)
+
+For a private receiver smoke test, leave `OFFICE_DASHBOARD_FILE_UPLOADS` off.
+After verifying the fixed recipient ACL on all byte readers, an operator may
+enable only `OFFICE_DASHBOARD_FIXED_FILE_PROBE=1` for the dashboard. This is
+off by default. The same owner-only page then offers one built-in 46-byte TXT,
+not a file picker. Its authenticated same-origin POST cannot accept a body,
+query parameters or an upload ID. Its file bytes, identity and destination are
+constant. Repeats use the same task and never refresh the original retention.
+Normal uploads cannot reuse the reserved fixture ID. No new URL or public read
+surface is added. The reader's protections and 24-hour expiry are unchanged.
+After a real Claude client on a live lease reads the request, compare the byte
+count and SHA-256 to the upload result; report the actual task and message IDs.
+Then disable the probe. A local test or upload response is not a live receipt.
+
+Code map: `fixed_probe_enabled` reads the opt-in; `fixed_probe_body` renders the test-only control.

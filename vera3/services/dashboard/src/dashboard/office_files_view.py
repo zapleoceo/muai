@@ -69,3 +69,33 @@ def office_upload_body() -> str:
       });
     })();
     </script>"""
+
+
+def fixed_probe_enabled() -> bool:
+    return os.getenv("OFFICE_DASHBOARD_FIXED_FILE_PROBE", "0") == "1"
+
+
+def fixed_probe_body() -> str:
+    return """<h1>Проверка передачи файла</h1>
+    <p>Будет передан только встроенный тестовый текст. Загрузка своих файлов выключена.</p>
+    <button id="probe">Передать тестовый текст</button><p id="probe-status" role="status"></p>
+    <script>
+    (() => {
+      const button = document.getElementById('probe');
+      const status = document.getElementById('probe-status');
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const r = await fetch('/office/files', {
+            method: 'POST', headers: {'X-Office-Fixed-Probe': '1'}
+          });
+          const v = await r.json();
+          status.textContent = r.ok && v.ready
+            ? 'Ожидает чтения: ' + v.task_id + '. SHA-256: ' + v.sha256
+            : (v.error || 'Не удалось передать образец.');
+        } catch {
+          status.textContent = 'Ответ не получен. Повтор безопасен.';
+        } finally { button.disabled = false; }
+      };
+    })();
+    </script>"""
