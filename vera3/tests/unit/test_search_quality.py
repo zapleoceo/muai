@@ -189,6 +189,19 @@ async def test_answer_receives_original_link_and_returns_it_with_result():
     assert "[event:ID]" in prompt
 
 
+@pytest.mark.asyncio
+async def test_answer_accepts_null_cost_from_subscription_route():
+    """Подписочный маршрут Брокера отдаёт cost_usd=None — это не 500 для vera_recall."""
+    from brain_search import synthesis
+
+    with (patch.object(synthesis, "self_context", AsyncMock(return_value="")),
+          patch.object(synthesis, "chat_async", AsyncMock(return_value=(
+              "ok", {"provider": "sub", "cost_usd": None})))):
+        result = await synthesis.answer(SearchQuery(q="что решили?", use_agent=False),
+                                        [_cand(7, content_text="решили")], None)
+    assert (result.answer, result.cost_usd) == ("ok", 0.0)
+
+
 # ─── фильтры и проектная выборка ────────────────────────────────────────────
 
 

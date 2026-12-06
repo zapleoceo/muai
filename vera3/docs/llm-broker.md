@@ -32,6 +32,14 @@ pool, dormant or otherwise. Every provider key lives in the broker.
      └── return (text, meta)
 ```
 
+**`cost_usd` may be null.** The subscription route answers with
+`cost_usd: null`. `_chat_meta` (and embed meta) coalesce it to `0.0`, and every
+reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
+`.get("cost_usd", 0.0)` — a present-but-null key bypasses that default. Before
+06.12.2026 brain-search `synthesis.answer` passed `None` into
+`AnswerResponse.cost_usd: float`, and every `vera_recall` failed with 500
+"brain-search error" (Room #7895).
+
 If broker returns non-2xx or network error → `BrokerCallFailed` →
 re-raised as `LLMCallFailed`. Caller decides:
 - **brain-triage** worker: returns event to `pending` status; next tick

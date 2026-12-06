@@ -64,7 +64,7 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
     return BrainAnswer(
         raw=data.get("answer", "(пустой ответ)"),
         provider=data.get("provider") or "—",
-        cost_usd=data.get("cost_usd", 0.0),
+        cost_usd=data.get("cost_usd") or 0.0,
         n_results=len(data.get("results", [])),
         n_history=data.get("history_used", 0),
     )
