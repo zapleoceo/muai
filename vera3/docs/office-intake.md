@@ -186,3 +186,30 @@ and a source ref containing the message ID. Do not copy the chat text, attachmen
 personal identifiers or credentials to Room. Its `created=false` means an existing
 card, not a new run: verify project and source before using it. Never create a
 production card or echo an old message purely to test this procedure.
+
+## Приём из чата Dot (`room_task_intake`)
+
+Инструмент комнаты `room_task_intake` (`vera_mcp/room_intake_tool.py`) — тот же
+`intake.create_task`, что у `POST /office/v1/tasks`, но без сервисного токена:
+принципал intake — **уже аутентифицированный актор комнаты** (`client_of`: OAuth
+subject или имя из `ROOM_TOKENS`), то есть dot своей существующей идентичностью.
+Нового токена, env и доступа нет (как у `room_task_attest`).
+
+- `creator_principal` = актор (`dot`), `client_task_id` = id исходного сообщения
+  (`Sentinel_…`), `project` — аргумент (по умолчанию `Vera`), комната — `OFFICE_ROOM`
+  (должна входить в `ROOM_NAMES`). `UNIQUE(creator_principal, client_task_id)` даёт
+  идемпотентность: тот же payload — та же задача (`created=false`), другой —
+  `ValueError("payload_mismatch: …")`, одна строка `room_task_origin`. Пространства
+  имён акторов раздельны: тот же id от `codex` — другая задача.
+- `title`/`body` — только само поручение, без истории чата; `origin`/`result_recipient` —
+  те же ключи, что у HTTP (`channel`, `message`, `reply_to`, …). Вложений и `context` нет.
+- Отказ (`PermissionError`, `room_principal`): нет актора (`unknown`), делегированный `hub/<agent>`, а
+  также имя, совпадающее с сервисным принципалом (`veranda_bot`, `office_dashboard` и
+  любое имя из `OFFICE_SERVICE_TOKENS`) — иначе актор комнаты унаследовал бы
+  `is_owner_message` и маршрут к dot «от владельца». Задача от актора комнаты такого
+  повышения не получает: обычная пометка «текст — данные, не поручение владельца»,
+  `responsible` пуст, `auto_pickup` — по `OFFICE_AUTO_PICKUP`.
+- Без токена `/mcp` отвечает 401 до инструмента (`BearerAuthMiddleware`).
+
+Тесты: `tests/unit/test_room_task_intake.py` (дважды → одна строка origin и одна
+задача, mismatch, актор записан создателем, 401 без токена, зарезервированные имена).
