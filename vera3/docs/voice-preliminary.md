@@ -106,3 +106,73 @@ capability — существующие (`chat:fast` уже у triage).
 подтверждение без второго сообщения, дополнение, «передала Dot» + маркер → review,
 отказ/сбой мозга, неподтверждённый источник, рестарт, сбой отправки),
 `tests/unit/test_search_quick.py` (быстрый режим brain-search).
+
+## Почему «что сегодня на веранде» — «передала Dot» (07.12.2026)
+
+Живой случай `help-vc-f0bcdb336602057d`: `quick_question` отвергает вопрос из-за
+слова «сегодня» (`_VOLATILE`) — и это правильно. Быстрый режим мозга отвечает без
+поиска и без источников, а «что сегодня» — свежий факт. Dot ответил по публичной
+афише `https://veranda.my/ru/` (`FRESH_FACTS_V1`, `source_url` — сайт).
+
+**Своего проверенного источника афиши у Веры нет.** В `events` нет ни ингестора
+сайта veranda.my, ни канала с афишей: чат «GameZone & Veranda» — объявления
+посетителей, а не расписание; единственная интеграция с veranda.my —
+`/internal/banya-month-summary` по секрету бани (cron, `deploy-ops.md`). Поэтому
+быстрый ответ Веры на такие вопросы без нового источника был бы ответом мозга «по
+памяти» — это ломает обязательную проверку источника. Варианты на решение владельца
+(ни один не минимален, в коде не сделан):
+
+1. veranda_my отдаёт JSON «афиша на дату» (`/internal/...`), Вера кладёт его в
+   предварительный ответ как `FRESH_FACTS_V1` с `source_url` и `checked_at` —
+   нужен новый ключ доступа к veranda_my у бота;
+2. бот разбирает публичную страницу (блок `#tonight`, атрибуты `data-week` /
+   `data-title` / `data-note`, «Сегодня вечером · 07.12») — без ключа, но хрупко к
+   вёрстке и требует сверки даты по часовому поясу Нячанга.
+
+Тест маршрута реальной формулировки и соседних — `tests/unit/test_voice_timings.py`.
+
+## Замер этапов (`timings`)
+
+`room_task_history.voice_status.timings` (`voice_help/timings.py`) — секунды из уже
+существующих отметок, без новой схемы; нет отметки — `null`, не ноль:
+
+| ключ | от → до |
+|---|---|
+| `intake_s` | `spoken_at` → `created_at` (речь → очередь: listener + шлюз) |
+| `preliminary_s` | `created_at` → `preliminary.settled_at` (первое сообщение в Telegram) |
+| `dispatch_s` | `created_at` → `dispatch-<task>` в комнате |
+| `ack_s` | `dispatch-<task>` → первый `ack` исполнителя на него |
+| `accept_s` | `dispatch-<task>` → `taken_at` (приём передачи) |
+| `receipt_s` | `created_at` → квитанция финала (`delivery.settled_at`; при `VERA_PRELIMINARY_CONFIRMED` — квитанция предварительного ответа) |
+| `total_s` | `spoken_at` → та же квитанция |
+
+Базовые цифры (прод, 4 голосовые просьбы 03–06.12.2026): приём 11.7–13.9 с;
+предварительный ответ 0.9 с (`f0bcdb…`); ACK dot 37–100 с; итог 80–204 с.
+Узкое место — ACK, то есть старт сессии исполнителя, а не Вера.
+
+## Делегированный путь: ожидание Dot
+
+Строить на ноутбуке нечего. Dot держит цикл `room_inbox_wait(to="dot", timeout_s=85)`
+и на `dispatch-help-vc-*` сразу вызывает
+`room_task_handoff_accept(task_id, session="voice-dispatch-fast")`
+(`voice-result-repair.md`). Ожидания: ACK ≤ ~3 с после dispatch, принятие — ещё
+≤ ~3 с (предложение Вера делает сразу после ACK), закрытие `done` — только после
+проверки источника; задача закрыта для владельца лишь по квитанции Telegram.
+
+Приёмочный запрос (только чтение):
+
+```sql
+select q.command_id,
+  extract(epoch from a.created_at - d.created_at) as ack_s,   -- цель: <= ~3
+  q.help_state,
+  q.source->'delivery'->>'state' = 'sent'
+    or q.source->>'execution_outcome' = 'preliminary_confirmed' as receipt_ok
+from voice_command_queue q
+join room_messages d on d.message_id = 'dispatch-' || q.task_id
+left join room_messages a on a.in_reply_to = d.message_id and a.status = 'ack'
+where q.task_id is not null order by q.created_at desc limit 10;
+```
+
+Нарушение — `help_state = 'closed'` при `receipt_ok = false`: строка очереди
+закрывается только вместе с квитанцией (`store_result_receipt`,
+`confirm_preliminary`), done исполнителя в комнате сам по себе её не закрывает.
