@@ -106,6 +106,10 @@ CATALOG: tuple[Source, ...] = (
         note="Шлёт по событию на сообщение. Саммари по сессии — отдельная задача.",
     ),
     Source(
+        key="dot", title="Dot", icon="🟣",
+        how="агент Dot шлёт разрешённые события через POST /event/dot, без импорта истории",
+    ),
+    Source(
         key="perplexity", title="Perplexity", icon="🔎",
         how="разовый импорт экспорта, scripts/import_perplexity.py",
     ),

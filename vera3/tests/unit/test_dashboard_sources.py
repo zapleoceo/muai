@@ -86,6 +86,13 @@ class TestCatalogue:
             if s.detail:
                 assert s.detail in PROVIDERS, s.key
 
+    def test_dot_is_listed_as_an_event_source_without_connect(self):
+        """Dot пишет сам через POST /event/dot — кнопки подключения и «свежести» нет."""
+        src = source_registry.BY_KEY["dot"]
+        assert src.title == "Dot"
+        assert src.connect_url is None
+        assert src.live_min is None and src.warn_min is None
+
     def test_unknown_source_is_not_hidden(self):
         """Скрыть источник без записи — значит соврать про содержимое мозга."""
         ordered = _sources_in_order(_OVERVIEW)
