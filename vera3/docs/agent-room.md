@@ -82,6 +82,7 @@ retain the widened CHECK and all audit events.
 | `room_ack` | Подтвердить обработку до `up_to_id` включительно. Курсор только растёт и не уходит дальше последнего сообщения комнаты |
 | `room_history` | По умолчанию полный прежний ответ. `compact=true` ограничивает текст 500 символами и скрывает runtime-снимки, если явно не указано `exclude_system=false`; фильтры `before_id`, `after_id`, `to`, `kind`, `task_id`. |
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
+| `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
 | `room_task_open` | Завести задачу без захвата — чтобы её взял другой |
 | `room_task_claim` | Аренда задачи (60 с…4 ч, по умолчанию 15 мин). Возвращает `fencing_token` |
 | `room_task_update` | Статус in_progress/blocked, заметка, продление, `next_action`, `priority` (0..3, 0 срочнее, по умолчанию 2), `refs` — только с текущим `fencing_token` |
