@@ -22,7 +22,12 @@ from vera_shared.db.vectors import as_pg_vector
 
 from brain_search.accounts import fetch_matching_accounts
 from brain_search.ann import merge_candidates, vec_sim_column
-from brain_search.budget import DEFAULT, STATEMENT_TIMEOUT_SQL, SearchBudget, is_canceled
+from brain_search.budget import (
+    DEFAULT,
+    STATEMENT_TIMEOUT_SQL,
+    SearchBudget,
+    is_canceled,
+)
 from brain_search.fts import fts_match_sql, fts_phrase_match_sql, fts_rank_sql
 from brain_search.identifier_rows import (
     IDENTIFIER_RANK,

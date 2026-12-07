@@ -143,7 +143,7 @@ async def test_without_budget_there_is_no_statement_timeout(monkeypatch):
 
 
 def test_live_budget_is_tighter_than_the_default():
-    assert budget.DEFAULT == budget.SearchBudget()
+    assert budget.SearchBudget() == budget.DEFAULT
     assert budget.LIVE.fts_timeout_ms and budget.LIVE.ann_timeout_ms
     assert budget.LIVE.ann_timeout_ms < ann.vectors.ANN_STATEMENT_TIMEOUT_MS
     assert budget.LIVE.ann_scoped_k < ann.ANN_OVERSAMPLE_SCOPED
