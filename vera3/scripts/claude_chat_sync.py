@@ -40,6 +40,10 @@ HOME = Path(os.path.expanduser("~"))
 CLAUDE_ROOT = HOME / ".claude" / "projects"
 STATE_FILE = HOME / ".claude" / "vera_sync_state.json"
 ENV_FILE = HOME / ".claude" / "vera_sync.env"
+#: Конфиг слушателя на том же ноутбуке уже держит адрес шлюза и секрет. Читаем
+#: его как запасной, чтобы секрет не копировали руками во второй файл.
+LISTENER_ENV_FILE = HOME / ".vera" / "listener.env"
+_SHARED_KEYS = ("VERA_GATEWAY_URL", "INTERNAL_SECRET")
 
 #: Сессию осмысляем, когда она остыла: живой файл дописывается, и выжимка
 #: посреди работы устареет через минуту. Дописанную позже сессию догоним —
@@ -82,7 +86,8 @@ def _read_env_file(path: Path) -> dict[str, str]:
     return out
 
 
-_ENV = {**_read_env_file(ENV_FILE), **os.environ}
+_LISTENER = {k: v for k, v in _read_env_file(LISTENER_ENV_FILE).items() if k in _SHARED_KEYS}
+_ENV = {**_LISTENER, **_read_env_file(ENV_FILE), **os.environ}
 VERA_GATEWAY_URL = _ENV.get("VERA_GATEWAY_URL", "https://dima.veranda.my").rstrip("/")
 INTERNAL_SECRET = _ENV.get("INTERNAL_SECRET", "")
 
@@ -426,7 +431,7 @@ def main() -> None:
         return
 
     if not INTERNAL_SECRET:
-        print(f"INTERNAL_SECRET пуст. Запусти --setup и заполни {ENV_FILE}.",
+        print(f"INTERNAL_SECRET пуст: нет ни в окружении, ни в {ENV_FILE}, ни в {LISTENER_ENV_FILE}.",
               file=sys.stderr)
         sys.exit(1)
     if not CLAUDE_ROOT.exists():

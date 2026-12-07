@@ -206,6 +206,7 @@ NUL (`\x00`) вычищается на обеих сторонах: Postgres н�
 
 ```powershell
 python scripts/claude_chat_sync.py --setup     # шаблон ~/.claude/vera_sync.env
+# без vera_sync.env адрес и секрет берутся из ~/.vera/listener.env (только эти два ключа)
 python scripts/claude_chat_sync.py --dry-run   # что отправил бы, ничего не меняя
 python scripts/claude_chat_sync.py             # один проход
 python scripts/claude_chat_sync.py --wait 0    # отдать в очередь и не ждать
