@@ -70,8 +70,9 @@ async def _author(get_session, event_ids: list[int]) -> int:
     async with get_session() as s:
         for eid in event_ids:
             await s.execute(sa_text(
-                "INSERT INTO event_entities (event_id, entity_id, role, source_of_link) "
-                "VALUES (:e, :p, 'author', 'manual')"), {"e": eid, "p": person})
+                "INSERT INTO event_entities (event_id, entity_id, role, source_of_link, "
+                "confidence, token, scope_ok) "
+                "VALUES (:e, :p, 'author', 'manual', 1.0, '', TRUE)"), {"e": eid, "p": person})
     return person
 
 
