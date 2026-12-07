@@ -22,7 +22,8 @@ import subprocess
 import threading
 from pathlib import Path
 
-from vera_listener.status import DEAF, IDLE, OFFLINE, TALKING, Status
+from vera_listener.pause import CHOICES
+from vera_listener.status import DEAF, IDLE, OFFLINE, PAUSED, TALKING, Status
 
 log = logging.getLogger("listener.tray")
 
@@ -33,6 +34,7 @@ _COLORS = {
     TALKING: (109, 214, 135),   # зелёный — идёт разговор
     OFFLINE: (255, 200, 100),   # жёлтый — очередь копится
     DEAF: (255, 120, 120),      # красный — не слышит
+    PAUSED: (90, 140, 230),     # синий — запись выключена владельцем
 }
 
 
@@ -80,6 +82,7 @@ def tooltip(snap: dict) -> str:
         TALKING: "Вера пишет разговор",
         OFFLINE: "Вера слушает (нет сети)",
         DEAF: "Вера не слышит устройства",
+        PAUSED: "Вера " + (snap.get("pause_label") or "на паузе"),
     }.get(snap["state"], "Вера слушает")
     lines = [head,
              f"отправлено: {snap['sent']}, в очереди: {snap['queued']}",
@@ -99,6 +102,10 @@ def _open(path: Path) -> None:
             subprocess.Popen(["xdg-open", str(path)])  # noqa: S603,S607
     except OSError as e:
         log.warning("не открыл %s: %s", path, e)
+
+
+def _pause_action(status: Status, seconds: float | None):
+    return lambda: status.pause.set(seconds)
 
 
 def run(status: Status, *, log_file: Path, queue_dir: Path,
@@ -123,10 +130,17 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
     icon = pystray.Icon("vera-listener", _icon_image(IDLE), "Вера слушает")
 
     def _status_text(_item=None) -> str:
-        return tooltip(status.snapshot()).split("\n")[1]
+        lines = tooltip(status.snapshot()).split("\n")
+        return lines[0] if status.pause.active() else lines[1]
 
     icon.menu = pystray.Menu(
         pystray.MenuItem(_status_text, None, enabled=False),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Пауза", pystray.Menu(*[
+            pystray.MenuItem(label, _pause_action(status, seconds)) for label, seconds in CHOICES
+        ])),
+        pystray.MenuItem("Продолжить слушать", lambda: status.pause.clear(),
+                         visible=lambda _item: status.pause.active()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Открыть лог", lambda: _open(log_file)),
         pystray.MenuItem("Открыть очередь", lambda: _open(queue_dir)),
