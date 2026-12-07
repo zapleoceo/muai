@@ -741,6 +741,48 @@ ranking (`synthesis.ranked_results`, shared with the synthesis path), no LLM ans
 monthly report; exact-search refusals still apply. SIM uses it for СимДима's memory
 (`api.md`, `/search`).
 
+#### Задержка живого поиска (`retrieve_only`, 08.12.2026)
+
+Разбор одного запроса на проде («где отдыхал летом», `author_ids=[18]`, limit 8):
+эмбеддинг вопроса 0.3–0.7 с, основная выборка (полнотекст) 1–8 с, смысловой шаг
+(ANN по событиям и по кускам) 1.5–3.7 с на холодном кэше, скоринг и превью ~10 мс;
+реранка и LLM в `retrieve_only` нет. Шаги шли друг за другом. Что изменено:
+
+- **Параллельно.** Основная выборка и ANN идут каждый в своей сессии
+  (`retrieval._primary_and_semantic`), а ANN по векторам событий и по кускам —
+  двумя запросами вместо одного UNION ALL (`semantic.fetch_semantic`, лучший
+  косинус на событие — `merge_legs`). Время — максимум шагов, а не сумма. Если
+  основная выборка ушла без вектора (блокировка `event_embeddings`), строки ANN
+  отбрасываются, как раньше; у самого ANN теперь тоже `lock_timeout`.
+- **Account без ILIKE.** `account ILIKE '%бали%'` в OR с полнотекстом уводил план в
+  seq scan с to_tsvector на каждой строке: «где жил в Бали» — 40–45 с. Теперь
+  совпавшие значения account ищутся по их списку (14 на проде, рекурсивный обход
+  `ix_events_account`, ~10 мс — `accounts.py`), в SQL уходит `account IN (…)`, и
+  план остаётся BitmapOr по GIN.
+- **Ранг после фильтра людей.** Цена полнотекста — `ts_rank`, он пересчитывает
+  to_tsvector на каждом совпадении («жил:*» — 22 тыс. строк: матч 0.2 с, ранг
+  1.8 с). Планировщик считал ранг до EXISTS по `event_entities`; теперь фильтр
+  огорожен подзапросом с `OFFSET 0` (`retrieval._fenced_rank`), и под
+  `author_ids=[18]` ранжируется 1.3 тыс. строк вместо 22 тыс.: 2.7 → 0.4 с.
+  Только при фильтре людей: без него ограда теряла параллельный план (2 → 10 с).
+  Касается всех режимов, выдача та же.
+- **Бюджет живого вызова** — только по явному `budget: "live"` в запросе `/search`
+  (`SearchQuery.budget`, по умолчанию `"default"`). Шлёт его SIM на звонке: собеседник
+  ждёт ответа в реальном времени, и неполная память лучше паузы. Остальные клиенты
+  `retrieve_only` (голосовой предварительный ответ Веры и т.п.) получают полную выдачу
+  без потолков. `budget.LIVE`: полнотекст под `statement_timeout` 2 с; ANN — потолок
+  2 с и запас 200 под фильтр (`ann_scoped_k`, вместо 300). Превышение — деградация, как
+  при отказе: полнотекст — выборка без слов (свежее/окно), ANN — пустая добавка; в
+  логе `retrieval: полнотекст не уложился…` / `ann: смысловой шаг пропущен
+  (QueryCanceledError…)`.
+- **Замер 08.12.2026** (5 запросов, в контейнере): master — с `author_ids=[18]` p50/p90
+  5.6/45.6 с, без фильтра 4.6/42.6 с; `"default"` — 2.5/3.5 и 3.1/4.9 с, top-8 тот же
+  (8/8); `"live"` — 2.3/2.7 и 2.4/2.5 с, top-8 совпадает в среднем на 4.9 из 8.
+
+Остаток — холодный кэш: `event_embeddings` 1.4 ГБ и `events` 0.9 ГБ при
+`shared_buffers` 512 МБ, каждый кортеж ANN под фильтр — случайное чтение. Дальше
+— память Postgres или хранимый tsvector (ранг без пересчёта to_tsvector).
+
 Any additional quotation (including a quoted chat name), unmatched/nested quote
 delimiters, escaped/newline quotations, quotations longer than 500 characters, and
 recognized negative wording outside the quotation retain the previous search
@@ -850,7 +892,10 @@ from sums rather than silently treated as zero.
 |---|---|
 | `lang.py` | `STOPWORDS` ru/uk/en/id, `is_stopword`, `content_words` — единственный список служебных слов |
 | `pipeline.py` | `query_terms` (tsquery + имена для account), `embed_query`, `search_ranked` — общий путь `/search` и инструмента агента |
-| `retrieval.py` | режимы выборки (`fetch_candidates`) |
+| `retrieval.py` | режимы выборки (`fetch_candidates`), основная выборка и ANN параллельно |
+| `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
+| `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |
+| `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
 | `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |

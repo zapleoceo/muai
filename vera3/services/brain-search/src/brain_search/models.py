@@ -1,7 +1,7 @@
 """Формы запроса и ответа /search."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +37,10 @@ class SearchQuery(BaseModel):
     #: `answer` пустой. Для сервисов, которым нужны сами записи (SIM: память СимДимы,
     #: таймаут в секунды, а синтез идёт десятки секунд). `quick` важнее.
     retrieve_only: bool = False
+    #: Бюджет времени выборки (`brain_search.budget`). "live" — только по явному
+    #: запросу живого вызова (звонок SIM): полнотекст и ANN под потолком 2 с,
+    #: превышение обедняет выдачу. По умолчанию выдача полная.
+    budget: Literal["default", "live"] = "default"
 
 
 class SearchResult(BaseModel):

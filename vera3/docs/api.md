@@ -133,6 +133,11 @@ Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 (`filters.author_ids` = владелец, только его собственные сообщения) с таймаутом в секунды, а
 синтез идёт десятки секунд. `quick` важнее `retrieve_only`.
 
+Необязательное поле `budget`: `"default"` (по умолчанию) | `"live"`. `"live"` — только
+для живого звонка (SIM): полнотекст и смысловой шаг под потолком 2 с (`budget.LIVE`),
+превышение обедняет выдачу вместо ожидания. Иное значение — 422. Подробнее — `brain.md`
+→ «Задержка живого поиска».
+
 ## Dashboard (`vera3-dashboard`, internal port 8000)
 
 | Path | Method | Auth | Description |

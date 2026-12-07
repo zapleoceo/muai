@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import app, search_service
+from brain_search import app, budget, search_service
 from brain_search.models import SearchQuery
 from brain_search.retrieval import Candidates
 from brain_search.rows import Candidate
@@ -50,16 +50,18 @@ async def test_retrieve_only_returns_the_ranked_events_without_synthesis(monkeyp
     synth.assert_not_awaited()
     report.assert_not_awaited()
     assert fetch.await_args.kwargs["links"].flt.author_ids == (18,)
+    assert fetch.await_args.kwargs["budget"] is budget.DEFAULT,         "retrieve_only без budget — полная выдача, без потолков времени"
 
 
 @pytest.mark.asyncio
 async def test_without_the_flag_the_answer_is_still_synthesized(monkeypatch):
     rows = [_cand(1, "люблю фо бо", rank=0.9)]
-    _report, _fetch, synth = _wire(monkeypatch, rows)
+    _report, fetch, synth = _wire(monkeypatch, rows)
     synth.return_value = "sentinel"
 
     assert await app.search(SearchQuery(q="что я люблю есть", use_agent=False), "s") == "sentinel"
     synth.assert_awaited_once()
+    assert fetch.await_args.kwargs["budget"] is budget.DEFAULT
 
 
 def test_ranked_results_cut_to_the_limit_and_redact_secrets():
@@ -69,3 +71,23 @@ def test_ranked_results_cut_to_the_limit_and_redact_secrets():
 
     assert len(results) == 1 and results[0].event_id == 1
     assert "ghp_" + "a" * 36 not in results[0].content_preview
+
+
+@pytest.mark.asyncio
+async def test_live_budget_only_on_explicit_request(monkeypatch):
+    """Звонок SIM просит budget="live": потолки 2 с; остальные retrieve_only — нет."""
+    _report, fetch, _synth = _wire(monkeypatch, [_cand(1, "люблю фо бо", rank=0.9)])
+
+    await app.search(SearchQuery(q="что я люблю есть", retrieve_only=True,
+                                 budget="live"), "s")
+
+    assert fetch.await_args.kwargs["budget"] is budget.LIVE
+    assert budget.LIVE.fts_timeout_ms and budget.LIVE.ann_timeout_ms
+    assert budget.DEFAULT.fts_timeout_ms is None and budget.DEFAULT.ann_timeout_ms is None
+
+
+def test_unknown_budget_is_rejected():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        SearchQuery(q="x", budget="fast")

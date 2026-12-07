@@ -133,8 +133,9 @@ async def test_agent_search_events_uses_multilingual_sql(monkeypatch):
     res = await agent_tools._exec_search_events(
         agent_tools.SearchEventsArgs(q="pembayaran siswa"))
     assert res["found"] == 0
-    assert fts_match_sql() in s.sql[0]
-    assert f"{fts_rank_sql()} AS rank" in s.sql[0]
+    fts = next(q for q in s.sql if "to_tsquery" in q)
+    assert fts_match_sql() in fts
+    assert f"{fts_rank_sql()} AS rank" in fts
 
 
 def test_transcript_index_expressions_match_the_query():

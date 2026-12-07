@@ -12,6 +12,7 @@ from datetime import datetime
 from vera_shared.links.context import owner_entity_id
 from vera_shared.links.filters import FilterError, build_where, from_dict
 
+from brain_search.budget import DEFAULT, LIVE
 from brain_search.identifier_rows import has_exact_rows
 from brain_search.identifiers import (
     NO_EXACT_ANSWER,
@@ -148,6 +149,7 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
         q_vec=q_vec, limit=eff_limit, links=await link_scope(query),
         exact_event_ids=exact_ids, tickets=identifiers,
         title=title, phrase=phrase,
+        budget=LIVE if query.budget == "live" else DEFAULT,
     )
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)

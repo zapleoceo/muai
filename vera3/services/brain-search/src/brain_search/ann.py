@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db import vectors
-from vera_shared.db.chunk_vectors import chunk_ann_available, chunk_candidates_sql
+from vera_shared.db.chunk_vectors import chunk_candidates_sql
 from vera_shared.db.vectors import VEC_TYPE, as_pg_vector
 
 from brain_search.rows import META_COLUMNS, Candidate
@@ -58,18 +58,17 @@ def vec_sim_column() -> str:
     return f", 1 - (ee.embedding_vec <=> {q_cast()}) AS vec_sim"
 
 
-def ann_rows_sql(where: str, with_chunks: bool = False) -> Any:
+def ann_rows_sql(where: str, chunks: bool = False) -> Any:
     """Строки той же формы, что у retrieval._select: id…importance, embedding,
     rank, account, acc_match — плюс vec_sim.
 
-    С кусками (миграция 032) кандидаты берутся из двух индексов, и событие
-    получает лучший косинус из своего вектора и векторов своих кусков —
-    одна строка на событие, показ — событие, не кусок."""
-    parts = [vectors.ann_candidates_sql(dims=vectors.VEC_DIMS, where=where,
-                                        join_events=True)]
-    if with_chunks:
-        parts.append(chunk_candidates_sql(dims=vectors.VEC_DIMS, where=where))
-    inner = " UNION ALL ".join(f"({p})" for p in parts)
+    Один индекс на запрос: векторы событий или (`chunks`) их кусков (миграция
+    032). Раньше оба шли одним UNION ALL и исполнялись друг за другом; теперь
+    `semantic.fetch_semantic` пускает их параллельно и сам берёт событию
+    лучший косинус. GROUP BY нужен кускам: у них event_id повторяется."""
+    inner = (chunk_candidates_sql(dims=vectors.VEC_DIMS, where=where) if chunks
+             else vectors.ann_candidates_sql(dims=vectors.VEC_DIMS, where=where,
+                                             join_events=True))
     return text(f"""
         WITH ann AS ({inner}),
         best AS (SELECT event_id, MAX(sim) AS sim FROM ann GROUP BY event_id)
@@ -101,26 +100,35 @@ def _db_error_name(e: DBAPIError) -> str:
 
 async def fetch_ann_rows(session: AsyncSession, q_vec: list[float],
                          where: str, params: dict[str, Any],
-                         *, scoped: bool = False) -> list[Any]:
+                         *, scoped: bool = False, chunks: bool = False,
+                         timeout_ms: int | None = None,
+                         scoped_k: int | None = None) -> list[Any]:
     """`where` — тот же фильтр, что у основной выборки (без FTS-условия).
 
     Внутри точки сохранения: смысловой шаг — добавка к основной выборке, и его
     отказ (прежде всего statement_timeout, если индекс снесли без рестарта) не
     должен ронять поиск целиком. Откат к точке сохранения заодно снимает
-    транзакционные настройки hnsw/statement_timeout."""
-    with_chunks = await chunk_ann_available()
-    ann_k = oversample(scoped)
+    транзакционные настройки hnsw/statement_timeout. `timeout_ms` — меньший
+    потолок для живых вызовов (`budget.LIVE`), `scoped_k` — их меньший запас
+    под фильтр; lock_timeout — потому что шаг
+    теперь идёт параллельно основной выборке и не узнает, что та упёрлась в
+    блокировку event_embeddings (VACUUM FULL)."""
+    ann_k = scoped_k if scoped and scoped_k else oversample(scoped)
+    settings = vectors.ann_settings_params(ann_k)
+    if timeout_ms is not None:
+        settings["timeout"] = str(timeout_ms)
     started = time.monotonic()
     try:
         async with session.begin_nested():
-            await session.execute(vectors.ANN_SETTINGS_SQL,
-                                  vectors.ann_settings_params(ann_k))
-            stmt = ann_rows_sql(where, with_chunks=with_chunks)
+            await session.execute(vectors.ANN_SETTINGS_SQL, settings)
+            await session.execute(vectors.LOCK_TIMEOUT_SQL, vectors.lock_timeout_params())
+            stmt = ann_rows_sql(where, chunks=chunks)
             return list((await session.execute(
                 stmt, {**params, **ann_params(q_vec, ann_k)})).all())
     except DBAPIError as e:
-        log.warning("ann: смысловой шаг пропущен (%s, %d мс, ann_k=%d) — поиск без него",
-                    _db_error_name(e), (time.monotonic() - started) * 1000, ann_k)
+        log.warning("ann: смысловой шаг%s пропущен (%s, %d мс, ann_k=%d) — поиск без него",
+                    " по кускам" if chunks else "", _db_error_name(e),
+                    (time.monotonic() - started) * 1000, ann_k)
         return []
 
 

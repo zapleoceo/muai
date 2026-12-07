@@ -3,10 +3,13 @@
 The primary path includes recent events before their embeddings exist. FTS,
 project and time scopes use a left join for optional vector similarity; the
 unscoped vector path also keeps unembedded recent rows. ANN adds older semantic
-matches after the primary query. Search does not mutate stored events.
+matches; it runs concurrently with the primary query, each in its own session
+(prod 08.12.2026: the two legs were 1-8 s each, run back to back). Search does
+not mutate stored events.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +20,14 @@ from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import as_pg_vector
 
-from brain_search.ann import fetch_ann_rows, merge_candidates, vec_sim_column
+from brain_search.accounts import fetch_matching_accounts
+from brain_search.ann import merge_candidates, vec_sim_column
+from brain_search.budget import (
+    DEFAULT,
+    STATEMENT_TIMEOUT_SQL,
+    SearchBudget,
+    is_canceled,
+)
 from brain_search.fts import fts_match_sql, fts_phrase_match_sql, fts_rank_sql
 from brain_search.identifier_rows import (
     IDENTIFIER_RANK,
@@ -35,6 +45,7 @@ from brain_search.retrieval_filters import (
     source_clause,
 )
 from brain_search.rows import META_COLUMNS, Candidate
+from brain_search.semantic import fetch_semantic
 from brain_search.title_rows import fetch_title_rows, merge_title_rows
 
 __all__ = ["CANDIDATE_POOL", "RECENT_FALLBACK", "Candidates", "LinkScope", "account_clause",
@@ -64,20 +75,41 @@ class Candidates:
 
 def _select(*, extra_cols: str, join: str, where: str, order: str,
             limit_sql: str, with_vec: bool = False,
-            content_expr: str = "content_text") -> Any:
+            content_expr: str = "content_text", fenced: bool = False) -> Any:
     # первые девять колонок — по позициям (rows.Candidate), остальные по именам;
     # седьмая (embedding) зарезервирована и всегда NULL: вектор не покидает БД
     sim = vec_sim_column() if with_vec else ""
     join_sql = f"{join} event_embeddings ee ON ee.event_id = events.id" if with_vec else ""
+    source, where_sql = "events", f"WHERE {where}"
+    if fenced:
+        # ранг считается только по строкам, прошедшим фильтр (см. `_fenced_rank`)
+        source, where_sql = f"(SELECT * FROM events WHERE {where} OFFSET 0) events", ""
     return text(f"""
         SELECT {_BASE_COLUMNS.format(content_expr=content_expr)}, NULL AS embedding,
                {extra_cols}{sim}, {META_COLUMNS}
-        FROM events
+        FROM {source}
         {join_sql}
-        WHERE {where}
+        {where_sql}
         ORDER BY {order}
         LIMIT {limit_sql}
     """)
+
+
+async def _primary_within(s, *, fts_timeout_ms: int | None = None,
+                          **kw) -> tuple[Candidates, bool]:
+    """Полнотекст под потолком бюджета; не уложился — та же выборка без слов."""
+    if not (fts_timeout_ms and kw["ts_query"]):
+        return await _primary_with_degrade(s, **kw)
+    try:
+        async with s.begin_nested():
+            await s.execute(STATEMENT_TIMEOUT_SQL, {"timeout": str(fts_timeout_ms)})
+            return await _primary_with_degrade(s, **kw)
+    except DBAPIError as e:
+        if not is_canceled(e):
+            raise
+        log.warning("retrieval: полнотекст не уложился в %d мс — выборка без слов",
+                    fts_timeout_ms)
+    return await _primary_with_degrade(s, **{**kw, "ts_query": ""})
 
 
 async def _primary_with_degrade(s, **kw) -> tuple[Candidates, bool]:
@@ -92,6 +124,8 @@ async def _primary_with_degrade(s, **kw) -> tuple[Candidates, bool]:
             await s.execute(vectors.LOCK_TIMEOUT_SQL, vectors.lock_timeout_params())
             return await _primary(s, with_vec=True, **kw), True
     except DBAPIError as e:
+        if is_canceled(e):
+            raise
         log.warning("retrieval: event_embeddings недоступна (%s) — поиск без вектора",
                     type(e.orig).__name__ if e.orig is not None else type(e).__name__)
     return await _primary(s, with_vec=False, **kw), False
@@ -105,42 +139,64 @@ async def fetch_candidates(
     tickets: list[str] | None = None,
     title: str | None = None,
     phrase: str | None = None,
+    budget: SearchBudget = DEFAULT,
 ) -> Candidates:
     """Кандидаты для скоринга: основной режим + смысловые из ANN."""
-    async with get_session() as s:
-        if exact_event_ids:
-            rows = await _exact_rows(s, exact_event_ids[:limit], source, links,
-                                     time_range=time_range, project=project)
-            return Candidates([Candidate.of(row) for row in rows], "exact_id")
-        if phrase:
+    if exact_event_ids or phrase:
+        async with get_session() as s:
+            if exact_event_ids:
+                rows = await _exact_rows(s, exact_event_ids[:limit], source, links,
+                                         time_range=time_range, project=project)
+                return Candidates([Candidate.of(row) for row in rows], "exact_id")
             rows = await _phrase_rows(s, phrase, source, links,
                                       time_range=time_range, project=project)
             return Candidates([Candidate.of(row) for row in rows], "phrase")
-        found, with_vec = await _primary_with_degrade(
-            s, ts_query=ts_query, acc_words=acc_words, time_range=time_range,
-            project=project, q_vec=q_vec, limit=limit, source=source, links=links)
-        if with_vec and q_vec is not None:
-            where, params = semantic_filter(project, time_range, source, links)
-            semantic = await fetch_ann_rows(
-                s, q_vec, where, params,
-                scoped=is_scoped(project, time_range, source, links))
-            before = len(found.rows)
-            found.rows = merge_candidates(found.rows, semantic)
-            log.info("retrieval=%s+ann: %d → %d", found.mode, before, len(found.rows))
-        if tickets:
-            exact = await fetch_identifier_rows(
-                s, tickets, source=source, links=links,
-                time_range=time_range, project=project)
-            found.rows = merge_identifier_rows(found.rows, exact)
-            found.mode += "+ticket"
-        if title and time_range:
-            exact_titles = await fetch_title_rows(
-                s, title, source=source, links=links,
-                time_range=time_range, project=project)
-            found.rows = merge_title_rows(found.rows, exact_titles)
-            found.title_found = bool(exact_titles)
-            found.mode += "+title"
+    found = await _primary_and_semantic(
+        budget, q_vec, ts_query=ts_query, acc_words=acc_words, time_range=time_range,
+        project=project, limit=limit, source=source, links=links)
+    if tickets or (title and time_range):
+        async with get_session() as s:
+            if tickets:
+                exact = await fetch_identifier_rows(
+                    s, tickets, source=source, links=links,
+                    time_range=time_range, project=project)
+                found.rows = merge_identifier_rows(found.rows, exact)
+                found.mode += "+ticket"
+            if title and time_range:
+                exact_titles = await fetch_title_rows(
+                    s, title, source=source, links=links,
+                    time_range=time_range, project=project)
+                found.rows = merge_title_rows(found.rows, exact_titles)
+                found.title_found = bool(exact_titles)
+                found.mode += "+title"
     found.rows = [Candidate.of(r) for r in found.rows]
+    return found
+
+
+async def _primary_leg(budget: SearchBudget, **kw) -> tuple[Candidates, bool]:
+    async with get_session() as s:
+        return await _primary_within(s, fts_timeout_ms=budget.fts_timeout_ms, **kw)
+
+
+async def _primary_and_semantic(budget: SearchBudget, q_vec: list[float] | None,
+                                **kw) -> Candidates:
+    """Основная выборка и ANN параллельно. Если основная ушла без вектора
+    (event_embeddings под блокировкой), смысловые строки отбрасываются —
+    как раньше, когда ANN в этом случае не запускался вовсе."""
+    if q_vec is None:
+        found, _ = await _primary_leg(budget, q_vec=None, **kw)
+        return found
+    where, params = semantic_filter(kw["project"], kw["time_range"], kw["source"], kw["links"])
+    (found, with_vec), semantic = await asyncio.gather(
+        _primary_leg(budget, q_vec=q_vec, **kw),
+        fetch_semantic(q_vec, where, params, timeout_ms=budget.ann_timeout_ms,
+                       scoped_k=budget.ann_scoped_k,
+                       scoped=is_scoped(kw["project"], kw["time_range"],
+                                        kw["source"], kw["links"])))
+    if with_vec:
+        before = len(found.rows)
+        found.rows = merge_candidates(found.rows, semantic)
+        log.info("retrieval=%s+ann: %d → %d", found.mode, before, len(found.rows))
     return found
 
 
@@ -192,6 +248,16 @@ async def _phrase_rows(s, phrase: str, source: str | None,
     return list((await s.execute(stmt, {**scope_params, "phrase": phrase})).all())
 
 
+def _fenced_rank(link_sql: str) -> bool:
+    """Огородить ли ранг полнотекста за фильтром людей. ts_rank пересчитывает
+    to_tsvector на каждом совпадении — это и есть цена полнотекста (прод
+    08.12.2026: «жил:*» — 22 тыс. строк, матч 0.2 с, ранг 1.8 с). Планировщик
+    считал ранг до EXISTS и сортировал все совпадения; с оградой (OFFSET 0) под
+    author_ids=[18] ранжируется 1.3 тыс. из 22 тыс., 2.7 → 0.4 с, выдача та же.
+    Без фильтра людей ограда вредна: терялся параллельный план, 2 → 10 с."""
+    return bool(link_sql)
+
+
 async def _run(s, stmt, params: dict[str, Any], mode: str,
                acc_words: list[str] | None = None) -> Candidates:
     rows = list((await s.execute(stmt, params)).all())
@@ -209,7 +275,8 @@ async def _project_rows(s, *, ts_query: str, project, time_range, source,
         stmt = _select(extra_cols=f"{fts_rank_sql()} AS rank, account",
                        join="LEFT JOIN", where=f"{where} AND {fts_match_sql()}",
                        order="rank DESC, occurred_at DESC",
-                       limit_sql=str(CANDIDATE_POOL), with_vec=with_vec)
+                       limit_sql=str(CANDIDATE_POOL), with_vec=with_vec,
+                       fenced=_fenced_rank(links_clause(links)[0]))
         found = await _run(s, stmt, {**params, **vec_params, "tsq": ts_query},
                            f"project({project.name})+fts")
         if found.rows:
@@ -245,7 +312,8 @@ async def _primary(s, *, ts_query: str, acc_words: list[str], time_range,
                                    limit=limit, links=links)
 
     if ts_query:
-        acc_where, acc_match, acc_params = account_clause(acc_words)
+        acc_where, acc_match, acc_params = account_clause(
+            await fetch_matching_accounts(s, acc_words))
         stmt = _select(
             extra_cols=f"{fts_rank_sql()} AS rank, account, {acc_match} AS acc_match",
             join="LEFT JOIN",
@@ -254,6 +322,7 @@ async def _primary(s, *, ts_query: str, acc_words: list[str], time_range,
             # письма) отрезаются лимитом в пользу FTS-матчей.
             order="acc_match DESC, rank DESC, occurred_at DESC",
             limit_sql=str(CANDIDATE_POOL), with_vec=with_vec,
+            fenced=_fenced_rank(link_sql),
         )
         found = await _run(s, stmt, {"tsq": ts_query, **acc_params, **time_params,
                                      **src_params, **vec_params}, "fts", acc_words)
