@@ -14,6 +14,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from vera_listener.pause import Pause
+
 #: слушатель жив, но ничего не происходит — тишина
 IDLE = "idle"
 #: идёт разговор, дорожки пишутся
@@ -22,6 +24,8 @@ TALKING = "talking"
 DEAF = "deaf"
 #: сеть недоступна, очередь копится
 OFFLINE = "offline"
+#: владелец поставил запись на паузу из трея
+PAUSED = "paused"
 
 
 @dataclass
@@ -36,6 +40,7 @@ class Status:
     started_at: float = field(default_factory=time.monotonic)
     last_sent_at: float | None = None
     last_error: str | None = None
+    pause: Pause = field(default_factory=Pause)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def set_state(self, state: str) -> None:
@@ -60,9 +65,11 @@ class Status:
             self.last_error = text[:200]
 
     def snapshot(self) -> dict:
+        paused = self.pause.active()
         with self._lock:
             return {
-                "state": self.state, "queued": self.queued, "sent": self.sent,
+                "state": PAUSED if paused else self.state,
+                "pause_label": self.pause.label() if paused else "", "queued": self.queued, "sent": self.sent,
                 "dropped": self.dropped, "last_error": self.last_error,
                 "uptime_s": time.monotonic() - self.started_at,
                 "since_sent_s": (None if self.last_sent_at is None

@@ -19,6 +19,7 @@ from vera_listener.app import Listener
 from vera_listener.capture import MIC, SYSTEM, Capture, Frame
 from vera_listener.config import ENV_FILE, load_config
 from vera_listener.crashlog import CrashLog
+from vera_listener.pause import Pause
 from vera_listener.status import Status
 from vera_listener.transcriber import Transcriber
 from vera_listener.vad import FRAME_S, SpeechDetector
@@ -145,7 +146,7 @@ def main() -> int:
         return 1
     config.root.mkdir(parents=True, exist_ok=True)
 
-    status = Status()
+    status = Status(pause=Pause(config.root / "pause.json"))
     listener = Listener(config, status)
     if args.no_tray:
         listener.run()

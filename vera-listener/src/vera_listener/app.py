@@ -136,6 +136,9 @@ class Listener:
             except queue.Empty:
                 self._tick_idle()
                 continue
+            if self.status.pause.active():
+                self._hold_paused()
+                continue
             if self._silent_ticks:
                 self._silent_ticks = 0
                 if self.segmenter.current is None:
@@ -165,6 +168,15 @@ class Listener:
                 self._record(frame, speech)
             if frame.track == SYSTEM:
                 self._preroll.observe(frame.at, FRAME_S, speech)
+
+    def _hold_paused(self) -> None:
+        """Пауза владельца: кадр отброшен до детектора речи, а открытый разговор
+        закрыт тем, что успело записаться до паузы."""
+        if self.segmenter.current is None:
+            return
+        closed = self.segmenter.flush(time.monotonic())
+        if closed:
+            self._finish(closed)
 
     def _tick_idle(self) -> None:
         """Кадров нет (устройство переоткрывается) — но тишина всё равно течёт."""
