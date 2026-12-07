@@ -149,7 +149,7 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
         q_vec=q_vec, limit=eff_limit, links=await link_scope(query),
         exact_event_ids=exact_ids, tickets=identifiers,
         title=title, phrase=phrase,
-        budget=LIVE if query.retrieve_only else DEFAULT,
+        budget=LIVE if query.budget == "live" else DEFAULT,
     )
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)
