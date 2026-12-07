@@ -203,7 +203,7 @@ subject или имя из `ROOM_TOKENS`), то есть dot своей суще
   имён акторов раздельны: тот же id от `codex` — другая задача.
 - `title`/`body` — только само поручение, без истории чата; `origin`/`result_recipient` —
   те же ключи, что у HTTP (`channel`, `message`, `reply_to`, …). Вложений и `context` нет.
-- Отказ (`PermissionError`): нет актора (`unknown`), делегированный `hub/<agent>`, а
+- Отказ (`PermissionError`, `room_principal`): нет актора (`unknown`), делегированный `hub/<agent>`, а
   также имя, совпадающее с сервисным принципалом (`veranda_bot`, `office_dashboard` и
   любое имя из `OFFICE_SERVICE_TOKENS`) — иначе актор комнаты унаследовал бы
   `is_owner_message` и маршрут к dot «от владельца». Задача от актора комнаты такого
