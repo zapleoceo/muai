@@ -60,18 +60,19 @@ def project_clause(project, time_range, source: str | None = None,
     return " AND ".join(conds) + src_sql + link_sql, {**params, **src_params, **link_params}
 
 
-def account_clause(acc_words: list[str]) -> tuple[str, str, dict[str, Any]]:
-    """«Itstep» живёт в account='zaporozec_d@itstep.org', а письмо на
-    английском текстовый FTS не найдёт. Возвращает (OR-хвост для WHERE,
-    выражение для ORDER BY, параметры)."""
-    if not acc_words:
+def account_clause(accounts: list[str]) -> tuple[str, str, dict[str, Any]]:
+    """(OR-хвост для WHERE, выражение для ORDER BY, параметры) по уже найденным
+    значениям account (`accounts.fetch_matching_accounts`), а не по словам.
+
+    `account ILIKE '%w%'` в OR с полнотекстом не индексируется: Postgres шёл
+    seq scan'ом по всем событиям с to_tsvector на каждой строке — «где жил в
+    Бали» 40-45 с на проде (08.12.2026). `account IN (…)` идёт в BitmapOr
+    через ix_events_account."""
+    if not accounts:
         return "", "FALSE", {}
-    ors, params = [], {}
-    for i, w in enumerate(acc_words):
-        ors.append(f"account ILIKE :acc{i}")
-        params[f"acc{i}"] = f"%{w}%"
-    joined = " OR ".join(ors)
-    return " OR " + joined, "(" + joined + ")", params
+    params = {f"acc{i}": a for i, a in enumerate(accounts)}
+    in_list = "account IN (" + ", ".join(f":{k}" for k in params) + ")"
+    return " OR " + in_list, "(" + in_list + ")", params
 
 
 def semantic_filter(project, time_range, source: str | None = None,

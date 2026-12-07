@@ -95,8 +95,10 @@ def test_account_clause_empty_is_false_not_broken_sql():
     assert where == "" and match == "FALSE" and params == {}
 
 
-def test_account_clause_builds_or_chain():
-    where, match, params = account_clause(["Itstep", "Veranda"])
-    assert where.startswith(" OR ")
-    assert match == "(account ILIKE :acc0 OR account ILIKE :acc1)"
-    assert params == {"acc0": "%Itstep%", "acc1": "%Veranda%"}
+def test_account_clause_is_an_indexable_in_list():
+    """ILIKE '%w%' в OR с полнотекстом уводил план в seq scan (40 с на проде)."""
+    where, match, params = account_clause(["a@itstep.org", "b@veranda.my"])
+    assert where == " OR account IN (:acc0, :acc1)"
+    assert match == "(account IN (:acc0, :acc1))"
+    assert params == {"acc0": "a@itstep.org", "acc1": "b@veranda.my"}
+    assert "ILIKE" not in where

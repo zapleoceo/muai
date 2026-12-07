@@ -136,14 +136,15 @@ def test_merge_lifts_similarity_found_through_a_chunk():
     assert row_similarity(merged[0], [1.0]) == 0.85
 
 
-def test_ann_sql_unions_chunks_and_keeps_one_row_per_event():
+def test_ann_sql_reads_one_index_and_keeps_one_row_per_event():
+    """Векторы событий и куски — разные запросы: `semantic` пускает их параллельно."""
     plain = str(ann.ann_rows_sql("TRUE"))
-    assert "event_chunk_embeddings" not in plain
-    sql = str(ann.ann_rows_sql("source <> 'x'", with_chunks=True))
-    assert "UNION ALL" in sql and "FROM event_chunk_embeddings ee" in sql
+    assert "event_chunk_embeddings" not in plain and "UNION ALL" not in plain
+    sql = str(ann.ann_rows_sql("source <> 'x'", chunks=True))
+    assert "FROM event_chunk_embeddings ee" in sql and "FROM event_embeddings ee" not in sql
     assert "MAX(sim)" in sql and "GROUP BY event_id" in sql
     # кусок ищется тем же выражением, что в его индексе
-    assert "(binary_quantize(ee.embedding_vec)::bit(1024)) <~>" in sql.split("UNION ALL")[1]
+    assert "(binary_quantize(ee.embedding_vec)::bit(1024)) <~>" in sql
     assert sql.rstrip().endswith("LIMIT :ann_top")
 
 
@@ -188,7 +189,7 @@ def _patch_fetch(monkeypatch, *, semantic, primary_fails: bool = False):
     monkeypatch.setattr(retrieval, "get_session", lambda: _Ctx())
     monkeypatch.setattr(retrieval, "_primary", _primary)
     fetch = AsyncMock(return_value=semantic)
-    monkeypatch.setattr(retrieval, "fetch_ann_rows", fetch)
+    monkeypatch.setattr(retrieval, "fetch_semantic", fetch)
     fetch.modes = modes
     return fetch
 
@@ -202,7 +203,7 @@ async def test_ann_candidates_are_added_on_top_of_fts(monkeypatch):
         q_vec=[0.1, 0.2], limit=15)
     assert [r[0] for r in found.rows] == [1, 7]
     assert found.mode == "fts" and found.acc_words == ["itstep"]
-    where, _params = fetch.await_args.args[2], fetch.await_args.args[3]
+    where, _params = fetch.await_args.args[1], fetch.await_args.args[2]
     assert "to_tsquery" not in where
 
 
@@ -221,14 +222,14 @@ async def test_no_ann_without_query_vector(monkeypatch):
 @pytest.mark.asyncio
 async def test_locked_embeddings_table_degrades_to_text_search(monkeypatch):
     """VACUUM FULL держит ACCESS EXCLUSIVE: JOIN по event_embeddings обрывается
-    по lock_timeout, поиск идёт без вектора и без ANN, а не виснет."""
+    по lock_timeout, поиск идёт без вектора и без ANN, а не виснет. ANN идёт
+    параллельно (со своим lock_timeout), его строки отбрасываются."""
     fetch = _patch_fetch(monkeypatch, semantic=[_row(9)], primary_fails=True)
     found = await retrieval.fetch_candidates(
         ts_query="x:*", acc_words=[], time_range=None, project=None,
         q_vec=[0.1], limit=15)
     assert [r[0] for r in found.rows] == [1]
     assert fetch.modes == [True, False]
-    fetch.assert_not_awaited()
 
 
 def test_lock_timeout_is_transaction_scoped_and_short():
@@ -337,7 +338,7 @@ class _NestedSession:
 
     async def execute(self, stmt, params=None):
         self.calls += 1
-        if self.fail and self.calls == 2:     # 1-й — настройки, 2-й — сам ANN
+        if self.fail and self.calls == 3:     # настройки, lock_timeout, сам ANN
             from sqlalchemy.exc import OperationalError
             raise OperationalError("SELECT …", {}, Exception("canceling statement due to statement timeout"))
         from unittest.mock import MagicMock
@@ -410,7 +411,7 @@ class _RecordingSession(_NestedSession):
 async def test_scoped_ann_takes_the_smaller_oversample(scoped, ann_k):
     s = _RecordingSession()
     await ann.fetch_ann_rows(s, [0.1, 0.2, 0.3], "TRUE", {"pname": "x"}, scoped=scoped)
-    settings, query = s.params
+    settings, _lock, query = s.params
     assert settings["ef"] == str(ann_k)
     assert query["ann_k"] == ann_k and query["pname"] == "x"
 

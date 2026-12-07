@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import app, search_service
+from brain_search import app, budget, search_service
 from brain_search.models import SearchQuery
 from brain_search.retrieval import Candidates
 from brain_search.rows import Candidate
@@ -50,16 +50,18 @@ async def test_retrieve_only_returns_the_ranked_events_without_synthesis(monkeyp
     synth.assert_not_awaited()
     report.assert_not_awaited()
     assert fetch.await_args.kwargs["links"].flt.author_ids == (18,)
+    assert fetch.await_args.kwargs["budget"] is budget.LIVE
 
 
 @pytest.mark.asyncio
 async def test_without_the_flag_the_answer_is_still_synthesized(monkeypatch):
     rows = [_cand(1, "люблю фо бо", rank=0.9)]
-    _report, _fetch, synth = _wire(monkeypatch, rows)
+    _report, fetch, synth = _wire(monkeypatch, rows)
     synth.return_value = "sentinel"
 
     assert await app.search(SearchQuery(q="что я люблю есть", use_agent=False), "s") == "sentinel"
     synth.assert_awaited_once()
+    assert fetch.await_args.kwargs["budget"] is budget.DEFAULT
 
 
 def test_ranked_results_cut_to_the_limit_and_redact_secrets():
