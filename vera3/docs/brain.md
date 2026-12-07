@@ -889,8 +889,8 @@ from sums rather than silently treated as zero.
 | `pipeline.py` | `query_terms` (tsquery + имена для account), `embed_query`, `search_ranked` — общий путь `/search` и инструмента агента |
 | `retrieval.py` | режимы выборки (`fetch_candidates`), основная выборка и ANN параллельно |
 | `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
-| `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`) |
-| `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`) |
+| `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |
+| `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`); `is_canceled` — таймаут, а не блокировка |
 | `retrieval_filters.py` | WHERE-фрагменты: `project_clause`, `account_clause`, `semantic_filter`, `source_clause`, `NOT_A_WORLD_EVENT` |
 | `rows.py` | `Candidate` (NamedTuple строки выборки) и `META_COLUMNS` |
 | `scoring.py` | `score_candidates` (строки) и `score_rows` (превью для ответа) |
