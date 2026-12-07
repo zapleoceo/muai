@@ -133,7 +133,7 @@ capability — существующие (`chat:fast` уже у triage).
 
 ## Замер этапов (`timings`)
 
-`room_task_history.voice_status.timings` (`voice_help/timings.py`) — секунды из уже
+`room_task_history.voice_status.timings` (`voice_help/timings.py`: `timings_for` → `dispatch_marks` + `stage_timings`) — секунды из уже
 существующих отметок, без новой схемы; нет отметки — `null`, не ноль:
 
 | ключ | от → до |
