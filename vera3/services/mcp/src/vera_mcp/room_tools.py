@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import (
     BlobResourceContents,
     CallToolResult,
@@ -71,6 +72,9 @@ async def room_post(
 ) -> dict[str, Any]:
     """Post an idempotent shared Room message. to= is routing, not privacy.
 
+    New work uses status=request and requires an existing Office task_id in the same room.
+    Open or intake the card before posting. Ordinary notes do not need a card.
+
     Reserved exception: authenticated Dot can submit OFFICE_CLOSURE_PERMIT_V1
     to office-closure-sender, status=request, under the explicit server opt-in.
     This records a private permit and returns only its state, not a Room post
@@ -96,13 +100,16 @@ async def room_post(
         if prior is None:
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
-    msg, deduped = await messages.post_message(
-        room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
-        from_agent=me, body=body, to_agent=to, task_id=task_id,
-        in_reply_to=reply_id,
-        status=status, from_session=check_session(me, session),
-        validate_row=(lambda row: validate_runtime_publication(
-            row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
+    try:
+        msg, deduped = await messages.post_message(
+            room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
+            from_agent=me, body=body, to_agent=to, task_id=task_id,
+            in_reply_to=reply_id,
+            status=status, from_session=check_session(me, session),
+            validate_row=(lambda row: validate_runtime_publication(
+                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
+    except messages.RequestTaskRequired as exc:
+        raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
         room_push.schedule_push(view)

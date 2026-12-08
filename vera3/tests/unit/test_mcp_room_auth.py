@@ -191,9 +191,18 @@ async def test_room_token_cannot_call_memory_tools(room_client):
 @pytest.mark.asyncio
 async def test_message_round_trip_between_agents_over_http(room_client):
     async with room_client() as c:
+        args = {"body": "привет", "to": "codex", "status": "request"}
+        rejected = await c.post("/mcp", json=_rpc(
+            "tools/call", {"name": "room_post", "arguments": args}),
+            headers=_auth(ROOM_CLAUDE))
+        assert rejected.json()["result"]["isError"] is True
+        assert "task_required" in rejected.text
+        opened = await c.post("/mcp", json=_rpc("tools/call", {
+            "name": "room_task_open", "arguments": {"task_id": "hello-task", "title": "Greeting"}}),
+            headers=_auth(ROOM_CLAUDE))
+        assert opened.json()["result"]["structuredContent"]["created"] is True
         r = await c.post("/mcp", json=_rpc("tools/call", {
-            "name": "room_post", "arguments": {"body": "привет", "to": "codex",
-                                               "status": "request"}}),
+            "name": "room_post", "arguments": args | {"task_id": "hello-task"}}),
             headers=_auth(ROOM_CLAUDE))
         assert not r.json()["result"].get("isError")
         r = await c.post("/mcp", json=_rpc(
@@ -201,6 +210,7 @@ async def test_message_round_trip_between_agents_over_http(room_client):
             headers=_auth(ROOM_CODEX))
     (msg,) = r.json()["result"]["structuredContent"]["messages"]
     assert (msg["from"], msg["to"], msg["body"]) == ("claude", "codex", "привет")
+    assert msg["task_id"] == "hello-task"
 
 
 @pytest.mark.asyncio
