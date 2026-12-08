@@ -94,7 +94,8 @@ async def test_voice_status_exposes_timings_with_dispatch_ack(monkeypatch):
         row.taken_at = row.spoken_at + timedelta(seconds=60)
         task_id = row.task_id
     await messages.post_message(room=ROOM, message_id=f"dispatch-{task_id}", from_agent="vera",
-                                body="ждёт исполнителя", to_agent="dot", status="request")
+                                body="ждёт исполнителя", to_agent="dot", status="request",
+                                task_id=task_id)
     await messages.post_message(room=ROOM, message_id=f"received-dispatch-{task_id}",
                                 from_agent="dot", body="Получил", to_agent="vera",
                                 in_reply_to=f"dispatch-{task_id}", status="ack")

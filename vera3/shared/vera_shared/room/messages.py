@@ -27,6 +27,13 @@ class MessageConflict(ValueError):
     """message_id уже занят другим автором или другим содержимым."""
 
 
+class RequestTaskRequired(ValueError):
+    """A request cannot be published without a task card in the same room."""
+
+    def __init__(self) -> None:
+        super().__init__("task_required: create an Office card and pass its task_id in this room")
+
+
 def message_dict(r: RoomMessageRow) -> dict[str, Any]:
     return {"id": r.id, "room": r.room, "message_id": r.message_id, "from": r.from_agent,
             "session": r.from_session, "to": r.to_agent, "task_id": r.task_id,
@@ -87,12 +94,17 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
     """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
+    requires_task = status == "request"
+    if requires_task and not task_id:
+        raise RequestTaskRequired
     payload = {"from_agent": from_agent, "body": body, "to_agent": to_agent,
                "task_id": task_id, "in_reply_to": in_reply_to, "status": status}
     try:
         async with get_session() as s:
             if task_id is not None:
-                await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
+                task = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
+                if requires_task and task is None:
+                    raise RequestTaskRequired
                 if await attestation_for(s, room, task_id):
                     raise MessageConflict("attested task cannot post through generic room_post")
             await _lock_room(s, room)

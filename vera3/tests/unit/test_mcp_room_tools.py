@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -43,11 +45,41 @@ async def inbox_bodies(c, **kw) -> list[str]:
 
 
 async def test_post_author_is_the_token_not_an_argument(sqlite_db):
+    await r.room_task_open("T", CLAUDE, title="Task")
     res = await r.room_post("hello", CLAUDE, message_id="m1", status="request",
-                            session="laptop")
+                            task_id="T", session="laptop")
     assert res["deduped"] is False
     msg = res["message"]
     assert (msg["from"], msg["status"], msg["session"]) == ("claude", "request", "laptop")
+
+
+@pytest.mark.parametrize("task_id", [None, "missing", "other-card"])
+async def test_request_refuses_missing_or_wrong_room_card_before_posting(
+        sqlite_db, monkeypatch, task_id):
+    wake, push = AsyncMock(), Mock()
+    monkeypatch.setattr(r.room_wake, "bump", wake)
+    monkeypatch.setattr(r.room_push, "schedule_push", push)
+    await r.room_task_open("other-card", CLAUDE, room="other", title="Other task")
+    wake.reset_mock()
+    push.reset_mock()
+    with pytest.raises(ToolError, match="task_required"):
+        await r.room_post("Draw a portrait", CLAUDE, to="codex", status="request",
+                          task_id=task_id, message_id="request-1")
+    assert (await r.room_history())["messages"] == []
+    wake.assert_not_awaited()
+    push.assert_not_called()
+
+
+async def test_request_with_card_is_idempotent_and_notes_need_no_card(sqlite_db):
+    await r.room_task_open("avatar", CLAUDE, title="Draw a portrait")
+    params = {"to": "codex", "status": "request", "task_id": "avatar",
+              "message_id": "request-1"}
+    first = await r.room_post("Draw a portrait", CLAUDE, **params)
+    again = await r.room_post("Draw a portrait", CLAUDE, **params)
+    assert first["message"]["task_id"] == "avatar"
+    assert again["deduped"] and first["message"]["id"] == again["message"]["id"]
+    note = await r.room_post("Thanks", CLAUDE, status="info")
+    assert note["message"]["task_id"] is None
 
 
 async def test_same_message_id_and_payload_is_idempotent(sqlite_db):
@@ -223,6 +255,7 @@ async def test_session_label_matching_another_agent_name_is_not_claimed(sqlite_d
 
 
 async def test_message_filters_history_compact_and_numeric_reply(sqlite_db):
+    await r.room_task_open("T", CLAUDE, title="Task")
     first = (await r.room_post("x" * 800, CLAUDE, status="request", task_id="T",
                                to="codex"))["message"]["id"]
     await r.room_post("OFFICE_RUNTIME_V1\n{}", CLAUDE, status="info")
@@ -252,7 +285,9 @@ async def test_message_filters_history_compact_and_numeric_reply(sqlite_db):
 
 async def test_filtered_inbox_does_not_ack_unselected_messages(sqlite_db):
     info = (await r.room_post("info", CLAUDE, status="info"))["message"]["id"]
-    request = (await r.room_post("request", CLAUDE, status="request"))["message"]["id"]
+    await r.room_task_open("T", CLAUDE, title="Task")
+    request = (await r.room_post("request", CLAUDE, status="request",
+                                 task_id="T"))["message"]["id"]
     filtered = await r.room_inbox(CODEX, kind="request")
     assert [m["id"] for m in filtered["messages"]] == [request]
     assert filtered["cursor"] == 0 and filtered["next_cursor"] is None
