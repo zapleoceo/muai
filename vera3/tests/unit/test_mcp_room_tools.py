@@ -72,7 +72,8 @@ async def test_request_refuses_missing_or_wrong_room_card_before_posting(
 
 async def test_request_with_card_is_idempotent_and_notes_need_no_card(sqlite_db):
     await r.room_task_open("avatar", CLAUDE, title="Draw a portrait")
-    params = dict(to="codex", status="request", task_id="avatar", message_id="request-1")
+    params = {"to": "codex", "status": "request", "task_id": "avatar",
+              "message_id": "request-1"}
     first = await r.room_post("Draw a portrait", CLAUDE, **params)
     again = await r.room_post("Draw a portrait", CLAUDE, **params)
     assert first["message"]["task_id"] == "avatar"
