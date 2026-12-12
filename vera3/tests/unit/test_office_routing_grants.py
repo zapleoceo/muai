@@ -11,7 +11,7 @@ import pytest
 from vera_shared.db import models_office_routing  # noqa: F401 — таблицы для sqlite_db
 from vera_shared.office.dispatch.wiring import shadow_router
 from vera_shared.office.ports.router import RouteContext
-from vera_shared.office.ports.routing_policy import NoExecutors
+from vera_shared.office.ports.routing_policy import Authorization, NoExecutors
 from vera_shared.office.routing import grants_cli
 from vera_shared.office.routing.grants_service import (
     project_grant_history,
@@ -88,15 +88,17 @@ async def test_grant_input_is_validated(sqlite_db, kwargs, error) -> None:
 async def test_policy_maps_current_principals_through_the_registry(sqlite_db) -> None:
     index = Index({"claude": "li_c", "codex": "li_x", "dot": "li_d"})
     policy = GrantPolicy(index)
-    assert await policy.authorized("main", "Vera") == frozenset()
+    assert await policy.authorized("main", "Vera") == Authorization(frozenset(), None)
     assert index.asked == []
     await _grant(["claude", "dot"])
-    assert await policy.authorized("main", "Vera") == {"li_c", "li_d"}
+    assert await policy.authorized("main", "Vera") == Authorization(
+        frozenset({"li_c", "li_d"}), 1)
     await _grant(["codex"])
-    assert await policy.authorized("main", "Vera") == {"li_x"}
+    assert await policy.authorized("main", "Vera") == Authorization(frozenset({"li_x"}), 2)
     await _grant([])
-    assert await policy.authorized("main", "Vera") == frozenset()
-    assert await GrantPolicy(NoExecutors()).authorized("main", "Vera") == frozenset()
+    assert await policy.authorized("main", "Vera") == Authorization(frozenset(), 3)
+    assert await GrantPolicy(NoExecutors()).authorized("main", "Vera") == Authorization(
+        frozenset(), 3)
 
 
 async def test_broken_grant_row_means_nobody(sqlite_db) -> None:
@@ -105,7 +107,8 @@ async def test_broken_grant_row_means_nobody(sqlite_db) -> None:
         s.add(OfficeProjectGrantRow(room="main", project="Vera", version=1,
                                     principals={"claude": True}, changed_by="x", reason="r"))
         await s.commit()
-    assert await GrantPolicy(Index({"claude": "li_c"})).authorized("main", "Vera") == frozenset()
+    assert await GrantPolicy(Index({"claude": "li_c"})).authorized("main", "Vera") == Authorization(
+        frozenset(), 1)
 
 
 async def test_rules_source_returns_active_rules_as_tiers(sqlite_db) -> None:
@@ -133,7 +136,8 @@ async def test_shadow_router_fails_closed_until_grants_rules_and_executors(sqlit
     assert (await shadow_router(executors=index).decide(_ctx(), NOW)).reason == "none_eligible"
     ranked = await shadow_router(executors=index, directory=Directory(
         _ready("li_c"), _ready("li_x"))).decide(_ctx(), NOW)
-    assert (ranked.reason, ranked.rule_version, ranked.executor_ids) == ("ranked", 1, ("li_c",))
+    assert (ranked.reason, ranked.rule_version, ranked.executor_ids, ranked.policy_version) == (
+        "ranked", 1, ("li_c",), 1)
 
 
 async def test_cli_sets_and_shows_grant_versions(sqlite_db, capsys) -> None:

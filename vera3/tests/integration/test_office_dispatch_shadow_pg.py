@@ -182,7 +182,8 @@ async def test_shadow_with_sol_router_writes_only_the_shadow_table(pg_db):
 
     class Policy:
         async def authorized(self, room, project):
-            return frozenset({"li_a"}) if project == "Vera" else frozenset()
+            from vera_shared.office.ports.routing_policy import Authorization
+            return Authorization(frozenset({"li_a"}) if project == "Vera" else frozenset(), 3)
 
     class Rules:
         async def rules(self, task_type):

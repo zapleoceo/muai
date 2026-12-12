@@ -42,15 +42,16 @@ class SolRouter:
             return RouteOutcome("untrusted_room")
         if ctx.project is None or (self._projects is not None and ctx.project not in self._projects):
             return RouteOutcome("unknown_project")
-        authorized = await self._policy.authorized(ctx.room, ctx.project)
-        if not authorized:
-            return RouteOutcome("none_authorized")
+        grant = await self._policy.authorized(ctx.room, ctx.project)
+        if not grant.executors:
+            return RouteOutcome("none_authorized", policy_version=grant.version)
         # один момент aware UTC и для снимка каталога, и для route() (room #8767)
         at = as_utc(now)
         snapshots = tuple(_aware(v) for v in await self._directory.snapshots(at))
-        task = RoutingInput(ctx.task_type, ctx.project, ctx.offer_epoch, authorized)
+        task = RoutingInput(ctx.task_type, ctx.project, ctx.offer_epoch, grant.executors)
         try:
             decision = route(task, await self._rules.rules(ctx.task_type), snapshots, now=at)
         except ValueError:
-            return RouteOutcome("routing_invalid")
-        return RouteOutcome(decision.reason, decision.rule_version, decision.executor_ids)
+            return RouteOutcome("routing_invalid", policy_version=grant.version)
+        return RouteOutcome(decision.reason, decision.rule_version, decision.executor_ids,
+                            grant.version)

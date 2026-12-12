@@ -1,18 +1,26 @@
 """Порты серверной политики маршрутизации (room #8734, #8755).
 
 ExecutorPolicy — кому из исполнителей разрешена задача проекта в комнате; выдаёт только
-сервер (токены, ACL), не клиент. Пустой ответ значит «никому», а не «всем». RulesSource —
+сервер (токены, ACL), не клиент. Пустой ответ значит «никому», а не «всем»; версия политики
+входит в ключ журнала решений (room #8791). RulesSource —
 активные версионированные правила маршрутизации по типу задачи. ExecutorIndex — какие
 executor_id сейчас у допущенных принципалов (реестр SOL B). Реализации — реестр и пульт;
 до них DenyAllPolicy, NoRules и NoExecutors."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
+
+
+@dataclass(frozen=True)
+class Authorization:
+    executors: frozenset[str]
+    version: int | None = None
 
 
 @runtime_checkable
 class ExecutorPolicy(Protocol):
-    async def authorized(self, room: str, project: str) -> frozenset[str]: ...
+    async def authorized(self, room: str, project: str) -> Authorization: ...
 
 
 @runtime_checkable
@@ -26,8 +34,8 @@ class ExecutorIndex(Protocol):
 
 
 class DenyAllPolicy:
-    async def authorized(self, room: str, project: str) -> frozenset[str]:
-        return frozenset()
+    async def authorized(self, room: str, project: str) -> Authorization:
+        return Authorization(frozenset())
 
 
 class NoRules:

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.db.engine import get_session
-from vera_shared.office.ports.routing_policy import ExecutorIndex
+from vera_shared.office.ports.routing_policy import Authorization, ExecutorIndex
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy import RoutingRule
 
@@ -17,13 +17,13 @@ class GrantPolicy:
     def __init__(self, executors: ExecutorIndex) -> None:
         self._executors = executors
 
-    async def authorized(self, room: str, project: str) -> frozenset[str]:
+    async def authorized(self, room: str, project: str) -> Authorization:
         async with get_session() as s:
-            principals = policy_repo.principals_of(
-                await policy_repo.current_grant(s, room, project))
+            row = await policy_repo.current_grant(s, room, project)
+        version, principals = (row.version if row else None), policy_repo.principals_of(row)
         if not principals:
-            return frozenset()
-        return await self._executors.executors_of(principals)
+            return Authorization(frozenset(), version)
+        return Authorization(await self._executors.executors_of(principals), version)
 
 
 class PgRulesSource:

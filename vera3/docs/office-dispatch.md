@@ -103,6 +103,10 @@ aware-времени в `route()` не ослаблена.
   эфемерен. `GrantPolicy` переводит принципалов в `executor_id` через порт
   `ExecutorIndex.executors_of` (реестр SOL B); до него `NoExecutors`, и ответ —
   `none_authorized` даже при выданном допуске.
+- **Версия политики в журнале.** `ExecutorPolicy.authorized` отдаёт `Authorization`
+  (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
+  тень пишет в `office_dispatch_shadow.policy_version` (073, nullable). Ключ журнала
+  решения — room, task_id, offer_epoch и актуальная версия политики (room #8791).
 - **Правила** — `office_routing_rules` (`OfficeRoutingRuleRow`, блок контракта e0-1
   дословно). `PgRulesSource` отдаёт активные правила типа задачи через `active_rules`;
   `rule_of` требует в `candidates` непустой список tier, иначе `ValueError` и тень пишет

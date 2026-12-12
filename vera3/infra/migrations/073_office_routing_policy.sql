@@ -5,7 +5,10 @@
 --     principals — «никому», а не «всем».
 --   * office_routing_rules — блок контракта e0-1 (infra/sql/office_v2_e0_contract.sql)
 --     дословно: версионированные правила по типу задачи, candidates — порядок tier.
--- Только новые пустые таблицы; прочее не меняется. Идемпотентна.
+--   * office_dispatch_shadow.policy_version — версия допуска на момент теневого решения
+--     (ключ журнала: room, task_id, offer_epoch и версия политики — room #8791);
+--     nullable, старые строки и старый код не затрагивает.
+-- Новые пустые таблицы и одна nullable-колонка; прочее не меняется. Идемпотентна.
 -- Применять ДО выкладки кода (scripts/apply_migration.sh), после бэкапа; старый код
 -- таблиц не читает.
 
@@ -41,8 +44,10 @@ CREATE TABLE IF NOT EXISTS office_routing_rules (
     UNIQUE (task_type, version)
 );
 
+ALTER TABLE office_dispatch_shadow ADD COLUMN IF NOT EXISTS policy_version INTEGER;
+
 INSERT INTO schema_migrations (version, note)
-VALUES ('073_office_routing_policy', 'office_project_grants, office_routing_rules')
+VALUES ('073_office_routing_policy', 'office_project_grants, office_routing_rules, office_dispatch_shadow.policy_version')
 ON CONFLICT (version) DO NOTHING;
 COMMIT;
 

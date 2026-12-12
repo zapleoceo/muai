@@ -60,6 +60,7 @@ async def test_migration_073_is_idempotent_and_matches_the_contract(pg_db):
     from vera_shared.db.engine import get_engine
     async with get_engine().begin() as conn:
         await conn.execute(sa_text("DROP TABLE office_project_grants, office_routing_rules"))
+        await conn.execute(sa_text("ALTER TABLE office_dispatch_shadow DROP COLUMN policy_version"))
         await conn.execute(sa_text(
             "CREATE TABLE IF NOT EXISTS schema_migrations ("
             "version text PRIMARY KEY, note text, applied_at timestamp DEFAULT now())"))
@@ -70,6 +71,10 @@ async def test_migration_073_is_idempotent_and_matches_the_contract(pg_db):
         applied = (await conn.execute(sa_text(
             "SELECT count(*) FROM schema_migrations "
             "WHERE version = '073_office_routing_policy'"))).scalar_one()
+        assert (await conn.execute(sa_text(
+            "SELECT count(*) FROM information_schema.columns WHERE table_name = "
+            "'office_dispatch_shadow' AND column_name = 'policy_version' "
+            "AND is_nullable = 'YES'"))).scalar_one() == 1
         await conn.execute(sa_text(
             "INSERT INTO office_project_grants (room, project, version, principals, "
             "changed_by, reason) VALUES ('main', 'Vera', 1, '[\"claude\"]', 'dima', 'r')"))
@@ -117,10 +122,11 @@ async def test_shadow_with_grant_policy_writes_only_the_shadow_table(pg_db):
                              changed_by="dima", reason="тень")
     assert await shadow.shadow_pass(shadow_router()) == 3
     async with pg_db() as s:
-        reasons = dict((await s.execute(select(Shadow.task_id, Shadow.reason))).all())
+        reasons = {t: (r, v) for t, r, v in (await s.execute(
+            select(Shadow.task_id, Shadow.reason, Shadow.policy_version))).all()}
         dispatch_rows = (await s.execute(select(func.count()).select_from(Dispatch))).scalar_one()
         leased = (await s.execute(select(func.count()).select_from(RoomTaskRow).where(
             RoomTaskRow.lease_holder.is_not(None)))).scalar_one()
-    assert reasons == {"granted": "none_authorized", "ungranted": "none_authorized",
-                       "bare": "unknown_project"}
+    assert reasons == {"granted": ("none_authorized", 1), "ungranted": ("none_authorized", None),
+                       "bare": ("unknown_project", None)}
     assert (dispatch_rows, leased) == (0, 0)
