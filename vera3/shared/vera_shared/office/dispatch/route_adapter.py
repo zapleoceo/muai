@@ -42,11 +42,12 @@ class SolRouter:
         authorized = await self._policy.authorized(ctx.room, ctx.project)
         if not authorized:
             return RouteOutcome("none_authorized")
-        snapshots = tuple(_aware(v) for v in await self._directory.snapshots(now))
+        # один момент aware UTC и для снимка каталога, и для route() (room #8767)
+        at = as_utc(now)
+        snapshots = tuple(_aware(v) for v in await self._directory.snapshots(at))
         task = RoutingInput(ctx.task_type, ctx.project, ctx.offer_epoch, authorized)
         try:
-            decision = route(task, await self._rules.rules(ctx.task_type), snapshots,
-                             now=as_utc(now))
+            decision = route(task, await self._rules.rules(ctx.task_type), snapshots, now=at)
         except ValueError:
             return RouteOutcome("routing_invalid")
         return RouteOutcome(decision.reason, decision.rule_version, decision.executor_ids)

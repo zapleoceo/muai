@@ -45,9 +45,10 @@ class Rules:
 
 class Directory:
     def __init__(self, *views) -> None:
-        self.views = views
+        self.views, self.asked_at = views, []
 
     async def snapshots(self, now):
+        self.asked_at.append(now)
         return self.views
 
 
@@ -116,3 +117,23 @@ async def test_stub_ports_grant_nothing():
     assert await DenyAllPolicy().authorized("main", "Vera") == frozenset()
     assert await NoRules().rules("default") == ()
     assert isinstance(router(), Router)
+
+
+async def test_directory_and_route_see_the_same_aware_utc_instant(monkeypatch):
+    from vera_shared.office.dispatch import route_adapter
+
+    seen = []
+    real_route = route_adapter.route
+
+    def spy(task, rules, snapshots, *, now, advice=None):
+        seen.append(now)
+        return real_route(task, rules, snapshots, now=now, advice=advice)
+
+    monkeypatch.setattr(route_adapter, "route", spy)
+    directory = Directory(view("a"))
+    r = SolRouter(room="main", projects=frozenset({"Vera"}), policy=Policy({"a"}),
+                  rules=Rules(), directory=directory)
+    await r.decide(ctx(), NOW)
+    (asked,) = directory.asked_at
+    assert asked.tzinfo is UTC and asked == NOW.replace(tzinfo=UTC)
+    assert seen == [asked] and seen[0] is asked

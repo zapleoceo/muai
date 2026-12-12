@@ -77,8 +77,10 @@ SOL A. Собирается сервером с явными зависимос�
 | неоднозначные правила или снимки (`route()` бросает `ValueError`) | `routing_invalid` |
 | иначе | ответ `route()`: `ranked` / `none_eligible` / `pin_unavailable` |
 
-Время: БД отдаёт UTC без tzinfo; `as_utc` явно делает aware UTC из `now`,
-`ready_until` и `paused_until` снимков, проверка aware-времени в `route()` не ослаблена.
+Время: БД отдаёт UTC без tzinfo; `as_utc` один раз делает aware UTC из `now` до запроса
+каталога, и это же значение уходит в `ExecutorDirectory.snapshots` и в `route()` (room
+#8767); `ready_until` и `paused_until` снимков тоже переводятся в aware UTC, проверка
+aware-времени в `route()` не ослаблена.
 Граница TTL: `ready_until == now` — не готов.
 
 Бот пока запускает тень с `NoRouter`; `SolRouter` подключается, когда есть реальный
