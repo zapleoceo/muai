@@ -1,6 +1,6 @@
-"""Политика маршрутизации Офиса v2 (миграция 073) на живом Postgres.
+"""Политика маршрутизации Офиса v2 (миграция 074) на живом Postgres.
 
-073 накатывается дважды поверх пустой схемы и совместима с контрактной DDL правил;
+074 накатывается дважды поверх пустой схемы и совместима с контрактной DDL правил;
 две одновременные записи допуска не делят одну версию; тень с SolRouter пишет только
 office_dispatch_shadow — ни office_task_dispatch, ни аренд.
 """
@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 INFRA = Path(__file__).resolve().parents[2] / "infra"
-MIGRATION = INFRA / "migrations" / "073_office_routing_policy.sql"
+MIGRATION = INFRA / "migrations" / "074_office_routing_policy.sql"
 CONTRACT = INFRA / "sql" / "office_v2_e0_contract.sql"
 
 pytestmark = [
@@ -56,7 +56,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
-async def test_migration_073_is_idempotent_and_matches_the_contract(pg_db):
+async def test_migration_074_is_idempotent_and_matches_the_contract(pg_db):
     from vera_shared.db.engine import get_engine
     async with get_engine().begin() as conn:
         await conn.execute(sa_text("DROP TABLE office_project_grants, office_routing_rules"))
@@ -70,7 +70,7 @@ async def test_migration_073_is_idempotent_and_matches_the_contract(pg_db):
         await conn.execute(sa_text(_block(CONTRACT, "office_routing_rules")))
         applied = (await conn.execute(sa_text(
             "SELECT count(*) FROM schema_migrations "
-            "WHERE version = '073_office_routing_policy'"))).scalar_one()
+            "WHERE version = '074_office_routing_policy'"))).scalar_one()
         assert (await conn.execute(sa_text(
             "SELECT count(*) FROM information_schema.columns WHERE table_name = "
             "'office_dispatch_shadow' AND column_name = 'policy_version' "

@@ -83,9 +83,9 @@ SOL A. Собирается сервером с явными зависимос�
 aware-времени в `route()` не ослаблена.
 Граница TTL: `ready_until == now` — не готов.
 
-## Политика допусков и правила (миграция 073)
+## Политика допусков и правила (миграция 074)
 
-С 073 бот при `OFFICE_DISPATCH=shadow` запускает тень с `SolRouter`, собранным
+С 074 бот при `OFFICE_DISPATCH=shadow` запускает тень с `SolRouter`, собранным
 `shadow_router()` (`office/dispatch/wiring.py`), а не с `NoRouter`:
 `projects=None` (список проектов не фиксируется — допуск решает политика; задача без
 проекта — `unknown_project`), политика `GrantPolicy`, правила `PgRulesSource`, каталог
@@ -105,7 +105,7 @@ aware-времени в `route()` не ослаблена.
   `none_authorized` даже при выданном допуске.
 - **Версия политики в журнале.** `ExecutorPolicy.authorized` отдаёт `Authorization`
   (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
-  тень пишет в `office_dispatch_shadow.policy_version` (073, nullable). Ключ журнала
+  тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Ключ журнала
   решения — room, task_id, offer_epoch и актуальная версия политики (room #8791).
 - **Правила** — `office_routing_rules` (`OfficeRoutingRuleRow`, блок контракта e0-1
   дословно). `PgRulesSource` отдаёт активные правила типа задачи через `active_rules`;
@@ -152,13 +152,13 @@ Baseline п. 4: доля задач, захваченных исполнител
 docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime import timedelta;from vera_shared.timeutil import utc_naive_now as n;from vera_shared.office.sla_service import sla_window as w;print(json.dumps(asyncio.run(w(since=n()-timedelta(days=7),until=n())),default=str))"
 ```
 
-## Таблицы (миграции 068, 073)
+## Таблицы (миграции 068, 074)
 
 - `office_task_dispatch` (`OfficeTaskDispatchRow`) — блок контракта e0-1 дословно.
 - `office_dispatch_shadow` (`OfficeDispatchShadowRow`) — только тень; без FK на
   `office_executors` (реестр — SOL B).
 
-- `office_project_grants`, `office_routing_rules` (073) — см. «Политика допусков».
+- `office_project_grants`, `office_routing_rules` (074) — см. «Политика допусков».
 
 Выкатка: бэкап → `apply_migration.sh 068_office_dispatch_shadow.sql` → мёрж → деплой с
 `OFFICE_DISPATCH=old` → проверка → `OFFICE_DISPATCH=shadow` в `.env` и перезапуск
@@ -172,6 +172,6 @@ docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime impo
 валидный маршрут, неизвестный проект/ACL, граница TTL, комната, UTC. `tests/unit/test_office_v2_dispatch.py` —
 расписание, режим, статистика, `NoRouter`. `tests/unit/test_office_routing_grants.py` —
 версии допусков, отказ по умолчанию, правила, `shadow_router` от `unknown_project` до
-`ranked`, `grants_cli`. `tests/integration/test_office_routing_policy_pg.py` — 073
+`ranked`, `grants_cli`. `tests/integration/test_office_routing_policy_pg.py` — 074
 идемпотентна и совместима с контрактом, гонка записей допуска, тень с `GrantPolicy`
 без эпох и аренд.

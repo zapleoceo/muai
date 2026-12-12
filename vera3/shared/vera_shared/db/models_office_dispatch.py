@@ -56,7 +56,7 @@ class OfficeDispatchShadowRow(Base):
     decided_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     reason: Mapped[str] = mapped_column(String(32), nullable=False)
     rule_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # версия допуска проекта на момент решения (миграция 073, room #8791)
+    # версия допуска проекта на момент решения (миграция 074, room #8791)
     policy_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     executor_ids: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list)
     legacy_holder: Mapped[str | None] = mapped_column(String(64), nullable=True)

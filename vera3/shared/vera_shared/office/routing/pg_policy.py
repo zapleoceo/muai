@@ -1,4 +1,4 @@
-"""Реализации портов ExecutorPolicy и RulesSource поверх таблиц 073.
+"""Реализации портов ExecutorPolicy и RulesSource поверх таблиц 074.
 
 Допуск выдаётся принципалу (имени токена), а не экземпляру: экземпляр эфемерен. Перевод
 принципалов в executor_id делает ExecutorIndex (реестр SOL B); до него — NoExecutors,

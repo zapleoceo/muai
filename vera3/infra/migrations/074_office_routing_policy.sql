@@ -1,4 +1,4 @@
--- 073 (Офис v2 E1): серверная политика допусков и правила маршрутизации для тени.
+-- 074 (Офис v2 E1): серверная политика допусков и правила маршрутизации для тени.
 --   * office_project_grants — кому из принципалов (имя токена) разрешены задачи проекта
 --     в комнате. Только дописывание: новая версия = новая строка, текущая — с наибольшей
 --     версией; все версии и есть журнал (кто, когда, почему). Нет строки или пустой
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS office_routing_rules (
 ALTER TABLE office_dispatch_shadow ADD COLUMN IF NOT EXISTS policy_version INTEGER;
 
 INSERT INTO schema_migrations (version, note)
-VALUES ('073_office_routing_policy', 'office_project_grants, office_routing_rules, office_dispatch_shadow.policy_version')
+VALUES ('074_office_routing_policy', 'office_project_grants, office_routing_rules, office_dispatch_shadow.policy_version')
 ON CONFLICT (version) DO NOTHING;
 COMMIT;
 
