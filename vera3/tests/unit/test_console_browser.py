@@ -127,11 +127,13 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await choice.select_option("off")
     await guard.get_by_label("Почему меняем").fill("пора")
     await guard.get_by_role("button", name="Применить").click()
-    await guard.locator("p", has_text="— выключен").wait_for()
+    await guard.locator("p.faint", has_text="пора").wait_for()
+    assert await choice.input_value() == "off"
     await page.locator("[data-rollback='protected_branch:1']").click()
     await page.get_by_label("Почему откатываем").fill("рано")
     await page.get_by_role("button", name="Откатить").click()
-    await guard.locator("p", has_text="— наблюдает").wait_for()
+    await guard.locator("p.faint", has_text="рано").wait_for()
+    assert await choice.input_value() == "observe"
     await shot(page, f"{width}-settings")
 
     assert await no_sideways_scroll(page)

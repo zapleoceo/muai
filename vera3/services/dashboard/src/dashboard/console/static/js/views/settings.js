@@ -10,6 +10,12 @@ const ALWAYS = "Вход и разграничение доступа включ
 // «блокирует» сервер принимает только у правила с доверенным адаптером (E7, ревью Dot #8687)
 const LOCKED = "«Блокирует» недоступно: исполнитель может не спросить правило, поэтому запрет включается, только когда сервер сам видит действие.";
 
+const ACTIONS = {
+  deploy: "выкат", git_push: "пуш", branch_delete: "удаление ветки", db_delete: "удаление из БД",
+  db_drop: "удаление таблицы", file_delete: "удаление файла", volume_delete: "удаление тома",
+  payment: "платёж", secret_read: "чтение секрета", credential_change: "смена учётных данных",
+  send_message: "сообщение",
+};
 const who = (name) => (name === "system" ? "система" : agentName(name));
 const word = (mode) => MODES[mode] ?? mode;
 
@@ -25,24 +31,33 @@ function lead(items, hits) {
   return h("header", { class: "lead small" }, h("h1", {}, title), line);
 }
 
+/** Поле причины появляется, только когда режим выбран другой: пять форм сразу — шум. */
 function guard(entry, reload) {
+  const slot = h("div", {});
   const select = h("select", { "aria-label": `Режим ${entry.guard_key}` },
     ...Object.entries(MODES).map(([m, text]) => {
       const locked = m === "enforce" && !entry.enforceable;
       return h("option", { value: m, selected: m === entry.mode, disabled: locked }, locked ? `${text} — недоступно` : text);
     }));
-  const form = reasonForm("Применить", "Почему меняем", async (reason) => {
-    await api.setGuard(entry.guard_key, select.value, reason, entry.version);
-    form.reset();
-    document.activeElement?.blur();
-    await reload();
+  select.addEventListener("change", () => {
+    if (select.value === entry.mode) return slot.replaceChildren();
+    const form = reasonForm("Применить", "Почему меняем", async (reason) => {
+      await api.setGuard(entry.guard_key, select.value, reason, entry.version);
+      document.activeElement?.blur();
+      await reload();
+    }, { caption: `Почему «${word(select.value)}»` });
+    slot.replaceChildren(form);
+    form.querySelector("input").focus();
   });
-  form.prepend(select);
+  const changed = entry.changed_by === "system" ? null
+    : h("p", { class: "faint" }, `${who(entry.changed_by)}, ${when(entry.updated_at)}: ${entry.reason}`);
   return h("li", { "data-guard": entry.guard_key },
-    h("p", {}, h("b", {}, entry.title), ` — ${word(entry.mode)}`),
-    h("p", { class: "muted" }, `Ловит: ${entry.why}`),
-    h("p", { class: "faint" }, `${who(entry.changed_by)}, ${when(entry.updated_at)}: ${entry.reason}`),
-    form);
+    h("div", { class: "guard-row" },
+      // режим виден в самом переключателе: повторять его текстом не нужно
+      h("div", {}, h("p", {}, h("b", {}, entry.title)),
+        h("p", { class: "muted" }, `Ловит: ${entry.why}`), changed),
+      select),
+    slot);
 }
 
 function hit(entry, titles, open) {
@@ -50,7 +65,7 @@ function hit(entry, titles, open) {
     ? h("button", { type: "button", class: "ghost", onclick: () => open("task", { room: entry.room, taskId: entry.task_id }) }, "задача")
     : null;
   return h("li", { "data-hit": entry.guard_key },
-    h("p", {}, h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${agentName(entry.actor)} · ${entry.action}`),
+    h("p", {}, h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${agentName(entry.actor)} · ${ACTIONS[entry.action] ?? entry.action}`),
     h("p", { class: "muted" }, entry.reason), h("p", { class: "faint" }, when(entry.at), task ? " · " : "", task));
 }
 

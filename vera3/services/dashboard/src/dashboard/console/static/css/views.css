@@ -85,3 +85,8 @@ details > summary { cursor: pointer; color: var(--text-2); }
 .figures { display: flex; flex-wrap: wrap; gap: 28px; }
 .figure b { display: block; font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .figure span { color: var(--text-2); font-size: 13px; }
+
+/* настройки */
+.guard-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.guard-row select { flex: none; min-width: 190px; }
+@container (max-width: 560px) { .guard-row { flex-direction: column; gap: 8px; } .guard-row select { width: 100%; } }
