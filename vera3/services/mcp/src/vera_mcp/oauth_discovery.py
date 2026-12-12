@@ -31,7 +31,8 @@ def authorization_server_metadata() -> dict:
 
 
 def memory_resource_metadata() -> dict:
-    return {"resource": MEMORY_RESOURCE, "authorization_servers": [PUBLIC_ORIGIN],
+    # Строкой точно как `issuer` сервера (со слешем): клиент сверяет их посимвольно.
+    return {"resource": MEMORY_RESOURCE, "authorization_servers": [str(settings().issuer_url)],
             "scopes_supported": MEMORY_SCOPES, "bearer_methods_supported": ["header"],
             "resource_name": "Vera memory"}
 
