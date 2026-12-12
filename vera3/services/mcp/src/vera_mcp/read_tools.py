@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 from vera_shared.events import queries
+from vera_shared.events.neighbours import neighbours
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.graph import event_links
 from vera_shared.graph.context import entity_context_payload
@@ -47,8 +48,9 @@ async def search(
     participant_ids: IdList = None, mentioned_ids: IdList = None, author_ids: IdList = None,
     with_owner: bool = False, source: str | None = None, kind: Kind | None = None,
     start: str | None = None, end: str | None = None,
+    context: Annotated[int, Field(ge=0, le=5)] = 2,
 ) -> dict[str, Any]:
-    """Гибридный поиск (смысл + полнотекст) по всему мозгу. Фильтры (все через AND): participant_ids — где были ВСЕ эти люди (автор/получатель/участник созвона), mentioned_ids — где их упомянули, author_ids — где писали они, with_owner — где был владелец, kind — call|message|email, source, start/end (ISO). Hybrid search; the people filters narrow candidates BEFORE ranking."""
+    """Гибридный поиск (смысл + полнотекст) по всему мозгу. Фильтры (все через AND): participant_ids — где были ВСЕ эти люди (автор/получатель/участник созвона), mentioned_ids — где их упомянули, author_ids — где писали они, with_owner — где был владелец, kind — call|message|email, source, start/end (ISO). context=N — к верхним попаданиям из чатов (telegram, slack) прикладываются по N соседних сообщений до и после (поле context; 0 — без них): часто ответ на найденный вопрос там. Hybrid search; the people filters narrow candidates BEFORE ranking."""
     flt = link_filter(participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end)
     url, secret = _search_conf()
     try:
@@ -57,6 +59,11 @@ async def search(
     except SearchUnavailable as e:
         raise RuntimeError(e.detail) from e
     results = redact_tree(data.get("results") or [])
+    owner = await owner_entity_id() if flt.with_owner and context and results else None
+    around = await neighbours([r["event_id"] for r in results[:limit]], context, flt, owner)
+    for r in results[:limit]:
+        if r["event_id"] in around:
+            r["context"] = redact_tree(around[r["event_id"]])
     return {"results": results[:limit], "count": min(len(results), limit),
             "truncated": len(results) > limit}
 
