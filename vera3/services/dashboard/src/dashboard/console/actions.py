@@ -20,8 +20,6 @@ from dashboard.tasks_service import (
     submit_answer,
 )
 
-OWNER_ACTOR = "owner"
-
 
 def require_same_origin(request: Request) -> None:
     if same_origin_or_403(request) is not None:
@@ -87,8 +85,7 @@ async def task_action(room: str, task_id: str, action: str, body: ReasonBody) ->
 async def set_guard(key: str, body: GuardBody,
                     store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
     return await _run(lambda: store.set_mode(
-        key, body.mode, reason=body.reason, expected_version=body.expected_version,
-        changed_by=OWNER_ACTOR))
+        key, body.mode, reason=body.reason, expected_version=body.expected_version))
 
 
 @router.post("/guards/{key}/rollback")
@@ -96,5 +93,4 @@ async def rollback_guard(
         key: str, body: RollbackBody,
         store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
     return await _run(lambda: store.rollback(
-        key, body.to_version, reason=body.reason, expected_version=body.expected_version,
-        changed_by=OWNER_ACTOR))
+        key, body.to_version, reason=body.reason, expected_version=body.expected_version))

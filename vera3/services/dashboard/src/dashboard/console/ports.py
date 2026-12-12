@@ -25,10 +25,10 @@ class GuardStore(Protocol):
     async def view(self) -> GuardsView: ...
 
     async def set_mode(self, key: str, mode: GuardMode, *, reason: str,
-                       expected_version: int, changed_by: str) -> None: ...
+                       expected_version: int) -> None: ...
 
     async def rollback(self, key: str, to_version: int, *, reason: str,
-                       expected_version: int, changed_by: str) -> None: ...
+                       expected_version: int) -> None: ...
 
 
 class PendingExecutorRegistry:
@@ -41,9 +41,9 @@ class PendingGuardStore:
         return GuardsView(available=False, stage="E7")
 
     async def set_mode(self, key: str, mode: GuardMode, *, reason: str,
-                       expected_version: int, changed_by: str) -> None:
+                       expected_version: int) -> None:
         raise NotAvailable("ограничители появятся с этапом E7")
 
     async def rollback(self, key: str, to_version: int, *, reason: str,
-                       expected_version: int, changed_by: str) -> None:
+                       expected_version: int) -> None:
         raise NotAvailable("ограничители появятся с этапом E7")
