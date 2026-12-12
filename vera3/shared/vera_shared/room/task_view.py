@@ -22,6 +22,8 @@ def task_dict(r: RoomTaskRow) -> dict[str, Any]:
             "updated_at": r.updated_at.isoformat(), "priority": r.priority, "owner": r.owner,
             "next_action": r.next_action, "refs": list(r.refs or []),
             "holder_session": r.holder_session, "holder_account": r.holder_account,
+            "holder_instance": r.holder_instance if live else None,
+            "holder_epoch": r.holder_epoch if live else None,
             "last_progress_at": _iso(r.last_progress_at),
             "last_progress_text": r.last_progress_text,
             "next_checkpoint_at": _iso(r.next_checkpoint_at), "project": r.project,

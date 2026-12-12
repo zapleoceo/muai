@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import require_instance_if_canary
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import _unconfirmed_voice, apply_claim
 from vera_shared.timeutil import utc_naive_now
@@ -88,7 +90,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     session: str | None, account: str | None,
                     skip_ref_prefix: str | None = None,
                     required_ref: str | None = None,
-                    created_by: str | None = None) -> dict[str, Any] | None:
+                    created_by: str | None = None,
+                    instance: str | None = None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
     q = (select(RoomTaskRow.task_id).where(
@@ -107,9 +110,11 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     if required_ref:
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
     async with get_session() as s:
+        require_instance_if_canary(agent, await resolve_instance(s, agent, instance))
         candidates = (await s.execute(q)).scalars().all()
     for task_id in candidates:
         async with get_session() as s:
+            identity = await resolve_instance(s, agent, instance)
             row = (await s.execute(
                 select(RoomTaskRow).where(RoomTaskRow.room == room,
                                           RoomTaskRow.task_id == task_id)
@@ -127,7 +132,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     for r in row.refs or []):
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
-                        session=session, account=account)
+                        session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
                                fencing_token=row.fencing_token, data={"via": "next"})

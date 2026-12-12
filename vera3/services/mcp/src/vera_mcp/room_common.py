@@ -14,6 +14,8 @@ Agent = Annotated[str, Field(min_length=1, max_length=64)]
 Consumer = Annotated[str, Field(pattern=r"^[a-z0-9_.-]{1,64}$")]
 Project = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Paths = Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=50)]
+# handle экземпляра из room_instance_hello; без него — старый режим аренды (legacy)
+Instance = Annotated[str | None, Field(max_length=200)]
 MAX_BODY_CHARS = 20_000
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 4 * 3600

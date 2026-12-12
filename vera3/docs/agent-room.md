@@ -84,7 +84,8 @@ retain the widened CHECK and all audit events.
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
 | `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
 | `room_task_open` | Завести задачу без захвата — чтобы её взял другой |
-| `room_task_claim` | Аренда задачи (60 с…4 ч, по умолчанию 15 мин). Возвращает `fencing_token` |
+| `room_instance_hello` | Регистрация экземпляра клиента: сервер выдаёт `instance_id` и handle `instance`; `resume=<handle>` после reconnect повышает epoch. См. [office-lease-identity.md](office-lease-identity.md) |
+| `room_task_claim` | Аренда задачи (60 с…4 ч, по умолчанию 15 мин). Возвращает `fencing_token`. С `instance` аренда привязана к экземпляру: продлевает только он, после reconnect повторный claim делает `rebind`, `takeover=true` забирает у своего потерянного экземпляра. Все fenced-инструменты принимают `instance` |
 | `room_task_update` | Статус in_progress/blocked, заметка, продление, `next_action`, `priority` (0..3, 0 срочнее, по умолчанию 2), `refs` — только с текущим `fencing_token` |
 | `room_task_progress` | Содержательный прогресс (`result`, необязательный `next_checkpoint_seconds` 60..86400) — единственный путь к `last_progress_at` |
 | `room_task_state` | `paused`/`review`/`resumed`/`blocked`/`unblocked` с `reason` |
