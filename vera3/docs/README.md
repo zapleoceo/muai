@@ -29,6 +29,7 @@ in the commit message (for cosmetic refactors only).
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
 | [office-ports.md](./office-ports.md) | Офис v2, E0: замороженные контракты портов TaskSource/Executor/ModelGateway/AgentRunner/Notifier, DDL новых таблиц, словарь событий |
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
+| [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |
 
 ## How to update
 
