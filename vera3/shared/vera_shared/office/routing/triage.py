@@ -3,8 +3,13 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from vera_shared.office.ports.model_gateway import (
-    Completed, Completion, Failed, ModelGateway, QuotaWait,
+    Completed,
+    Completion,
+    Failed,
+    ModelGateway,
+    QuotaWait,
 )
+
 from .policy import TriageAdvice
 
 
