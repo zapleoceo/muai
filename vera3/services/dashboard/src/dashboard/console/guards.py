@@ -7,7 +7,13 @@ from typing import Any
 from vera_shared.office.policy import settings
 from vera_shared.office.policy.catalog import UnknownGuard
 
-from dashboard.console.contracts import Guard, GuardChange, GuardHit, GuardMode, GuardsView
+from dashboard.console.contracts import (
+    Guard,
+    GuardChange,
+    GuardHit,
+    GuardMode,
+    GuardsView,
+)
 from dashboard.console.ports import GuardConflict, GuardNotFound
 
 OWNER = "owner"

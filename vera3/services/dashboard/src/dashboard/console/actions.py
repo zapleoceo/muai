@@ -11,7 +11,12 @@ from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
 from dashboard.console import deps, session
 from dashboard.console.contracts import GuardMode
-from dashboard.console.ports import GuardConflict, GuardNotFound, GuardStore, NotAvailable
+from dashboard.console.ports import (
+    GuardConflict,
+    GuardNotFound,
+    GuardStore,
+    NotAvailable,
+)
 from dashboard.csrf import same_origin_or_403
 from dashboard.tasks_service import (
     owner_move,

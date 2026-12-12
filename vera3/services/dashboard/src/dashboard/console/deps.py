@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from dashboard.console.guards import PolicyGuardStore
-from dashboard.console.ports import ExecutorRegistry, GuardStore, PendingExecutorRegistry
+from dashboard.console.ports import (
+    ExecutorRegistry,
+    GuardStore,
+    PendingExecutorRegistry,
+)
 from dashboard.console.sites import SiteAnalytics, get_analytics
 
 
