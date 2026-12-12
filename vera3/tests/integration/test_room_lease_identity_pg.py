@@ -227,8 +227,8 @@ async def test_next_task_binds_the_lease_to_the_instance(pg_db):
     await open_task(room=ROOM, task_id=TASK, agent="dot", title="t", paths=None,
                     auto_pickup=True)
     a, b = await _hello(), await _hello()
-    got = await next_task(room=ROOM, agent="claude", lease_seconds=600,
-                          instance=a["instance"])
+    got = await next_task(room=ROOM, agent="claude", project=None, lease_seconds=600,
+                          session=None, account=None, instance=a["instance"])
     assert got is not None and got["holder_instance"] == a["instance_id"]
     with pytest.raises(StaleLease):
         await update(room=ROOM, task_id=TASK, agent="claude",
