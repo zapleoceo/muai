@@ -1,38 +1,47 @@
 body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
 #stage { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+
 #dock {
-  display: flex; gap: 4px; padding: 6px; background: var(--surface);
-  border-top: 1px solid var(--line); padding-bottom: max(6px, env(safe-area-inset-bottom));
+  display: flex; gap: 4px; padding: 8px 12px; background: var(--surface);
+  border-top: 1px solid var(--line); padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
-#dock button { border-color: transparent; background: none; }
-#dock button[aria-current="true"] { background: var(--bg); border-color: var(--line); }
+#dock button { border-color: transparent; background: none; color: var(--text-2); font-size: 14px; }
+#dock button:hover { color: var(--text); background: var(--raised); }
+#dock button[aria-current="true"] { color: var(--text); background: var(--raised); border-color: var(--line); }
+#dock .badge-count { background: var(--accent); color: var(--accent-ink); border-radius: 99px;
+  font-size: 12px; font-weight: 700; padding: 0 7px; line-height: 20px; }
 #dock .spacer { flex: 1; }
+@media (min-width: 1024px) { #dock .mobile-only { display: none; } }
 
 .window {
   position: absolute; display: flex; flex-direction: column; overflow: hidden; resize: both;
-  min-width: 320px; min-height: 200px; max-width: 100%; max-height: 100%;
+  min-width: 360px; min-height: 240px; max-width: 100%; max-height: 100%;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  box-shadow: 0 8px 28px rgb(0 0 0 / .25);
+  box-shadow: var(--shadow); animation: open .18s var(--ease);
 }
-.window.focused { border-color: var(--accent); }
+.window.focused { border-color: var(--line-strong); }
+.window.maximized { inset: 8px !important; width: auto !important; height: auto !important; resize: none; }
+@keyframes open { from { opacity: 0; transform: translateY(6px) scale(.985); } }
 .titlebar {
-  display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px; cursor: move;
-  border-bottom: 1px solid var(--line); user-select: none; touch-action: none;
+  display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; cursor: move;
+  border-bottom: 1px solid var(--line); user-select: none; touch-action: none; color: var(--text-2);
 }
-.titlebar h2 { flex: 1; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.titlebar button { border: 0; background: none; padding: 2px 8px; }
-.body { flex: 1; overflow: auto; padding: 12px; container-type: inline-size; }
+.titlebar h2 { flex: 1; font-size: 14px; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.titlebar button { border: 0; background: none; padding: 6px; color: var(--text-2); }
+.titlebar button:hover { background: var(--raised); color: var(--text); }
+.body { flex: 1; overflow: auto; padding: 20px 24px 28px; container-type: inline-size; }
 
-.panel { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--surface); }
-.panel .titlebar { cursor: default; padding-block: 8px; }
+.panel { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--page);
+  animation: open .18s var(--ease); }
+.panel .titlebar { cursor: default; padding: 12px 12px 12px 16px; background: var(--page); }
+.panel .titlebar h2 { font-size: 17px; }
+.panel .body { padding: 16px 16px 24px; }
 
 @media (max-width: 1023px) {
-  #dock { justify-content: space-around; }
-  #dock .spacer { display: none; }
-  #dock button { flex: 1; min-width: 0; min-height: 44px; padding: 6px 2px; }
+  #dock { justify-content: space-around; padding-inline: 4px; gap: 0; }
+  #dock .spacer, #dock .desktop-only { display: none; }
+  #dock button { flex: 1; min-width: 0; min-height: 52px; flex-direction: column; gap: 2px;
+    font-size: 11px; padding: 6px 2px; position: relative; }
+  #dock .badge-count { position: absolute; top: 2px; left: calc(50% + 6px); font-size: 11px; line-height: 18px; }
   button, .button, input, select { min-height: 44px; }
-}
-@media (max-width: 519px) {
-  #dock { gap: 0; padding-inline: 2px; }
-  #dock button { font-size: 11px; padding-inline: 0; }
 }

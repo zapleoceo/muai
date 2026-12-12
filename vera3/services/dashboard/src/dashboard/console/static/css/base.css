@@ -1,29 +1,51 @@
+/* Тёмная тема пульта. Цвета серий и статусов проверены валидатором палитры
+   (docs/office-panel.md): все ≥ 3:1 к --surface, текст ≥ 4.5:1 (AA). */
 :root {
-  --bg: #101114; --surface: #181a1f; --line: #2a2d34; --text: #e7e8ea; --muted: #8b9099;
-  --accent: #6ea8fe; --good: #5fce8f; --warn: #e6b454; --bad: #f07178;
-  --radius: 8px; --font: 14px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #eceef1; --surface: #fff; --line: #d9dce1; --text: #1b1d21; --muted: #646a73;
-    --accent: #1d63d8; --good: #18794e; --warn: #8a5a00; --bad: #b42318;
-  }
+  color-scheme: dark;
+  --page: #0e1116; --surface: #171b22; --raised: #1e232c; --hover: #252b36;
+  --line: #2a303b; --line-strong: #3a4250;
+  --text: #eceff4; --text-2: #a7b0be; --text-3: #8a93a3;
+  --accent: #7aa7ff; --accent-ink: #0e1116; --accent-wash: rgb(122 167 255 / .12);
+  --good: #3cc463; --warning: #fbb315; --serious: #f18a59; --critical: #f06465;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --radius: 12px; --radius-s: 8px;
+  --shadow: 0 1px 0 rgb(255 255 255 / .03) inset, 0 12px 32px rgb(0 0 0 / .35);
+  --font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ease: cubic-bezier(.2, .7, .2, 1);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
-body { background: var(--bg); color: var(--text); font: var(--font); }
-h1, h2, h3 { margin: 0; font-weight: 600; }
-h2 { font-size: 16px; }
-h3 { font-size: 13px; color: var(--muted); margin: 16px 0 6px; }
+body { background: var(--page); color: var(--text); font: var(--font); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 24px; font-weight: 650; letter-spacing: -.01em; }
+h2 { font-size: 17px; font-weight: 600; }
+h3 { font-size: 13px; font-weight: 600; color: var(--text-2); text-transform: none; }
 a { color: var(--accent); }
-.muted { color: var(--muted); }
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); font-size: 13px; }
+svg.icon { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
 button, .button, input, select, textarea {
-  font: inherit; color: inherit; background: var(--surface);
-  border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 12px;
+  font: inherit; color: inherit; background: var(--raised);
+  border: 1px solid var(--line); border-radius: var(--radius-s); padding: 8px 14px;
 }
-button, .button { cursor: pointer; text-decoration: none; display: inline-block; }
+button, .button { cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
+  gap: 8px; transition: background .15s var(--ease), border-color .15s var(--ease), transform .1s; }
+button:hover, .button:hover { background: var(--hover); border-color: var(--line-strong); }
+button:active { transform: translateY(1px); }
 button:disabled { opacity: .5; cursor: default; }
-.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-.danger { color: var(--bad); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.login { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+input:focus, textarea:focus, select:focus { border-color: var(--accent); outline: none; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.primary:hover { background: #95b9ff; border-color: #95b9ff; }
+.ghost { background: none; border-color: transparent; }
+.danger { color: var(--critical); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.login { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
+.login .muted { max-width: 320px; text-align: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

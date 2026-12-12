@@ -1,8 +1,9 @@
 /** Рабочий стол: перетаскиваемые окна; положение помнит только этот браузер. */
 import { APPS, windowKey } from "../apps.js";
 import { h } from "../dom.js";
+import { icon } from "../icons.js";
 
-const STORE = "console.windows.v1";
+const STORE = "console.windows.v2";
 const clamp = (value, max) => Math.min(Math.max(value, 0), Math.max(max, 0));
 
 function savedLayout() {
@@ -58,10 +59,10 @@ export function desktop(stage, { onChange }) {
     onChange(null);
   }
 
-  /** Без сохранённого места: очередь во весь стол, остальные — у правого края лесенкой. */
+  /** Без сохранённого места: первое окно и сводка — во весь стол, остальные — у правого края лесенкой. */
   function initial(id, size) {
     const offset = open.size * 28;
-    if (size === "fill") return [16, 16, stage.clientWidth - 32, stage.clientHeight - 32];
+    if (size === "fill" || open.size === 0) return [16, 16, stage.clientWidth - 32, stage.clientHeight - 32];
     const [w, hh] = size;
     return [stage.clientWidth - w - 16 - offset, 16 + offset, w, Math.max(hh, stage.clientHeight * 0.6)];
   }
@@ -81,9 +82,12 @@ export function desktop(stage, { onChange }) {
     const key = windowKey(id, params);
     if (open.has(key)) return focus(key);
     const body = h("div", { class: "body" });
-    const bar = h("header", { class: "titlebar" }, h("h2", {}, APPS[id].title),
-      h("button", { type: "button", "aria-label": "Закрыть", onclick: () => close(key) }, "✕"));
-    const frame = h("section", { class: "window", "data-window": key, "aria-label": APPS[id].title }, bar, body);
+    const frame = h("section", { class: "window", "data-window": key, "aria-label": APPS[id].title });
+    const toggle = () => frame.classList.toggle("maximized");
+    const bar = h("header", { class: "titlebar", ondblclick: toggle }, icon(APPS[id].icon), h("h2", {}, APPS[id].title),
+      h("button", { type: "button", "aria-label": "Развернуть", onclick: toggle }, icon("max")),
+      h("button", { type: "button", "aria-label": "Закрыть", onclick: () => close(key) }, icon("close")));
+    frame.append(bar, body);
     place(frame, id, APPS[id].size);
     stage.append(frame);
     const view = APPS[id].render(body, { params, open: show });

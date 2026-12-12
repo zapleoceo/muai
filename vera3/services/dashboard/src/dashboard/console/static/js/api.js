@@ -29,6 +29,7 @@ export const api = {
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
+  overview: () => request("api/overview"),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
   guards: () => request("api/guards"),

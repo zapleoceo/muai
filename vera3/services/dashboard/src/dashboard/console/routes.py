@@ -16,6 +16,8 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.console.executors import executors_view
+from dashboard.console.overview import overview
+from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore
 from dashboard.console.queue_view import queue_view, task_card
@@ -71,3 +73,8 @@ async def get_sites(
         return await analytics.report(host, days)
     except AnalyticsError as e:
         raise HTTPException(502, str(e)) from e
+
+
+@api.get("/overview", response_model=Overview)
+async def get_overview() -> Overview:
+    return await overview()

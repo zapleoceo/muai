@@ -28,6 +28,9 @@ class QueueItem(BaseModel):
     priority: int
     state: str
     state_label: str
+    state_since: datetime | None
+    # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
+    asks_owner: bool
     age_s: int | None
     progress_text: str | None
     progress_age_s: int | None
