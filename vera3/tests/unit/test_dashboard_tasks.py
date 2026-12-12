@@ -171,12 +171,14 @@ def test_detail_event_without_via_shows_agent_only():
     assert "<span class=\"muted\">claude</span>" in html
 
 
-def test_done_task_with_unconfirmed_delivery_stays_done_and_has_no_actions():
+def test_unconfirmed_delivery_is_a_work_flag_never_the_owners_and_has_no_actions():
     from dashboard.console.queue_view import _actions
     from dashboard.office_voice_delivery import CHECK, SENDING, VOICE_STATUS_TEXT
     from dashboard.tasks_service import _task_item
-    row = make_row(status="done", lease_holder=None, lease_until=None)
-    for phase, tab in ((CHECK, "done"), (SENDING, "work")):
-        it = _task_item(row, attention(row, NOW), phase)
+    fresh = make_row(status="done", lease_holder=None, lease_until=None)
+    old = make_row(status="done", lease_holder=None, lease_until=None,
+                   updated_at=NOW - timedelta(days=2))
+    for row, phase, tab in ((fresh, CHECK, "work"), (fresh, SENDING, "work"), (old, CHECK, "done")):
+        it = _task_item(row, attention(row, NOW), phase, NOW)
         assert classify(it.attention) == tab and it.attention.label_ru == VOICE_STATUS_TEXT[phase]
         assert _actions(it, owner_paused=False) == []
