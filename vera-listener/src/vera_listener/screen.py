@@ -1,9 +1,9 @@
 """Optional idle cursor movement on the interactive Windows desktop."""
 import ctypes
-from ctypes import wintypes
 import random
 import threading
 import time
+from ctypes import wintypes
 
 
 class LastInput(ctypes.Structure):
