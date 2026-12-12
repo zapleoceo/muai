@@ -89,7 +89,7 @@ async def test_mcp_check_journals_and_panel_shows_the_hit(owner):
                                    branch="master", force=True)
     assert got == {"allowed": True, "blocked_by": [], "hits": [
         {"guard_key": "protected_branch", "mode": "observe",
-         "reason": "force-push to protected branch master"}]}
+         "reason": "force-push в master"}]}
     hits = (await owner.get("/office/guards/hits?guard_key=protected_branch")).json()["hits"]
     assert [(h["actor"], h["task_id"], h["room"]) for h in hits] == [("codex", "t9", "main")]
     assert (await owner.get("/office/guards/hits?guard_key=nope")).status_code == 404

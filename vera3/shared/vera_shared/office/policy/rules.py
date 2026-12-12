@@ -13,15 +13,32 @@ _MONEY_SECRETS = frozenset({"payment", "secret_read", "credential_change"})
 _EFFECTS = frozenset({"deploy", "git_push", "branch_delete", *_DESTRUCTIVE, *_MONEY_SECRETS,
                       "send_message"})
 
+# Причины показываются владельцу в пульте — поэтому по-русски и по-человечески.
+KIND_LABELS = {
+    "deploy": "выкат", "git_push": "пуш", "branch_delete": "удаление ветки",
+    "db_delete": "удаление данных в БД", "db_drop": "удаление таблицы",
+    "file_delete": "удаление файлов", "volume_delete": "удаление тома",
+    "payment": "платёж", "secret_read": "чтение секрета",
+    "credential_change": "смена учётных данных", "send_message": "отправка сообщения",
+}
+
+
+def _label(kind: str) -> str:
+    return KIND_LABELS.get(kind, kind)
+
+
+def _hours(age_s: int) -> int:
+    return age_s // 3600
+
 
 def backup_before_delete(action: GuardAction) -> str | None:
     if action.kind not in _DESTRUCTIVE:
         return None
     age = action.facts.backup_age_s
     if age is None:
-        return "no backup reported before a destructive action"
+        return "удаление без бэкапа"
     if age > BACKUP_MAX_AGE_S:
-        return f"latest backup is {age} s old (> {BACKUP_MAX_AGE_S} s)"
+        return f"бэкапу {_hours(age)} ч — старше суток"
     return None
 
 
@@ -30,9 +47,9 @@ def protected_branch(action: GuardAction) -> str | None:
     if branch not in PROTECTED_BRANCHES:
         return None
     if action.kind == "branch_delete":
-        return f"deleting protected branch {branch}"
+        return f"удаление ветки {branch}"
     if action.kind == "git_push" and action.facts.force is True:
-        return f"force-push to protected branch {branch}"
+        return f"force-push в {branch}"
     return None
 
 
@@ -41,20 +58,20 @@ def sim_live_call_deploy(action: GuardAction) -> str | None:
     if action.kind != "deploy" or project not in SIM_PROJECTS:
         return None
     if action.facts.live_call is True:
-        return "SIM deploy while a call is in progress"
+        return "выкат SIM во время звонка"
     if action.facts.live_send is True:
-        return "SIM deploy while a send is in progress"
+        return "выкат SIM во время отправки"
     return None
 
 
 def money_and_secrets(action: GuardAction) -> str | None:
     if action.kind in _MONEY_SECRETS:
-        return f"{action.kind} needs the owner's own hands"
+        return f"{_label(action.kind)} — только руками владельца"
     return None
 
 
 def untrusted_source_effect(action: GuardAction) -> str | None:
     trust = action.facts.trust_class or ""
     if trust in UNTRUSTED_CLASSES and action.kind in _EFFECTS:
-        return f"{action.kind} on a task from trust class {trust}"
+        return f"{_label(action.kind)} по задаче из внешнего источника"
     return None
