@@ -17,11 +17,12 @@ _SERVICE_LOCALPARTS = (
     "feedback", "digest", "updates", "update", "reply", "noreply-app",
     "account", "accounts", "service", "help", "notify", "payment", "payments",
     "statements", "receipts", "reviews", "analytics", "webinar",
+    "jira", "confluence", "security", "daemon",
 )
 _SERVICE_SUBDOMAINS = ("mail.", "email.", "alert.", "alerts.", "notification.",
                        "notifications.", "update.", "updates.", "reply.",
                        "newsletter.", "communication.", "communications.",
-                       "mailing.", "notificationmail.")
+                       "mailing.", "notificationmail.", "noreply.", "news.")
 
 
 def entity_kind_for_email(addr: str | None) -> str:
@@ -42,7 +43,8 @@ def entity_kind_for_email(addr: str | None) -> str:
     # совпадение по ЦЕЛОМУ токену, чтобы `supportive-care` не считался
     # `support`, а `informationsecurity` — `info`.
     tokens = local.split("+")[0].replace("_", "-").replace(".", "-").split("-")
-    if any(t in _SERVICE_LOCALPARTS for t in tokens):
+    # «noreply» бывает слеплен с соседним словом: `noreplycustsupport@`
+    if any(t in _SERVICE_LOCALPARTS or "noreply" in t for t in tokens):
         return "organization"
     if domain.startswith(_SERVICE_SUBDOMAINS):
         return "organization"

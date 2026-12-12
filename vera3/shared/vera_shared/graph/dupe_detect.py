@@ -11,6 +11,8 @@
 4. заглушка `tg_user_<id>` на месте чата с тем же tg_id;
 5. сервисные отправители, записанные как person.
 
+Случаи 6 и 7 (username из HR-профиля, адреса трекеров) — `dupe_links`.
+
 НЕ сливаются: тёзки с разными Telegram-аккаунтами; канал и его отдельная
 группа обсуждений.
 """
@@ -26,6 +28,7 @@ from vera_shared.graph.dupe_actions import (
     skip_action,
 )
 from vera_shared.graph.dupe_keys import name_key, org_domain, plain_name
+from vera_shared.graph.dupe_links import detect_username_links, tracker_renames
 from vera_shared.graph.dupe_orgs import detect_generic_names, detect_orgs
 from vera_shared.graph.dupe_snapshot import Ent, Snapshot
 from vera_shared.graph.identity import entity_kind_for_email
@@ -178,8 +181,14 @@ def build_plan(snap: Snapshot) -> list[Action]:
     merged = {i for a in orgs if a["action"] == "merge" for i in a["drop"]}
     retypes = [a for a in retypes if a["entity"] not in merged]
     generic = detect_generic_names(snap, renamed | merged)
+    generic += tracker_renames(snap, {a["entity"] for a in retypes} - renamed)
     # заглушка вливается в группу раньше, чем сама группа — в супергруппу
-    merges = [*detect_people(snap), *detect_placeholders(snap), *detect_migrated_chats(snap)]
+    # доказанные пары идут первыми: сущность, ушедшая в них, по имени уже не сливается
+    linked = detect_username_links(snap)
+    taken = {i for a in linked if a["action"] == "merge" for i in (a["keep"], *a["drop"])}
+    by_name = [a for a in detect_people(snap)
+               if a["action"] != "merge" or not taken & {a["keep"], *a["drop"]}]
+    merges = [*linked, *by_name, *detect_placeholders(snap), *detect_migrated_chats(snap)]
     ordered = [*retypes, *[a for a in (*orgs, *generic) if a["action"] == "rename"],
                *[a for a in orgs if a["action"] == "merge"], *merges,
                *[a for a in orgs if a["action"] == "skip"]]

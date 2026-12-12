@@ -620,7 +620,7 @@ $RUN --plan /reports/plan.json
 #    неоднозначное лежит в действиях с action=skip — их скрипт не применяет
 less /var/lib/vera3-reports/plan.json
 
-# 3. применение; без --report скрипт откажется. Можно по одному случаю: --case 4
+# 3. применение; без --report скрипт откажется. Можно по случаям (1–7): --case 6
 $RUN --apply /reports/plan.json --report /reports/rollback-$(date +%F).json
 
 # 4. откат всего (или упавшего на середине прогона) по отчёту

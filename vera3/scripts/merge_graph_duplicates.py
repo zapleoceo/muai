@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="куда писать отчёт для отката (обязателен с --apply)")
     p.add_argument("--snapshot", metavar="EXPORT.json",
                    help="планировать по SELECT-выгрузке, без подключения к БД")
-    p.add_argument("--case", type=int, action="append", choices=range(1, 6),
+    p.add_argument("--case", type=int, action="append", choices=range(1, 8),
                    help="применять только этот случай (можно повторять)")
     return p
 
