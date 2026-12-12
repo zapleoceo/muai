@@ -40,13 +40,13 @@ class FakeGuardStore:
         return GuardsView(available=True, items=items, history=self.history[::-1])
 
     async def set_mode(self, key: str, mode: GuardMode, *, reason: str,
-                       expected_version: int, by: str) -> None:
-        self._push(key, mode, reason, expected_version, by)
+                       expected_version: int, changed_by: str) -> None:
+        self._push(key, mode, reason, expected_version, changed_by)
 
     async def rollback(self, key: str, to_version: int, *, reason: str,
-                       expected_version: int, by: str) -> None:
+                       expected_version: int, changed_by: str) -> None:
         old = next(c for c in self.history if c.key == key and c.version == to_version)
-        self._push(key, old.mode, reason, expected_version, by)
+        self._push(key, old.mode, reason, expected_version, changed_by)
 
 
 def console_app(guards: FakeGuardStore | None = None) -> FastAPI:

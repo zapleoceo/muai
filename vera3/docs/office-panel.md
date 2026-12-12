@@ -42,7 +42,7 @@
 
 ## API
 
-Все ответы типизированы в `console/contracts.py`. Чтение — `console/routes.py`
+Все ответы типизированы в `console/contracts.py`; `Availability` помечает то, чего ещё нет. Чтение — `console/routes.py`
 (`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`),
 изменения — `console/actions.py`: сессия пульта плюс `require_same_origin`.
 

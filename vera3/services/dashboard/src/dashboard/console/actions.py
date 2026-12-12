@@ -13,7 +13,12 @@ from dashboard.console import deps, session
 from dashboard.console.contracts import GuardMode
 from dashboard.console.ports import GuardConflict, GuardStore, NotAvailable
 from dashboard.csrf import same_origin_or_403
-from dashboard.tasks_service import owner_move, owner_pause, owner_resolve_wait, submit_answer
+from dashboard.tasks_service import (
+    owner_move,
+    owner_pause,
+    owner_resolve_wait,
+    submit_answer,
+)
 
 OWNER_ACTOR = "owner"
 
@@ -83,7 +88,7 @@ async def set_guard(key: str, body: GuardBody,
                     store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
     return await _run(lambda: store.set_mode(
         key, body.mode, reason=body.reason, expected_version=body.expected_version,
-        by=OWNER_ACTOR))
+        changed_by=OWNER_ACTOR))
 
 
 @router.post("/guards/{key}/rollback")
@@ -92,4 +97,4 @@ async def rollback_guard(
         store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
     return await _run(lambda: store.rollback(
         key, body.to_version, reason=body.reason, expected_version=body.expected_version,
-        by=OWNER_ACTOR))
+        changed_by=OWNER_ACTOR))

@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from dashboard.console import deps, session
-from dashboard.console.contracts import ExecutorsView, GuardsView, QueueView, SlaView, TaskCard
+from dashboard.console.contracts import (
+    ExecutorsView,
+    GuardsView,
+    QueueView,
+    SlaView,
+    TaskCard,
+)
 from dashboard.console.executors import executors_view
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore

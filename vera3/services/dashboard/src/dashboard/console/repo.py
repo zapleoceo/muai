@@ -37,4 +37,4 @@ async def created_and_first_claim(
                     & (claims.c.task_id == RoomTaskRow.task_id))
          .where(RoomTaskRow.created_at >= since, RoomTaskRow.status != "cancelled",
                 func.lower(func.coalesce(RoomTaskRow.project, "")) != SANDBOX_PROJECT))
-    return [(created, at) for created, at in (await s.execute(q)).all()]
+    return list((await s.execute(q)).all())
