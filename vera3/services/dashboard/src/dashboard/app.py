@@ -17,6 +17,7 @@ from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
+from dashboard.console.mount import mount_console
 from dashboard.entities_routes import router as entities_router
 from dashboard.events_routes import router as events_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
@@ -66,6 +67,8 @@ for router in (
     approvals_router, hub_router, office_files_router,
 ):
     app.include_router(router)
+
+mount_console(app)
 
 
 @app.get("/favicon.svg")

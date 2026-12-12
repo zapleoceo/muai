@@ -1,0 +1,34 @@
+.toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.toolbar button[aria-pressed="true"] { border-color: var(--accent); }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows > li { border-bottom: 1px solid var(--line); }
+.row {
+  display: grid; width: 100%; gap: 10px; align-items: center; text-align: left;
+  border: 0; border-radius: 0; background: none; padding: 8px 4px;
+  grid-template-columns: 170px minmax(120px, 2fr) 64px minmax(120px, 2fr) 90px minmax(100px, 1.5fr);
+}
+.row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.row:hover { background: var(--bg); }
+@container (max-width: 760px) {
+  .row { grid-template-columns: 1fr auto; row-gap: 2px; }
+  .row > .title { grid-column: 1 / -1; grid-row: 1; white-space: normal; }
+  .row > .progress, .row > .next { grid-column: 1 / -1; }
+  .row > .next:empty { display: none; }
+}
+.row > .stage { font-size: 12px; white-space: normal; line-height: 1.3; }
+.stage.in_progress, .stage.done { color: var(--good); }
+.stage.unassigned, .stage.stale_progress, .stage.lease_expired, .stage.waiting { color: var(--warn); }
+.stage.needs_owner, .stage.blocked, .stage.recovery_hold { color: var(--bad); }
+
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 10px 0; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.events > li { padding: 6px 0; }
+.form { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.form input, .form textarea { flex: 1; min-width: 180px; }
+.error { color: var(--bad); }
+.figures { display: flex; flex-wrap: wrap; gap: 24px; margin: 8px 0 16px; }
+.figure b { display: block; font-size: 28px; font-weight: 600; }
+.figure.miss b { color: var(--bad); }
+.figure.hit b { color: var(--good); }

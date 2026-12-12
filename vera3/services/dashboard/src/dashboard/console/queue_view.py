@@ -1,0 +1,96 @@
+"""Очередь и карточка: сериализация того, что уже считают сервисы `/tasks`."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.redact_view import redact_tree, redact_view
+from vera_shared.room.attention import CANCELLED, DONE
+from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.contracts import (
+    AnswerView,
+    EventView,
+    Holder,
+    QuestionView,
+    QueueItem,
+    QueueView,
+    TaskCard,
+)
+from dashboard.tasks_questions_view import Questions
+from dashboard.tasks_service import TABS, TaskItem, load_detail, load_tabs
+
+DONE_LIMIT = 100
+
+
+def _text(value: str | None) -> str | None:
+    return redact_view(value) if value else None
+
+
+def _age(since: datetime | None, now: datetime) -> int | None:
+    return None if since is None else max(int((now - since).total_seconds()), 0)
+
+
+def queue_item(item: TaskItem, now: datetime) -> QueueItem:
+    row = item.row
+    live = row.lease_holder and row.lease_until is not None and row.lease_until > now
+    holder = Holder(agent=row.lease_holder, session=row.holder_session,
+                    account=row.holder_account, lease_until=row.lease_until) if live else None
+    return QueueItem(
+        room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
+        project=row.project, priority=row.priority, state=item.attention.state,
+        state_label=item.attention.label_ru, age_s=_age(row.created_at, now),
+        progress_text=_text(row.last_progress_text),
+        progress_age_s=_age(row.last_progress_at, now),
+        holder=holder, next_step=_text(row.next_action))
+
+
+async def queue_view(tab: str, now: datetime | None = None) -> QueueView:
+    now = now or utc_naive_now()
+    tab = tab if tab in TABS else "work"
+    tabs = await load_tabs(now)
+    items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
+    return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
+                     items=[queue_item(i, now) for i in items])
+
+
+def _event(event: RoomTaskEventRow) -> EventView:
+    return EventView(id=event.id, at=event.at, kind=event.kind, agent=event.agent,
+                     text=_text(event.text),
+                     data=redact_tree(event.data) if event.data else None)
+
+
+def _questions(questions: Questions) -> list[QuestionView]:
+    return [QuestionView(
+        qid=q.qid, asked_by=q.asked_by, question=redact_view(q.question), asked_at=q.asked_at,
+        status=q.status,
+        answers=[AnswerView(text=redact_view(a.text), by=a.answered_by, at=a.answered_at)
+                 for a in answers]) for q, answers in questions]
+
+
+def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
+    """Паузу берём из журнала: этап «ответ получен» или «ждёт ответа» её заслоняет."""
+    if item.attention.state in (DONE, CANCELLED):
+        return []
+    pause = "resume" if owner_paused else "pause"
+    wait = ["wait_resolve"] if item.row.waiting_until is not None else []
+    return ["continue", "snooze", pause, *wait, "cancel"]
+
+
+async def task_card(room: str, task_id: str, now: datetime | None = None) -> TaskCard | None:
+    now = now or utc_naive_now()
+    found = await load_detail(room, task_id, now)
+    if found is None:
+        return None
+    item, events, questions = found
+    row = item.row
+    async with get_session() as s:
+        owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
+    return TaskCard(
+        item=queue_item(item, now), note=_text(row.note), responsible=row.responsible,
+        owner=row.owner, created_by=row.created_by, created_at=row.created_at,
+        waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),
+        actions=_actions(item, owner_paused), events=[_event(e) for e in events],
+        questions=_questions(questions))

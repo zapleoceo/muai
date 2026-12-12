@@ -1,0 +1,137 @@
+"""API пульта поверх настоящих сервисов и SQLite: очередь, карточка, действия, заглушки."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from console_kit import FakeGuardStore, client, console_app, seed_tasks
+from dashboard.console.sla import summarize
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+
+CARD = "/console/api/tasks/main/T-held"
+NOW = datetime(2026, 12, 12, 12, 0)
+
+
+@pytest.mark.asyncio
+async def test_queue_has_stage_age_progress_holder_and_next_step(sqlite_db):
+    await seed_tasks()
+    async with client(console_app()) as c:
+        work = (await c.get("/console/api/queue?tab=work")).json()
+        mine = (await c.get("/console/api/queue?tab=me")).json()
+        junk = (await c.get("/console/api/queue?tab=nonsense")).json()
+    assert junk["tab"] == "work" and work["counts"] == {"work": 1, "me": 1, "done": 0}
+    assert [i["task_id"] for i in work["items"]] == ["T-free"]
+    held = mine["items"][0]
+    assert held["state"] == "needs_owner" and held["holder"]["agent"] == "claude"
+    assert held["next_step"] == "прогнать браузер" and held["age_s"] is not None
+    assert "abcdef123456" not in held["progress_text"]
+
+
+@pytest.mark.asyncio
+async def test_card_shows_events_questions_and_actions(sqlite_db):
+    await seed_tasks()
+    async with client(console_app()) as c:
+        card = (await c.get(CARD)).json()
+        missing = await c.get("/console/api/tasks/main/nope")
+    assert missing.status_code == 404
+    assert card["questions"][0]["question"] == "Какой домен?"
+    assert {"claimed", "progress", "question"} <= {e["kind"] for e in card["events"]}
+    assert card["actions"] == ["continue", "snooze", "pause", "cancel"]
+    assert "abcdef123456" not in str(card)
+
+
+@pytest.mark.asyncio
+async def test_owner_answers_pauses_and_cancels(sqlite_db):
+    qid = await seed_tasks()
+    async with client(console_app()) as c:
+        assert (await c.post(f"{CARD}/answer", json={"qid": qid, "text": "my.zapleo.com"})
+                ).json() == {"ok": True}
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "стоп"})).status_code == 200
+        paused = (await c.get(CARD)).json()
+        assert "resume" in paused["actions"]
+        assert (await c.post(f"{CARD}/actions/resume", json={"reason": "go"})).status_code == 200
+        free = "/console/api/tasks/main/T-free/actions"
+        assert (await c.post(f"{free}/cancel", json={"reason": "дубль"})).status_code == 200
+        done = (await c.get("/console/api/queue?tab=done")).json()
+        card = (await c.get("/console/api/tasks/main/T-free")).json()
+        again = await c.post(f"{free}/pause", json={"reason": "x"})
+    assert [i["task_id"] for i in done["items"]] == ["T-free"]
+    assert card["actions"] == [] and again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_actions_are_validated_and_owner_only(sqlite_db):
+    qid = await seed_tasks()
+    async with client(console_app()) as c:
+        assert (await c.post(f"{CARD}/actions/destroy", json={"reason": "x"})).status_code == 404
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": ""})).status_code == 422
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "  "})).status_code == 422
+        assert (await c.post(f"{CARD}/answer", json={"qid": qid + 99, "text": "x"})
+                ).status_code == 404
+        foreign = await c.post(f"{CARD}/actions/cancel", json={"reason": "x"},
+                               headers={"origin": "https://evil.example"})
+    assert foreign.status_code == 403
+    async with client(console_app(), signed_in=False) as c:
+        assert (await c.post(f"{CARD}/actions/cancel", json={"reason": "x"})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_executors_show_live_leases_instances_and_pending_registry(sqlite_db):
+    await seed_tasks()
+    async with get_session() as s:
+        s.add(RoomLeaseInstanceRow(instance_id="li_1", principal="claude", epoch=2,
+                                   secret_sha256="0" * 64, label="acer"))
+    async with client(console_app()) as c:
+        view = (await c.get("/console/api/executors")).json()
+    assert view["holders"][0]["tasks"] == ["T-held"]
+    assert view["instances"][0]["label"] == "acer" and "secret" not in str(view)
+    assert view["registry"] == {"available": False, "stage": "E1", "executors": []}
+
+
+@pytest.mark.asyncio
+async def test_guards_are_unavailable_until_their_stage(sqlite_db):
+    async with client(console_app()) as c:
+        view = (await c.get("/console/api/guards")).json()
+        change = await c.post("/console/api/guards/x", json={
+            "mode": "enforce", "reason": "r", "expected_version": 1})
+        undo = await c.post("/console/api/guards/x/rollback", json={
+            "to_version": 1, "reason": "r", "expected_version": 2})
+    assert view["available"] is False and view["stage"] == "E7" and view["items"] == []
+    assert change.status_code == 409 and undo.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_guard_change_history_rollback_and_version_conflict(sqlite_db):
+    path = "/console/api/guards/sla_watch"
+    async with client(console_app(FakeGuardStore())) as c:
+        assert (await c.post(path, json={"mode": "enforce", "reason": "пора",
+                                         "expected_version": 1})).status_code == 200
+        stale = await c.post(path, json={"mode": "off", "reason": "r", "expected_version": 1})
+        bad = await c.post(path, json={"mode": "maybe", "reason": "r", "expected_version": 2})
+        assert (await c.post(f"{path}/rollback", json={
+            "to_version": 1, "reason": "назад", "expected_version": 2})).status_code == 200
+        view = (await c.get("/console/api/guards")).json()
+    assert stale.status_code == 409 and bad.status_code == 422
+    assert view["items"][0]["mode"] == "observe" and view["items"][0]["version"] == 3
+    assert [h["version"] for h in view["history"]] == [3, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_sla_endpoint_counts_first_claims(sqlite_db):
+    await seed_tasks()
+    async with client(console_app()) as c:
+        report = (await c.get("/console/api/sla?days=1")).json()
+        assert (await c.get("/console/api/sla?days=0")).status_code == 422
+    assert report["claimed"] == 2 and report["measured"] == "first_claim"
+
+
+def test_summary_counts_misses_and_skips_fresh_unclaimed_tasks():
+    ago = lambda seconds: NOW - timedelta(seconds=seconds)  # noqa: E731
+    pairs = [(ago(100), ago(90)), (ago(100), ago(85)), (ago(2000), ago(1262)),
+             (ago(60), None), (ago(5), None)]
+    view = summarize(pairs, NOW, 7)
+    assert (view.total, view.claimed, view.within) == (4, 3, 2)
+    assert (view.share_pct, view.median_s, view.p95_s) == (50.0, 15.0, 738.0)
+    empty = summarize([], NOW, 7)
+    assert empty.share_pct is None and empty.median_s is None
