@@ -126,6 +126,8 @@ services:
       ROOM_ATTEST_ENABLED: ${ROOM_ATTEST_ENABLED:-0}
       ROOM_ATTEST_ACTORS: ${ROOM_ATTEST_ACTORS:-dot}
       ROOM_METADATA_ENABLED: ${ROOM_METADATA_ENABLED:-0}
+      OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-0}
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -300,6 +302,7 @@ services:
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
       # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг

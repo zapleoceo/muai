@@ -1,0 +1,69 @@
+"""SQL реестра исполнителей: строки под блокировкой, пробы эпохи, журнал, снимок."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.models_office_registry import (
+    OfficeExecutorEventRow,
+    OfficeExecutorRow,
+    OfficeProbeRow,
+)
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+
+
+async def executor_for_update(s: AsyncSession, executor_id: str) -> OfficeExecutorRow | None:
+    return (await s.execute(select(OfficeExecutorRow).where(
+        OfficeExecutorRow.executor_id == executor_id).with_for_update())).scalar_one_or_none()
+
+
+def add_event(s: AsyncSession, executor_id: str, kind: str, at: datetime,
+              data: dict[str, Any] | None = None) -> None:
+    s.add(OfficeExecutorEventRow(executor_id=executor_id, kind=kind, at=at, data=data or {}))
+
+
+async def probe_for_update(s: AsyncSession, probe_id: str) -> OfficeProbeRow | None:
+    return (await s.execute(select(OfficeProbeRow).where(
+        OfficeProbeRow.probe_id == probe_id).with_for_update())).scalar_one_or_none()
+
+
+async def open_probe(s: AsyncSession, executor_id: str, epoch: int) -> OfficeProbeRow | None:
+    """Последняя неотвеченная проба эпохи — единственная, на которую принимается ответ."""
+    return (await s.execute(select(OfficeProbeRow).where(
+        OfficeProbeRow.executor_id == executor_id, OfficeProbeRow.epoch == epoch,
+        OfficeProbeRow.state == "sent",
+    ).order_by(OfficeProbeRow.sent_at.desc()).limit(1).with_for_update())).scalar_one_or_none()
+
+
+async def probes_issued(s: AsyncSession, executor_id: str, epoch: int) -> tuple[int, datetime | None]:
+    count, last = (await s.execute(select(func.count(), func.max(OfficeProbeRow.sent_at)).where(
+        OfficeProbeRow.executor_id == executor_id, OfficeProbeRow.epoch == epoch))).one()
+    return int(count), last
+
+
+async def current_executors(s: AsyncSession, *, principals: frozenset[str] | None = None
+                            ) -> Sequence[OfficeExecutorRow]:
+    """Не отключённые исполнители, чей статус выставлен при текущей эпохе экземпляра."""
+    q = (select(OfficeExecutorRow)
+         .join(RoomLeaseInstanceRow,
+               RoomLeaseInstanceRow.instance_id == OfficeExecutorRow.executor_id)
+         .where(OfficeExecutorRow.status != "disabled",
+                OfficeExecutorRow.epoch == RoomLeaseInstanceRow.epoch)
+         .order_by(OfficeExecutorRow.executor_id))
+    if principals is not None:
+        q = q.where(OfficeExecutorRow.principal.in_(sorted(principals)))
+    return (await s.execute(q)).scalars().all()
+
+
+async def live_leases(s: AsyncSession, executor_ids: list[str], now: datetime) -> dict[str, int]:
+    if not executor_ids:
+        return {}
+    rows = (await s.execute(select(RoomTaskRow.holder_instance, func.count()).where(
+        RoomTaskRow.holder_instance.in_(executor_ids), RoomTaskRow.lease_until > now,
+    ).group_by(RoomTaskRow.holder_instance))).all()
+    return {executor_id: int(n) for executor_id, n in rows}

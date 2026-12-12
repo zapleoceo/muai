@@ -1,0 +1,95 @@
+# Реестр исполнителей Офиса v2 — адаптер SOL B для тени (E1, миграция 074)
+
+Чистые правила готовности SOL B (`office/registry/readiness.py`,
+[office-registry-sol-b.md](./office-registry-sol-b.md)) получают здесь хранение в
+Postgres, MCP-инструменты и выход в маршрутизацию: порты `ExecutorDirectory` и
+`ExecutorIndex` для `SolRouter` теневого диспетчера ([office-dispatch.md](./office-dispatch.md)).
+Только тень: инструменты задач не выдают, оферов и аренд нет, боевого accept нет.
+Решения по дизайну — Dot, room #8791.
+
+## Поток исполнителя
+
+1. `room_instance_hello` (E0, [office-lease-identity.md](./office-lease-identity.md)) —
+   handle экземпляра; исполнитель = экземпляр (`executor_id = instance_id`).
+2. `office_hello(instance, runtime, machine, account, projects_available, max_parallel)` —
+   строка `office_executors`, статус `enrolling`. Принципал — из токена, tier — из
+   серверного конфига. `projects_available` и прочее — заявка клиента (`HelloClaim`), в
+   снимок она не попадает. Повтор hello той же эпохи обновляет заявку и не трогает статус.
+   Hello после resume (эпоха экземпляра выросла) — `reconnect` SOL B: готовность
+   сброшена, событие `reconnect`.
+3. `office_wait(instance)` — без удержания соединения (в E1 оферов нет). Продлевает
+   живую готовность (`refresh_on_wait`, окно `READY_TTL_S` = 180 с; истёкшая —
+   `offline` и событие `ready_expired`). Исполнителю в `enrolling`/`offline` выдаёт пробу
+   `{probe_id, challenge, expires_at}` (`PROBE_TTL` 60 с).
+4. `office_probe_result(instance, probe_id, answer)` — ответ на пробу (challenge как есть).
+   Засчитанная проба текущей эпохи — единственный путь в `ready`.
+5. `office_state(instance, status, quota_state, quota_reset_at)` — самоотчёт
+   `busy`/`sleeping`/`quota`/`offline`; `ready` выставить нельзя (`NotAllowed`).
+
+Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP и только при
+`OFFICE_EXECUTOR_TOOLS=1` (`enabled()`); по умолчанию выключены.
+
+## Проба, повтор и утеря
+
+Проба доказывает живость экземпляра текущей эпохи и ничего больше. Сервер хранит
+дайджест challenge, не сам challenge, поэтому:
+
+- **Повтор того же ответа** на уже засчитанную пробу той же эпохи возвращает сохранённый
+  исход без записи и без продления окна; если окно истекло или эпоха сменилась —
+  `passed=true`, но текущий `ready=false` (`ready_until=None`).
+- **Утерянный challenge** не переотправляется: следующий `office_wait` после паузы
+  `PROBE_RETRY_PAUSE` (10 с) атомарно заменяет открытую пробу новой (старая — `expired`,
+  событие `probe_replaced`); ответ на старую не засчитывается.
+- **Лимит** — `MAX_PROBES_PER_EPOCH` (5) проб на эпоху; дальше пробы не выдаются до
+  нового resume.
+
+## Снимок для маршрутизации
+
+`PgExecutorDirectory.snapshots(now)` (`office/registry/directory.py`) берёт через
+`current_executors` неотключённых исполнителей, чей статус выставлен при текущей эпохе
+экземпляра (после resume без нового hello исполнитель из снимка пропадает). Для каждого:
+статус и `ready_until`, живые аренды экземпляра (`live_leases` по
+`room_tasks.holder_instance`), квота, `max_parallel`, `paused_until`; tier — `tier_of`
+на момент снимка.
+
+**Проекты.** Доступ к проекту и рабочему дереву проба не подтверждает, и заявку клиента
+сервер не принимает за доказательство (room #8791). Проекты в снимке — только от порта
+`ProjectAccess.verified(executor_id, epoch, now)`, серверно контролируемой read-only
+проверки известного ресурса. Такой проверки пока нет: `NoVerifiedAccess` → проектов нет →
+`route()` отвечает `none_eligible`. Это честное «некому», не ошибка.
+
+`PgExecutorIndex.executors_of(principals)` — текущие исполнители принципалов из допуска
+проекта; им `GrantPolicy` переводит допуск в `executor_id`.
+
+## Tier
+
+`OFFICE_EXECUTOR_TIERS=claude:primary,codex:primary` (`parse_tiers`, `tier_of`, сервисы
+`mcp` и `bot-telegram`). Неизвестный принципал — `UNRANKED`: правило маршрутизации не может
+его назвать (`rule_of` отклоняет), и `route()` его не ранжирует. По умолчанию конфиг пуст
+— боевые tier не назначены (Dot, #8791).
+
+## Хранение (миграция 074)
+
+Блоки контракта e0-1 дословно: `office_executors` (`OfficeExecutorRow`),
+`office_executor_events` (`OfficeExecutorEventRow`: `hello`, `reconnect`, `probe_issued`,
+`probe_replaced`, `probe_passed`/`probe_failed`/`probe_expired`, `ready_expired`,
+`state`), `office_probes` (`OfficeProbeRow`). Расширение e0-3:
+`office_executors.epoch` — эпоха экземпляра, при которой выставлен статус.
+
+SQL — `registry_repo.py`: строка исполнителя и проба берутся под `FOR UPDATE`
+(`executor_for_update`, `probe_for_update`, `open_probe`), счёт проб эпохи —
+`probes_issued`, журнал — `add_event`. Переводы — `rows.py`: `readiness_of`,
+`store_readiness`, `record_of`; время в БД naive UTC (`naive`, `naive_at`), наружу и в SOL
+B — aware UTC.
+
+Выкатка: после 073; бэкап → `apply_migration.sh 074_office_executor_registry.sql` →
+мёрж → деплой (`OFFICE_EXECUTOR_TOOLS=0`) → проверка тени → включение инструментов
+отдельным решением. Откат — redeploy прежнего кода; таблицы остаются.
+
+## Тесты
+
+`tests/unit/test_office_registry_adapter.py` — hello и tier, проба → ready, повтор
+ответа, замена утерянной пробы, лимит, resume, самоотчёт, снимок без проверки доступа и с
+ней, `shadow_router` до `ranked`. `tests/integration/test_office_registry_pg.py` — 074
+идемпотентна, гонка двух ответов на пробу, тень с реестром без эпох и аренд.
+`tests/unit/test_mcp_room_auth.py` — инструменты только с флагом и только room-токену.
