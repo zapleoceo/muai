@@ -382,7 +382,8 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   ручные термины из `app_control.voice_name_terms` (через запятую) и до 80 людей
   из рабочих проектов за 30 дней (`vera_shared/graph/voice_names.py`). Не
   прочитался — разговор принимается без него. Стенограмма в `content_extra`
-  остаётся как услышана.
+  остаётся как услышана. Код: `load_voice_names` и `merge_names` (выборка и дедуп),
+  `gateway.voice.name_reference` (сбой не теряет разговор), `names_block` (промпт).
 - В метаданных видно работу осмысления: `transcript_chars`, `windows`,
   `truncated`, `distilled`, `merged` (`llm` либо `mechanical`), `parts`.
 - Тело события собирает `voice.body_text()`: сводка, участники, темы, решения,
