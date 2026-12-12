@@ -1,0 +1,90 @@
+"""Соседние сообщения в выдаче MCP search: тот же чат, без повторов и скрытого."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from vera_mcp import read_tools as r
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.events.neighbours import neighbours
+
+pytestmark = pytest.mark.asyncio
+
+T0 = datetime(2026, 12, 1, 12, 0, 0)
+
+
+def event(eid: int, minutes: int, *, source: str = "telegram", status: str = "done",
+          text: str | None = None, **meta: Any) -> EventRow:
+    return EventRow(id=eid, source=source, source_event_id=str(eid), account="a",
+                    content_text=f"Date: x\n---\n{text or f'msg {eid}'}",
+                    occurred_at=T0 + timedelta(minutes=minutes),
+                    triage_status=status, metadata_=meta)
+
+
+async def add(*rows: EventRow) -> None:
+    async with get_session() as s:
+        s.add_all(rows)
+
+
+def ids(found: dict[int, list[dict[str, Any]]], hit: int) -> list[int]:
+    return [e["event_id"] for e in found.get(hit, [])]
+
+
+async def test_same_chat_both_sides_in_time_order(sqlite_db):
+    await add(event(1, -3, chat_id=7), event(2, -2, chat_id=7), event(3, -1, chat_id=7),
+              event(4, 0, chat_id=7), event(5, 1, chat_id=7, author_label="Я"),
+              event(6, 2, chat_id=8), event(7, 3, chat_id=7, status="hidden"),
+              event(8, 25 * 60, chat_id=7))
+    found = await neighbours([4], 2)
+    assert ids(found, 4) == [2, 3, 5]
+    assert found[4][2] == {"event_id": 5, "occurred_at": "2026-12-01T12:01:00",
+                           "author": "Я", "text": "msg 5"}
+
+
+async def test_hits_and_shown_neighbours_are_not_repeated(sqlite_db):
+    await add(*[event(i, i, chat_id=7) for i in range(1, 6)])
+    found = await neighbours([2, 3], 2)
+    assert ids(found, 2) == [1, 4]
+    assert ids(found, 3) == [5]
+
+
+async def test_same_second_messages_split_by_id(sqlite_db):
+    await add(event(1, 0, chat_id=7), event(2, 0, chat_id=7), event(3, 0, chat_id=7))
+    assert ids(await neighbours([2], 1), 2) == [1, 3]
+
+
+async def test_slack_thread_and_channel_feed(sqlite_db):
+    sl = {"source": "slack", "channel_id": "C1"}
+    await add(event(1, 0, ts="100", thread_ts="100", **sl),
+              event(2, 1, ts="101", thread_ts=None, **sl),
+              event(3, 2, ts="102", thread_ts="100", **sl),
+              event(4, 3, ts="103", thread_ts="100", **sl),
+              event(5, 4, ts="104", thread_ts=None, source="slack", channel_id="C2"))
+    assert ids(await neighbours([3], 3), 3) == [1, 4]
+    assert ids(await neighbours([1], 3), 1) == [2, 3, 4]
+    assert ids(await neighbours([2], 3), 2) == [1]
+
+
+async def test_sources_without_chats_and_long_text(sqlite_db):
+    await add(event(1, 0, source="gmail"), event(2, 1, chat_id=7),
+              event(3, 2, chat_id=7, text="слово " * 100))
+    assert await neighbours([1], 2) == {}
+    assert await neighbours([2], 0) == {}
+    body = (await neighbours([2], 2))[2][0]["text"]
+    assert len(body) <= 240 and body.endswith("…")
+
+
+async def test_mcp_search_attaches_context(sqlite_db):
+    await add(event(1, 0, chat_id=7, text="когда оплата?"),
+              event(2, 1, chat_id=7, text="в пятницу"))
+    data = {"results": [{"event_id": 1, "content_preview": "когда оплата?"}]}
+    with patch.object(r, "search_brain", AsyncMock(return_value=data)):
+        out = await r.search("оплата")
+    assert [e["text"] for e in out["results"][0]["context"]] == ["в пятницу"]
+    data = {"results": [{"event_id": 1}]}
+    with patch.object(r, "search_brain", AsyncMock(return_value=data)):
+        out = await r.search("оплата", context=0)
+    assert "context" not in out["results"][0]
