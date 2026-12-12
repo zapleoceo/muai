@@ -298,6 +298,8 @@ services:
       GATEWAY_URL: http://gateway:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
+      # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
+      OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг

@@ -99,6 +99,10 @@ provider_message_id, blocker)`. Повтор `idempotency_key` возвраща�
 квитанцию; `uncertain` не переотправляется. Адаптеры: Telegram
 (`office_notice_worker`), комната. Заглушка: `NotifierStub`.
 
+## Router (E1)
+
+Порт диспетчера к маршрутизации — `office/ports/router.py`, см. [office-dispatch.md](./office-dispatch.md#стык-с-маршрутизацией). Дополнение к e0-1, существующие порты не меняет.
+
 ## DDL новых таблиц
 
 `infra/sql/office_v2_e0_contract.sql` — не миграция. Поток, которому нужна таблица,
