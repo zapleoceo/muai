@@ -12,7 +12,6 @@ from vera_shared.db import models_office_guards  # noqa: F401
 from vera_shared.office.policy.action import GuardAction, GuardFacts
 from vera_shared.office.policy.service import check_action
 from vera_shared.room import questions, task_progress, tasks
-from vera_shared.timeutil import utc_naive_now
 
 BASE = "http://testserver"
 
