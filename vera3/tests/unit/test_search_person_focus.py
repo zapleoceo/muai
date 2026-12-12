@@ -55,8 +55,24 @@ def test_without_focus_ranking_is_unchanged():
 
 
 @pytest.mark.asyncio
-async def test_lookup_failure_leaves_the_pool_as_is(monkeypatch):
+async def test_lookup_failure_gives_no_focus(monkeypatch):
     monkeypatch.setattr(person_search, "resolve_people",
                         AsyncMock(side_effect=OperationalError("x", {}, Exception())))
-    found = Candidates([_cand(1, 1)], "fts")
-    assert await person_search.person_focus("с Ольгой Крячко", found) == (found, frozenset())
+    assert await person_search.person_pool("с Ольгой Крячко", ts_query="", q_vec=None) == []
+
+
+def test_person_pool_goes_first_and_becomes_the_focus():
+    found = Candidates([_cand(1, 1), _cand(2, 3)], "fts")
+    focus = person_search.merge_focus(found, [_cand(2, 3), _cand(9, 50)])
+    assert focus == frozenset({2, 9})
+    assert [c.id for c in found.rows] == [2, 9, 1]
+    assert person_search.merge_focus(found, []) == frozenset()
+
+
+def test_person_sql_reads_only_the_persons_events():
+    from brain_search.person_rows import person_rows_sql
+
+    sql = str(person_rows_sql(with_words=True, with_vec=True))
+    assert "entity_id IN" in sql and "ORDER BY event_id DESC" in sql
+    assert "ts_rank" in sql and "embedding_vec" in sql
+    assert "ts_rank" not in str(person_rows_sql(with_words=False, with_vec=False))

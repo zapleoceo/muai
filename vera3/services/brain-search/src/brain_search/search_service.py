@@ -6,6 +6,7 @@ HTTP здесь нет: маршрут в app.py только проверяет
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -20,7 +21,7 @@ from brain_search.identifiers import (
     is_identifier_only,
 )
 from brain_search.models import AnswerResponse, SearchQuery
-from brain_search.person_search import person_focus
+from brain_search.person_search import merge_focus, person_pool
 from brain_search.pipeline import embed_query, explicit_event_ids, query_terms
 from brain_search.query_parse import (
     explicit_title,
@@ -146,7 +147,7 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
     title = explicit_title(query.q)
     links = await link_scope(query)
     budget = LIVE if query.budget == "live" else DEFAULT
-    found = await fetch_candidates(
+    candidates = fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,
         project=None if exact_ids else project,
@@ -154,11 +155,13 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
         exact_event_ids=exact_ids, tickets=identifiers,
         title=title, phrase=phrase, budget=budget,
     )
-    focus: frozenset[int] = frozenset()
-    if not (exact_ids or phrase or links):
-        found, focus = await person_focus(
-            query.q, found, ts_query=ts, acc_words=acc_words, time_range=time_range,
-            project=project, q_vec=q_vec, limit=eff_limit, budget=budget)
+    if exact_ids or phrase or links:
+        found, pool = await candidates, []
+    else:
+        # человек из вопроса ищется параллельно: время — максимум двух, а не сумма
+        found, pool = await asyncio.gather(
+            candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec))
+    focus = merge_focus(found, pool)
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)
     if refusal is not None:

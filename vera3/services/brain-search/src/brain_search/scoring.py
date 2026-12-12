@@ -17,6 +17,7 @@ from brain_search.rows import Candidate
 from brain_search.source_links import source_url
 
 FOCUS_BONUS = 1.0
+FOCUS_RECENCY_FACTOR = 3.0
 
 
 def row_similarity(row: Any, q_vec: list[float] | None) -> float:
@@ -55,8 +56,11 @@ def score_candidates(rows, q_vec: list[float] | None, acc_words: list[str],
             score += c.importance / 200.0
         if focus and c.id in focus:
             score += FOCUS_BONUS
-        if not focus or c.id in focus:
+        if not focus:
             score += recency_bonus(c.occurred_at, recency, now)
+        elif c.id in focus:
+            # внутри событий человека «последний» значит последний: свежесть сильнее
+            score += recency_bonus(c.occurred_at, recency * FOCUS_RECENCY_FACTOR, now)
         account_l = (c.account or "").lower()
         if account_l and any(w in account_l for w in acc_words):
             score += 1.0
