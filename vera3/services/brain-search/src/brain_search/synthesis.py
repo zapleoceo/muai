@@ -128,10 +128,12 @@ def _redacted(r: SearchResult) -> SearchResult:
 
 
 def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int,
-                   *, recency: float = 0.0) -> list[SearchResult]:
+                   *, recency: float = 0.0,
+                   focus: frozenset[int] = frozenset()) -> list[SearchResult]:
     """Скоринг и первые `limit`, превью без секретов: общее у синтеза и `retrieve_only`."""
     return [_redacted(SearchResult(score=score, **info))
-            for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency)[:limit]]
+            for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency,
+                                         focus=focus)[:limit]]
 
 
 async def answer(
@@ -140,10 +142,11 @@ async def answer(
     summary: bool = False,
     eff_limit: int | None = None,
     project: str | None = None,
+    focus: frozenset[int] = frozenset(),
 ) -> AnswerResponse:
     """Скоринг → промпт → ответ. Общий хвост всех retrieval-веток."""
     results = ranked_results(rows, q_vec, acc_words, eff_limit or query.limit,
-                             recency=recency_weight(query.q))
+                             recency=recency_weight(query.q), focus=focus)
     full_text_by_id = {c.id: c.content_text for c in (Candidate.of(row) for row in rows)}
 
     self_ctx = await self_context()

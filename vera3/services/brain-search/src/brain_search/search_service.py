@@ -6,6 +6,7 @@ HTTP здесь нет: маршрут в app.py только проверяет
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -20,6 +21,7 @@ from brain_search.identifiers import (
     is_identifier_only,
 )
 from brain_search.models import AnswerResponse, SearchQuery
+from brain_search.person_search import merge_focus, person_pool
 from brain_search.pipeline import embed_query, explicit_event_ids, query_terms
 from brain_search.query_parse import (
     explicit_title,
@@ -143,26 +145,35 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
 
     identifiers = exact_identifiers(query.q)
     title = explicit_title(query.q)
-    found = await fetch_candidates(
+    links = await link_scope(query)
+    budget = LIVE if query.budget == "live" else DEFAULT
+    candidates = fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,
         project=None if exact_ids else project,
-        q_vec=q_vec, limit=eff_limit, links=await link_scope(query),
+        q_vec=q_vec, limit=eff_limit, links=links,
         exact_event_ids=exact_ids, tickets=identifiers,
-        title=title, phrase=phrase,
-        budget=LIVE if query.budget == "live" else DEFAULT,
+        title=title, phrase=phrase, budget=budget,
     )
+    if exact_ids or phrase or links:
+        found, pool = await candidates, []
+    else:
+        # человек из вопроса ищется параллельно: время — максимум двух, а не сумма
+        found, pool = await asyncio.gather(
+            candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec))
+    focus = merge_focus(found, pool)
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)
     if refusal is not None:
         return refusal
     if query.retrieve_only:
         return AnswerResponse(answer="", provider=None, cost_usd=0.0, results=ranked_results(
-            found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q)))
+            found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q),
+            focus=focus))
 
     return await synthesize(
         query.model_copy(update={"use_agent": False}) if phrase else query,
         found.rows, q_vec,
         acc_words=found.acc_words, summary=summary, eff_limit=eff_limit,
-        project=project.name if project and not exact_ids else None,
+        project=project.name if project and not exact_ids else None, focus=focus,
     )
