@@ -11,7 +11,7 @@ baseline v1 п. 3 (общий контракт + две реализации, о
 `shared/vera_shared/office/agents/draft.py`:
 
 - `AgentDraft(agent_def_id, name, model, app, persona, connectors, active)`;
-  `check_agent` — проверка (`InvalidDraft`), `agent_draft_from` — тело запроса пульта.
+  `check_agent` — проверка (`InvalidDraft`; коннекторы — `clean_connectors`, id — `check_id`), `agent_draft_from` — тело запроса пульта.
 - `model` — id модели брокера (`ModelGateway.catalog`); платного фолбэка нет.
 - `connectors` — **права хаба** в форме `hub_agents.allow`: `проект` или `проект/апстрим`
   (`normalize_allow` из `vera_shared.hub.names`, тот же разбор, что у хаба) → `scope`
