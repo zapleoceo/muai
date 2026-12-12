@@ -5,7 +5,12 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from vera_shared.office.ports.model_gateway import Completed, ModelInfo, QuotaWait
 from vera_shared.office.routing.policy import (
-    ExecutorSnapshot, OwnerPin, RoutingInput, RoutingRule, TriageAdvice, route,
+    ExecutorSnapshot,
+    OwnerPin,
+    RoutingInput,
+    RoutingRule,
+    TriageAdvice,
+    route,
 )
 from vera_shared.office.routing.triage import TriageWork, suggest
 
