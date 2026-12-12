@@ -29,7 +29,10 @@ def _aware(view: ExecutorSnapshot) -> ExecutorSnapshot:
 
 
 class SolRouter:
-    def __init__(self, *, room: str, projects: frozenset[str], policy: ExecutorPolicy,
+    """projects=None: список проектов не фиксируется, допуск решает политика (нет версии
+    допуска — «никому»); задача без проекта всё равно unknown_project."""
+
+    def __init__(self, *, room: str, projects: frozenset[str] | None, policy: ExecutorPolicy,
                  rules: RulesSource, directory: ExecutorDirectory) -> None:
         self._room, self._projects = room, projects
         self._policy, self._rules, self._directory = policy, rules, directory
@@ -37,7 +40,7 @@ class SolRouter:
     async def decide(self, ctx: RouteContext, now: datetime) -> RouteOutcome:
         if ctx.room != self._room:
             return RouteOutcome("untrusted_room")
-        if ctx.project is None or ctx.project not in self._projects:
+        if ctx.project is None or (self._projects is not None and ctx.project not in self._projects):
             return RouteOutcome("unknown_project")
         authorized = await self._policy.authorized(ctx.room, ctx.project)
         if not authorized:
