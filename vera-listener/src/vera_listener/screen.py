@@ -5,7 +5,6 @@ import threading
 import time
 from ctypes import wintypes
 
-
 # Offsets from the starting point, in pixels.
 PATH = ((0, 2), (-2, 2), (-2, 4), (0, 4), (0, 2), (2, 2), (2, 0), (0, 0))
 
