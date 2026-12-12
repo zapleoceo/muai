@@ -125,7 +125,8 @@ async def test_project_names_compare_by_one_canonical_key(sqlite_db, written, as
         ctx, NOW)).reason == "no_rule"
 
 
-@pytest.mark.parametrize("name", ["", "   ", "проект", "a b", "-vera", "x" * 65, "ИИ-звонилка"])
+@pytest.mark.parametrize("name", ["", "   ", "проект", "a b", "-vera", "x" * 65, "ИИ-звонилка",
+                                  "\u212aera", "\u017fim", "ve\u0131ra"])
 async def test_project_key_is_non_empty_ascii(sqlite_db, name) -> None:
     with pytest.raises(BadProjectKey):
         project_key(name)

@@ -13,7 +13,9 @@ class BadProjectKey(ValueError):
 
 
 def project_key(name: str) -> str:
-    key = name.strip().casefold()
+    stripped = name.strip()
+    # ASCII проверяется до casefold: он сводит часть не-ASCII (K, ſ) к ASCII-ключу (#8803)
+    key = stripped.casefold() if stripped.isascii() else ""
     if not KEY_RE.fullmatch(key):
         raise BadProjectKey(f"bad project {name!r}")
     return key

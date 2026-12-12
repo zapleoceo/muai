@@ -99,7 +99,8 @@ aware-времени в `route()` не ослаблена.
   наибольшая (`current_grant`). Все версии — журнал (`grant_history`,
   `project_grant_history` → `GrantVersion`). Нет версии, пустой список или битая
   запись (`principals_of`) — «никому». Проект — канонический ключ `project_key` (trim +
-  casefold, затем только непустой ASCII `KEY_RE` = `^[a-z0-9][a-z0-9_.-]{0,63}$`;
+  casefold, затем только непустой ASCII `KEY_RE` = `^[a-z0-9][a-z0-9_.-]{0,63}$`; ASCII
+  проверяется у исходного имени до casefold, иначе `K` (знак кельвина) или `ſ` дали бы ASCII-ключ;
   `office/routing/project_key.py`, room #8799): `Vera`, `vera` и ` VERA ` — один допуск;
   пишется и ищется только по ключу, недопустимое имя — `BadProjectKey`, а CHECK
   `ck_office_project_grants_key` (регулярное выражение) держит тот же алфавит в БД.
@@ -114,6 +115,9 @@ aware-времени в `route()` не ослаблена.
   (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
   тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Ключ журнала
   решения — room, task_id, offer_epoch и актуальная версия политики (room #8791).
+  `policy_version` — атрибут записанного решения, не ключ: идемпотентность тени — по
+  раунду `(room, task_id, offer_epoch, round)`, и смена допуска внутри эпохи раунды не
+  пересчитывает. Ключ принятия и пересчёта — забота E3/E4 (офер и CAS), не тени (#8796).
 - **Правила** — `office_routing_rules` (`OfficeRoutingRuleRow`, блок контракта e0-1
   дословно). `PgRulesSource` отдаёт активные правила типа задачи через `active_rules`;
   `rule_of` требует в `candidates` непустой список tier, иначе `ValueError` и тень пишет
