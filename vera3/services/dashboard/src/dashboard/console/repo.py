@@ -1,0 +1,40 @@
+"""SQL пульта, только чтение."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+
+SANDBOX_PROJECT = "sandbox"
+
+
+async def live_leases(s: AsyncSession, now: datetime) -> list[RoomTaskRow]:
+    q = (select(RoomTaskRow)
+         .where(RoomTaskRow.lease_holder.is_not(None), RoomTaskRow.lease_until > now,
+                RoomTaskRow.status.notin_(("done", "cancelled")))
+         .order_by(RoomTaskRow.lease_holder, RoomTaskRow.task_id))
+    return list((await s.execute(q)).scalars().all())
+
+
+async def recent_instances(s: AsyncSession, since: datetime) -> list[RoomLeaseInstanceRow]:
+    q = (select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.last_seen_at >= since)
+         .order_by(RoomLeaseInstanceRow.last_seen_at.desc()).limit(100))
+    return list((await s.execute(q)).scalars().all())
+
+
+async def created_and_first_claim(
+        s: AsyncSession, since: datetime) -> list[tuple[datetime, datetime | None]]:
+    """Боевые задачи окна: без отменённых (дубли) и проекта Sandbox."""
+    claims = (select(RoomTaskEventRow.room, RoomTaskEventRow.task_id,
+                     func.min(RoomTaskEventRow.at).label("at"))
+              .where(RoomTaskEventRow.kind == "claimed")
+              .group_by(RoomTaskEventRow.room, RoomTaskEventRow.task_id).subquery())
+    q = (select(RoomTaskRow.created_at, claims.c.at)
+         .outerjoin(claims, (claims.c.room == RoomTaskRow.room)
+                    & (claims.c.task_id == RoomTaskRow.task_id))
+         .where(RoomTaskRow.created_at >= since, RoomTaskRow.status != "cancelled",
+                func.lower(func.coalesce(RoomTaskRow.project, "")) != SANDBOX_PROJECT))
+    return list((await s.execute(q)).all())

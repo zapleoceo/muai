@@ -166,6 +166,9 @@ def client_of(ctx: Any) -> str:
     return ctx.request_context.request.scope.get(CLIENT_SCOPE_KEY, "unknown")
 
 
+MEMORY_PATH = "/mcp/memory"
+
+
 class BearerAuthMiddleware:
     """Чистый ASGI (не BaseHTTPMiddleware) — не буферизует стримы ответа."""
 
@@ -197,10 +200,19 @@ class BearerAuthMiddleware:
         if self.room_oauth is not None and (path in {
                 "/.well-known/oauth-authorization-server",
                 "/.well-known/oauth-protected-resource/mcp",
+                "/.well-known/oauth-protected-resource/mcp/memory",
                 "/authorize", "/token", "/register", "/revoke",
                 "/oauth/internal/consent"}):
+            from vera_mcp.oauth_discovery import discovery_response
+
+            if (response := discovery_response(path)) is not None:
+                await response(scope, receive, send)
+                return
             scope[REALM_SCOPE_KEY] = ROOM_REALM
             await self.app(scope, receive, send)
+            return
+        if path == MEMORY_PATH:
+            await self._memory(scope, receive, send)
             return
         provided = bearer_of(scope.get("headers", []))
         client = match_token(provided, load_tokens())
@@ -227,4 +239,30 @@ class BearerAuthMiddleware:
         else:
             scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)
             scope[REALM_SCOPE_KEY] = VERA_REALM
+        await self.app(scope, receive, send)
+
+    async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.
+
+        Токен и грант комнаты сюда не пускаются: у памяти свой ресурс."""
+        provided = bearer_of(scope.get("headers", []))
+        client = match_token(provided, load_tokens())
+        if client is None and self.room_oauth is not None and provided:
+            from vera_mcp.oauth_realms import MEMORY_SCOPES
+
+            grant = await self.room_oauth.load_memory_token(provided)
+            if grant is not None and set(MEMORY_SCOPES) <= set(grant.scopes):
+                client = grant.subject
+        if client is None:
+            challenge = "Bearer"
+            if self.room_oauth is not None:
+                from vera_mcp.oauth_discovery import memory_challenge
+
+                challenge = memory_challenge()
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": challenge})(scope, receive, send)
+            return
+        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
+        scope[CLIENT_SCOPE_KEY] = delegated_client(client, scope.get("headers", []))
+        scope[REALM_SCOPE_KEY] = VERA_REALM
         await self.app(scope, receive, send)

@@ -28,6 +28,7 @@ from brain_search.identifiers import (
 )
 from brain_search.models import AnswerResponse, HistoryItem, SearchQuery, SearchResult
 from brain_search.query_parse import SOURCE_PROMPT_NOTE
+from brain_search.recency import recency_weight
 from brain_search.rows import Candidate
 from brain_search.scoring import score_rows
 from brain_search.self_context import self_context
@@ -126,10 +127,11 @@ def _redacted(r: SearchResult) -> SearchResult:
     return r.model_copy(update=redact_fields(r.model_dump(include=_PREVIEW), text_keys=_PREVIEW))
 
 
-def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int) -> list[SearchResult]:
+def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int,
+                   *, recency: float = 0.0) -> list[SearchResult]:
     """Скоринг и первые `limit`, превью без секретов: общее у синтеза и `retrieve_only`."""
     return [_redacted(SearchResult(score=score, **info))
-            for score, info in score_rows(rows, q_vec, acc_words or [])[:limit]]
+            for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency)[:limit]]
 
 
 async def answer(
@@ -140,7 +142,8 @@ async def answer(
     project: str | None = None,
 ) -> AnswerResponse:
     """Скоринг → промпт → ответ. Общий хвост всех retrieval-веток."""
-    results = ranked_results(rows, q_vec, acc_words, eff_limit or query.limit)
+    results = ranked_results(rows, q_vec, acc_words, eff_limit or query.limit,
+                             recency=recency_weight(query.q))
     full_text_by_id = {c.id: c.content_text for c in (Candidate.of(row) for row in rows)}
 
     self_ctx = await self_context()

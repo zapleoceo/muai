@@ -36,6 +36,15 @@ from vera_shared.db.engine import get_session
 
 from vera_mcp.auth import load_room_tokens, match_token
 from vera_mcp.oauth_models import RoomOAuthClient, RoomOAuthGrant
+from vera_mcp.oauth_realms import (
+    MEMORY,
+    RESOURCES,
+    ROOM,
+    actors_for,
+    public_client_hosts,
+    realm_of_resource,
+    requested_realm,
+)
 from vera_mcp.room_oauth_config import (
     ACCESS_SECONDS,
     CODE_SECONDS,
@@ -81,15 +90,21 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                 decrypt(row.encrypted_info, secret=os.environ["ROOM_OAUTH_KEY"]))
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        if not client_info.client_id or not client_info.client_secret:
-            raise RegistrationError("invalid_client_metadata", "Confidential client required")
+        if not client_info.client_id:
+            raise RegistrationError("invalid_client_metadata", "Client id required")
         check_client_size(client_info)
-        if not client_info.redirect_uris or any(
-                (parsed := urlparse(str(uri))).scheme != "https"
-                or parsed.hostname not in allowed_redirect_hosts()
-                or parsed.username or parsed.password or parsed.fragment
-                for uri in client_info.redirect_uris):
+        parsed = [urlparse(str(uri)) for uri in client_info.redirect_uris or []]
+        hosts = [p.hostname for p in parsed]
+        if not parsed or any(
+                p.scheme != "https" or p.username or p.password or p.fragment
+                or p.hostname not in allowed_redirect_hosts() for p in parsed):
             raise RegistrationError("invalid_redirect_uri", "Redirect host is not approved")
+        # Публичный клиент (без секрета) — только для callback-хостов, которые так
+        # регистрируются (claude.ai); код ему защищает обязательный PKCE S256.
+        if not client_info.client_secret and (
+                client_info.token_endpoint_auth_method != "none"
+                or any(host not in public_client_hosts() for host in hosts)):
+            raise RegistrationError("invalid_client_metadata", "Confidential client required")
         async with get_session() as db:
             db.add(RoomOAuthClient(
                 client_id=client_info.client_id,
@@ -99,10 +114,13 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def authorize(self, client: OAuthClientInformationFull,
                         params: AuthorizationParams) -> str:
-        if params.resource not in (None, RESOURCE) or set(params.scopes or SCOPES) != set(SCOPES):
-            raise AuthorizeError("invalid_scope", "Only the room resource and scopes are available")
+        realm, scopes = requested_realm(params.resource, params.scopes)
+        if not actors_for(realm):
+            raise AuthorizeError("access_denied", f"No agent may receive the {realm} realm")
         ticket = secrets.token_urlsafe(32)
-        data = params.model_copy(update={"resource": RESOURCE}).model_dump(mode="json")
+        data = params.model_copy(update={
+            "resource": RESOURCES[realm],
+            "scopes": scopes}).model_dump(mode="json")
         async with get_session() as db:
             await db.execute(delete(RoomOAuthGrant).where(
                 RoomOAuthGrant.expires_at < datetime.now(UTC)))
@@ -139,10 +157,11 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             row = await db.get(RoomOAuthGrant, grant_hash(refresh_token))
             if not grant_alive(row) or row.kind != "refresh" or row.client_id != client.client_id:
                 return None
+            data = json.loads(row.data_json)
             return RefreshToken(token=refresh_token, client_id=row.client_id,
-                                scopes=json.loads(row.data_json)["scopes"],
+                                scopes=data["scopes"],
                                 expires_at=int(row.expires_at.replace(tzinfo=UTC).timestamp()),
-                                resource=RESOURCE, subject=row.actor)
+                                resource=data.get("resource", RESOURCE), subject=row.actor)
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull,
                                      refresh_token: RefreshToken,
@@ -152,7 +171,8 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                                with_for_update=True)
             if not grant_alive(row) or row.kind != "refresh" or row.client_id != client.client_id:
                 raise TokenError("invalid_grant")
-            original = json.loads(row.data_json)["scopes"]
+            stored = json.loads(row.data_json)
+            original = stored["scopes"]
             requested = scopes or original
             if not set(requested).issubset(set(original)):
                 raise TokenError("invalid_scope")
@@ -160,22 +180,33 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             await db.execute(delete(RoomOAuthGrant).where(
                 RoomOAuthGrant.family_id == row.family_id))
             await db.flush()
-            return await self._issue(db, client.client_id, row.actor, requested, RESOURCE)
+            return await self._issue(db, client.client_id, row.actor, requested,
+                                     stored.get("resource", RESOURCE))
 
     async def load_access_token(self, token: str) -> AccessToken | None:
+        """Токен комнаты. Его зовёт SDK перед комнатой, поэтому грант памяти здесь — None."""
         # Existing room-only keys remain valid while clients migrate.
         legacy_actor = match_token(token, load_room_tokens())
         if legacy_actor:
             return AccessToken(token=token, client_id="legacy-room", scopes=SCOPES,
                                resource=RESOURCE, subject=legacy_actor)
+        return await self.load_realm_token(token, ROOM)
+
+    async def load_memory_token(self, token: str) -> AccessToken | None:
+        return await self.load_realm_token(token, MEMORY)
+
+    async def load_realm_token(self, token: str, realm: str) -> AccessToken | None:
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(token))
-            if not grant_alive(row) or row.kind != "access" or row.actor not in allowed_actors():
+            if not grant_alive(row) or row.kind != "access":
                 return None
-            return AccessToken(token=token, client_id=row.client_id,
-                               scopes=json.loads(row.data_json)["scopes"],
+            data = json.loads(row.data_json)
+            resource = data.get("resource", RESOURCE)
+            if realm_of_resource(resource) != realm or row.actor not in actors_for(realm):
+                return None
+            return AccessToken(token=token, client_id=row.client_id, scopes=data["scopes"],
                                expires_at=int(row.expires_at.replace(tzinfo=UTC).timestamp()),
-                               resource=RESOURCE, subject=row.actor)
+                               resource=resource, subject=row.actor)
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         async with get_session() as db:
@@ -188,7 +219,8 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
 
     async def _issue(self, db, client_id: str, actor: str, scopes: list[str],
                      resource: str | None) -> OAuthToken:
-        if actor not in allowed_actors() or resource != RESOURCE:
+        realm = realm_of_resource(resource)
+        if realm is None or actor not in actors_for(realm):
             raise TokenError("invalid_grant")
         await db.execute(delete(RoomOAuthGrant).where(
             RoomOAuthGrant.expires_at < datetime.now(UTC)))
@@ -198,9 +230,10 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                                  (refresh, "refresh", REFRESH_SECONDS)):
             db.add(RoomOAuthGrant(token_hash=grant_hash(token), kind=kind,
                                   client_id=client_id, actor=actor,
-                                  data_json=json.dumps({"scopes": scopes}),
+                                  data_json=json.dumps({"scopes": scopes,
+                                                        "resource": RESOURCES[realm]}),
                                   expires_at=expiry_after(ttl), family_id=family))
-        log.info("room OAuth grant issued: client=%r actor=%r scopes=%s",
-                 client_id, actor, " ".join(scopes))
+        log.info("OAuth grant issued: realm=%s client=%r actor=%r scopes=%s",
+                 realm, client_id, actor, " ".join(scopes))
         return OAuthToken(access_token=access, expires_in=ACCESS_SECONDS,
                           refresh_token=refresh, scope=" ".join(scopes))

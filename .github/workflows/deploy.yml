@@ -214,6 +214,26 @@ jobs:
         run: mypy shared/vera_shared --ignore-missing-imports
         continue-on-error: true  # warning, not blocking yet
 
+  # Отдельно от `test`: тот уже идёт 11 минут из 12, а здесь нужен Chromium.
+  console-e2e:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera3/scripts/ci_install.sh
+      - name: Install
+        run: bash vera3/scripts/ci_install.sh e2e
+      - name: Console in Chromium (375/768/1280)
+        working-directory: vera3
+        env:
+          CONSOLE_E2E: "1"
+        run: pytest tests/unit/test_console_browser.py -q
+
   # ─── 4. Build gate ───────────────────────────────────────────────────────
   # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
   # на боевом хосте. Пуша нет — только сборка. Образы всё равно собираются на
@@ -257,7 +277,7 @@ jobs:
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    needs: [docs, quality, test, build]
+    needs: [docs, quality, test, console-e2e, build]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
@@ -337,7 +357,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, test, build, deploy]
+    needs: [docs, quality, test, console-e2e, build, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и
@@ -359,12 +379,13 @@ jobs:
           R_QUALITY: ${{ needs.quality.result }}
           R_TEST: ${{ needs.test.result }}
           R_BUILD: ${{ needs.build.result }}
+          R_E2E: ${{ needs['console-e2e'].result }}
           R_DEPLOY: ${{ needs.deploy.result }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
           FAILED=""
-          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "test:$R_TEST" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
+          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "test:$R_TEST" "console-e2e:$R_E2E" "build:$R_BUILD" "deploy:$R_DEPLOY"; do
             case "${pair#*:}" in
               failure) FAILED="$FAILED ${pair%%:*}";;
               cancelled) FAILED="$FAILED ${pair%%:*}(cancelled)";;
