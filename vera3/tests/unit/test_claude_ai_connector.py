@@ -107,6 +107,7 @@ async def test_discovery_offers_public_clients_and_a_memory_resource(oauth_env, 
         prm = (await c.get("/.well-known/oauth-protected-resource/mcp/memory")).json()
         assert prm["resource"] == MEMORY_RESOURCE
         assert prm["scopes_supported"] == ["memory:read", "memory:write"]
+        assert prm["authorization_servers"] == [meta["issuer"]]
         challenge = await c.post("/mcp/memory", json=LIST, headers=MCP_HEADERS)
         assert challenge.status_code == 401
         assert "oauth-protected-resource/mcp/memory" in challenge.headers["www-authenticate"]

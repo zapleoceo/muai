@@ -65,7 +65,9 @@ none`, callback `https://claude.ai/api/mcp/auth_callback`, PKCE S256 на каж
 (по умолчанию `claude.ai`); ChatGPT по-прежнему конфиденциальный. SDK объявляет только
 конфиденциальных клиентов, поэтому метаданные сервера и ресурс памяти отдаёт
 `oauth_discovery` (`authorization_server_metadata` добавляет `none`,
-`memory_resource_metadata`, `discovery_response`, `memory_challenge`). CIMD не
+`memory_resource_metadata`, `discovery_response`, `memory_challenge`). В `authorization_servers` ресурса памяти —
+строка ровно как `issuer` (`https://dima.veranda.my/`, со слешем): клиенты сверяют
+их посимвольно. CIMD не
 объявлен намеренно — без него claude.ai идёт через DCR.
 
 Кому что можно выдать: `ROOM_OAUTH_ACTORS` (комната) и `MEMORY_OAUTH_ACTORS`
