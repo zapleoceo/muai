@@ -203,3 +203,6 @@
 Правки `voice_speaker_set` и `entity_add_nickname` идут в `mcp_audit` (`target_kind` `speaker` /
 `nickname`) одной транзакцией с изменением. Таблицы `event_entities`, `entity_nicknames`,
 `voice_speaker_map` роли `vera_ro` не выданы: связи раскрывают личную переписку пар.
+
+Фильтр `with_owner` ищет владельца по `OWNER_TELEGRAM_ID`; переменная нужна каждому
+сервису, применяющему фильтры, включая `brain-search` (без неё `/search` отвечает 422).
