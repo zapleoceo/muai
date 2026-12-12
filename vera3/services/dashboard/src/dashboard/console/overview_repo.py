@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
+
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:
     q = select(RoomTaskRow.created_at).where(RoomTaskRow.created_at >= since)
     return list((await s.execute(q)).scalars().all())
