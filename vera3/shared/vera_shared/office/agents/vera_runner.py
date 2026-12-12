@@ -1,0 +1,58 @@
+"""Реализация порта AgentRunner для Веры: задание → ModelGateway (брокер) → ответ по схеме.
+
+Промт минимальный (решение Димы #8616): персона агента + текст задания + вход. Никаких
+запретительных блоков — политика живёт в ограничителях сервера (office/policy).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from vera_shared.office.agents.output import parse_output, schema_errors
+from vera_shared.office.ports.agent_runner import AgentDef, Assignment, RunResult
+from vera_shared.office.ports.model_gateway import Completed, Completion, ModelGateway, QuotaWait
+
+
+def build_messages(agent_def: AgentDef, assignment: Assignment,
+                   payload: dict[str, Any]) -> list[dict[str, str]]:
+    messages = [{"role": "system", "content": agent_def.persona}] if agent_def.persona else []
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    messages.append({"role": "user", "content": f"{assignment.prompt}\n\n{body}"})
+    return messages
+
+
+def check_scope(agent_def: AgentDef, assignment: Assignment) -> None:
+    """Задание чужого агента не запускается под этим определением (scope не общий)."""
+    if assignment.agent_def_id != agent_def.agent_def_id:
+        raise ValueError(f"assignment {assignment.assignment_id} belongs to "
+                         f"{assignment.agent_def_id}, not {agent_def.agent_def_id}")
+
+
+@dataclass(frozen=True)
+class VeraAgentRunner:
+    gateway: ModelGateway
+
+    async def run(self, agent_def: AgentDef, assignment: Assignment,
+                  payload: dict[str, Any]) -> RunResult:
+        check_scope(agent_def, assignment)
+        res = await self.gateway.complete(agent_def.model, Completion(
+            request={"messages": build_messages(agent_def, assignment, payload)},
+            priority=assignment.priority, deadline_s=assignment.deadline_s,
+            json_schema=assignment.output_schema,
+            label=f"agent:{agent_def.agent_def_id}:{assignment.assignment_id}"))
+        if isinstance(res, QuotaWait):
+            return RunResult("quota_wait", None, agent_def.model,
+                             {"reason": res.reason,
+                              "retry_at": res.retry_at.isoformat() if res.retry_at else None})
+        if not isinstance(res, Completed):
+            return RunResult("failed", None, agent_def.model,
+                             {"reason": res.reason, "retryable": res.retryable})
+        output = parse_output(res.output)
+        if output is None:
+            return RunResult("invalid_output", None, res.model,
+                             {"errors": ["answer is not a JSON object"], "job_id": res.job_id})
+        if errors := schema_errors(output, assignment.output_schema):
+            return RunResult("invalid_output", None, res.model,
+                             {"errors": errors, "job_id": res.job_id})
+        return RunResult("ok", output, res.model, {"job_id": res.job_id})
