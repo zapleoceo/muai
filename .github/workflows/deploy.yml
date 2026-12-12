@@ -125,7 +125,9 @@ jobs:
   test:
     needs: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    # 12 минут не хватало: pytest один идёт ~10,5 мин, и mypy в хвосте
+    # обрывался по таймауту, роняя job при зелёных тестах (12.12.2026).
+    timeout-minutes: 20
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
     # весь сырой SQL проекта — Postgres-only и на SQLite физически не
     # исполняется: to_tsvector, FOR UPDATE SKIP LOCKED, FILTER (WHERE …),
@@ -209,12 +211,27 @@ jobs:
         run: ruff check shared services tests --output-format=github
         continue-on-error: true  # warning, not blocking yet
 
+  # Информационный mypy — отдельным параллельным job: в хвосте `test` он
+  # съедал остаток таймаута. В needs у deploy его нет, падение не блокирует.
+  typecheck:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera3/scripts/ci_install.sh
+      - name: Install
+        run: bash vera3/scripts/ci_install.sh typecheck
       - name: Type check with mypy (informational)
         working-directory: vera3
         run: mypy shared/vera_shared --ignore-missing-imports
-        continue-on-error: true  # warning, not blocking yet
 
-  # Отдельно от `test`: тот уже идёт 11 минут из 12, а здесь нужен Chromium.
+  # Отдельно от `test`: здесь нужен Chromium.
   console-e2e:
     needs: quality
     runs-on: ubuntu-latest
