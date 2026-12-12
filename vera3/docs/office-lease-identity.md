@@ -95,13 +95,35 @@ legacy-захват перечисленным principal (`instance_required`,
   идемпотентная.
 - `tests/unit/test_room_lease_identity.py` — те же правила через MCP-инструменты.
 
-## Выкатка
+## Выкатка (порядок проверяемый, деплой миграции не катит)
 
-1. Бэкап БД, затем `scripts/apply_migration.sh 067_room_lease_instances.sql`
-   (колонки без DEFAULT и новая таблица: без перезаписи `room_tasks`).
-2. Деплой кода. Старые клиенты продолжают в legacy.
-3. Клиенты переходят на `room_instance_hello`; затем канарейка
+Мёрж в `master` сразу автодеплоит код, а ORM `RoomTaskRow` читает
+`holder_instance/holder_epoch`: без 067 новый код падает на любом запросе к
+`room_tasks`. Поэтому строго:
+
+1. Зелёный CI (pytest с Postgres) на точном head PR.
+2. Бэкап: `pg_dump -Fc` в `/var/backups/vera-adhoc/`, проверка `pg_restore --list`.
+3. `scripts/apply_migration.sh infra/migrations/067_room_lease_instances.sql` из
+   файла того же head; проверка схемы (`\d room_tasks`, `\d room_lease_instances`,
+   строка в `schema_migrations`). 067 только добавляет NULL-колонки и пустую
+   таблицу — старый код работает поверх неё без изменений.
+4. Только после этого мёрж → деплой.
+5. Smoke: старый клиент (claim/release без `instance`), новый (`room_instance_hello`
+   → claim с `instance` → чужой handle получает отказ → release).
+6. Клиенты переходят на `room_instance_hello`; затем канарейка
    `ROOM_LEASE_INSTANCE_REQUIRED` по одному principal.
 
-Откат — redeploy прежнего кода: он не читает новые колонки, аренды с instance для
-него обычные аренды principal.
+## Откат
+
+Старый код не знает экземпляров: аренда, взятая с `instance`, для него обычная
+аренда principal, и второй экземпляр того же токена снова сможет её продлить.
+Поэтому:
+
+1. Снять канарейку (`ROOM_LEASE_INSTANCE_REQUIRED` пусто), чтобы новые аренды
+   шли в legacy.
+2. Остановить выдачу задач клиентам с `instance` и освободить их аренды:
+   держатели делают `room_task_release(open)`, оставшиеся живые —
+   `SELECT task_id FROM room_tasks WHERE holder_instance IS NOT NULL AND lease_until > now()`
+   и снятие владельцем (`room_task_cancel` не нужен: release или истечение аренды).
+3. Redeploy прежнего кода. Колонки и таблица 067 остаются (DROP — только решением
+   владельца).
