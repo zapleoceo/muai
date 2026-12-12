@@ -35,7 +35,7 @@ def _check(mode: str, changed_by: str, reason: str) -> None:
 def _guard_view(row: Any) -> dict[str, Any]:
     spec = guard_spec(row.guard_key)
     return {"guard_key": row.guard_key, "title": spec.title, "why": spec.why,
-            "mode": row.mode, "version": row.version, "changed_by": row.changed_by,
+            "mode": row.mode, "enforceable": spec.enforceable, "version": row.version, "changed_by": row.changed_by,
             "reason": row.reason, "updated_at": row.updated_at.isoformat()}
 
 
@@ -50,8 +50,10 @@ async def set_guard_mode(key: str, mode: GuardMode, *, expected_version: int,
                          changed_by: str, reason: str,
                          rollback_of: int | None = None) -> dict[str, Any]:
     """Optimistic lock: правка по устаревшей версии — GuardVersionConflict."""
-    guard_spec(key)
+    spec = guard_spec(key)
     _check(mode, changed_by, reason)
+    if mode == "enforce" and not spec.enforceable:
+        raise InvalidChange(f"{key} is observe-only until a trusted adapter enforces it")
     async with get_session() as s:
         await repo.ensure_guards(s, (key,))
         row = await repo.guard_for_update(s, key)

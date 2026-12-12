@@ -16,7 +16,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.office.policy import service, settings
-from vera_shared.office.policy.action import GuardAction
+from vera_shared.office.policy.action import GuardAction, GuardFacts
 from vera_shared.office.policy.catalog import GUARD_KEYS
 
 MIGRATION = Path(__file__).resolve().parents[2] / "infra/migrations/070_office_guards.sql"
@@ -82,9 +82,9 @@ async def test_constraints_hold(db):
 async def test_check_and_settings_round_trip_on_postgres(db):
     decision = await service.check_action(GuardAction(
         kind="git_push", actor="codex", room="main", task_id="t1",
-        facts={"branch": "master", "force": True}))
+        facts=GuardFacts(branch="master", force=True)))
     assert decision.allowed and [h.guard_key for h in decision.hits] == ["protected_branch"]
-    await settings.set_guard_mode("protected_branch", "enforce", expected_version=1,
+    await settings.set_guard_mode("protected_branch", "off", expected_version=1,
                                   changed_by="owner", reason="неделя наблюдений")
     view = await settings.rollback_guard("protected_branch", 1, expected_version=2,
                                          changed_by="owner", reason="откат")
@@ -94,11 +94,11 @@ async def test_check_and_settings_round_trip_on_postgres(db):
 
 
 async def test_two_concurrent_edits_of_one_version_one_wins(db):
-    async def edit(mode: str):
+    async def edit(mode: str):  # observe/off: enforce без доверенного адаптера не включается
         return await settings.set_guard_mode("money_and_secrets", mode, expected_version=1,
                                              changed_by="owner", reason=mode)
 
-    results = await asyncio.gather(edit("enforce"), edit("off"), return_exceptions=True)
+    results = await asyncio.gather(edit("observe"), edit("off"), return_exceptions=True)
     assert sum(isinstance(r, settings.GuardVersionConflict) for r in results) == 1
     assert await db.fetchval("SELECT version FROM office_guards "
                              "WHERE guard_key = 'money_and_secrets'") == 2

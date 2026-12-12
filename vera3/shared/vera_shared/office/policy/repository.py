@@ -52,7 +52,7 @@ async def insert_hits(s: AsyncSession, action: GuardAction, hits: Iterable[Guard
         s.add(OfficeGuardHitRow(
             guard_key=hit.guard_key, mode=hit.mode, room=action.room, task_id=action.task_id,
             actor=action.actor, action=action.kind, would_block=True,
-            data={"reason": hit.reason, "facts": action.facts}))
+            data={"reason": hit.reason, "facts": action.facts.journal()}))
     await s.flush()
 
 

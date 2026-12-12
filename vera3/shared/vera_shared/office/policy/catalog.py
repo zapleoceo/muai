@@ -14,10 +14,14 @@ from vera_shared.office.policy.action import GuardAction
 
 @dataclass(frozen=True)
 class GuardSpec:
+    """enforceable — у правила есть доверенный адаптер: сервер сам видит действие и его
+    состояние (не добровольный вопрос исполнителя). Без него enforce не включается: запрет,
+    который исполнитель может не спросить, — не защита (Dot #8687). Сейчас таких нет."""
     key: str
     title: str
     why: str
     check: Callable[[GuardAction], str | None]
+    enforceable: bool = False
 
 
 CATALOG: tuple[GuardSpec, ...] = (

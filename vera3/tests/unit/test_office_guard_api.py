@@ -51,7 +51,7 @@ async def test_owner_switches_mode_sees_history_and_rolls_back(owner):
     guards = (await owner.get("/office/guards")).json()["guards"]
     assert {g["mode"] for g in guards} == {"observe"}
     r = await owner.post("/office/guards/protected_branch", headers=SAME,
-                         json={"mode": "enforce", "expected_version": 1, "reason": "неделя"})
+                         json={"mode": "off", "expected_version": 1, "reason": "неделя"})
     assert r.status_code == 200 and r.json()["guard"]["version"] == 2
     stale = await owner.post("/office/guards/protected_branch", headers=SAME,
                              json={"mode": "off", "expected_version": 1, "reason": "x"})
@@ -71,6 +71,8 @@ async def test_owner_switches_mode_sees_history_and_rolls_back(owner):
                                          "reason": "x"}, 422),
     ("/office/guards/protected_branch", {"mode": "loud", "expected_version": 1,
                                          "reason": "x"}, 422),
+    ("/office/guards/protected_branch", {"mode": "enforce", "expected_version": 1,
+                                         "reason": "x"}, 422),
     ("/office/guards/protected_branch/rollback", {"to_version": 1}, 422),
 ])
 async def test_bad_changes_are_refused(owner, path, body, code):
@@ -84,7 +86,7 @@ async def test_non_json_body_is_refused(owner):
 
 async def test_mcp_check_journals_and_panel_shows_the_hit(owner):
     got = await office_guard_check("git_push", _ctx("codex"), task_id="t9",
-                                   facts={"branch": "master", "force": True})
+                                   branch="master", force=True)
     assert got == {"allowed": True, "blocked_by": [], "hits": [
         {"guard_key": "protected_branch", "mode": "observe",
          "reason": "force-push to protected branch master"}]}
@@ -99,7 +101,9 @@ async def test_mcp_as_owner_only_for_owner_voice_principals(sqlite_db, monkeypat
     with pytest.raises(PermissionError):
         await office_guard_check("send_message", _ctx("codex"), as_owner=True)
     got = await office_guard_check("send_message", _ctx("sim"), as_owner=True,
-                                   facts={"trust_class": "external"})
+                                   trust_class="external")
     assert got["hits"] == []
     with pytest.raises(ValueError, match="invalid_request"):
         await office_guard_check("launch", _ctx("codex"))
+    with pytest.raises(ValueError, match="invalid_request"):
+        await office_guard_check("deploy", _ctx("sim"), as_owner=True)
