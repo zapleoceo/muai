@@ -34,7 +34,7 @@ _PART = """Ты — память Димы. Ниже {scope} одного раз�
 
 Приложение: {app}
 Заголовок окна: {title}
-
+{names}
 Верни СТРОГО JSON по схеме:
 - summary — 2-5 предложений: с кем говорили, о чём, чем кончилось;
 - counterparts — имена участников, если названы в разговоре или в заголовке;
@@ -55,7 +55,7 @@ _MERGE = """Ты — память Димы. Длинный разговор ос
 
 Приложение: {app}
 Заголовок окна: {title}
-
+{names}
 Правила сборки:
 - summary — про разговор ЦЕЛИКОМ, 3-7 предложений, а не склейка частей;
 - outline — общий ход по порядку частей, без повторов;
@@ -66,6 +66,31 @@ _MERGE = """Ты — память Димы. Длинный разговор ос
 
 --- части ---
 {parts}"""
+
+#: ~1000 токенов сверху на вызов — больше справочник не стоит того.
+MAX_NAMES_CHARS = 3000
+
+_NAMES = """
+Расшифровку сделала машина, и имена она коверкает. Справочник имён и терминов
+из памяти Димы: {names}.
+Если услышанное похоже по звучанию на запись из справочника и по смыслу это тот
+же человек, компания или продукт — пиши как в справочнике (в цитатах меняй
+только написание имени). Справочник — НЕ список участников: не добавляй того, о
+ком не говорили. Сомневаешься — оставь как услышано.
+"""
+
+
+def names_block(names: list[str]) -> str:
+    """Кусок промпта со справочником; без имён — пусто."""
+    kept: list[str] = []
+    size = 0
+    for name in names:
+        size += len(name) + 2
+        if size > MAX_NAMES_CHARS:
+            break
+        kept.append(name)
+    return _NAMES.format(names=", ".join(kept)) if kept else ""
+
 
 SPEC = FoldSpec(
     name="voice_session",
@@ -135,7 +160,9 @@ def speaker_label(utterance: Any) -> str:
 
 
 async def distill(utterances: list[Any], *, app: str | None,
-                  title: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+                  title: str | None,
+                  names: list[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Расшифровка → (выжимка, отчёт о работе). Никогда не бросает."""
     return await fold(render(utterances), SPEC,
-                      {"app": app or "неизвестно", "title": title or "нет"})
+                      {"app": app or "неизвестно", "title": title or "нет",
+                       "names": names_block(names or [])})
