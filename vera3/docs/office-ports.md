@@ -36,17 +36,38 @@
 
 | Вызов | Вход | Выход | Семантика |
 |---|---|---|---|
-| `office_hello` | `Hello(runtime, machine, account, projects_available, max_parallel, resume, client_info)` | `Enrolled(executor_id, instance, epoch, status, tier, capabilities, ready_ttl_s)` | регистрирует instance (как `room_instance_hello`), статус `enrolling`; сервер шлёт пробный офер (`Offer.probe=true`), ответ на него → `ready` |
-| `office_wait` | `instance, cursor, timeout_s ≤ 85` | `WaitResult(offers, cursor, ready_ttl_s)` | long-poll; держит готовность на `ready_ttl_s`, но не продлевает аренды задач; wake-событие лишь будит раньше; после reconnect — с `cursor` (replay пропущенного). `timeout_s > LONG_POLL_MAX_S` → `ValueError` |
-| `office_accept` | `instance, offer_id, offer_epoch` | `Accepted(task_id, fencing_token, instance_id, epoch)` | атомарный CAS `sent → accepted` по `(offer_id, offer_epoch)` + новая аренда задачи на этот instance; проигравший — `OfferLost`. Единственный путь выдачи задачи из офера |
+| `office_hello` | `Hello(runtime, machine, account, projects_available, max_parallel, resume, client_info)` | `Enrolled(executor_id, instance, epoch, status, tier, capabilities, ready_ttl_s)` | регистрирует instance (как `room_instance_hello`), статус `enrolling`; сервер выставляет пробу |
+| `office_wait` | `instance, cursor, timeout_s ≤ 85` | `WaitResult(offers, probes, cursor, status, ready_until)` | long-poll; оферы — только живому `ready`, пробы — `enrolling`; продлевает `ready_until` только живому `ready` (не истёкшему); аренды задач не продлевает; wake-событие лишь будит раньше; после reconnect — с `cursor` (replay). `timeout_s > LONG_POLL_MAX_S` → `ValueError` |
+| `office_probe_result` | `instance, probe_id, answer` | `ProbeVerdict(status, passed, ready_until)` | сервер сверяет ответ с вызовом пробы; только `passed` переводит `enrolling → ready` |
+| `office_accept` | `instance, offer_id, offer_epoch` | `Accepted(task_id, fencing_token, instance_id, epoch)` | CAS, см. ниже; проигравший — `OfferLost`. Единственный путь выдачи задачи из офера |
 | `office_decline` | `instance, offer_id, offer_epoch, reason` | — | `reason`: busy, quota, no_repo, no_access, probe_failed, other |
-| `office_state` | `instance, status, quota_state, quota_reset_at` | — | `status`: enrolling, ready, busy, sleeping, quota, offline, disabled; `quota_state`: ok, low, exhausted |
+| `office_state` | `instance, status: SelfStatus, quota_state, quota_reset_at` | новый `ExecutorStatus` | сам исполнитель сообщает только `busy, sleeping, quota, offline`; `ready` (и выход из `disabled`) — `NotAllowed` |
 
-Типы: `Hello`, `Enrolled`, `Offer(offer_id, offer_epoch, task_id, round, probe,
-expires_at, title)`, `WaitResult`, `Accepted`, `OfferLost`. Далее работа идёт
-существующими `room_task_progress / release` с `instance` и `fencing_token`.
-SLA засчитывает только успешный `office_accept` (baseline п. 4).
-Заглушка: `ExecutorStub`. MCP-имена инструментов совпадают с именами методов.
+**Проба** (`Probe(probe_id, challenge, expires_at)`) — отдельная сущность, таблица
+`office_probes`: без задачи, аренды, отчёта и зачёта SLA. `office_accept` пробу не
+принимает (`OfferLost`). `Offer` — только боевые задачи.
+
+**Состояния.** `enrolling →(passed probe) ready`; `ready ⇄ busy/sleeping/quota/offline`
+по `office_state`; из любого не-`ready` в `ready` — только новой успешной пробой;
+`ready_until` истёк → сервер переводит в `offline`, вернуть — пробой. `disabled`
+ставит и снимает только владелец в пульте; `office_wait`/`office_state` его не снимают.
+
+**CAS `office_accept`** — одна транзакция: `room_tasks` FOR UPDATE →
+`office_task_dispatch.offer_epoch` равна `offer_epoch` офера (иначе `OfferLost`) →
+у задачи нет живой аренды → офер `sent` и не истёк → офер `accepted`,
+`accepted_fencing` = новый fencing, аренда на `(instance, epoch)` (`apply_claim`).
+Уникальный индекс держит не больше одного `accepted` на `(room, task_id, offer_epoch)`.
+Повтор того же accept тем же экземпляром (потерян ACK) возвращает тот же `Accepted`,
+не создавая второй аренды. Единственный отчёт гарантирует аренда:
+`room_task_release(done)` проходит только у держателя текущих `(instance, epoch,
+fencing)` (`tests/integration/test_room_lease_identity_pg.py`).
+
+Типы: `Hello`, `Enrolled`, `Offer(offer_id, offer_epoch, task_id, round, expires_at,
+title)`, `Probe`, `ProbeVerdict`, `WaitResult`, `Accepted`, `OfferLost`, `NotAllowed`,
+`SelfStatus`. Далее работа идёт существующими `room_task_progress / release` с
+`instance` и `fencing_token`. SLA засчитывает только успешный `office_accept` боевого
+офера (baseline п. 4). Заглушка: `ExecutorStub`. MCP-имена инструментов совпадают с
+именами методов.
 
 ## ModelGateway — модели через брокер
 
@@ -86,14 +107,16 @@ provider_message_id, blocker)`. Повтор `idempotency_key` возвраща�
 | Таблица | Этап / поток | Ключевое |
 |---|---|---|
 | `office_executors`, `office_executor_events` | E1, SOL B | PK = `room_lease_instances.instance_id`; `ready_until` — серверный TTL готовности |
-| `office_offers` | E3/E4, Opus A | уникальный частичный индекс: один `accepted` на `(room, task_id, offer_epoch)` |
+| `office_task_dispatch` | E3/E4, Opus A | текущая `offer_epoch` задачи для CAS |
+| `office_offers` | E3/E4, Opus A | уникальный частичный индекс: один `accepted` на `(room, task_id, offer_epoch)`; `accepted` ⇔ `accepted_fencing` |
+| `office_probes` | E1, SOL B | проба регистрации, без задачи и аренды; хранится sha256 вызова |
 | `office_routing_rules` | E2, SOL A | `(task_type, version)` уникально; `changed_by`, `reason` |
 | `office_task_pins` | E2, SOL A | executor или model; ниже доступов, квоты и текущей аренды |
 | `office_triage_results` | E5, SOL A | `source` model/rules; после accept не отзывает |
 | `office_guards`, `office_guard_hits` | E7, Opus B | `mode` off/observe/enforce; `would_block` |
 | `agent_defs`, `agent_connectors`, `agent_assignments` | E9, P9 | версия определения в PK; `app` vera/sim |
 
-Уже в проде (067): `room_lease_instances`, `room_tasks.holder_instance/holder_epoch`.
+Миграция 067 этого PR (`room_lease_instances`, `room_tasks.holder_instance/holder_epoch`) — на прод только после бэкапа и подтверждённой выкладки.
 
 ## Словарь событий
 
@@ -112,7 +135,7 @@ to_instance, epoch}`. `claimed`/`heartbeat`/`progress`/`done` несут `fencin
 
 | Где | Вид | Данные |
 |---|---|---|
-| `office_executor_events` (E1) | `hello`, `probe_sent`, `probe_ok`, `probe_failed`, `ready`, `sleeping`, `quota`, `offline`, `disabled`, `resumed` | `epoch`, `reason` |
+| `office_executor_events` (E1) | `hello`, `probe_sent`, `probe_passed`, `probe_failed`, `probe_expired`, `ready`, `sleeping`, `quota`, `offline`, `ready_expired`, `disabled`, `resumed` | `epoch`, `probe_id`, `reason` |
 | `room_task_events` (E3) | `offer_sent`, `offer_declined`, `offer_expired`, `offer_withdrawn` | `offer_id, offer_epoch, executor_id, round` |
 | `room_task_events` (E4) | `offer_accepted` | то же + `fencing_token`; единственное событие, считаемое SLA |
 | `room_task_events` (E5) | `triaged`, `reassigned` | `triage_id, source, reason` |

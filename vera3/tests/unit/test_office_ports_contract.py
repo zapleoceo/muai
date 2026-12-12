@@ -7,7 +7,6 @@ NotImplementedError). Новый адаптер добавляется в спи
 from __future__ import annotations
 
 from dataclasses import fields
-from datetime import timedelta
 
 import pytest
 from vera_shared.office import ports
@@ -16,6 +15,7 @@ from vera_shared.office.ports.executor import (
     LONG_POLL_MAX_S,
     ExecutorStub,
     Hello,
+    NotAllowed,
     OfferLost,
 )
 from vera_shared.office.ports.model_gateway import (
@@ -27,7 +27,6 @@ from vera_shared.office.ports.model_gateway import (
 )
 from vera_shared.office.ports.notifier import Notice, NotifierStub
 from vera_shared.office.ports.task_source import TaskSourceStub, TaskSubmission
-from vera_shared.timeutil import utc_naive_now
 
 STUB = pytest.mark.xfail(raises=NotImplementedError, strict=True,
                          reason="E0: only a stub implements this port")
@@ -64,33 +63,62 @@ async def test_task_source_is_idempotent_per_client_task_id(make):
     assert (again.task_id, again.created, first.created) == (first.task_id, False, True)
 
 
+async def _ready(ex, principal: str = "claude"):
+    """Регистрация + успешная серверная проба: единственный путь в ready."""
+    me = await ex.office_hello(principal, HELLO)
+    assert me.status == "enrolling" and me.epoch == 1
+    assert me.executor_id == me.instance.split("~", 1)[0]
+    got = await ex.office_wait(principal, me.instance, None, timeout_s=1)
+    assert got.status == "enrolling" and got.offers == () and len(got.probes) == 1
+    probe = got.probes[0]
+    verdict = await ex.office_probe_result(principal, me.instance, probe.probe_id,
+                                           probe.challenge)
+    assert verdict.passed and verdict.status == "ready" and verdict.ready_until
+    return me
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", adapters(ExecutorStub))
-async def test_executor_enrolls_then_exactly_one_accept_wins(make):
+async def test_probe_is_not_a_task_and_only_a_passed_probe_makes_ready(make):
     ex = make()
-    a = await ex.office_hello("claude", HELLO)
-    b = await ex.office_hello("claude", HELLO)
-    assert a.status == "enrolling" and a.executor_id != b.executor_id
-    assert a.executor_id == a.instance.split("~", 1)[0] and a.epoch == 1
-    got = await ex.office_wait("claude", a.instance, None, timeout_s=1)
-    assert got.ready_ttl_s > 0 and got.cursor
-    offer = got.offers[0]
-    accepted = await ex.office_accept("claude", a.instance, offer.offer_id, offer.offer_epoch)
-    assert accepted.instance_id == a.executor_id and accepted.fencing_token >= 1
+    me = await ex.office_hello("claude", HELLO)
+    with pytest.raises(NotAllowed):
+        await ex.office_state("claude", me.instance, "ready", "ok", None)  # type: ignore[arg-type]
+    probe = (await ex.office_wait("claude", me.instance, None, timeout_s=1)).probes[0]
+    with pytest.raises(OfferLost):  # проба не принимается как офер и не даёт аренды
+        await ex.office_accept("claude", me.instance, probe.probe_id, 1)
+    failed = await ex.office_probe_result("claude", me.instance, probe.probe_id, "wrong")
+    assert not failed.passed and failed.status == "enrolling"
+    assert (await ex.office_wait("claude", me.instance, None, timeout_s=1)).offers == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", adapters(ExecutorStub))
+async def test_wait_and_state_never_revive_disabled_or_expired(make):
+    ex = make()
+    me = await _ready(ex)
+    assert await ex.office_state("claude", me.instance, "sleeping", "ok", None) == "sleeping"
+    got = await ex.office_wait("claude", me.instance, None, timeout_s=1)
+    assert got.status != "ready" and got.offers == ()  # ready возвращает только новая проба
+    with pytest.raises(ValueError):
+        await ex.office_wait("claude", me.instance, None, timeout_s=LONG_POLL_MAX_S + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", adapters(ExecutorStub))
+async def test_accept_is_one_cas_with_epoch_and_live_lease_checks(make):
+    ex = make()
+    a, b = await _ready(ex), await _ready(ex)
+    offer = (await ex.office_wait("claude", a.instance, None, timeout_s=1)).offers[0]
+    won = await ex.office_accept("claude", a.instance, offer.offer_id, offer.offer_epoch)
+    assert won.instance_id == a.executor_id and won.fencing_token >= 1
+    replay = await ex.office_accept("claude", a.instance, offer.offer_id, offer.offer_epoch)
+    assert replay == won  # потерянный ACK: та же аренда, без второго захвата
     with pytest.raises(OfferLost):
         await ex.office_accept("claude", b.instance, offer.offer_id, offer.offer_epoch)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("make", adapters(ExecutorStub))
-async def test_executor_long_poll_is_bounded(make):
-    ex = make()
-    a = await ex.office_hello("claude", HELLO)
-    with pytest.raises(ValueError):
-        await ex.office_wait("claude", a.instance, None, timeout_s=LONG_POLL_MAX_S + 1)
-    await ex.office_state("claude", a.instance, "quota", "exhausted",
-                          utc_naive_now() + timedelta(hours=1))
-    await ex.office_decline("claude", a.instance, "missing", 1, "quota")
+    with pytest.raises(OfferLost):  # устаревшая эпоха оферов задачи
+        await ex.office_accept("claude", a.instance, offer.offer_id, offer.offer_epoch - 1)
+    await ex.office_decline("claude", b.instance, offer.offer_id, offer.offer_epoch, "busy")
 
 
 @pytest.mark.asyncio

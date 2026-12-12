@@ -19,7 +19,8 @@ TEST_DB_URL = os.environ.get(
 INFRA = Path(__file__).resolve().parents[2] / "infra"
 MIGRATION = INFRA / "migrations" / "067_room_lease_instances.sql"
 CONTRACT = INFRA / "sql" / "office_v2_e0_contract.sql"
-CONTRACT_TABLES = ("office_executors", "office_executor_events", "office_offers",
+CONTRACT_TABLES = ("office_executors", "office_executor_events", "office_task_dispatch",
+                   "office_offers", "office_probes",
                    "office_routing_rules", "office_task_pins", "office_triage_results",
                    "office_guards", "office_guard_hits", "agent_defs", "agent_connectors",
                    "agent_assignments")
@@ -99,9 +100,15 @@ async def test_contract_ddl_applies_and_keeps_one_accepted_offer(engine):
             "VALUES ('li_a', 'claude', 'claude-code', 'acer'), "
             "('li_b', 'claude', 'claude-code', 'asus')"))
         offer = ("INSERT INTO office_offers (offer_id, room, task_id, executor_id, round, "
-                 "offer_epoch, state, expires_at) VALUES (:id, 'main', 'old', :ex, 1, 1, "
-                 "'accepted', now())")
+                 "offer_epoch, state, accepted_fencing, expires_at) VALUES (:id, 'main', "
+                 "'old', :ex, 1, 1, 'accepted', 8, now())")
         await conn.execute(sa_text(offer), {"id": "o1", "ex": "li_a"})
     with pytest.raises(IntegrityError):
         async with engine.begin() as conn:
             await conn.execute(sa_text(offer), {"id": "o2", "ex": "li_b"})
+    with pytest.raises(IntegrityError):  # принятый офер без аренды не бывает
+        async with engine.begin() as conn:
+            await conn.execute(sa_text(
+                "INSERT INTO office_offers (offer_id, room, task_id, executor_id, round, "
+                "offer_epoch, state, expires_at) VALUES ('o3', 'main', 'old', 'li_b', 1, 2, "
+                "'accepted', now())"))

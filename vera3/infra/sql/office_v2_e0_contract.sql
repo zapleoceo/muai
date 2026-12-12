@@ -41,27 +41,57 @@ CREATE TABLE IF NOT EXISTS office_executor_events (
 );
 CREATE INDEX IF NOT EXISTS ix_office_executor_events_exec ON office_executor_events (executor_id, id);
 
--- Оферы диспетчера (E3/E4, Opus A). Принятие — CAS по (offer_id, offer_epoch, state='sent').
-CREATE TABLE IF NOT EXISTS office_offers (
-    offer_id    VARCHAR(64)  PRIMARY KEY,
+-- Текущая эпоха оферов задачи (E3/E4, Opus A): диспетчер повышает её при каждом
+-- перевыставлении; оферы прежних эпох принять нельзя.
+CREATE TABLE IF NOT EXISTS office_task_dispatch (
     room        VARCHAR(64)  NOT NULL,
     task_id     VARCHAR(128) NOT NULL,
-    executor_id VARCHAR(64)  NOT NULL REFERENCES office_executors (executor_id),
-    round       SMALLINT     NOT NULL CHECK (round >= 1),
-    offer_epoch BIGINT       NOT NULL,
-    probe       BOOLEAN      NOT NULL DEFAULT false,
-    state       VARCHAR(16)  NOT NULL DEFAULT 'sent'
-        CHECK (state IN ('sent', 'accepted', 'declined', 'expired', 'withdrawn')),
-    reason      VARCHAR(32),
-    sent_at     TIMESTAMP    NOT NULL DEFAULT now(),
-    expires_at  TIMESTAMP    NOT NULL,
-    answered_at TIMESTAMP,
+    offer_epoch BIGINT       NOT NULL DEFAULT 1 CHECK (offer_epoch >= 1),
+    updated_at  TIMESTAMP    NOT NULL DEFAULT now(),
+    PRIMARY KEY (room, task_id),
     FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id)
+);
+
+-- Оферы боевых задач (E3/E4, Opus A). office_accept в ОДНОЙ транзакции: room_tasks
+-- FOR UPDATE → office_task_dispatch.offer_epoch = offer.offer_epoch → у задачи нет живой
+-- аренды → offer.state 'sent' и не истёк → state 'accepted' + аренда на instance
+-- (accepted_fencing). Повтор того же accept тем же executor возвращает accepted_fencing.
+CREATE TABLE IF NOT EXISTS office_offers (
+    offer_id         VARCHAR(64)  PRIMARY KEY,
+    room             VARCHAR(64)  NOT NULL,
+    task_id          VARCHAR(128) NOT NULL,
+    executor_id      VARCHAR(64)  NOT NULL REFERENCES office_executors (executor_id),
+    round            SMALLINT     NOT NULL CHECK (round >= 1),
+    offer_epoch      BIGINT       NOT NULL,
+    state            VARCHAR(16)  NOT NULL DEFAULT 'sent'
+        CHECK (state IN ('sent', 'accepted', 'declined', 'expired', 'withdrawn')),
+    reason           VARCHAR(32),
+    accepted_fencing BIGINT,
+    sent_at          TIMESTAMP    NOT NULL DEFAULT now(),
+    expires_at       TIMESTAMP    NOT NULL,
+    answered_at      TIMESTAMP,
+    FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id),
+    CHECK ((state = 'accepted') = (accepted_fencing IS NOT NULL))
 );
 -- не больше одного принятого офера на задачу и эпоху офера
 CREATE UNIQUE INDEX IF NOT EXISTS uq_office_offers_accepted
     ON office_offers (room, task_id, offer_epoch) WHERE state = 'accepted';
 CREATE INDEX IF NOT EXISTS ix_office_offers_open ON office_offers (executor_id, state, expires_at);
+
+-- Пробы регистрации (E1, SOL B): без задачи, аренды, отчёта и зачёта SLA. Только
+-- passed переводит enrolling → ready.
+CREATE TABLE IF NOT EXISTS office_probes (
+    probe_id      VARCHAR(64)  PRIMARY KEY,
+    executor_id   VARCHAR(64)  NOT NULL REFERENCES office_executors (executor_id),
+    epoch         BIGINT       NOT NULL,
+    challenge_sha256 VARCHAR(64) NOT NULL,
+    state         VARCHAR(16)  NOT NULL DEFAULT 'sent'
+        CHECK (state IN ('sent', 'passed', 'failed', 'expired')),
+    sent_at       TIMESTAMP    NOT NULL DEFAULT now(),
+    expires_at    TIMESTAMP    NOT NULL,
+    answered_at   TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_office_probes_exec ON office_probes (executor_id, state);
 
 -- Правила маршрутизации (E2, SOL A): версионируются, правятся в пульте.
 CREATE TABLE IF NOT EXISTS office_routing_rules (
