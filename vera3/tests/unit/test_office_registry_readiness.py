@@ -2,7 +2,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from vera_shared.office.ports.executor import NotAllowed
 from vera_shared.office.registry.readiness import (
     Readiness,
