@@ -37,7 +37,7 @@ async def test_observe_allows_and_journals_would_block(sqlite_db):
     [hit] = await list_guard_hits("money_and_secrets")
     assert (hit["mode"], hit["would_block"], hit["actor"], hit["task_id"], hit["action"]) == (
         "observe", True, "codex", "t1", "payment")
-    assert hit["data"] == {"reason": "payment needs the owner's own hands",
+    assert hit["data"] == {"reason": "платёж — только руками владельца",
                            "facts": {"project": "Vera"}}
     assert await list_guard_hits("protected_branch") == []
 

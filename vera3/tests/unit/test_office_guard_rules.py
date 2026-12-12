@@ -1,10 +1,12 @@
 """Ограничители E7: каждое правило — тест «сработал бы» и тест «не сработал бы»; чистые функции."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
 from vera_shared.office.policy.action import (
+    ACTION_KINDS,
     Decision,
     GuardAction,
     GuardFacts,
@@ -18,6 +20,7 @@ from vera_shared.office.policy.catalog import (
     guard_spec,
 )
 from vera_shared.office.policy.evaluate import evaluate
+from vera_shared.office.policy.rules import KIND_LABELS
 
 
 def act(kind: str, **facts) -> GuardAction:
@@ -68,7 +71,7 @@ def test_guard_stays_quiet(key, action):
 
 
 def test_backup_rule_reports_age():
-    assert "90000 s old" in guard_spec("backup_before_delete").check(
+    assert "25 ч" in guard_spec("backup_before_delete").check(
         act("db_delete", backup_age_s=90_000))
 
 
@@ -113,7 +116,7 @@ def test_no_guard_is_enforceable_without_a_trusted_adapter():
 def test_new_guard_without_mode_row_is_observe():
     decision = evaluate(act("payment"), {})
     assert decision == Decision(True, (GuardHit("money_and_secrets", "observe",
-                                                "payment needs the owner's own hands"),))
+                                                "платёж — только руками владельца"),))
 
 
 def test_enforce_row_without_trusted_adapter_still_only_observes():
@@ -137,3 +140,29 @@ def test_owner_voice_message_is_never_limited():
     msg = GuardAction(kind="send_message", actor="sim", as_owner=True,
                       facts=GuardFacts(trust_class="external"))
     assert evaluate(msg, dict.fromkeys(GUARD_KEYS, "enforce"), enforceable) == Decision(True)
+
+
+@pytest.mark.parametrize(("key", "action"),
+                         [(k, a) for k, acts in FIRES.items() for a in acts])
+def test_reason_is_short_russian_for_the_owner(key, action):
+    reason = guard_spec(key).check(action)
+    assert reason and len(reason) <= 60
+    assert re.search("[а-яё]", reason, re.I)
+    assert action.kind not in reason
+
+
+def test_every_action_kind_has_a_russian_label():
+    assert set(KIND_LABELS) == set(ACTION_KINDS)
+
+
+@pytest.mark.parametrize(("action", "reason"), [
+    (act("db_drop", backup_age_s=90_000), "бэкапу 25 ч — старше суток"),
+    (act("db_delete"), "бэкап не подтверждён"),
+    (act("db_delete", backup_age_s=24 * 3600 + 1), "бэкап старше суток"),
+    (act("db_delete", backup_age_s=25 * 3600 - 1), "бэкап старше суток"),
+    (act("git_push", branch="master", force=True), "force-push в master"),
+    (act("deploy", trust_class="external"), "выкат по задаче из внешнего источника"),
+    (act("deploy", project="sim", live_send=True), "выкат SIM во время отправки"),
+])
+def test_reason_wording(action, reason):
+    assert reason in [h.reason for h in evaluate(action, {}).hits]
