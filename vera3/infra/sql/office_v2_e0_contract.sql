@@ -1,0 +1,171 @@
+-- Офис v2, E0: замороженная схема новых таблиц (контракт для SOL A/B и Opus B).
+-- НЕ миграция: на прод не накатывается. Каждый поток, которому нужна таблица, переносит её
+-- блок дословно в свою добавляющую миграцию (068+); изменение схемы — отдельный PR
+-- с согласия обоих семейств (docs/office-ports.md). Валидность проверяет
+-- tests/integration/test_office_contract_ddl_pg.py на чистом Postgres.
+-- Ссылки: room_lease_instances — миграция 067; room_tasks — 047+.
+
+\set ON_ERROR_STOP on
+
+-- Реестр исполнителей (E1, SOL B). executor_id = instance_id аренды.
+CREATE TABLE IF NOT EXISTS office_executors (
+    executor_id        VARCHAR(64)  PRIMARY KEY REFERENCES room_lease_instances (instance_id),
+    principal          VARCHAR(64)  NOT NULL,
+    runtime            VARCHAR(64)  NOT NULL,
+    machine            VARCHAR(128) NOT NULL,
+    account            VARCHAR(64),
+    agent_def_id       VARCHAR(64),
+    status             VARCHAR(16)  NOT NULL DEFAULT 'enrolling'
+        CHECK (status IN ('enrolling', 'ready', 'busy', 'sleeping', 'quota', 'offline',
+                          'disabled')),
+    projects_available JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    max_parallel       SMALLINT     NOT NULL DEFAULT 1 CHECK (max_parallel BETWEEN 1 AND 16),
+    capabilities       JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    tier               VARCHAR(32)  NOT NULL DEFAULT 'probe',
+    quota_state        VARCHAR(16)  NOT NULL DEFAULT 'ok'
+        CHECK (quota_state IN ('ok', 'low', 'exhausted')),
+    quota_reset_at     TIMESTAMP,
+    paused_until       TIMESTAMP,
+    ready_until        TIMESTAMP,
+    last_seen_at       TIMESTAMP    NOT NULL DEFAULT now(),
+    created_at         TIMESTAMP    NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_office_executors_ready ON office_executors (status, ready_until);
+
+CREATE TABLE IF NOT EXISTS office_executor_events (
+    id          BIGSERIAL   PRIMARY KEY,
+    executor_id VARCHAR(64) NOT NULL REFERENCES office_executors (executor_id),
+    at          TIMESTAMP   NOT NULL DEFAULT now(),
+    kind        VARCHAR(32) NOT NULL,
+    data        JSONB       NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS ix_office_executor_events_exec ON office_executor_events (executor_id, id);
+
+-- Оферы диспетчера (E3/E4, Opus A). Принятие — CAS по (offer_id, offer_epoch, state='sent').
+CREATE TABLE IF NOT EXISTS office_offers (
+    offer_id    VARCHAR(64)  PRIMARY KEY,
+    room        VARCHAR(64)  NOT NULL,
+    task_id     VARCHAR(128) NOT NULL,
+    executor_id VARCHAR(64)  NOT NULL REFERENCES office_executors (executor_id),
+    round       SMALLINT     NOT NULL CHECK (round >= 1),
+    offer_epoch BIGINT       NOT NULL,
+    probe       BOOLEAN      NOT NULL DEFAULT false,
+    state       VARCHAR(16)  NOT NULL DEFAULT 'sent'
+        CHECK (state IN ('sent', 'accepted', 'declined', 'expired', 'withdrawn')),
+    reason      VARCHAR(32),
+    sent_at     TIMESTAMP    NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMP    NOT NULL,
+    answered_at TIMESTAMP,
+    FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id)
+);
+-- не больше одного принятого офера на задачу и эпоху офера
+CREATE UNIQUE INDEX IF NOT EXISTS uq_office_offers_accepted
+    ON office_offers (room, task_id, offer_epoch) WHERE state = 'accepted';
+CREATE INDEX IF NOT EXISTS ix_office_offers_open ON office_offers (executor_id, state, expires_at);
+
+-- Правила маршрутизации (E2, SOL A): версионируются, правятся в пульте.
+CREATE TABLE IF NOT EXISTS office_routing_rules (
+    rule_id    BIGSERIAL   PRIMARY KEY,
+    version    INTEGER     NOT NULL,
+    task_type  VARCHAR(64) NOT NULL,
+    candidates JSONB       NOT NULL,
+    conditions JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    active     BOOLEAN     NOT NULL DEFAULT true,
+    changed_by VARCHAR(64) NOT NULL,
+    reason     TEXT        NOT NULL,
+    created_at TIMESTAMP   NOT NULL DEFAULT now(),
+    UNIQUE (task_type, version)
+);
+
+-- Закрепления Димы: выше авто и триажа, ниже доступов, квоты и текущей аренды.
+CREATE TABLE IF NOT EXISTS office_task_pins (
+    room        VARCHAR(64)  NOT NULL,
+    task_id     VARCHAR(128) NOT NULL,
+    executor_id VARCHAR(64)  REFERENCES office_executors (executor_id),
+    model       VARCHAR(64),
+    pinned_by   VARCHAR(64)  NOT NULL,
+    reason      TEXT         NOT NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT now(),
+    PRIMARY KEY (room, task_id),
+    FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id),
+    CHECK (executor_id IS NOT NULL OR model IS NOT NULL)
+);
+
+-- Результаты триажа (E5, SOL A): подсказки до accept, после accept не отзывают.
+CREATE TABLE IF NOT EXISTS office_triage_results (
+    id          BIGSERIAL    PRIMARY KEY,
+    room        VARCHAR(64)  NOT NULL,
+    task_id     VARCHAR(128) NOT NULL,
+    task_type   VARCHAR(64),
+    project     VARCHAR(64),
+    complexity  VARCHAR(16),
+    risk        VARCHAR(16),
+    done_criteria TEXT,
+    reassign_to VARCHAR(64),
+    reason      TEXT         NOT NULL,
+    source      VARCHAR(16)  NOT NULL CHECK (source IN ('model', 'rules')),
+    model       VARCHAR(64),
+    created_at  TIMESTAMP    NOT NULL DEFAULT now(),
+    FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id)
+);
+CREATE INDEX IF NOT EXISTS ix_office_triage_task ON office_triage_results (room, task_id, id);
+
+-- Ограничители (E7, Opus B): «выключено» касается только новых правил.
+CREATE TABLE IF NOT EXISTS office_guards (
+    guard_key  VARCHAR(64) PRIMARY KEY,
+    mode       VARCHAR(16) NOT NULL DEFAULT 'observe' CHECK (mode IN ('off', 'observe', 'enforce')),
+    version    INTEGER     NOT NULL DEFAULT 1,
+    changed_by VARCHAR(64) NOT NULL,
+    reason     TEXT        NOT NULL,
+    updated_at TIMESTAMP   NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS office_guard_hits (
+    id        BIGSERIAL    PRIMARY KEY,
+    guard_key VARCHAR(64)  NOT NULL REFERENCES office_guards (guard_key),
+    mode      VARCHAR(16)  NOT NULL,
+    room      VARCHAR(64),
+    task_id   VARCHAR(128),
+    actor     VARCHAR(64),
+    action    VARCHAR(64)  NOT NULL,
+    would_block BOOLEAN    NOT NULL,
+    data      JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    at        TIMESTAMP    NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_office_guard_hits_key ON office_guard_hits (guard_key, at);
+
+-- Конструктор агентов (E9, P9): агент = модель брокера + коннекторы + задания.
+CREATE TABLE IF NOT EXISTS agent_defs (
+    agent_def_id VARCHAR(64) NOT NULL,
+    version      INTEGER     NOT NULL,
+    name         VARCHAR(128) NOT NULL,
+    model        VARCHAR(64) NOT NULL,
+    persona      TEXT,
+    app          VARCHAR(16) NOT NULL CHECK (app IN ('vera', 'sim')),
+    active       BOOLEAN     NOT NULL DEFAULT true,
+    changed_by   VARCHAR(64) NOT NULL,
+    created_at   TIMESTAMP   NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_def_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS agent_connectors (
+    agent_def_id VARCHAR(64) NOT NULL,
+    version      INTEGER     NOT NULL,
+    connector    VARCHAR(128) NOT NULL,
+    scope        JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    PRIMARY KEY (agent_def_id, version, connector),
+    FOREIGN KEY (agent_def_id, version) REFERENCES agent_defs (agent_def_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS agent_assignments (
+    assignment_id VARCHAR(64) PRIMARY KEY,
+    agent_def_id  VARCHAR(64) NOT NULL,
+    version       INTEGER     NOT NULL,
+    prompt        TEXT        NOT NULL,
+    output_schema JSONB       NOT NULL,
+    priority      VARCHAR(16) NOT NULL DEFAULT 'batch' CHECK (priority IN ('interactive', 'batch')),
+    deadline_s    INTEGER     NOT NULL DEFAULT 600 CHECK (deadline_s BETWEEN 1 AND 86400),
+    schedule      VARCHAR(64),
+    created_at    TIMESTAMP   NOT NULL DEFAULT now(),
+    FOREIGN KEY (agent_def_id, version) REFERENCES agent_defs (agent_def_id, version)
+);

@@ -13,9 +13,10 @@ fi
 echo "Scanning:"; echo "$CHANGED"
 # --min-confidence 80: срабатывает при 4/5 уверенности. --ignore-names cls:
 # vulture считает `cls` в @classmethod (валидаторы pydantic) неиспользуемой.
+# office/ports — Protocol-контракты и заглушки: имена параметров и есть контракт, тела нет.
 # shellcheck disable=SC2086
 echo "$CHANGED" | xargs ${VULTURE_CMD:-vulture} --min-confidence 80 --ignore-names cls \
-  --exclude '*/tests/*,*/__init__.py' || {
+  --exclude '*/tests/*,*/__init__.py,*/office/ports/*' || {
     echo "::warning::Vulture found suspected dead code — see above."
     exit 1
   }
