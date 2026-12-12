@@ -1,0 +1,63 @@
+/** Сайты: посещаемость и Core Web Vitals из Cloudflare Web Analytics. */
+import { api } from "../api.js";
+import { h } from "../dom.js";
+import { when } from "../format.js";
+import { liveView } from "../view.js";
+
+const PERIODS = [1, 7, 30];
+const VITALS = [
+  ["lcp_ms", "LCP", "мс"], ["inp_ms", "INP", "мс"], ["cls", "CLS", ""],
+  ["fcp_ms", "FCP", "мс"], ["ttfb_ms", "TTFB", "мс"],
+];
+
+function figure(value, caption) {
+  return h("div", { class: "figure" }, h("b", {}, value), h("span", { class: "muted" }, caption));
+}
+
+function top(title, items) {
+  const rows = items.map((item) => h("tr", {},
+    h("td", {}, item.name), h("td", {}, String(item.views)), h("td", {}, String(item.visits))));
+  return h("section", {}, h("h3", {}, title), rows.length
+    ? h("table", { class: "counts" },
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "просмотры"), h("th", {}, "визиты"))),
+      h("tbody", {}, ...rows))
+    : h("p", { class: "muted" }, "Нет данных"));
+}
+
+function vitals(data) {
+  if (data.vitals_error) return h("p", { class: "error" }, data.vitals_error);
+  if (!data.vitals) return h("p", { class: "muted" }, "Нет данных");
+  return h("div", { class: "figures" }, ...VITALS.map(([key, name, unit]) => {
+    const value = data.vitals[key];
+    const text = value === null ? "—" : unit ? `${Math.round(value)} ${unit}` : value.toFixed(2);
+    return figure(text, `${name}, p75`);
+  }));
+}
+
+export function sitesView(root) {
+  let host = "zapleo.com";
+  let days = 7;
+  const view = liveView(root, () => api.sites(host, days), (data) => {
+    if (!data.available) return [h("p", { class: "muted" }, data.hint)];
+    const select = h("select", { "aria-label": "Сайт", onchange: () => { host = select.value; view.refresh(); } },
+      ...[...new Set([host, ...data.hosts])].map((name) =>
+        h("option", { value: name, selected: name === host }, name)));
+    const periods = h("div", { class: "toolbar", role: "group", "aria-label": "Период" }, select,
+      ...PERIODS.map((n) => h("button", {
+        type: "button", "aria-pressed": n === days,
+        onclick: () => { days = n; view.refresh(); },
+      }, `${n} дн`)));
+    return [
+      periods,
+      h("div", { class: "figures" },
+        figure(String(data.visits), "визиты"), figure(String(data.views), "просмотры")),
+      top("Страницы", data.pages),
+      top("Источники", data.referrers),
+      top("Страны", data.countries),
+      h("h3", {}, "Core Web Vitals"),
+      vitals(data),
+      h("p", { class: "muted" }, `Данные Cloudflare на ${when(data.fetched_at)}, кэш 10 минут.`),
+    ];
+  });
+  return view;
+}

@@ -7,6 +7,7 @@ from dashboard.console.ports import (
     PendingExecutorRegistry,
     PendingGuardStore,
 )
+from dashboard.console.sites import SiteAnalytics, get_analytics
 
 
 def executor_registry() -> ExecutorRegistry:
@@ -15,3 +16,7 @@ def executor_registry() -> ExecutorRegistry:
 
 def guard_store() -> GuardStore:
     return PendingGuardStore()
+
+
+def site_analytics() -> SiteAnalytics:
+    return get_analytics()

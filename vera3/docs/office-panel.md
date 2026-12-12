@@ -72,6 +72,26 @@
 (`executor_registry`, `guard_store`). Интерфейс по `available=false` пишет, какого этапа
 ждать, и ничего не выдумывает.
 
+## Сайты
+
+Окно показывает Cloudflare Web Analytics: визиты, просмотры, топ страниц, источников и
+стран, Core Web Vitals (p75) за 1/7/30 дней; первым открывается `zapleo.com`, остальные
+сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
+`SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
+
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без
+`CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
+(кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
+Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+
+Запросы — `console/cloudflare_rum.py` (`CloudflareRum.account`, `traffic_query`,
+`vitals_query`, `parse_traffic`, `parse_vitals`, `counts`, ошибки — `AnalyticsError`);
+боты исключены, отказ по Web Vitals не прячет посещаемость.
+
+**Не проверено на живом API:** официальная документация не описывает RUM-датасеты. Имена
+полей и то, что времена приходят в микросекундах, нужно сверить интроспекцией после
+появления токена.
+
 Окна Брокер, SIM, Вера и проекты пока не заведены: новое окно — файл в
 `static/js/views/` и запись в `static/js/apps.js`.
 
