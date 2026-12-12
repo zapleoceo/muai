@@ -17,6 +17,7 @@ from vera_mcp.auth import load_room_tokens, load_tokens
 PUBLIC_ORIGIN = "https://dima.veranda.my"
 RESOURCE = f"{PUBLIC_ORIGIN}/mcp"
 SCOPES = ["room:read", "room:write"]
+MEMORY_SCOPE_NAMES = ["memory:read", "memory:write"]
 ACCESS_SECONDS = 3600
 REFRESH_SECONDS = 30 * 86400
 CODE_SECONDS = 300
@@ -58,8 +59,12 @@ def validate_config() -> None:
     # Автор в комнате — имя токена. OAuth-actor с именем статического агента писал
     # бы как он, и история, курсоры и аренды перестали бы их различать.
     static = set(load_room_tokens().values()) | set(load_tokens().values())
-    if clash := sorted(allowed_actors() & static):
-        raise ValueError(f"ROOM_OAUTH_ACTORS {', '.join(clash)} already used by a static token")
+    memory = frozenset(filter(None, (x.strip() for x in
+                       os.environ.get("MEMORY_OAUTH_ACTORS", "").split(","))))
+    for variable, actors in (("ROOM_OAUTH_ACTORS", allowed_actors()),
+                             ("MEMORY_OAUTH_ACTORS", memory)):
+        if clash := sorted(actors & static):
+            raise ValueError(f"{variable} {', '.join(clash)} already used by a static token")
 
 
 def settings() -> AuthSettings:
@@ -68,8 +73,10 @@ def settings() -> AuthSettings:
         resource_server_url=AnyHttpUrl(RESOURCE),
         validate_token_resource=True,
         required_scopes=SCOPES,
+        # Области обоих ресурсов: какой из них получит токен, решает authorize.
         client_registration_options=ClientRegistrationOptions(
-            enabled=True, valid_scopes=SCOPES, default_scopes=SCOPES),
+            enabled=True, valid_scopes=SCOPES + MEMORY_SCOPE_NAMES,
+            default_scopes=SCOPES + MEMORY_SCOPE_NAMES),
         revocation_options=RevocationOptions(enabled=True),
     )
 
