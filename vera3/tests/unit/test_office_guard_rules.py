@@ -157,7 +157,9 @@ def test_every_action_kind_has_a_russian_label():
 
 @pytest.mark.parametrize(("action", "reason"), [
     (act("db_drop", backup_age_s=90_000), "бэкапу 25 ч — старше суток"),
-    (act("db_delete"), "удаление без бэкапа"),
+    (act("db_delete"), "бэкап не подтверждён"),
+    (act("db_delete", backup_age_s=24 * 3600 + 1), "бэкап старше суток"),
+    (act("db_delete", backup_age_s=25 * 3600 - 1), "бэкап старше суток"),
     (act("git_push", branch="master", force=True), "force-push в master"),
     (act("deploy", trust_class="external"), "выкат по задаче из внешнего источника"),
     (act("deploy", project="sim", live_send=True), "выкат SIM во время отправки"),

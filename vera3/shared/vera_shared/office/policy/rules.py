@@ -27,8 +27,12 @@ def _label(kind: str) -> str:
     return KIND_LABELS.get(kind, kind)
 
 
-def _hours(age_s: int) -> int:
-    return age_s // 3600
+def _stale_backup(age_s: int) -> str:
+    # Целые часы округляют 24 ч 30 мин до «24 ч» — это читалось бы как «ровно сутки, норма».
+    hours = age_s // 3600
+    if hours <= 24:
+        return "бэкап старше суток"
+    return f"бэкапу {hours} ч — старше суток"
 
 
 def backup_before_delete(action: GuardAction) -> str | None:
@@ -36,9 +40,9 @@ def backup_before_delete(action: GuardAction) -> str | None:
         return None
     age = action.facts.backup_age_s
     if age is None:
-        return "удаление без бэкапа"
+        return "бэкап не подтверждён"
     if age > BACKUP_MAX_AGE_S:
-        return f"бэкапу {_hours(age)} ч — старше суток"
+        return _stale_backup(age)
     return None
 
 
