@@ -204,7 +204,8 @@ async def test_search_proxies_brain_search_and_trims(sqlite_db, monkeypatch):
     fake = AsyncMock(return_value=payload)
     with patch("vera_mcp.read_tools.search_brain", fake):
         out = await r.search("budget", limit=3)
-    fake.assert_awaited_once_with("http://search.test", "s3cret", "budget", 3)
+    fake.assert_awaited_once_with("http://search.test", "s3cret", "budget", 3,
+                                 retrieve_only=True)
     assert out == {"results": [{"event_id": 0}, {"event_id": 1}, {"event_id": 2}],
                    "count": 3, "truncated": True}
     assert "answer" not in out

@@ -52,7 +52,7 @@ async def search(
     flt = link_filter(participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end)
     url, secret = _search_conf()
     try:
-        data = await search_brain(url, secret, query, limit,
+        data = await search_brain(url, secret, query, limit, retrieve_only=True,
                                   **({"filters": to_dict(flt)} if not flt.empty else {}))
     except SearchUnavailable as e:
         raise RuntimeError(e.detail) from e
