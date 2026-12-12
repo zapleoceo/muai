@@ -16,6 +16,8 @@ from brain_search.recency import recency_bonus
 from brain_search.rows import Candidate
 from brain_search.source_links import source_url
 
+FOCUS_BONUS = 1.0
+
 
 def row_similarity(row: Any, q_vec: list[float] | None) -> float:
     """Косинус из БД (`vec_sim`); у строки без него — 0."""
@@ -34,13 +36,16 @@ def _order_key(item: tuple[float, Candidate]) -> tuple[bool, float, float]:
 
 
 def score_candidates(rows, q_vec: list[float] | None, acc_words: list[str],
-                     *, recency: float = 0.0,
-                     now: datetime | None = None) -> list[tuple[float, Candidate]]:
+                     *, recency: float = 0.0, now: datetime | None = None,
+                     focus: frozenset[int] = frozenset()) -> list[tuple[float, Candidate]]:
     """(score, строка) по убыванию. Слагаемые намеренно разной величины:
     ts_rank×2 — прямое текстовое совпадение, косинус — смысловая близость,
     importance/200 — лёгкий наклон в сторону важного, +1 за совпадение по
     account (иначе англоязычное письмо проекта с rank=0 не поднимется).
-    Множитель — вес источника и вес автора-бота (query_parse)."""
+    Множитель — вес источника и вес автора-бота (query_parse).
+
+    `focus` — события человека из вопроса (`person_search`): +FOCUS_BONUS, и свежесть
+    тогда считается только у них, иначе свежее чужое обходит старое про него."""
     out: list[tuple[float, Candidate]] = []
     now = now or utc_naive_now()
     for row in rows:
@@ -48,7 +53,10 @@ def score_candidates(rows, q_vec: list[float] | None, acc_words: list[str],
         score = float(c.rank or 0.0) * 2.0 + row_similarity(c, q_vec)
         if c.importance:
             score += c.importance / 200.0
-        score += recency_bonus(c.occurred_at, recency, now)
+        if focus and c.id in focus:
+            score += FOCUS_BONUS
+        if not focus or c.id in focus:
+            score += recency_bonus(c.occurred_at, recency, now)
         account_l = (c.account or "").lower()
         if account_l and any(w in account_l for w in acc_words):
             score += 1.0
@@ -59,7 +67,8 @@ def score_candidates(rows, q_vec: list[float] | None, acc_words: list[str],
 
 
 def score_rows(rows, q_vec: list[float] | None, acc_words: list[str],
-               *, recency: float = 0.0) -> list[tuple[float, dict[str, Any]]]:
+               *, recency: float = 0.0,
+               focus: frozenset[int] = frozenset()) -> list[tuple[float, dict[str, Any]]]:
     """(score, превью) для ответа /search."""
     return [(score, {
         "event_id": c.id,
@@ -68,4 +77,5 @@ def score_rows(rows, q_vec: list[float] | None, acc_words: list[str],
         "occurred_at": str(c.occurred_at),
         "content_preview": (c.content_text or "")[:400],
         "importance": c.importance,
-    }) for score, c in score_candidates(rows, q_vec, acc_words, recency=recency)]
+    }) for score, c in score_candidates(rows, q_vec, acc_words, recency=recency,
+                                         focus=focus)]
