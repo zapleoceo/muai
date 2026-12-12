@@ -1,7 +1,9 @@
 """План слияния дублей → применение и откат.
 
 План — JSON от `dupe_detect.build_plan`. Применяется по одному действию, каждое
-в своей транзакции, а отчёт для отката переписывается после КАЖДОГО действия:
+в своей транзакции: участники блокируются, и под блокировкой доказательства
+проверяются заново свежим планом. Кандидаты на ручную проверку не выполняются,
+а а отчёт для отката переписывается после КАЖДОГО действия:
 упавший на середине прогон оставляет валидный rollback того, что уже сделано.
 Применять без пути отчёта нельзя — откат без отчёта невозможен.
 """
@@ -20,6 +22,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.graph import entity_edit
 from vera_shared.graph.dupe_actions import Action
+from vera_shared.graph.dupe_detect import build_plan
+from vera_shared.graph.dupe_snapshot import Ent, load_snapshot
 from vera_shared.graph.merge import merge_entities
 from vera_shared.graph.report_file import write_json_atomic
 from vera_shared.graph.unmerge import unmerge
@@ -34,7 +38,7 @@ class PlanError(ValueError):
 
 
 def plan_document(actions: list[Action], source: str) -> dict[str, Any]:
-    done = [a for a in actions if a["action"] != "skip"]
+    done = [a for a in actions if _runnable(a)]
     counts: dict[str, dict[str, int]] = {}
     for a in actions:
         bucket = counts.setdefault(str(a["case"]), {})
@@ -44,26 +48,46 @@ def plan_document(actions: list[Action], source: str) -> dict[str, Any]:
             "actions": actions}
 
 
-async def _stale(action: Action, touched: set[int]) -> str | None:
-    """Почему действие нельзя применять: сущность исчезла или изменилась с
-    момента составления плана (имя, тип, tg id, набор алиасов). Сущности,
-    которые тронул сам прогон (`touched`: правки и keep прошлых слияний),
-    не в счёт — у них алиасы и имя изменились по плану."""
-    async with get_session() as s:
-        for eid, brief in action["who"].items():
-            row = await s.get(EntityRow, int(eid))
-            if row is None:
-                return f"сущности {eid} уже нет"
-            if int(eid) in touched:
-                continue
-            aliases = {f"{a.source}:{a.identifier}" for a in (await s.execute(
-                select(EntityAliasRow).where(EntityAliasRow.entity_id == int(eid))
-            )).scalars()}
-            tg_id = (row.attributes or {}).get("tg_id")
-            if (row.name != brief["name"] or row.type != brief["type"]
-                    or aliases != set(brief["aliases"])
-                    or str(tg_id) != str(brief.get("tg_id"))):
-                return f"сущность {eid} изменилась после плана"
+def _runnable(action: Action) -> bool:
+    return action["action"] not in ("skip", "candidate")
+
+
+def _what(action: Action) -> tuple[Any, ...]:
+    return (action["case"], action["action"], action.get("keep"),
+            frozenset(action.get("drop") or ()), action.get("entity"),
+            action.get("new_name"), action.get("new_type"))
+
+
+async def _lock(s: AsyncSession, action: Action) -> None:
+    ids = sorted(int(i) for i in action["who"])
+    await s.execute(select(EntityRow.id).where(EntityRow.id.in_(ids))
+                    .order_by(EntityRow.id).with_for_update())
+
+
+async def _stale(s: AsyncSession, action: Action, touched: set[int]) -> str | None:
+    """Почему действие нельзя применять. Сверяются участники (имя, тип, tg id,
+    username, email, алиасы) и всё правило целиком: свежий план по нынешней базе
+    должен выдавать то же действие — так ловится, например, появившийся третий
+    тёзка. Сущности, которые тронул сам прогон (`touched`), по полям не сверяются:
+    их изменил план."""
+    for eid, brief in action["who"].items():
+        row = await s.get(EntityRow, int(eid))
+        if row is None:
+            return f"сущности {eid} уже нет"
+        if action["case"] == 7 and row.type != "organization":
+            return f"сущность {eid} не стала организацией — не переименовываю"
+        if int(eid) in touched:
+            continue
+        aliases = {f"{a.source}:{a.identifier}" for a in (await s.execute(
+            select(EntityAliasRow).where(EntityAliasRow.entity_id == int(eid))
+        )).scalars()}
+        now = Ent(row.id, row.type, row.name, row.attributes or {}).brief()
+        changed = any(now[k] != brief.get(k)
+                      for k in ("name", "type", "tg_id", "username", "tg_username", "email"))
+        if changed or aliases != set(brief["aliases"]):
+            return f"сущность {eid} изменилась после плана"
+    if _what(action) not in {_what(a) for a in build_plan(await load_snapshot())}:
+        return "свежий план это действие уже не выдаёт"
     return None
 
 
@@ -94,13 +118,14 @@ async def apply_plan(plan: dict[str, Any], report_path: str | Path | None, *,
     write_json_atomic(path, out)
     touched: set[int] = set()
     for action in plan["actions"]:
-        if action["action"] == "skip" or (cases and action["case"] not in cases):
-            continue
-        if reason := await _stale(action, touched):
-            log.warning("действие %s пропущено: %s", action["id"], reason)
-            out["skipped"].append({"action_id": action["id"], "reason": reason})
+        if not _runnable(action) or (cases and action["case"] not in cases):
             continue
         async with get_session() as s:
+            await _lock(s, action)
+            if reason := await _stale(s, action, touched):
+                log.warning("действие %s пропущено: %s", action["id"], reason)
+                out["skipped"].append({"action_id": action["id"], "reason": reason})
+                continue
             entry = {"action_id": action["id"], "case": action["case"],
                      "undone": False, "status": "intent", **await _exec(action, s)}
             # Намерение — на диск ДО коммита: смерть между коммитом и записью

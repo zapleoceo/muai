@@ -607,11 +607,10 @@ cd /var/www/vera3/infra
 RUN="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts \
   -v /var/lib/vera3-reports:/reports brain-triage python /scripts/merge_graph_duplicates.py"
 
-# 0. страховка: дамп графовых таблиц (читает, ничего не меняет)
-docker exec vera3-postgres pg_dump -U vera -d vera \
-  -t entities -t entity_aliases -t entity_avatars -t memberships \
-  -t relationships -t identity_nodes -t merge_suggestions \
-  > /var/lib/vera3-reports/graph-before-$(date +%F).sql
+# 0. страховка: дамп всех таблиц, которые меняет слияние, и пробное восстановление
+#    в уникальную временную БД. Без последней строки «OK <файл дампа>» не применять;
+#    вывод скрипта (числа строк по таблицам) приложить к отчёту о применении.
+bash /var/www/vera3/scripts/graph_backup_check.sh
 
 # 1. план — БД не меняет (режим по умолчанию)
 $RUN --plan /reports/plan.json
@@ -620,8 +619,11 @@ $RUN --plan /reports/plan.json
 #    неоднозначное лежит в действиях с action=skip — их скрипт не применяет
 less /var/lib/vera3-reports/plan.json
 
-# 3. применение; без --report скрипт откажется. Можно по одному случаю: --case 4
+# 3. применение; без --report скрипт откажется. Можно по случаям (1–7): --case 6
 $RUN --apply /reports/plan.json --report /reports/rollback-$(date +%F).json
+
+# кандидаты случая 6 (не применяются) — в очередь на ручную проверку
+$RUN --propose /reports/plan.json
 
 # 4. откат всего (или упавшего на середине прогона) по отчёту
 $RUN --undo /reports/rollback-2026-10-03.json
@@ -629,6 +631,8 @@ $RUN --undo /reports/rollback-2026-10-03.json
 
 Что полезно знать:
 
+- **Дамп, план и отчёт отката создаются с правами 600** — в них персональные
+  данные, а каталог отчётов открыт на запись контейнерам.
 - **Отчёт пишется после каждого действия**, поэтому прогон, упавший на
   середине, оставляет рабочий rollback того, что успело примениться.
   Существующий отчёт скрипт не перезаписывает.

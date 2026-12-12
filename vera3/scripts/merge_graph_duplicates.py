@@ -5,6 +5,7 @@
     python merge_graph_duplicates.py --plan plan.json --snapshot export.json
     python merge_graph_duplicates.py --apply plan.json --report rollback.json
     python merge_graph_duplicates.py --undo rollback.json
+    python merge_graph_duplicates.py --propose plan.json   # кандидаты → очередь на проверку
 
 В проде (образ brain-triage, скрипты и отчёты — смонтированные тома):
 
@@ -33,6 +34,8 @@ from vera_shared.graph.dupe_apply import (
 )
 from vera_shared.graph.dupe_detect import build_plan
 from vera_shared.graph.dupe_snapshot import load_snapshot, snapshot_from_dict
+from vera_shared.graph.report_file import write_json_atomic
+from vera_shared.graph.suggestions import propose_merge
 
 log = logging.getLogger("merge-graph-duplicates")
 
@@ -43,11 +46,13 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--plan", metavar="OUT.json", help="составить план (по умолчанию)")
     mode.add_argument("--apply", metavar="PLAN.json", help="применить план")
     mode.add_argument("--undo", metavar="ROLLBACK.json", help="откатить по отчёту")
+    mode.add_argument("--propose", metavar="PLAN.json",
+                      help="записать кандидатов плана в очередь /entities/duplicates")
     p.add_argument("--report", metavar="ROLLBACK.json",
                    help="куда писать отчёт для отката (обязателен с --apply)")
     p.add_argument("--snapshot", metavar="EXPORT.json",
                    help="планировать по SELECT-выгрузке, без подключения к БД")
-    p.add_argument("--case", type=int, action="append", choices=range(1, 6),
+    p.add_argument("--case", type=int, action="append", choices=range(1, 8),
                    help="применять только этот случай (можно повторять)")
     return p
 
@@ -61,12 +66,26 @@ async def _plan(out: Path, snapshot: str | None) -> None:
         snap = await load_snapshot()
         source = "db"
     doc = plan_document(build_plan(snap), source)
-    out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json_atomic(out, doc)
     print(f"план: {doc['to_apply']} действий к применению, счётчики по случаям "
           f"{json.dumps(doc['counts'])} → {out}")
 
 
+async def _propose(plan: dict) -> int:
+    added = 0
+    for action in plan["actions"]:
+        if action["action"] == "candidate":
+            added += await propose_merge(action["keep"], action["drop"][0],
+                                         confidence=0.8, reason=action["reason"])
+    return added
+
+
 async def _run(args: argparse.Namespace) -> int:
+    if args.propose:
+        await init_engine()
+        plan = json.loads(Path(args.propose).read_text(encoding="utf-8"))
+        print(f"в очередь добавлено пар: {await _propose(plan)}")
+        return 0
     if args.apply:
         if not args.report:
             print("отказ: --apply без --report — откатывать будет нечем", file=sys.stderr)

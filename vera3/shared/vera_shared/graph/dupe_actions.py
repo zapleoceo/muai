@@ -19,6 +19,12 @@ def skip_action(case: int, ents: list[Ent], reason: str) -> Action:
             "reason": reason, "who": {e.id: e.brief() for e in ents}}
 
 
+def candidate_action(case: int, keep: Ent, other: Ent, reason: str) -> Action:
+    """Пара для ручной проверки: в план попадает, `apply_plan` её не выполняет."""
+    return {"case": case, "action": "candidate", "keep": keep.id, "drop": [other.id],
+            "reason": reason, "who": {e.id: e.brief() for e in (keep, other)}}
+
+
 def rename_action(case: int, e: Ent, new_name: str, reason: str) -> Action:
     return {"case": case, "action": "rename", "entity": e.id, "new_name": new_name,
             "reason": reason, "who": {e.id: e.brief()}}
