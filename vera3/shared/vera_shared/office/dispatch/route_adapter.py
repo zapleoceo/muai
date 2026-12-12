@@ -1,0 +1,53 @@
+"""Адаптер порта Router к маршрутизации SOL A (`office/routing/policy.route`).
+
+Условия Dot (room #8734, #8755): комната задаётся сервером при создании адаптера, main
+неявно не берётся; задача без проекта или с неизвестным проектом не маршрутизируется;
+пустой список допущенных исполнителей — «никому»; время из БД (UTC без tzinfo)
+явно переводится в aware UTC, проверка route() не ослабляется. Совет триажа здесь не
+применяется: его эпоха сверяется в TriageInbox (уникальный ключ room, task_id, offer_epoch)."""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from vera_shared.office.ports.executor_directory import ExecutorDirectory
+from vera_shared.office.ports.router import RouteContext, RouteOutcome
+from vera_shared.office.ports.routing_policy import ExecutorPolicy, RulesSource
+from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
+
+
+def as_utc(at: datetime | None) -> datetime | None:
+    """Наивное время БД — UTC (utc_naive_now); aware переводится в UTC."""
+    if at is None:
+        return None
+    return at.replace(tzinfo=UTC) if at.utcoffset() is None else at.astimezone(UTC)
+
+
+def _aware(view: ExecutorSnapshot) -> ExecutorSnapshot:
+    return replace(view, ready_until=as_utc(view.ready_until),
+                   paused_until=as_utc(view.paused_until))
+
+
+class SolRouter:
+    def __init__(self, *, room: str, projects: frozenset[str], policy: ExecutorPolicy,
+                 rules: RulesSource, directory: ExecutorDirectory) -> None:
+        self._room, self._projects = room, projects
+        self._policy, self._rules, self._directory = policy, rules, directory
+
+    async def decide(self, ctx: RouteContext, now: datetime) -> RouteOutcome:
+        if ctx.room != self._room:
+            return RouteOutcome("untrusted_room")
+        if ctx.project is None or ctx.project not in self._projects:
+            return RouteOutcome("unknown_project")
+        authorized = await self._policy.authorized(ctx.room, ctx.project)
+        if not authorized:
+            return RouteOutcome("none_authorized")
+        # один момент aware UTC и для снимка каталога, и для route() (room #8767)
+        at = as_utc(now)
+        snapshots = tuple(_aware(v) for v in await self._directory.snapshots(at))
+        task = RoutingInput(ctx.task_type, ctx.project, ctx.offer_epoch, authorized)
+        try:
+            decision = route(task, await self._rules.rules(ctx.task_type), snapshots, now=at)
+        except ValueError:
+            return RouteOutcome("routing_invalid")
+        return RouteOutcome(decision.reason, decision.rule_version, decision.executor_ids)
