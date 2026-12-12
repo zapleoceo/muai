@@ -38,7 +38,8 @@ function actions(card, reload) {
   const buttons = card.actions.map((action) => h("button", {
     type: "button", class: action === "cancel" ? "danger" : "", "data-action": action,
     onclick: () => {
-      const form = reasonForm(ACTIONS[action], "Причина", async (reason) => {
+      // подпись «Подтвердить», а не имя действия: иначе на экране две одинаковые кнопки
+      const form = reasonForm("Подтвердить", "Причина", async (reason) => {
         await api.act(room, id, action, reason);
         form.reset();
         slot.replaceChildren();

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -10,10 +10,8 @@ from vera_shared.room import owner_actions, owner_task_actions, questions, recov
 from vera_shared.room.attention import (
     CANCELLED,
     DONE,
-    LEASE_EXPIRED,
     NEEDS_OWNER,
     RECOVERY_HOLD,
-    STALE_PROGRESS,
     WAITING,
     Attention,
 )
@@ -33,7 +31,11 @@ from dashboard.tasks_gantt import GanttRow
 from dashboard.tasks_questions_view import Questions
 
 TABS = ("work", "me", "done")
-ME_STATES = (NEEDS_OWNER, RECOVERY_HOLD, LEASE_EXPIRED, STALE_PROGRESS)
+#: «Нужен я» — только то, что двигает сам владелец: открытый вопрос к нему и решение
+#: о старте после recover. Истёкшая аренда и застой — забота исполнителя и сторожа,
+#: они остаются в «В работе» со своей подписью.
+ME_STATES = (NEEDS_OWNER, RECOVERY_HOLD)
+DELIVERY_CHECK_WINDOW = timedelta(hours=24)
 _FAR_PAST = datetime(1970, 1, 1)
 # Личный блок /tasks; всё остальное — «Рабочие проекты». Сравнение без учёта регистра.
 PERSONAL_PROJECTS = frozenset({"личное", "личные проекты", "личные интеграции", "устройства",
@@ -50,10 +52,19 @@ class TaskItem:
     voice_delivery: str | None = None
 
 
-def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None) -> TaskItem:
-    if delivery in (SENDING, CHECK):
-        att = replace(att, state=WAITING if delivery == SENDING else NEEDS_OWNER,
-                      label_ru=VOICE_STATUS_TEXT[delivery])
+def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
+               now: datetime | None = None) -> TaskItem:
+    """Неподтверждённая доставка результата — признак в «В работе», а не дело владельца
+    (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW` после
+    закрытия задача уходит в «Готовые» с той же подписью: подтвердить старую отправку
+    уже нечем, а повторять её нельзя."""
+    if delivery not in (SENDING, CHECK):
+        return TaskItem(row, att, delivery)
+    fresh = delivery == SENDING or (
+        now is not None and row.updated_at is not None
+        and now - row.updated_at <= DELIVERY_CHECK_WINDOW)
+    att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery],
+                  state=WAITING if fresh else att.state)
     return TaskItem(row, att, delivery)
 
 
@@ -123,8 +134,8 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
         rows = await tasks_repo.all_tasks(s)
         amap = await attention_map(s, rows, now)
         delivery = await load_voice_delivery(s, rows, now)
-    return split_tabs([_task_item(r, amap[(r.room, r.task_id)], delivery.get((r.room, r.task_id)))
-                       for r in rows])
+    return split_tabs([_task_item(r, amap[(r.room, r.task_id)],
+                                  delivery.get((r.room, r.task_id)), now) for r in rows])
 
 
 async def load_detail(room: str, task_id: str, now: datetime | None = None,
@@ -139,7 +150,7 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None,
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
     key = (row.room, row.task_id)
-    return _task_item(row, amap[key], delivery.get(key)), events, qs
+    return _task_item(row, amap[key], delivery.get(key), now), events, qs
 
 
 async def submit_answer(room: str, task_id: str, qid: int, text: str,
