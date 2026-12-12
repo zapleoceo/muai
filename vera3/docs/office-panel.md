@@ -47,6 +47,7 @@
 
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
+Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
 
 Страницы `login_page` / `shell_page` отдаются с CSP `default-src 'self'`; текст задач
 рисуется только через `textContent` и проходит `redact_view` / `redact_tree`.
