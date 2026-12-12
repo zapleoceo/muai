@@ -26,7 +26,8 @@ Future swap to Neo4j is a new implementation behind the same interface (DIP).
 - `repo_relationships` — запись и аудит связей;
 - `repo_memberships` — членства и групповые чаты проектов;
 - `repo_identity_nodes` — L3 identity nodes (стиль, цели, ценности);
-- `repo_snapshot` — срез графа для /graph.
+- `repo_snapshot` — срез графа для /graph;
+- `repo_person_lookup` — люди по регулярке имени (поиск по человеку из вопроса).
 """
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ from vera_shared.graph.repo_memberships import (
     list_members,
     upsert_membership,
 )
+from vera_shared.graph.repo_person_lookup import find_people_by_name_pattern
 from vera_shared.graph.repo_relationships import upsert_relationship
 from vera_shared.graph.repo_snapshot import GRAPH_MAX_NODES, graph_snapshot
 
@@ -55,6 +57,7 @@ __all__ = [
     "GRAPH_MAX_NODES",
     "find_entity_by_alias",
     "find_entity_by_name",
+    "find_people_by_name_pattern",
     "find_project_chats",
     "get_entity",
     "get_global_style",

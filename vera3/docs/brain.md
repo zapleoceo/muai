@@ -924,7 +924,8 @@ from sums rather than silently treated as zero.
 `person_rows.py`, `person_search.py`). Слова с заглавной буквы (кроме первого слова
 фразы) режутся до основы (`name_tokens`, `stem`) и ищутся в именах, алиасах и username
 людей — и кириллицей, и латиницей (`stem_pattern`: «Кудрявцевым» находит Kudryavtsev).
-Нужны оба слова имени, одиночное — от пяти букв. `resolve_people` берёт до трёх
+Нужны оба слова имени, одиночное — от пяти букв. Кандидатов отдаёт графовый репозиторий (`find_people_by_name_pattern`,
+`repo_person_lookup.py`), сервис в таблицы графа сам не ходит. `resolve_people` берёт до трёх
 сущностей с хотя бы тремя событиями (дубли одного человека), владельца не считает.
 `person_pool` одним запросом (`fetch_person_rows`, SQL — `person_rows_sql`, индекс `ix_event_entities_entity`)
 берёт последние 120 его событий плюс до 120 совпавших по словам среди последних 3000 и

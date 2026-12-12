@@ -76,3 +76,37 @@ def test_person_sql_reads_only_the_persons_events():
     assert "entity_id IN" in sql and "ORDER BY event_id DESC" in sql
     assert "ts_rank" in sql and "embedding_vec" in sql
     assert "ts_rank" not in str(person_rows_sql(with_words=False, with_vec=False))
+
+
+@pytest.mark.asyncio
+async def test_people_lookup_goes_through_the_graph_repository(monkeypatch):
+    from brain_search import person_scope
+
+    seen: list[str] = []
+
+    async def fake(pattern: str) -> list[tuple[int, str]]:
+        seen.append(pattern)
+        return [(7, "Vadim Kudryavtsev vadim")]
+
+    async def owner() -> int:
+        return 18
+
+    monkeypatch.setattr(person_scope, "find_people_by_name_pattern", fake)
+    monkeypatch.setattr(person_scope, "owner_entity_id", owner)
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, *_a, **_k):
+            class _R:
+                def all(self):
+                    return [(7, 12)]
+            return _R()
+
+    monkeypatch.setattr(person_scope, "get_session", lambda: _Session())
+    assert await person_scope.resolve_people("о чём договорились с Вадимом Кудрявцевым") == [7]
+    assert seen and seen[0].startswith(r"\m(")

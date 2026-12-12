@@ -10,6 +10,7 @@ import re
 
 from sqlalchemy import bindparam, text
 from vera_shared.db.engine import get_session
+from vera_shared.graph.repo import find_people_by_name_pattern
 from vera_shared.links.context import owner_entity_id
 
 from brain_search.person_names import name_tokens, stem_pattern
@@ -18,17 +19,6 @@ MAX_PEOPLE = 3
 MIN_EVENTS = 3
 MIN_SINGLE_NAME_LEN = 5
 
-_CANDIDATES = text("""
-    SELECT e.id, e.name || ' ' || coalesce(e.attributes->>'username', '') || ' ' ||
-           coalesce(string_agg(a.display_name, ' '), '') AS names
-    FROM entities e LEFT JOIN entity_aliases a ON a.entity_id = e.id
-    WHERE e.type = 'person'
-      AND (e.name ~* :rx OR e.attributes->>'username' ~* :rx
-           OR EXISTS (SELECT 1 FROM entity_aliases x
-                      WHERE x.entity_id = e.id AND x.display_name ~* :rx))
-    GROUP BY e.id, e.name, e.attributes
-    LIMIT 200
-""")
 _ACTIVITY = text("""
     SELECT entity_id, count(*) FROM event_entities
     WHERE entity_id IN :ids AND role IN ('author', 'recipient', 'participant')
@@ -47,13 +37,13 @@ async def resolve_people(question: str) -> list[int]:
     patterns = [re.compile(r"(?<![\w])" + stem_pattern(t), re.IGNORECASE) for t in tokens]
     rx = r"\m(" + "|".join(stem_pattern(t) for t in tokens) + ")"
     owner = await owner_entity_id()
+    rows = await find_people_by_name_pattern(rx)
+    matched = {eid: sum(1 for p in patterns if p.search(names))
+               for eid, names in rows if eid != owner}
+    best = [eid for eid, n in matched.items() if n >= _needed(tokens)]
+    if not best:
+        return []
     async with get_session() as s:
-        rows = (await s.execute(_CANDIDATES, {"rx": rx})).all()
-        matched = {eid: sum(1 for p in patterns if p.search(names or ""))
-                   for eid, names in rows if eid != owner}
-        best = [eid for eid, n in matched.items() if n >= _needed(tokens)]
-        if not best:
-            return []
         activity = dict((await s.execute(_ACTIVITY, {"ids": best})).all())
     ranked = sorted((eid for eid in best if activity.get(eid, 0) >= MIN_EVENTS),
                     key=lambda eid: -activity[eid])
