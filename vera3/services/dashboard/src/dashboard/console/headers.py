@@ -1,4 +1,4 @@
-"""`no-store` и `no-referrer` на всё приватное: вход, страницы и API пульта, включая отказы."""
+"""`no-store` и `no-referrer` на всё приватное; статика — с перепроверкой при каждой загрузке."""
 from __future__ import annotations
 
 from starlette.datastructures import MutableHeaders
@@ -17,14 +17,16 @@ class PrivateNoStore:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not is_private(scope["path"]):
+        if scope["type"] == "http" and scope["path"].startswith(_PUBLIC):
+            headers_to_set = {"Cache-Control": "no-cache"}
+        elif scope["type"] == "http" and is_private(scope["path"]):
+            headers_to_set = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        else:
             return await self._app(scope, receive, send)
 
         async def stamped(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = MutableHeaders(scope=message)
-                headers["Cache-Control"] = "no-store"
-                headers["Referrer-Policy"] = "no-referrer"
+                MutableHeaders(scope=message).update(headers_to_set)
             await send(message)
 
         return await self._app(scope, receive, stamped)

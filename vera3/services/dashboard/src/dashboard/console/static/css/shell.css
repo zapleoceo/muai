@@ -1,5 +1,5 @@
 body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-#stage { flex: 1; position: relative; min-height: 0; }
+#stage { flex: 1; position: relative; min-height: 0; overflow: hidden; }
 #dock {
   display: flex; gap: 4px; padding: 6px; background: var(--surface);
   border-top: 1px solid var(--line); padding-bottom: max(6px, env(safe-area-inset-bottom));
@@ -29,6 +29,10 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 @media (max-width: 1023px) {
   #dock { justify-content: space-around; }
   #dock .spacer { display: none; }
-  #dock button { flex: 1; min-height: 44px; padding: 6px 2px; }
+  #dock button { flex: 1; min-width: 0; min-height: 44px; padding: 6px 2px; }
   button, .button, input, select { min-height: 44px; }
+}
+@media (max-width: 519px) {
+  #dock { gap: 0; padding-inline: 2px; }
+  #dock button { font-size: 11px; padding-inline: 0; }
 }

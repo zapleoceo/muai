@@ -107,6 +107,10 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await page.get_by_text("захвачено / задач").wait_for()
     await shot(page, f"{width}-sla")
 
+    await dock.get_by_role("button", name="Сайты").click()
+    await page.get_by_text("Не подключено").wait_for()
+    await shot(page, f"{width}-sites")
+
     await dock.get_by_role("button", name="Настройки").click()
     guard = page.locator("[data-guard='sla_watch']")
     await guard.get_by_label("Режим sla_watch").select_option("enforce")

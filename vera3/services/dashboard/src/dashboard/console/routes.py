@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from dashboard.console import deps, session
+from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     ExecutorsView,
     GuardsView,
@@ -18,6 +19,8 @@ from dashboard.console.executors import executors_view
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore
 from dashboard.console.queue_view import queue_view, task_card
+from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
+from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
 
 router = APIRouter()
@@ -57,3 +60,14 @@ async def get_sla(days: Annotated[int, Query(ge=1, le=90)] = 7) -> SlaView:
 @api.get("/guards", response_model=GuardsView)
 async def get_guards(store: Annotated[GuardStore, Depends(deps.guard_store)]) -> GuardsView:
     return await store.view()
+
+
+@api.get("/sites", response_model=SitesView)
+async def get_sites(
+        analytics: Annotated[SiteAnalytics, Depends(deps.site_analytics)],
+        host: Annotated[str, Query(max_length=253, pattern=r"^[a-z0-9.-]+$")] = DEFAULT_HOST,
+        days: Annotated[int, Query(ge=1, le=30)] = 7) -> SitesView:
+    try:
+        return await analytics.report(host, days)
+    except AnalyticsError as e:
+        raise HTTPException(502, str(e)) from e

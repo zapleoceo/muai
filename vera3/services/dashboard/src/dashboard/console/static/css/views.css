@@ -28,6 +28,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .form { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .form input, .form textarea { flex: 1; min-width: 180px; }
 .error { color: var(--bad); }
+.counts { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.counts th, .counts td { padding: 4px; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+.counts th { color: var(--muted); font-size: 12px; }
+.counts th:first-child, .counts td:first-child { width: 60%; text-align: left; overflow-wrap: anywhere; }
 .figures { display: flex; flex-wrap: wrap; gap: 24px; margin: 8px 0 16px; }
 .figure b { display: block; font-size: 28px; font-weight: 600; }
 .figure.miss b { color: var(--bad); }

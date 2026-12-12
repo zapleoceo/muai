@@ -58,16 +58,23 @@ export function desktop(stage, { onChange }) {
     onChange(null);
   }
 
-  function place(frame, id, size) {
+  /** Без сохранённого места: очередь во весь стол, остальные — у правого края лесенкой. */
+  function initial(id, size) {
     const offset = open.size * 28;
+    if (size === "fill") return [16, 16, stage.clientWidth - 32, stage.clientHeight - 32];
+    const [w, hh] = size;
+    return [stage.clientWidth - w - 16 - offset, 16 + offset, w, Math.max(hh, stage.clientHeight * 0.6)];
+  }
+
+  function place(frame, id, size) {
     const [x, y, w, hh] = layout[id] && !(id === "task" && open.size > 1)
-      ? layout[id] : [24 + offset, 16 + offset, ...size];
+      ? layout[id] : initial(id, size);
     const width = Math.min(w, stage.clientWidth - 16);
     const height = Math.min(hh, stage.clientHeight - 16);
     frame.style.width = `${width}px`;
     frame.style.height = `${height}px`;
-    frame.style.left = `${clamp(x, stage.clientWidth - width)}px`;
-    frame.style.top = `${clamp(y, stage.clientHeight - height)}px`;
+    frame.style.left = `${clamp(x, stage.clientWidth - 80)}px`;
+    frame.style.top = `${clamp(y, stage.clientHeight - 40)}px`;
   }
 
   function show(id, params = {}) {
