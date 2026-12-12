@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow, OfficeTaskDispatchRow
 from vera_shared.db.models_room import RoomTaskRow
 
+START_EPOCH = 1
 WAITING_STATUSES = ("open", "in_progress")  # blocked ждёт решения, не исполнителя
 
 
@@ -39,12 +40,12 @@ async def candidates(s: AsyncSession, *, room: str, since: datetime, now: dateti
 
 
 async def offer_epoch(s: AsyncSession, room: str, task_id: str) -> int:
-    """Текущая эпоха оферов; строка создаётся с эпохой 1 при первом обращении."""
-    await s.execute(pg_insert(OfficeTaskDispatchRow).values(
-        room=room, task_id=task_id, offer_epoch=1).on_conflict_do_nothing())
-    return (await s.execute(select(OfficeTaskDispatchRow.offer_epoch).where(
+    """Эпоха оферов только для чтения: строку office_task_dispatch создаёт боевой
+    диспетчер (E4), тень — никогда; без строки — стартовая эпоха 1 (room #8721)."""
+    epoch = (await s.execute(select(OfficeTaskDispatchRow.offer_epoch).where(
         OfficeTaskDispatchRow.room == room, OfficeTaskDispatchRow.task_id == task_id)
-    )).scalar_one()
+    )).scalar_one_or_none()
+    return epoch or START_EPOCH
 
 
 async def recorded_rounds(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[int]:

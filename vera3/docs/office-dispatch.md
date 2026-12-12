@@ -31,12 +31,19 @@
    `open`/`in_progress` без живой аренды исполнителя: свободные или у старого
    диспетчера (`vera`, тогда `legacy_holder='vera'`). `blocked`, `done`, `cancelled` и
    задачи у исполнителя не берутся.
-2. `shadow_repo.offer_epoch` — текущая эпоха оферов (`office_task_dispatch`, создаётся с 1).
-3. Для каждого наступившего раунда — `Router.decide(RouteContext, now)` и
+2. `shadow_repo.offer_epoch` — эпоха оферов только для чтения: тень строк
+   `office_task_dispatch` не создаёт (их пишет боевой диспетчер с E4); нет строки —
+   стартовая эпоха 1. Поэтому при переходе на E4 в `office_task_dispatch` нет теневых
+   строк, которые можно принять за живые оферы (room #8721).
+3. Для каждого наступившего раунда — `Router.decide(RouteContext, now)` с пределом
+   `ROUTER_TIMEOUT_S` (0,5 с); сбой — `reason=router_error`, превышение —
+   `router_timeout`, хвост очереди не ждёт; затем
    `shadow_repo.record` в `office_dispatch_shadow` (`OfficeDispatchShadowRow`):
    раунд, `due_at`, `decided_at`, `reason`, `rule_version`, `executor_ids`, `legacy_holder`.
 
-Ничего не назначается, аренды и сообщения не трогаются. Уникальность
+Ничего не назначается, аренды и сообщения не трогаются. Запись тени не даёт права
+на accept: `office_accept` (E4) читает только `office_offers`/`office_task_dispatch`,
+а не `office_dispatch_shadow`. Уникальность
 `(room, task_id, offer_epoch, round)` делает запись идемпотентной: два прохода сразу
 или проход после рестарта не дают дублей (`shadow_repo.recorded_rounds` — уже
 записанные). Задержка тени видна как `decided_at - due_at`.

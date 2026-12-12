@@ -92,12 +92,15 @@ async def test_due_rounds_are_written_once_even_with_concurrent_passes(pg_db, mo
     assert await shadow.shadow_pass(router) == 3 + 1
     assert [r for r, _ in await _rounds(pg_db, "fresh")] == [1, 2, 3, 4]
     async with pg_db() as s:
-        epochs = (await s.execute(text(
-            "SELECT task_id, offer_epoch FROM office_task_dispatch ORDER BY task_id"))).all()
+        dispatch_rows = (await s.execute(text(
+            "SELECT count(*) FROM office_task_dispatch"))).scalar_one()
+        leases = (await s.execute(text(
+            "SELECT count(*) FROM room_tasks WHERE lease_holder IS NOT NULL "
+            "OR fencing_token <> 0"))).scalar_one()
         row = (await s.execute(text(
             "SELECT reason, rule_version, executor_ids, due_at < decided_at "
             "FROM office_dispatch_shadow WHERE task_id='late' AND round=3"))).one()
-    assert [tuple(e) for e in epochs] == [("fresh", 1), ("late", 1)]
+    assert (dispatch_rows, leases) == (0, 0)  # тень не создаёт эпох оферов и аренд
     assert tuple(row) == ("ranked", 2, ["li_a", "li_b"], True)
 
 
@@ -143,3 +146,29 @@ async def test_sla_window_counts_only_executor_capture(pg_db):
     async with pg_db() as s:
         assert (await s.execute(select(func.count()).select_from(RoomTaskEventRow))
                 ).scalar_one() == 4
+
+
+class FlakyRouter:
+    """Первая задача роняет Router, вторая вешает его, третья отвечает."""
+
+    async def decide(self, ctx, now):
+        from vera_shared.office.ports.router import RouteOutcome
+        if ctx.task_id == "boom":
+            raise RuntimeError("router down")
+        if ctx.task_id == "hang":
+            await asyncio.sleep(30)
+        return RouteOutcome("ranked", 1, ("li_a",))
+
+
+async def test_router_failure_on_one_task_does_not_hold_the_rest(pg_db):
+    from vera_shared.office.dispatch import shadow
+
+    for task_id in ("boom", "hang", "fine"):
+        await _task(pg_db, task_id)
+    started = asyncio.get_running_loop().time()
+    assert await shadow.shadow_pass(FlakyRouter()) == 3
+    assert asyncio.get_running_loop().time() - started < 5
+    async with pg_db() as s:
+        reasons = dict((await s.execute(text(
+            "SELECT task_id, reason FROM office_dispatch_shadow"))).all())
+    assert reasons == {"boom": "router_error", "hang": "router_timeout", "fine": "ranked"}
