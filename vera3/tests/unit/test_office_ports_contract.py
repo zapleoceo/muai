@@ -133,8 +133,16 @@ async def test_model_gateway_never_falls_back_to_paid(make):
     assert isinstance(await gw.quota(), dict)
 
 
+def _vera_runner():
+    """E9: первая живая реализация AgentRunner (полный набор — test_agent_runner_vera.py)."""
+    from agent_runner_contract import Reply, ScriptedModel
+    from test_agent_runner_vera import make_vera
+    return make_vera(ScriptedModel(Reply("json", {"kind": "triage"})))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("make", adapters(AgentRunnerStub))
+@pytest.mark.parametrize("make", [*adapters(AgentRunnerStub),
+                                  pytest.param(_vera_runner, id="vera")])
 async def test_agent_runner_returns_schema_valid_output(make):
     runner = make()
     agent = AgentDef(agent_def_id="triage", version=1, model="codex-sub", connectors=())

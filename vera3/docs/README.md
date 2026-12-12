@@ -31,6 +31,7 @@ in the commit message (for cosmetic refactors only).
 | [office-ports.md](./office-ports.md) | Офис v2, E0: замороженные контракты портов TaskSource/Executor/ModelGateway/AgentRunner/Notifier, DDL новых таблиц, словарь событий |
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |
+| [office-agents.md](./office-agents.md) | Офис v2 E9: конструктор агентов (модель брокера + коннекторы хаба + задания/триггеры), версии, API пульта `/office/agents`, общий контракт AgentRunner (Вера + SIM) и его контрактный набор; схема — [agent-def.schema.json](./agent-def.schema.json) |
 
 ## How to update
 

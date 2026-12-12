@@ -92,7 +92,8 @@ title)`, `Probe`, `ProbeVerdict`, `WaitResult`, `Accepted`, `OfferLost`, `NotAll
 `status=ok` только при `output`, прошедшем `output_schema`. Контракт запуска и
 результата, не общий scope: агент видит только свои `connectors`. Две реализации —
 Vera и SIM, один набор тестов; общий пакет — когда контракт совпал и есть второй живой
-адаптер (baseline п. 3). Заглушка: `AgentRunnerStub`.
+адаптер (baseline п. 3). Заглушка: `AgentRunnerStub`. Первая живая реализация —
+`VeraAgentRunner` (E9), общий набор `e9-1` — [office-agents.md](./office-agents.md).
 
 ## Notifier — уведомления
 
@@ -133,7 +134,7 @@ SOL B; до него `EmptyDirectory`: пустой снимок значит «
 | `office_task_pins` | E2, SOL A | executor или model; ниже доступов, квоты и текущей аренды |
 | `office_triage_results` | E5, SOL A | `source` model/rules; один совет на `offer_epoch`; после accept не отзывает |
 | `office_guards`, `office_guard_hits` | E7, Opus B | `mode` off/observe/enforce; `would_block`. Миграция 070 + аддитивная `office_guard_changes` (журнал версий для отката) — [office-guards.md](./office-guards.md) |
-| `agent_defs`, `agent_connectors`, `agent_assignments` | E9, P9 | версия определения в PK; `app` vera/sim |
+| `agent_defs`, `agent_connectors`, `agent_assignments` | E9, P9 | версия определения в PK; `app` vera/sim. Миграция 071 — [office-agents.md](./office-agents.md) |
 
 Миграция 067 этого PR (`room_lease_instances`, `room_tasks.holder_instance/holder_epoch`) — на прод только после бэкапа и подтверждённой выкладки.
 
