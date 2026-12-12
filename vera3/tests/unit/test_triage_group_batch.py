@@ -162,11 +162,11 @@ class TestBuildBatchPrompt:
         rows = [_row(1, content="УНИКАЛЬНЫЙ_ТЕКСТ_42")]
         assert "УНИКАЛЬНЫЙ_ТЕКСТ_42" in build_batch_prompt(rows)
 
-    def test_truncates_long_content_per_event(self):
-        rows = [_row(1, content="x" * 5000)]
-        prompt = build_batch_prompt(rows)
-        # per-event cap 2000 chars — не весь 5000-символьный текст
-        assert prompt.count("x") < 5000
+    def test_long_content_keeps_head_and_tail(self):
+        content = "НАЧАЛО " + "x" * 9000 + " СРОК_В_КОНЦЕ"
+        prompt = build_batch_prompt([_row(1, content=content)])
+        assert "НАЧАЛО" in prompt and "СРОК_В_КОНЦЕ" in prompt
+        assert prompt.count("x") < 4000
 
 
 # ─── TRIAGE_BATCH_JSON_SCHEMA structure ─────────────────────────────────
