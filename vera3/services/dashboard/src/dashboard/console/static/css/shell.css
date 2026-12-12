@@ -1,5 +1,5 @@
 body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-#stage { flex: 1; position: relative; min-height: 0; }
+#stage { flex: 1; position: relative; min-height: 0; overflow: hidden; }
 #dock {
   display: flex; gap: 4px; padding: 6px; background: var(--surface);
   border-top: 1px solid var(--line); padding-bottom: max(6px, env(safe-area-inset-bottom));
