@@ -13,6 +13,7 @@ dependencies = [
     "structlog>=24.1",
     "cryptography>=42.0",
     "Pillow>=11,<13",
+    "jsonschema>=4.20",
 ]
 
 [project.optional-dependencies]

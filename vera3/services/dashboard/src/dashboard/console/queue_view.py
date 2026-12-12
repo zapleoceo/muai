@@ -71,9 +71,10 @@ def _questions(questions: Questions) -> list[QuestionView]:
 
 
 def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
-    """Паузу берём из журнала: этап «ответ получен» или «ждёт ответа» её заслоняет."""
-    if item.attention.state in (DONE, CANCELLED):
-        return []
+    """Завершённой задаче действий нет. Паузу берём из журнала: этап «ответ получен»
+    или «ждёт ответа» её заслоняет."""
+    if item.row.status in (DONE, CANCELLED):
+        return []  # по статусу, а не по этапу: у done с отправкой результата этап «ждёт»
     pause = "resume" if owner_paused else "pause"
     wait = ["wait_resolve"] if item.row.waiting_until is not None else []
     return ["continue", "snooze", pause, *wait, "cancel"]

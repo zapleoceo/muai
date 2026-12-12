@@ -2,7 +2,8 @@
 # Единственное место со списком зависимостей CI. Режимы:
 #   lint — только линтеры/сканеры (job quality, пакеты не нужны);
 #   test — все пакеты проекта + инструменты покрытия (job test);
-#   e2e  — дашборд и Chromium (job console-e2e).
+#   e2e  — дашборд и Chromium (job console-e2e);
+#   typecheck — shared + mypy (job typecheck, информационный).
 # Раньше список жил в пяти копиях в двух воркфлоу и расходился: vera3-tests.yml
 # не ставил ingestor-gmail/slack/trello, а тесты их импортируют.
 set -euo pipefail
@@ -26,7 +27,10 @@ case "$MODE" in
                ingestor-trello ingestor-slack brain-search bot-telegram mcp mcp-hub; do
       pip install -e "$ROOT/services/$svc"
     done
-    pip install "$RUFF" "$DIFF_COVER" "$MYPY"
+    pip install "$RUFF" "$DIFF_COVER"
+    ;;
+  typecheck)
+    pip install -e "$ROOT/shared[dev]" "$MYPY"
     ;;
   e2e)
     pip install -e "$ROOT/shared[dev]" aiosqlite
@@ -34,7 +38,7 @@ case "$MODE" in
     python -m playwright install --with-deps chromium
     ;;
   *)
-    echo "usage: ci_install.sh lint|test|e2e" >&2
+    echo "usage: ci_install.sh lint|test|typecheck|e2e" >&2
     exit 2
     ;;
 esac

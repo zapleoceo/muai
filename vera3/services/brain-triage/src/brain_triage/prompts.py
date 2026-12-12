@@ -25,8 +25,13 @@ from __future__ import annotations
 
 from vera_shared.db.models import EventRow
 from vera_shared.projects.rules import PROJECTS
+from vera_shared.text_chunks import llm_excerpt
 
 _PROJECT_ENUM = "|".join(PROJECTS)
+
+#: Потолок одного сообщения в групповой пачке. Голова и хвост, а не начало:
+#: итог длинного сообщения (сумма, срок, просьба) обычно стоит в конце.
+BATCH_EVENT_CHARS = 4_000
 
 _TRIAGE_CONTEXT = (
     "Контекст Димы: Branch Director IT STEP Academy Jakarta (апрель 2026, "
@@ -98,7 +103,7 @@ TRIAGE_BATCH_PROMPT_HEADER = """Ты — Вера, цифровая память
 def _event_block(row: EventRow) -> str:
     """Один блок в батч-промпте — event_id явно в заголовке, чтобы LLM могла
     привязать свой результат к правильному событию."""
-    content = (row.content_text or "")[:2000]
+    content = llm_excerpt(row.content_text or "", BATCH_EVENT_CHARS)
     return (
         f"[event_id={row.id}] источник={row.source} account={row.account or '—'} "
         f"occurred_at={row.occurred_at.isoformat() if row.occurred_at else '—'}\n"

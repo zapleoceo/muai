@@ -33,8 +33,11 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      narrowed to those packages with `coverage xml --include`, same scope
      as before the workflows were merged). Caught: "added a function
      without a test";
-   - informational (`continue-on-error`): whole-tree `ruff` and `mypy
-     shared/vera_shared`.
+   - informational (`continue-on-error`): whole-tree `ruff`.
+   - `timeout-minutes: 20` — pytest alone takes ~10.5 min; at 12 the tail
+     step was cut off and the job failed with green tests (12.12.2026).
+3a. **`typecheck` job** — informational `mypy shared/vera_shared`, in
+   parallel with `test` (`continue-on-error`, not in `deploy`'s `needs`).
 4. **`build` job** — all eleven service images build (`push: false`, GHA
    layer cache). Runs on PRs too.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
