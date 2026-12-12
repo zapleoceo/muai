@@ -84,7 +84,7 @@ agent:<agent>:<assignment>`, приоритет и дедлайн задания
 ### Общий контрактный набор
 
 `tests/unit/agent_runner_contract.py` — версия набора **`e9-1`**, digest
-**`c9cdc698afd4aa67841cdec302fda42649cf18f4e707aeca1495d2f6559604a1`**
+**`f561c99c2a2556b861ebe85762c7542b5c28923234ba37a586d943583c0105b1`**
 (`suite_digest()`: sha256 файла без строки с меткой `port-import`). Набор не знает
 бэкенда: реализация даёт `make_runner(ScriptedModel)`, её фейковый бэкенд пишет
 `ModelCall` в `scripted.calls` и отвечает по `Reply(kind json|text|quota|fail)`.

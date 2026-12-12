@@ -31,9 +31,10 @@ class Reply:
 
 @dataclass(frozen=True)
 class ModelCall:
+    """priority/deadline_s — None, если у бэкенда реализации нет полос и дедлайна (SIM LlmPort)."""
     model: str
-    priority: str
-    deadline_s: int
+    priority: str | None
+    deadline_s: int | None
     json_schema: dict[str, Any] | None
     messages: tuple[dict[str, str], ...]
 
@@ -101,8 +102,8 @@ async def call_carries_agent_model_and_assignment_terms(make: MakeRunner) -> Non
     model = ScriptedModel(Reply("json", {"kind": "bug", "score": 2}))
     await make(model).run(AGENT, JOB, PAYLOAD)
     [call] = model.calls
-    assert (call.model, call.priority, call.deadline_s) == ("codex-sub", "interactive", 60)
-    assert call.json_schema == SCHEMA
+    assert call.model == "codex-sub" and call.json_schema == SCHEMA
+    assert call.priority in (None, "interactive") and call.deadline_s in (None, 60)
 
 
 async def prompt_is_minimal(make: MakeRunner) -> None:
