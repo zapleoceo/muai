@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -172,6 +173,14 @@ class TestPlanApplyUndo:
         async with get_session() as s:
             [row] = (await s.execute(select(EntityRow))).scalars().all()
         assert (row.type, row.name) == ("organization", "Jira")
+
+
+    @pytest.mark.skipif(os.name == "nt", reason="права POSIX")
+    def test_reports_are_private(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.with_suffix(".json.tmp").write_text("x", encoding="utf-8")
+        dupe_apply.write_json_atomic(path, {"a": 1})
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.usefixtures("sqlite_db")

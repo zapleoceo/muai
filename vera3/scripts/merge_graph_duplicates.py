@@ -34,6 +34,7 @@ from vera_shared.graph.dupe_apply import (
 )
 from vera_shared.graph.dupe_detect import build_plan
 from vera_shared.graph.dupe_snapshot import load_snapshot, snapshot_from_dict
+from vera_shared.graph.report_file import write_json_atomic
 from vera_shared.graph.suggestions import propose_merge
 
 log = logging.getLogger("merge-graph-duplicates")
@@ -65,7 +66,7 @@ async def _plan(out: Path, snapshot: str | None) -> None:
         snap = await load_snapshot()
         source = "db"
     doc = plan_document(build_plan(snap), source)
-    out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json_atomic(out, doc)
     print(f"план: {doc['to_apply']} действий к применению, счётчики по случаям "
           f"{json.dumps(doc['counts'])} → {out}")
 
