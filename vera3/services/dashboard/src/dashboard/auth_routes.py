@@ -11,6 +11,7 @@ from dashboard.auth import (
     issue_session,
     verify_telegram_auth,
 )
+from dashboard.console.session import SSO_STATE_COOKIE, is_state
 from dashboard.csrf import same_origin_or_403
 from dashboard.render import _AUTH_ERROR, _LOGIN_HTML, FAVICON_LINKS
 
@@ -23,6 +24,12 @@ def _set_session_cookie(resp: Response) -> None:
         COOKIE_NAME, cookie,
         max_age=ttl, httponly=True, secure=True, samesite="lax", path="/",
     )
+
+
+def _after_login(request: Request) -> str:
+    """Возврат в пульт после входа: из cookie берётся только hex-state, не адрес."""
+    state = request.cookies.get(SSO_STATE_COOKIE, "")
+    return f"/console-sso?state={state}" if is_state(state) else "/"
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -49,7 +56,7 @@ async def tg_login(request: Request):
                        .replace("__FAVICON__", FAVICON_LINKS),
             status_code=403,
         )
-    resp = RedirectResponse(url="/", status_code=303)
+    resp = RedirectResponse(url=_after_login(request), status_code=303)
     _set_session_cookie(resp)
     return resp
 

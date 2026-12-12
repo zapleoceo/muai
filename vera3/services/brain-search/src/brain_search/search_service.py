@@ -28,6 +28,7 @@ from brain_search.query_parse import (
     resolve_project,
 )
 from brain_search.quoted_query import split_quoted_query
+from brain_search.recency import recency_weight
 from brain_search.reports import (
     build_monthly_report,
     detect_report_request,
@@ -157,7 +158,7 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
         return refusal
     if query.retrieve_only:
         return AnswerResponse(answer="", provider=None, cost_usd=0.0, results=ranked_results(
-            found.rows, q_vec, found.acc_words, eff_limit))
+            found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q)))
 
     return await synthesize(
         query.model_copy(update={"use_agent": False}) if phrase else query,
