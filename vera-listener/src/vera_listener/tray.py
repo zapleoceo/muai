@@ -133,8 +133,19 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         lines = tooltip(status.snapshot()).split("\n")
         return lines[0] if status.pause.active() else lines[1]
 
+    screen = None
+    screen_items = []
+    if os.name == "nt":
+        from .screen import Screen
+        screen = Screen()
+        screen_items.append(pystray.MenuItem(
+            "Экран", lambda: screen.set_enabled(not screen.enabled),
+            checked=lambda item: screen.enabled,
+        ))
+
     icon.menu = pystray.Menu(
         pystray.MenuItem(_status_text, None, enabled=False),
+        *screen_items,
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Пауза", pystray.Menu(*[
             pystray.MenuItem(label, _pause_action(status, seconds)) for label, seconds in CHOICES
@@ -154,6 +165,8 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         while not stop.wait(REFRESH_S):
             snap = status.snapshot()
             try:
+                if screen:
+                    screen.poll()
                 icon.icon = _icon_image(snap["state"])
                 icon.title = tooltip(snap)
             except Exception as e:  # noqa: BLE001 — трей не должен ронять слушателя
@@ -171,4 +184,6 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         return False
     finally:
         stop.set()
+        if screen:
+            screen.set_enabled(False)
     return True
