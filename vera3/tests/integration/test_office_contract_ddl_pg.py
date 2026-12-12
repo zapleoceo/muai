@@ -103,9 +103,16 @@ async def test_contract_ddl_applies_and_keeps_one_accepted_offer(engine):
                  "offer_epoch, state, accepted_fencing, expires_at) VALUES (:id, 'main', "
                  "'old', :ex, 1, 1, 'accepted', 8, now())")
         await conn.execute(sa_text(offer), {"id": "o1", "ex": "li_a"})
+    triage = ("INSERT INTO office_triage_results (room, task_id, offer_epoch, reason, source) "
+              "VALUES ('main', 'old', :e, 'r', 'rules')")
     with pytest.raises(IntegrityError):
         async with engine.begin() as conn:
             await conn.execute(sa_text(offer), {"id": "o2", "ex": "li_b"})
+    async with engine.begin() as conn:
+        await conn.execute(sa_text(triage), {"e": 1})
+    with pytest.raises(IntegrityError):  # один совет триажа на эпоху оферов
+        async with engine.begin() as conn:
+            await conn.execute(sa_text(triage), {"e": 1})
     with pytest.raises(IntegrityError):  # принятый офер без аренды не бывает
         async with engine.begin() as conn:
             await conn.execute(sa_text(

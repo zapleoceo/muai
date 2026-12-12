@@ -41,7 +41,7 @@ HELLO = Hello(runtime="claude-code", machine="acer", account="main",
 
 
 def test_contract_version_and_ports_are_frozen():
-    assert ports.CONTRACT_VERSION == "e0-1"
+    assert ports.CONTRACT_VERSION == "e0-2"
     assert [f.name for f in fields(HELLO)] == [
         "runtime", "machine", "account", "projects_available", "max_parallel", "resume",
         "client_info"]

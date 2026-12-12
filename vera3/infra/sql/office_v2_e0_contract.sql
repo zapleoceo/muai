@@ -121,11 +121,13 @@ CREATE TABLE IF NOT EXISTS office_task_pins (
     CHECK (executor_id IS NOT NULL OR model IS NOT NULL)
 );
 
--- Результаты триажа (E5, SOL A): подсказки до accept, после accept не отзывают.
+-- Результаты триажа (E5, SOL A; запись — TriageInbox Opus A): подсказки до accept, после
+-- accept не отзывают. Расширение e0-2: offer_epoch + уникальный ключ.
 CREATE TABLE IF NOT EXISTS office_triage_results (
     id          BIGSERIAL    PRIMARY KEY,
     room        VARCHAR(64)  NOT NULL,
     task_id     VARCHAR(128) NOT NULL,
+    offer_epoch BIGINT       NOT NULL,
     task_type   VARCHAR(64),
     project     VARCHAR(64),
     complexity  VARCHAR(16),
@@ -139,6 +141,10 @@ CREATE TABLE IF NOT EXISTS office_triage_results (
     FOREIGN KEY (room, task_id) REFERENCES room_tasks (room, task_id)
 );
 CREATE INDEX IF NOT EXISTS ix_office_triage_task ON office_triage_results (room, task_id, id);
+-- TriageInbox.record_before_accept (room #8686): одна запись совета на эпоху оферов задачи;
+-- повтор и устаревшая эпоха отсекаются БД, а не кодом.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_office_triage_epoch
+    ON office_triage_results (room, task_id, offer_epoch);
 
 -- Ограничители (E7, Opus B): «выключено» касается только новых правил.
 CREATE TABLE IF NOT EXISTS office_guards (
