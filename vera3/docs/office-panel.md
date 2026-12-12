@@ -67,7 +67,7 @@
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
-| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange` | порт `GuardStore.view` |
+| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
 
@@ -110,12 +110,20 @@
 | Главная, задачи, карточка, действия | боевые `room_tasks` и события | — |
 | Исполнители | живые аренды и экземпляры (`room_lease_instances`) | E1: `ExecutorRegistry.snapshot` → `ExecutorEntry` |
 | SLA | первый `claimed` на задачу; отменённые и проект Sandbox не считаются, незахваченная моложе 15 с не в выборке | E4: считать `office_accept` |
-| Настройки | «появятся с этапом E7» | E7: адаптер `GuardStore` к `office/policy` |
+| Настройки | ограничители E7 (`office_guards`): пять правил каталога, журнал «сработал бы», история с откатом | E7: «блокирует» — когда у правила появится доверенный адаптер |
 
-Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `PendingGuardStore`,
-`NotAvailable`, `GuardConflict`), подмена — `console/deps.py`
-(`executor_registry`, `guard_store`). Интерфейс по `available=false` пишет, какого этапа
-ждать, и ничего не выдумывает.
+Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `NotAvailable`,
+`GuardConflict`, `GuardNotFound`), подмена — `console/deps.py` (`executor_registry`,
+`guard_store`). Интерфейс по `available=false` пишет, какого этапа ждать, и ничего не
+выдумывает.
+
+Ограничители — `PolicyGuardStore` (`console/guards.py`) поверх
+`vera_shared.office.policy.settings` (см. [office-guards.md](office-guards.md)): свои правила
+пульт не хранит. Изменения пишутся от имени `owner`; устаревшая версия — 409, ключ вне
+каталога (auth, ACL) — 404, «блокирует» у правила без доверенного адаптера сервер отклоняет —
+422, а экран показывает этот режим недоступным и объясняет почему. `GuardsView.hits` —
+последние 50 строк журнала «сработал бы» (`GuardHit`: правило, кто, действие, задача,
+причина); история — до 20 версий на правило, откат — новая версия.
 
 ## Сайты
 

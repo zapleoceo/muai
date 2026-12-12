@@ -145,6 +145,7 @@ class Guard(BaseModel):
     title: str
     why: str
     mode: GuardMode
+    enforceable: bool = False
     version: int
     changed_by: str
     reason: str
@@ -162,6 +163,18 @@ class GuardChange(BaseModel):
     at: datetime
 
 
+class GuardHit(BaseModel):
+    """Строка журнала «здесь бы сработал»: кто, какое действие, по какой задаче и почему."""
+    guard_key: str
+    actor: str
+    action: str
+    room: str | None
+    task_id: str | None
+    reason: str
+    at: datetime
+
+
 class GuardsView(Availability):
     items: list[Guard] = []
     history: list[GuardChange] = []
+    hits: list[GuardHit] = []

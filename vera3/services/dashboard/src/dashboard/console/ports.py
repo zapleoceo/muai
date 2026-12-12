@@ -1,6 +1,7 @@
-"""Порты источников, которых ещё нет в системе, и заглушки по контракту e0-1.
+"""Порты источников пульта и заглушка реестра по контракту e0-1.
 
-Реальный адаптер этапа E1/E7 подменяет заглушку в `deps.py`, интерфейс не меняется.
+Реальный адаптер этапа E1 подменит заглушку в `deps.py`, интерфейс не меняется;
+ограничители E7 уже настоящие — `console/guards.py`.
 """
 from __future__ import annotations
 
@@ -11,6 +12,10 @@ from dashboard.console.contracts import GuardMode, GuardsView, RegistryView
 
 class NotAvailable(RuntimeError):
     """Действие требует бэкенда этапа, которого ещё нет."""
+
+
+class GuardNotFound(LookupError):
+    """Ключа нет в каталоге ограничителей: auth/ACL отсюда не выключаются."""
 
 
 class GuardConflict(RuntimeError):
@@ -34,16 +39,3 @@ class GuardStore(Protocol):
 class PendingExecutorRegistry:
     async def snapshot(self) -> RegistryView:
         return RegistryView(available=False, stage="E1")
-
-
-class PendingGuardStore:
-    async def view(self) -> GuardsView:
-        return GuardsView(available=False, stage="E7")
-
-    async def set_mode(self, key: str, mode: GuardMode, *, reason: str,
-                       expected_version: int) -> None:
-        raise NotAvailable("ограничители появятся с этапом E7")
-
-    async def rollback(self, key: str, to_version: int, *, reason: str,
-                       expected_version: int) -> None:
-        raise NotAvailable("ограничители появятся с этапом E7")

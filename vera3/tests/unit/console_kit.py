@@ -1,63 +1,25 @@
-"""Общее для тестов пульта: куки, приложение без lifespan, фейк стора ограничителей, задачи."""
+"""Общее для тестов пульта: куки, приложение без lifespan, задачи, срабатывание ограничителя."""
 from __future__ import annotations
 
 from datetime import datetime
 
 import httpx
-from dashboard.console import deps, session
-from dashboard.console.contracts import Guard, GuardChange, GuardMode, GuardsView
+from dashboard.console import session
 from dashboard.console.mount import mount_console
-from dashboard.console.ports import GuardConflict
 from fastapi import FastAPI
 from starlette.responses import Response
+from vera_shared.db import models_office_guards  # noqa: F401
+from vera_shared.office.policy.action import GuardAction, GuardFacts
+from vera_shared.office.policy.service import check_action
 from vera_shared.room import questions, task_progress, tasks
 from vera_shared.timeutil import utc_naive_now
 
 BASE = "http://testserver"
 
 
-class FakeGuardStore:
-    """Стор в памяти с версиями: то, что на E7 будет делать `office_guards`."""
-
-    def __init__(self) -> None:
-        self.history = [GuardChange(
-            guard_key="sla_watch", version=1, mode="observe", prev_mode=None,
-            changed_by="system", reason="старт", rollback_of=None, at=utc_naive_now())]
-
-    def _current(self, key: str) -> GuardChange:
-        return [c for c in self.history if c.guard_key == key][-1]
-
-    def _push(self, key: str, mode: GuardMode, reason: str, expected: int,
-              rollback_of: int | None = None) -> None:
-        current = self._current(key)
-        if current.version != expected:
-            raise GuardConflict("версия устарела")
-        self.history.append(GuardChange(
-            guard_key=key, version=expected + 1, mode=mode, prev_mode=current.mode,
-            changed_by="owner", reason=reason, rollback_of=rollback_of, at=utc_naive_now()))
-
-    async def view(self) -> GuardsView:
-        last = {c.guard_key: c for c in self.history}
-        items = [Guard(guard_key=c.guard_key, title="Сторож SLA", why="захват дольше 15 с",
-                       mode=c.mode, version=c.version, changed_by=c.changed_by,
-                       reason=c.reason, updated_at=c.at) for c in last.values()]
-        return GuardsView(available=True, items=items, history=self.history[::-1])
-
-    async def set_mode(self, key: str, mode: GuardMode, *, reason: str,
-                       expected_version: int) -> None:
-        self._push(key, mode, reason, expected_version)
-
-    async def rollback(self, key: str, to_version: int, *, reason: str,
-                       expected_version: int) -> None:
-        old = next(c for c in self.history if c.guard_key == key and c.version == to_version)
-        self._push(key, old.mode, reason, expected_version, to_version)
-
-
-def console_app(guards: FakeGuardStore | None = None) -> FastAPI:
+def console_app() -> FastAPI:
     app = FastAPI()
     mount_console(app)
-    if guards is not None:
-        app.dependency_overrides[deps.guard_store] = lambda: guards
     return app
 
 
@@ -90,3 +52,9 @@ async def seed_tasks(now: datetime | None = None) -> int:
                                status="open")
     assert free["lease_holder"] is None
     return asked["qid"]
+
+
+async def seed_guard_hit() -> None:
+    """Платёж по задаче T-held: «Деньги и секреты» в observe пишет «сработал бы»."""
+    await check_action(GuardAction(kind="payment", actor="codex", room="main", task_id="T-held",
+                                   facts=GuardFacts(project="Vera")))

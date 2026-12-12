@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 import uvicorn
-from console_kit import FakeGuardStore, console_app, console_token, seed_tasks
+from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
 
 playwright = pytest.importorskip("playwright.async_api")
@@ -24,7 +24,8 @@ WIDTHS = {375: 740, 768: 1000, 1280: 800}
 @pytest_asyncio.fixture
 async def served(sqlite_db) -> AsyncIterator[str]:
     await seed_tasks()
-    server = uvicorn.Server(uvicorn.Config(console_app(FakeGuardStore()), host="127.0.0.1",
+    await seed_guard_hit()
+    server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
                                            port=0, log_level="warning", lifespan="off"))
     running = asyncio.create_task(server.serve())
     while not server.started:
@@ -119,12 +120,15 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await shot(page, f"{width}-sites")
 
     await from_more(page, width, "Настройки")
-    guard = page.locator("[data-guard='sla_watch']")
-    await guard.get_by_label("Режим sla_watch").select_option("enforce")
+    await page.locator("[data-hit='money_and_secrets']").wait_for()
+    guard = page.locator("[data-guard='protected_branch']")
+    choice = guard.get_by_label("Режим protected_branch")
+    assert await choice.locator("option[value='enforce']").is_disabled()
+    await choice.select_option("off")
     await guard.get_by_label("Почему меняем").fill("пора")
     await guard.get_by_role("button", name="Применить").click()
-    await guard.locator("p", has_text="— блокирует").wait_for()
-    await page.locator("[data-rollback='sla_watch:1']").click()
+    await guard.locator("p", has_text="— выключен").wait_for()
+    await page.locator("[data-rollback='protected_branch:1']").click()
     await page.get_by_label("Почему откатываем").fill("рано")
     await page.get_by_role("button", name="Откатить").click()
     await guard.locator("p", has_text="— наблюдает").wait_for()

@@ -11,7 +11,7 @@ from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
 from dashboard.console import deps, session
 from dashboard.console.contracts import GuardMode
-from dashboard.console.ports import GuardConflict, GuardStore, NotAvailable
+from dashboard.console.ports import GuardConflict, GuardNotFound, GuardStore, NotAvailable
 from dashboard.csrf import same_origin_or_403
 from dashboard.tasks_service import (
     owner_move,
@@ -52,7 +52,7 @@ class RollbackBody(ReasonBody):
 async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     try:
         await call()
-    except (TaskNotFound, QuestionNotFound) as e:
+    except (TaskNotFound, QuestionNotFound, GuardNotFound) as e:
         raise HTTPException(404, str(e)) from e
     except (TaskBusy, StaleLease, QuestionState, GuardConflict, NotAvailable) as e:
         raise HTTPException(409, str(e)) from e
