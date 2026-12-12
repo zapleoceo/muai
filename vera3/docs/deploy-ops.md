@@ -607,11 +607,14 @@ cd /var/www/vera3/infra
 RUN="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts \
   -v /var/lib/vera3-reports:/reports brain-triage python /scripts/merge_graph_duplicates.py"
 
-# 0. страховка: дамп графовых таблиц (читает, ничего не меняет)
-docker exec vera3-postgres pg_dump -U vera -d vera \
+# 0. страховка: дамп всех таблиц, которые меняет слияние (читает, ничего не меняет)
+D=/var/lib/vera3-reports/graph-before-$(date +%F).dump
+docker exec vera3-postgres pg_dump -U vera -d vera -Fc \
   -t entities -t entity_aliases -t entity_avatars -t memberships \
   -t relationships -t identity_nodes -t merge_suggestions \
-  > /var/lib/vera3-reports/graph-before-$(date +%F).sql
+  -t event_entities -t entity_nicknames -t voice_speaker_map \
+  -t connection_suppressions > $D
+docker exec -i vera3-postgres pg_restore --list < $D | grep -c "TABLE DATA"   # 11
 
 # 1. план — БД не меняет (режим по умолчанию)
 $RUN --plan /reports/plan.json
