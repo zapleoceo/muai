@@ -217,7 +217,6 @@ jobs:
     needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -230,6 +229,7 @@ jobs:
       - name: Type check with mypy (informational)
         working-directory: vera3
         run: mypy shared/vera_shared --ignore-missing-imports
+        continue-on-error: true  # 115 известных ошибок; зелёный job, ошибки — в аннотациях
 
   # Отдельно от `test`: здесь нужен Chromium.
   console-e2e:
