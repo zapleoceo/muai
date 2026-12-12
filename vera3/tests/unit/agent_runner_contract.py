@@ -2,7 +2,8 @@
 
 Один набор на обе реализации — Вера (muai) и SIM. Файл переносится в SIM ДОСЛОВНО, кроме
 строки с меткой `port-import` (у SIM свои типы порта той же формы); расхождение видно по
-SUITE_VERSION и по `suite_digest()` (sha256 без этой строки) — оба в docs/office-agents.md.
+SUITE_VERSION и по `suite_digest()` (sha256 без этой строки и пустых строк: порядок импортов у
+репозиториев разный) — оба в docs/office-agents.md.
 Набор не знает бэкенда модели: каждая реализация даёт `make_runner(scripted)`, где её
 фейковый бэкенд (ModelGateway у Веры, LlmPort у SIM) записывает вызов в `scripted.calls`
 и отвечает по `scripted.reply`.
@@ -142,5 +143,5 @@ CASES: tuple[Callable[[MakeRunner], Awaitable[None]], ...] = (
 def suite_digest() -> str:
     lines = Path(__file__).read_text(encoding="utf-8").splitlines()
     mark = "# port" + "-import"
-    body = "\n".join(ln for ln in lines if mark not in ln)
+    body = "\n".join(ln for ln in lines if ln.strip() and mark not in ln)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
