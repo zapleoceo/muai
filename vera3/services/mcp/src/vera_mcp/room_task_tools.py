@@ -23,6 +23,7 @@ from vera_mcp.room_common import (
     DEFAULT_LEASE_S,
     MAX_LEASE_S,
     Ident,
+    Instance,
     Paths,
     Project,
     Room,
@@ -56,11 +57,13 @@ async def room_task_claim(
     title: Annotated[str | None, Field(max_length=500)] = None, paths: Paths | None = None,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
+    instance: Instance = None, takeover: bool = False,
 ) -> dict[str, Any]:
-    """Захватить задачу в аренду; верни fencing_token во все последующие правки. Повтор своим агентом продлевает аренду. Claim a task lease; pass the returned fencing_token to update/release."""
+    """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. Claim a task lease."""
     task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
-                             session=check_session(client_of(ctx), session), account=account)
+                             session=check_session(client_of(ctx), session), account=account,
+                             instance=instance, takeover=takeover)
     return {"ok": True, "task": task_view(task)}
 
 
@@ -76,10 +79,11 @@ async def room_task_update(
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None,
     auto_pickup: bool | None = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """responsible — метка ответственного (пустая = не менять, очистить нельзя, только заменить). project/depends_on [task_id, не сама на себя]/auto_pickup — поля очереди для room_task_next. Обновить свою задачу (статус/заметка/продление аренды/next_action/priority 0..3, 0 срочнее/refs [{kind: jira|url|event|chunk, ref, excerpt<=300}] — только указатели); устаревший fencing_token отвергается. Update a task you hold."""
     task = await tasks.update(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                              fencing_token=fencing_token, status=status, note=note,
+                              fencing_token=fencing_token, instance=instance, status=status, note=note,
                               extend_seconds=extend_seconds, next_action=next_action,
                               priority=priority, refs=refs, project=project,
                               depends_on=depends_on, auto_pickup=auto_pickup,
@@ -107,10 +111,11 @@ async def room_task_progress(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     result: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
     next_checkpoint_seconds: Annotated[int | None, Field(ge=60, le=86_400)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Содержательный прогресс (что сделано) — единственное, что двигает last_progress_at; продление аренды прогрессом не считается. next_checkpoint_seconds — когда ждать следующий отчёт. Report real progress, distinct from lease heartbeat."""
     task = await task_progress.progress(
-        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
+        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         result=result, next_checkpoint_seconds=next_checkpoint_seconds)
     return {"ok": True, "task": task_view(task)}
 
@@ -119,10 +124,11 @@ async def room_task_state(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     state: Literal["paused", "review", "resumed", "blocked", "unblocked"],
     reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Сменить состояние: paused/review — только событие журнала, blocked/unblocked/resumed меняют статус (blocked/in_progress). Вопросы владельцу — отдельно. Record a task state change."""
     task = await task_progress.set_state(
-        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
+        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         state=state, reason=reason)
     return {"ok": True, "task": task_view(task)}
 
@@ -132,10 +138,11 @@ async def room_task_wait(
     until_seconds: Annotated[int, Field(ge=60, le=604_800)],
     reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
     decision_owner: Annotated[str | None, Field(max_length=64)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Wait for an external event with a deadline."""
     task = await task_wait.wait(
-        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
+        room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         until_seconds=until_seconds, reason=reason, decision_owner=decision_owner)
     return {"ok": True, "task": task_view(task)}
 
@@ -145,11 +152,12 @@ async def room_task_next(
     lease_seconds: Annotated[int, Field(ge=60, le=MAX_LEASE_S)] = DEFAULT_LEASE_S,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Атомарно взять ОДНУ следующую задачу: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open и ответа без ack (answered-unacked: такую задачу берут только явным room_task_claim), нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
     task = await task_queue.next_task(
         room=_room(room), agent=client_of(ctx), project=project, lease_seconds=lease_seconds,
-        session=check_session(client_of(ctx), session), account=account)
+        session=check_session(client_of(ctx), session), account=account, instance=instance)
     return {"ok": True, "task": task_view(task)}
 
 
@@ -172,10 +180,11 @@ async def room_task_release(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     room: Room = "main", status: Literal["open", "done", "blocked"] = "done",
     note: Annotated[str | None, Field(max_length=4000)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Отпустить задачу: done — сделано, blocked — упёрлись, open — вернуть в общий пул. Release a task you hold."""
     task = await tasks.release(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                               fencing_token=fencing_token, status=status, note=note)
+                               fencing_token=fencing_token, instance=instance, status=status, note=note)
     return {"ok": True, "task": task_view(task)}
 
 

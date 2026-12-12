@@ -37,6 +37,7 @@ from vera_mcp.request_log import RequestLogMiddleware
 from vera_mcp.room_attest_tools import ATTEST_TOOLS
 from vera_mcp.room_handoff_tools import HANDOFF_TOOLS
 from vera_mcp.room_inbox_wait import WAIT_TOOLS
+from vera_mcp.room_instance_tools import INSTANCE_TOOLS
 from vera_mcp.room_intake_tool import INTAKE_TOOLS
 from vera_mcp.room_oauth import RoomOAuthProvider
 from vera_mcp.room_oauth import enabled as room_oauth_enabled
@@ -98,7 +99,7 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
                    if oauth else {})
     mcp = _server("vera-room", ROOM_INSTRUCTIONS, **auth_kwargs)
     for tool in (*ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
-                 *INTAKE_TOOLS):
+                 *INTAKE_TOOLS, *INSTANCE_TOOLS):
         mcp.tool()(tool)
     mcp.tool()(room_closure_notice)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":

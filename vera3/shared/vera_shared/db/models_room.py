@@ -1,4 +1,4 @@
-"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049)."""
+"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -90,6 +90,9 @@ class RoomTaskRow(Base):
     # после recover никто не берёт задачу, пока владелец не одобрит старт (миграция 060)
     recovery_hold: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"))
+    # экземпляр и эпоха держателя (миграция 067); NULL — аренда старого клиента без instance
+    holder_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    holder_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class RoomSingletonRow(Base):
