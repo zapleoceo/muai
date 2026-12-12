@@ -926,7 +926,7 @@ from sums rather than silently treated as zero.
 людей — и кириллицей, и латиницей (`stem_pattern`: «Кудрявцевым» находит Kudryavtsev).
 Нужны оба слова имени, одиночное — от пяти букв. `resolve_people` берёт до трёх
 сущностей с хотя бы тремя событиями (дубли одного человека), владельца не считает.
-`person_pool` одним запросом (`fetch_person_rows`, индекс `ix_event_entities_entity`)
+`person_pool` одним запросом (`fetch_person_rows`, SQL — `person_rows_sql`, индекс `ix_event_entities_entity`)
 берёт последние 120 его событий плюс до 120 совпавших по словам среди последних 3000 и
 идёт параллельно с основной выборкой; `merge_focus` ставит их в начало пула.
 `score_candidates` даёт им `FOCUS_BONUS`, свежесть считает только у них и втрое
