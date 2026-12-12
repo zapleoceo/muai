@@ -1,0 +1,79 @@
+"""Два ресурса одного OAuth-сервера: комната (`/mcp`) и личная память (`/mcp/memory`).
+
+Грант привязан к одному ресурсу: токен комнаты не открывает память и наоборот.
+В claude.ai коннектор — это URL, а два коннектора с одним URL добавить нельзя,
+поэтому у памяти свой путь. Комната осталась на `/mcp`: там уже живёт Dot.
+"""
+from __future__ import annotations
+
+import os
+
+from mcp.server.auth.provider import AuthorizeError
+
+from vera_mcp.room_oauth_config import (
+    MEMORY_SCOPE_NAMES,
+    PUBLIC_ORIGIN,
+    RESOURCE,
+    SCOPES,
+    allowed_actors,
+)
+
+ROOM = "room"
+MEMORY = "memory"
+MEMORY_PATH = "/mcp/memory"
+MEMORY_RESOURCE = f"{PUBLIC_ORIGIN}{MEMORY_PATH}"
+MEMORY_SCOPES = MEMORY_SCOPE_NAMES
+RESOURCES = {ROOM: RESOURCE, MEMORY: MEMORY_RESOURCE}
+REALM_SCOPES = {ROOM: SCOPES, MEMORY: MEMORY_SCOPES}
+ALL_SCOPES = [*SCOPES, *MEMORY_SCOPES]
+
+
+def _names(variable: str, default: str = "") -> frozenset[str]:
+    return frozenset(filter(None, (x.strip() for x in
+                     os.environ.get(variable, default).split(","))))
+
+
+def memory_actors() -> frozenset[str]:
+    """Кому владелец может выдать память. Пусто по умолчанию: это вся личная память."""
+    return _names("MEMORY_OAUTH_ACTORS")
+
+
+def actors_for(realm: str) -> frozenset[str]:
+    return memory_actors() if realm == MEMORY else allowed_actors()
+
+
+def public_client_hosts() -> frozenset[str]:
+    """Хосты callback, которым можно регистрироваться без секрета (PKCE обязателен).
+    claude.ai регистрирует себя через DCR публичным клиентом."""
+    return frozenset(h.lower() for h in _names("OAUTH_PUBLIC_CLIENT_HOSTS", "claude.ai"))
+
+
+def realm_of_resource(resource: str | None) -> str | None:
+    """Ресурс гранта → мир. Гранты до разделения ресурса не несли — это комната."""
+    if resource in (None, RESOURCE):
+        return ROOM
+    return MEMORY if resource == MEMORY_RESOURCE else None
+
+
+def requested_realm(resource: str | None,
+                    scopes: list[str] | None) -> tuple[str, list[str]]:
+    """Мир запроса и его области. Мир — по resource, без него — по областям.
+
+    Чужие для мира области отбрасываются, а не валят вход: клиент вправе
+    попросить всё из `scopes_supported` сервера, но токен получит только свой мир.
+    """
+    if resource is not None:
+        realm = realm_of_resource(resource)
+        if realm is None:
+            raise AuthorizeError("invalid_request", "Unknown resource")
+    elif scopes and set(scopes) <= set(MEMORY_SCOPES):
+        realm = MEMORY
+    elif not scopes or set(scopes) <= set(SCOPES):
+        realm = ROOM
+    else:
+        raise AuthorizeError("invalid_scope", "Scopes of one resource only")
+    own = REALM_SCOPES[realm]
+    kept = [s for s in scopes or own if s in own]
+    if not kept:
+        raise AuthorizeError("invalid_scope", "No scope of this resource requested")
+    return realm, kept

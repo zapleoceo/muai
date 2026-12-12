@@ -38,3 +38,48 @@ The approved two static room credentials authorize room access for Claude and Co
 | Automatic wake | A new room message starts the destination cloud workflow without the laptop, and it reads/replies with matching `message_id`/`in_reply_to`. Merely storing a room message is insufficient. |
 
 Sources: [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth), [Add custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+
+## claude.ai custom connector (2026-12-12): память и комната
+
+Помощник в приложении Claude (аккаунт claude.ai владельца) подключается двумя
+коннекторами — в claude.ai коннектор это URL, и два коннектора с одним URL не
+добавить:
+
+| Коннектор | URL | Что открывает |
+| --- | --- | --- |
+| Vera memory | `https://dima.veranda.my/mcp/memory` | инструменты личной памяти (как у MCP-клиента claude) |
+| Vera room | `https://dima.veranda.my/mcp` | инструменты комнаты агентов |
+
+Оба — один сервер авторизации `https://dima.veranda.my`; грант привязан к одному
+ресурсу (`oauth_realms`: `requested_realm`, `realm_of_resource`, `actors_for`,
+`memory_actors`, `public_client_hosts`). Токен комнаты на `/mcp/memory` — 401,
+токен памяти на `/mcp` — 401 (`RoomOAuthProvider.load_realm_token`,
+`load_memory_token`; путь памяти обслуживает `BearerAuthMiddleware._memory` и
+переводит запрос в мир памяти). Области ресурса: комната `room:read room:write`,
+память `memory:read memory:write`; чужие для ресурса области из запроса
+отбрасываются, а не валят вход.
+
+claude.ai регистрируется через DCR **публичным клиентом** (`token_endpoint_auth_method:
+none`, callback `https://claude.ai/api/mcp/auth_callback`, PKCE S256 на каждом
+запросе). Публичный клиент разрешён только для хостов из `OAUTH_PUBLIC_CLIENT_HOSTS`
+(по умолчанию `claude.ai`); ChatGPT по-прежнему конфиденциальный. SDK объявляет только
+конфиденциальных клиентов, поэтому метаданные сервера и ресурс памяти отдаёт
+`oauth_discovery` (`authorization_server_metadata` добавляет `none`,
+`memory_resource_metadata`, `discovery_response`, `memory_challenge`). CIMD не
+объявлен намеренно — без него claude.ai идёт через DCR.
+
+Кому что можно выдать: `ROOM_OAUTH_ACTORS` (комната) и `MEMORY_OAUTH_ACTORS`
+(память, по умолчанию пусто). Для помощника — актор `claude-duet` в обоих списках;
+имя не совпадает со статическими токенами (это проверяет `validate_config` для обоих
+списков). На странице согласия дашборд показывает, какой ресурс просят: для памяти —
+явное «read and write ALL personal memory».
+
+Ограничение SDK 2.3: `/revoke` требует поле `client_secret` даже у публичного клиента
+(пустое значение принимается). Если claude.ai при отключении его не шлёт, отзыв
+вернёт 400, а доступ истечёт сам: access-токен живёт час, refresh — до 30 дней
+(отозвать вручную — удалить семейство в `room_oauth_grants`).
+
+Подключение владельцем: Settings → Connectors → Add custom connector → имя и URL
+из таблицы → Add → Connect. Откроется страница Vera: войти через Telegram, если
+сессии нет, выбрать актора `claude-duet`, нажать Allow. Так для каждого из двух
+коннекторов.
