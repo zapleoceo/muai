@@ -85,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 По умолчанию `VERA_STT_DEVICE=NPU` — если на машине нет нейропроцессора
 (Intel Core Ultra, серии Meteor Lake/Lunar Lake и новее), слушатель сам
-откатится на CPU и напишет об этом в лог; ничего настраивать не нужно. Хочешь
+перейдёт на GPU, а без него на CPU, и напишет об этом в лог; ничего настраивать не нужно. Хочешь
 задать явно — впиши в `~\.vera\listener.env`:
 
 ```

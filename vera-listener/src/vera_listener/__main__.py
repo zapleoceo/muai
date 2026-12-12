@@ -27,7 +27,7 @@ from vera_listener.winctx import active_audio_app, foreground_window_title
 
 TEMPLATE = """VERA_GATEWAY_URL=https://dima.veranda.my
 INTERNAL_SECRET=<взять из /var/www/vera3/infra/.env на hetzner-root>
-# VERA_STT_DEVICE=NPU          # NPU | GPU | CPU, откатится сам
+# VERA_STT_DEVICE=NPU          # NPU | GPU | CPU, откатится сам (NPU→GPU→CPU)
 # VERA_MODEL_ID=OpenVINO/whisper-large-v3-turbo-int8-ov
 # VERA_ALLOW_APPS=zoom.exe,telegram.exe,discord.exe
 # VERA_DENY_APPS=spotify.exe
