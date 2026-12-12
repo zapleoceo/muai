@@ -27,7 +27,7 @@ def _validate(room: str, project: str, principals: list[str], changed_by: str,
               reason: str) -> list[str]:
     if not ROOM_RE.match(room):
         raise ValueError(f"bad room {room!r}")
-    if not PROJECT_RE.match(project):
+    if not PROJECT_RE.match(project.strip()):
         raise ValueError(f"bad project {project!r}")
     bad = [p for p in principals if not PRINCIPAL_RE.match(p)]
     if bad:

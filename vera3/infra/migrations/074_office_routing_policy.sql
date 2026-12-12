@@ -2,7 +2,8 @@
 --   * office_project_grants — кому из принципалов (имя токена) разрешены задачи проекта
 --     в комнате. Только дописывание: новая версия = новая строка, текущая — с наибольшей
 --     версией; все версии и есть журнал (кто, когда, почему). Нет строки или пустой
---     principals — «никому», а не «всем».
+--     principals — «никому», а не «всем». project — канонический ключ (trim + нижний
+--     регистр): Vera и vera — один допуск.
 --   * office_routing_rules — блок контракта e0-1 (infra/sql/office_v2_e0_contract.sql)
 --     дословно: версионированные правила по типу задачи, candidates — порядок tier.
 --   * office_dispatch_shadow.policy_version — версия допуска на момент теневого решения
@@ -19,7 +20,8 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS office_project_grants (
     room       VARCHAR(64) NOT NULL,
-    project    VARCHAR(64) NOT NULL,
+    project    VARCHAR(64) NOT NULL CONSTRAINT ck_office_project_grants_key
+                               CHECK (project = lower(btrim(project))),
     version    INTEGER     NOT NULL CONSTRAINT ck_office_project_grants_version
                                CHECK (version >= 1),
     principals JSONB       NOT NULL DEFAULT '[]'::jsonb

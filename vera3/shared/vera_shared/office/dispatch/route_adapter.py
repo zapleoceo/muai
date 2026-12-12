@@ -14,6 +14,7 @@ from vera_shared.office.ports.executor_directory import ExecutorDirectory
 from vera_shared.office.ports.router import RouteContext, RouteOutcome
 from vera_shared.office.ports.routing_policy import ExecutorPolicy, RulesSource
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
+from vera_shared.office.routing.project_key import project_key
 
 
 def as_utc(at: datetime | None) -> datetime | None:
@@ -25,7 +26,8 @@ def as_utc(at: datetime | None) -> datetime | None:
 
 def _aware(view: ExecutorSnapshot) -> ExecutorSnapshot:
     return replace(view, ready_until=as_utc(view.ready_until),
-                   paused_until=as_utc(view.paused_until))
+                   paused_until=as_utc(view.paused_until),
+                   projects_available=frozenset(map(project_key, view.projects_available)))
 
 
 class SolRouter:
@@ -48,7 +50,9 @@ class SolRouter:
         # один момент aware UTC и для снимка каталога, и для route() (room #8767)
         at = as_utc(now)
         snapshots = tuple(_aware(v) for v in await self._directory.snapshots(at))
-        task = RoutingInput(ctx.task_type, ctx.project, ctx.offer_epoch, grant.executors)
+        # проекты задачи и снимка сравниваются по одному ключу, как и допуск
+        task = RoutingInput(ctx.task_type, project_key(ctx.project), ctx.offer_epoch,
+                            grant.executors)
         try:
             decision = route(task, await self._rules.rules(ctx.task_type), snapshots, now=at)
         except ValueError:

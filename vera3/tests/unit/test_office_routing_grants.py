@@ -101,10 +101,28 @@ async def test_policy_maps_current_principals_through_the_registry(sqlite_db) ->
         frozenset(), 3)
 
 
+@pytest.mark.parametrize(("written", "asked"), [
+    ("Vera", "vera"), ("vera", "Vera"), (" SIM ", "sim"), ("sim", "SIM"),
+])
+async def test_project_names_compare_by_one_canonical_key(sqlite_db, written, asked) -> None:
+    await set_project_grants(room="main", project=written, principals=["claude"],
+                             changed_by="dima", reason="r")
+    assert await set_project_grants(room="main", project=asked, principals=["claude", "dot"],
+                                    changed_by="dima", reason="r") == 2
+    policy = GrantPolicy(Index({"claude": "li_c", "dot": "li_d"}))
+    for name in (written, asked, written.upper()):
+        assert await policy.authorized("main", name) == Authorization(
+            frozenset({"li_c", "li_d"}), 2)
+    assert len(await project_grant_history("main", asked)) == 2
+    ctx = RouteContext("main", "t-1", asked, "default", 1)
+    assert (await shadow_router(executors=Index({"claude": "li_c"})).decide(
+        ctx, NOW)).reason == "no_rule"
+
+
 async def test_broken_grant_row_means_nobody(sqlite_db) -> None:
     from vera_shared.db.models_office_routing import OfficeProjectGrantRow
     async with sqlite_db() as s:
-        s.add(OfficeProjectGrantRow(room="main", project="Vera", version=1,
+        s.add(OfficeProjectGrantRow(room="main", project="vera", version=1,
                                     principals={"claude": True}, changed_by="x", reason="r"))
         await s.commit()
     assert await GrantPolicy(Index({"claude": "li_c"})).authorized("main", "Vera") == Authorization(
@@ -138,6 +156,9 @@ async def test_shadow_router_fails_closed_until_grants_rules_and_executors(sqlit
         _ready("li_c"), _ready("li_x"))).decide(_ctx(), NOW)
     assert (ranked.reason, ranked.rule_version, ranked.executor_ids, ranked.policy_version) == (
         "ranked", 1, ("li_c",), 1)
+    shouted = await shadow_router(executors=index, directory=Directory(_ready("li_c"))).decide(
+        RouteContext("main", "t-2", " VERA ", "default", 1), NOW)
+    assert (shouted.reason, shouted.executor_ids) == ("ranked", ("li_c",))
 
 
 async def test_cli_sets_and_shows_grant_versions(sqlite_db, capsys) -> None:
