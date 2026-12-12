@@ -7,6 +7,7 @@ import pytest
 from vera_shared.office.dispatch.route_adapter import SolRouter, as_utc
 from vera_shared.office.ports.router import RouteContext, Router
 from vera_shared.office.ports.routing_policy import (
+    Authorization,
     DenyAllPolicy,
     ExecutorPolicy,
     NoRules,
@@ -32,7 +33,7 @@ class Policy:
 
     async def authorized(self, room, project):
         self.asked.append((room, project))
-        return self.allowed
+        return Authorization(self.allowed, 7)
 
 
 class Rules:
@@ -63,7 +64,8 @@ def ctx(project: str | None = "Vera", room: str = "main") -> RouteContext:
 
 async def test_valid_route_with_naive_db_times():
     out = await router(view("b", "secondary"), view("a"), view("x")).decide(ctx(), NOW)
-    assert (out.reason, out.rule_version, out.executor_ids) == ("ranked", 1, ("a", "b"))
+    assert (out.reason, out.rule_version, out.executor_ids, out.policy_version) == (
+        "ranked", 1, ("a", "b"), 7)
 
 
 @pytest.mark.parametrize(("ttl", "ids"), [
@@ -114,7 +116,7 @@ async def test_as_utc():
 
 async def test_stub_ports_grant_nothing():
     assert isinstance(DenyAllPolicy(), ExecutorPolicy) and isinstance(NoRules(), RulesSource)
-    assert await DenyAllPolicy().authorized("main", "Vera") == frozenset()
+    assert await DenyAllPolicy().authorized("main", "Vera") == Authorization(frozenset())
     assert await NoRules().rules("default") == ()
     assert isinstance(router(), Router)
 

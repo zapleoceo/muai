@@ -83,8 +83,52 @@ SOL A. Собирается сервером с явными зависимос�
 aware-времени в `route()` не ослаблена.
 Граница TTL: `ready_until == now` — не готов.
 
-Бот пока запускает тень с `NoRouter`; `SolRouter` подключается, когда есть реальный
-реестр (SOL B) и политика — до того он с заглушками отвечал бы `none_authorized`.
+## Политика допусков и правила (миграция 074)
+
+С 074 бот при `OFFICE_DISPATCH=shadow` запускает тень с `SolRouter`, собранным
+`shadow_router()` (`office/dispatch/wiring.py`), а не с `NoRouter`:
+`projects=None` (список проектов не фиксируется — допуск решает политика; задача без
+проекта — `unknown_project`), политика `GrantPolicy`, правила `PgRulesSource`, каталог
+`EmptyDirectory` до реестра SOL B.
+
+- **Допуск проекта** — `office_project_grants` (`OfficeProjectGrantRow`): кому из
+  принципалов (имя токена, как `client_of`) разрешены задачи проекта в комнате. Только
+  дописывание: `set_project_grants(room, project, principals, changed_by, reason)`
+  (`office/routing/grants_service.py`) пишет новую версию (`append_grant`: max + 1;
+  гонка двух записей упирается в PK и даёт `GrantVersionConflict`), текущая —
+  наибольшая (`current_grant`). Все версии — журнал (`grant_history`,
+  `project_grant_history` → `GrantVersion`). Нет версии, пустой список или битая
+  запись (`principals_of`) — «никому». Проект — канонический ключ `project_key` (trim +
+  casefold, затем только непустой ASCII `KEY_RE` = `^[a-z0-9][a-z0-9_.-]{0,63}$`; ASCII
+  проверяется у исходного имени до casefold, иначе `K` (знак кельвина) или `ſ` дали бы ASCII-ключ;
+  `office/routing/project_key.py`, room #8799): `Vera`, `vera` и ` VERA ` — один допуск;
+  пишется и ищется только по ключу, недопустимое имя — `BadProjectKey`, а CHECK
+  `ck_office_project_grants_key` (регулярное выражение) держит тот же алфавит в БД.
+  `SolRouter` приводит проект задачи к ключу (`project_key_or_none`) до всех проверок:
+  явный список `projects`, политика и проекты снимка сравниваются по нему; недопустимое
+  имя — `unknown_project`.
+- **Принципал → исполнители.** Допуск выдаётся принципалу, а не экземпляру: экземпляр
+  эфемерен. `GrantPolicy` переводит принципалов в `executor_id` через порт
+  `ExecutorIndex.executors_of` (реестр SOL B); до него `NoExecutors`, и ответ —
+  `none_authorized` даже при выданном допуске.
+- **Версия политики в журнале.** `ExecutorPolicy.authorized` отдаёт `Authorization`
+  (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
+  тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Запись решения
+  идентифицирует раунд `(room, task_id, offer_epoch, round)` — по нему же идемпотентность;
+  `policy_version` при ней — атрибут: при какой версии допуска принято решение (room
+  #8791), а не часть ключа уникальности. Смена допуска внутри эпохи записанные раунды не
+  пересчитывает; ключ принятия и пересчёта — E3/E4 (офер и CAS), не тень (#8796).
+- **Правила** — `office_routing_rules` (`OfficeRoutingRuleRow`, блок контракта e0-1
+  дословно). `PgRulesSource` отдаёт активные правила типа задачи через `active_rules`;
+  `rule_of` требует в `candidates` непустой список tier, иначе `ValueError` и тень пишет
+  `router_error` (ошибка конфигурации видна, а не превращается в «никому»).
+- **Запись** — пульт (SOL C); до него владелец из консоли сервера:
+  `python -m vera_shared.office.routing.grants_cli set --project Vera --principals
+  claude,codex --by dima --reason "…"` и `… show --project Vera`.
+
+Что увидит тень до реестра: `unknown_project` / `none_authorized`; с допуском и
+реестром без правила — `no_rule`; с правилом без готовых — `none_eligible`; с готовыми —
+`ranked` и список «кому бы отдали».
 
 ### Условия перед боевой интеграцией (E3/E4, не в этом адаптере)
 
@@ -119,11 +163,13 @@ Baseline п. 4: доля задач, захваченных исполнител
 docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime import timedelta;from vera_shared.timeutil import utc_naive_now as n;from vera_shared.office.sla_service import sla_window as w;print(json.dumps(asyncio.run(w(since=n()-timedelta(days=7),until=n())),default=str))"
 ```
 
-## Таблицы (миграция 068)
+## Таблицы (миграции 068, 074)
 
 - `office_task_dispatch` (`OfficeTaskDispatchRow`) — блок контракта e0-1 дословно.
 - `office_dispatch_shadow` (`OfficeDispatchShadowRow`) — только тень; без FK на
   `office_executors` (реестр — SOL B).
+
+- `office_project_grants`, `office_routing_rules` (074) — см. «Политика допусков».
 
 Выкатка: бэкап → `apply_migration.sh 068_office_dispatch_shadow.sql` → мёрж → деплой с
 `OFFICE_DISPATCH=old` → проверка → `OFFICE_DISPATCH=shadow` в `.env` и перезапуск
@@ -135,4 +181,8 @@ docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime impo
 «рестарт», окно и фильтры, SLA на Postgres, тень с `SolRouter` (пишет только
 `office_dispatch_shadow`: ни эпох, ни аренд, ни сообщений). `tests/unit/test_office_route_adapter.py` —
 валидный маршрут, неизвестный проект/ACL, граница TTL, комната, UTC. `tests/unit/test_office_v2_dispatch.py` —
-расписание, режим, статистика, `NoRouter`.
+расписание, режим, статистика, `NoRouter`. `tests/unit/test_office_routing_grants.py` —
+версии допусков, отказ по умолчанию, правила, `shadow_router` от `unknown_project` до
+`ranked`, `grants_cli`. `tests/integration/test_office_routing_policy_pg.py` — 074
+идемпотентна и совместима с контрактом, гонка записей допуска, тень с `GrantPolicy`
+без эпох и аренд.
