@@ -24,6 +24,7 @@ async def test_queue_has_stage_age_progress_holder_and_next_step(sqlite_db):
     assert [i["task_id"] for i in work["items"]] == ["T-free"]
     held = mine["items"][0]
     assert held["state"] == "needs_owner" and held["holder"]["agent"] == "claude"
+    assert held["asks_owner"] is True
     assert held["next_step"] == "прогнать браузер" and held["age_s"] is not None
     assert "abcdef123456" not in held["progress_text"]
 

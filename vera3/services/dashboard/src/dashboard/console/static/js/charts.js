@@ -164,23 +164,3 @@ export function bars({ items, caption }) {
   });
   return h("div", {}, host, table(caption, ["", "задач"], items.map((i) => [i.label, i.value])));
 }
-
-/** Узкая полоса активности по часам: чем темнее, тем больше реальной работы. */
-export function strip({ values, labels, caption }) {
-  const max = Math.max(1, ...values);
-  const host = h("div", { class: "chart" });
-  responsive(host, (width) => {
-    const cell = width / values.length;
-    const svg = el("svg", { viewBox: `0 0 ${width} 22`, height: 22, role: "img", "aria-label": caption });
-    values.forEach((v, i) => {
-      const rect = el("rect", { x: i * cell + 1, y: 0, width: Math.max(cell - 2, 1), height: 22, rx: 3 });
-      rect.style.fill = v ? "var(--s1)" : "var(--line)";
-      rect.style.opacity = v ? String(0.3 + 0.7 * (v / max)) : "1";
-      rect.addEventListener("pointermove", (e) => showTip(e, labels[i], [["var(--s1)", "действий", String(v)]]));
-      rect.addEventListener("pointerleave", hideTip);
-      svg.append(rect);
-    });
-    host.replaceChildren(svg);
-  });
-  return h("div", {}, host, table(caption, ["час", "действий"], labels.map((l, i) => [l, values[i]])));
-}

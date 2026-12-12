@@ -1,4 +1,4 @@
-"""Типы сводки пульта: агрегаты для графиков главного экрана, исполнителей и SLA."""
+"""Типы сводки пульта: поток задач для главной, исполнители и SLA по дням."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -11,11 +11,6 @@ class HourFlow(BaseModel):
     hour: datetime
     created: int
     done: int
-
-
-class ProjectLoad(BaseModel):
-    project: str
-    open: int
 
 
 class ActiveTask(BaseModel):
@@ -31,7 +26,6 @@ class Executor(BaseModel):
     last_seen_at: datetime | None
     tasks: list[ActiveTask]
     done_7d: int
-    activity: list[int]
 
 
 class SlaDay(BaseModel):
@@ -43,6 +37,5 @@ class SlaDay(BaseModel):
 class Overview(BaseModel):
     generated_at: datetime
     flow: list[HourFlow]
-    projects: list[ProjectLoad]
     executors: list[Executor]
     sla_days: list[SlaDay]

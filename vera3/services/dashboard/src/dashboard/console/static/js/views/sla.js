@@ -1,4 +1,4 @@
-/** SLA захвата: главная цифра за сутки и доля по дням против цели 90%. */
+/** Скорость захвата: вывод заголовком и один график — доля по дням против цели. */
 import { api } from "../api.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
@@ -10,30 +10,35 @@ function dayLabel(iso) {
   return new Date(`${iso}Z`).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 }
 
+function lead(day, week) {
+  if (day.share_pct === null) return h("header", { class: "lead small" }, h("h1", {}, "За сутки новых задач не было"));
+  const share = Math.round(day.share_pct);
+  const ok = share >= day.target_pct;
+  const title = `${share}% задач взяли в работу за ${day.target_s} секунд`;
+  const line = `${ok ? "Цель" : "Ниже цели"} ${day.target_pct}%. Обычно задачу берут за ${duration(week.median_s)}, в худших случаях — за ${duration(week.p95_s)}.`;
+  return h("header", { class: "lead small" }, h("h1", { class: ok ? "" : "tone-serious" }, title), h("p", {}, line));
+}
+
+function daysFinding(days, target) {
+  const measured = days.filter((d) => d.total);
+  const hit = measured.filter((d) => (100 * d.within) / d.total >= target).length;
+  return measured.length ? `Цель выполнена в ${hit} из ${measured.length} дней` : "Пока нечего считать";
+}
+
 export function slaView(root) {
   return liveView(root, async () => ({ ...(await snapshot()), day: await api.sla(1), week: await api.sla(7) }),
     ({ overview, day, week }) => {
-      const share = day.share_pct;
       const days = overview.sla_days;
       const shares = days.map((d) => (d.total ? Math.round((100 * d.within) / d.total) : 0));
-      return [h("div", { class: "stack" },
-        h("section", {},
-          h("div", { class: `hero ${share === null ? "" : share >= day.target_pct ? "hit" : "miss"}` },
-            h("b", {}, share === null ? "—" : `${share}%`),
-            h("span", { class: "muted" }, `задач взяли в работу за ${day.target_s} секунд за последние сутки · цель ${day.target_pct}%`)),
-          h("p", { class: "faint", style: "margin-top:8px" },
-            `За неделю: ${week.share_pct === null ? "—" : Math.round(week.share_pct)}%, обычно задачу берут за ${duration(week.median_s)}, в худших случаях — за ${duration(week.p95_s)}.`)),
-        h("section", { class: "card" },
-          h("h2", {}, "Доля задач, взятых за 15 секунд, по дням"),
-          h("p", { class: "faint" }, "Пунктир — цель 90%. Наведи на день, чтобы увидеть число задач."),
+      return [h("div", { class: "page" }, lead(day, week),
+        h("section", {}, h("h2", {}, daysFinding(days, day.target_pct)),
           columns({
-            caption: "Доля задач, взятых за 15 секунд, по дням",
+            caption: `Доля задач, взятых за ${day.target_s} секунд, по дням`,
             labels: days.map((d) => `${dayLabel(d.day)}: ${d.within} из ${d.total}`),
             tick: (i) => (i % 3 === 0 ? dayLabel(days[i].day) : null),
-            series: [{ label: "взято за 15 с", color: "var(--s1)", values: shares }],
+            series: [{ label: `взято за ${day.target_s} с`, color: "var(--s1)", values: shares }],
             max: 100, format: (v) => `${Math.round(v)}%`, height: 200,
             reference: { value: day.target_pct, label: `цель ${day.target_pct}%` },
-          })),
-        h("p", { class: "faint" }, "Сейчас считается первый захват задачи; после перехода Офиса на новые оферы — момент принятия офера."))];
+          })))];
     });
 }

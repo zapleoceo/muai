@@ -17,7 +17,7 @@ function figure(value, caption) {
 function top(title, items) {
   const rows = items.map((item) => h("tr", {},
     h("td", {}, item.name), h("td", {}, String(item.views)), h("td", {}, String(item.visits))));
-  return h("section", {}, h("h3", {}, title), rows.length
+  return h("section", {}, h("h2", {}, title), rows.length
     ? h("table", { class: "counts" },
       h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "просмотры"), h("th", {}, "визиты"))),
       h("tbody", {}, ...rows))
@@ -38,7 +38,7 @@ export function sitesView(root) {
   let host = "zapleo.com";
   let days = 7;
   const view = liveView(root, () => api.sites(host, days), (data) => {
-    if (!data.available) return [h("p", { class: "muted" }, data.hint)];
+    if (!data.available) return [h("div", { class: "page" }, h("p", { class: "muted" }, data.hint))];
     const select = h("select", { "aria-label": "Сайт", onchange: () => { host = select.value; view.refresh(); } },
       ...[...new Set([host, ...data.hosts])].map((name) =>
         h("option", { value: name, selected: name === host }, name)));
@@ -47,17 +47,15 @@ export function sitesView(root) {
         type: "button", "aria-pressed": n === days,
         onclick: () => { days = n; view.refresh(); },
       }, `${n} дн`)));
-    return [
+    return [h("div", { class: "page" },
       periods,
       h("div", { class: "figures" },
         figure(String(data.visits), "визиты"), figure(String(data.views), "просмотры")),
       top("Страницы", data.pages),
       top("Источники", data.referrers),
       top("Страны", data.countries),
-      h("h3", {}, "Core Web Vitals"),
-      vitals(data),
-      h("p", { class: "muted" }, `Данные Cloudflare на ${when(data.fetched_at)}, кэш 10 минут.`),
-    ];
+      h("section", {}, h("h2", {}, "Скорость загрузки"), vitals(data)),
+      h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`))];
   });
   return view;
 }

@@ -2,14 +2,13 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
-import { icon } from "../icons.js";
 import { invalidate } from "../store.js";
-import { agentName, avatar, firstSentence, plain, projectBadge, statusPill } from "../ui.js";
+import { agentName, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 const ACTIONS = {
-  continue: ["Вернуть в очередь", "play"], snooze: ["Отложить", "clock"], pause: ["Пауза", "pause"],
-  resume: ["Снять паузу", "play"], wait_resolve: ["Ожидание снято", "check"], cancel: ["Отменить задачу", "x"],
+  continue: "Вернуть в очередь", snooze: "Отложить", pause: "Пауза",
+  resume: "Снять паузу", wait_resolve: "Ожидание снято", cancel: "Отменить задачу",
 };
 const ANSWERABLE = ["open", "answered"];
 // в ходе работы показываем то, что двигает задачу; продления аренды и служебные отметки — нет
@@ -25,7 +24,8 @@ const KIND = {
 function facts(card) {
   const item = card.item;
   const pairs = [
-    ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${plain(item.progress_text)}`],
+    // целиком текст прогресса есть в ходе работы; здесь — первая фраза
+    ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Ждём до", card.waiting_until && `${when(card.waiting_until)} ${card.waiting_reason ?? ""}`],
     ["Отвечает", card.responsible],
@@ -47,28 +47,24 @@ function actions(card, reload) {
         invalidate();
         slot.replaceChildren();
         await reload();
-      }, { danger: action === "cancel", caption: `Причина — «${ACTIONS[action][0]}»`, hint: "Например: дубль, уже не нужно" });
+      }, { danger: action === "cancel", caption: `Причина — «${ACTIONS[action]}»`, hint: "Например: дубль, уже не нужно" });
       slot.replaceChildren(form);
       form.querySelector("input").focus();
     },
-  }, icon(ACTIONS[action][1]), ACTIONS[action][0]));
+  }, ACTIONS[action]));
   return h("section", {}, h("div", { class: "toolbar" }, ...buttons), slot);
 }
 
+/** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
-  const answers = entry.answers.map((a) => h("p", { class: "text" }, h("b", {}, "Ответ: "), a.text));
-  const form = ANSWERABLE.includes(entry.status)
-    ? reasonForm("Ответить", "Ответ", async (text) => {
-      await api.answer(room, id, entry.qid, text);
-      invalidate();
-      document.activeElement?.blur();
-      await reload();
-    })
-    : null;
-  return h("li", { class: "card" },
-    h("p", { class: "faint" }, `${agentName(entry.asked_by)}, ${when(entry.asked_at)}`),
-    h("p", { class: "text" }, entry.question), ...answers, form);
+  const form = reasonForm("Ответить", "Ответ", async (text) => {
+    await api.answer(room, id, entry.qid, text);
+    invalidate();
+    document.activeElement?.blur();
+    await reload();
+  }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ" });
+  return h("li", { class: "ask" }, h("p", { class: "question" }, entry.question), form);
 }
 
 function story(events) {
@@ -92,18 +88,17 @@ export function taskView(root, { params }) {
   return liveView(root, () => api.task(params.room, params.taskId), (card, reload) => {
     const item = card.item;
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
-    return [h("div", { class: "stack" },
+    // «никто не взял» уже сказано статусом
+    const who = item.holder ? ` · ${agentName(item.holder.agent)}` : "";
+    return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
-        h("div", { class: "toolbar" }, statusPill(item), projectBadge(item.project),
-          h("span", { class: "project" }, avatar(item.holder?.agent), item.holder ? agentName(item.holder.agent) : "никто не взял"),
-          h("span", { class: "faint" }, `поставлена ${duration(item.age_s)} назад`)),
+        h("p", { class: "meta" }, statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
         item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
-      open.length ? h("section", { class: "attention" }, h("h2", { style: "margin-bottom:10px" }, "Вопрос к тебе"),
-        h("ul", { class: "tasks" }, ...open.map((q) => question(card, q, reload)))) : null,
+      open.length ? h("ul", { class: "plain asks" }, ...open.map((q) => question(card, q, reload))) : null,
       facts(card),
       actions(card, reload),
-      h("section", {}, h("h2", { style: "margin-bottom:12px" }, "Ход работы"), story(card.events)),
+      h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
       service(card))];
   });
 }

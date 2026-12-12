@@ -94,7 +94,7 @@ export function desktop(stage, { onChange }) {
     const body = h("div", { class: "body" });
     const frame = h("section", { class: "window", "data-window": key, "aria-label": APPS[id].title });
     const toggle = () => frame.classList.toggle("maximized");
-    const bar = h("header", { class: "titlebar", ondblclick: toggle }, icon(APPS[id].icon), h("h2", {}, APPS[id].title),
+    const bar = h("header", { class: "titlebar", ondblclick: toggle }, h("h2", {}, APPS[id].title),
       h("button", { type: "button", "aria-label": "Развернуть", onclick: toggle }, icon("max")),
       h("button", { type: "button", "aria-label": "Закрыть", onclick: () => close(key) }, icon("close")));
     frame.append(bar, body);
