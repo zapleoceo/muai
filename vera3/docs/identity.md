@@ -417,7 +417,8 @@ keep ПОСЛЕ слияния, остаются у keep — по отчёту �
   `detect_placeholders`, `detect_service_people` (`graph/dupe_detect.py`);
   случай 2 — `detect_orgs` и `detect_generic_names` (`graph/dupe_orgs.py`);
 - действия плана строят `merge_action`, `skip_action`, `rename_action`,
-  `retype_action`, `heaviest` (`graph/dupe_actions.py`);
+  `retype_action`, `candidate_action`, `heaviest` (`graph/dupe_actions.py`);
+  `tracker_brand` (`graph/identity_kind.py`) узнаёт общий ящик трекера;
 - `build_plan` упорядочивает: retype → переименования → слияния организаций →
   люди → заглушки → группы (заглушка вливается в группу раньше, чем сама группа
   — в супергруппу); неоднозначное уходит в `skip` с причиной, а не теряется.
