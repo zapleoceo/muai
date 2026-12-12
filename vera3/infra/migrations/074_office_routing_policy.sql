@@ -6,9 +6,9 @@
 --     непустой ASCII, как KEY_RE в коде): Vera и vera — один допуск.
 --   * office_routing_rules — блок контракта e0-1 (infra/sql/office_v2_e0_contract.sql)
 --     дословно: версионированные правила по типу задачи, candidates — порядок tier.
---   * office_dispatch_shadow.policy_version — версия допуска на момент теневого решения
---     (ключ журнала: room, task_id, offer_epoch и версия политики — room #8791);
---     nullable, старые строки и старый код не затрагивает.
+--   * office_dispatch_shadow.policy_version — атрибут теневого решения: версия допуска,
+--     при которой оно принято (room #8791). Не часть ключа: запись идентифицирует раунд
+--     (room, task_id, offer_epoch, round). Nullable, старые строки и код не затрагивает.
 -- Новые пустые таблицы и одна nullable-колонка; прочее не меняется. Идемпотентна.
 -- Применять ДО выкладки кода (scripts/apply_migration.sh), после бэкапа; старый код
 -- таблиц не читает.

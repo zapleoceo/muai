@@ -113,11 +113,11 @@ aware-времени в `route()` не ослаблена.
   `none_authorized` даже при выданном допуске.
 - **Версия политики в журнале.** `ExecutorPolicy.authorized` отдаёт `Authorization`
   (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
-  тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Ключ журнала
-  решения — room, task_id, offer_epoch и актуальная версия политики (room #8791).
-  `policy_version` — атрибут записанного решения, не ключ: идемпотентность тени — по
-  раунду `(room, task_id, offer_epoch, round)`, и смена допуска внутри эпохи раунды не
-  пересчитывает. Ключ принятия и пересчёта — забота E3/E4 (офер и CAS), не тени (#8796).
+  тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Запись решения
+  идентифицирует раунд `(room, task_id, offer_epoch, round)` — по нему же идемпотентность;
+  `policy_version` при ней — атрибут: при какой версии допуска принято решение (room
+  #8791), а не часть ключа уникальности. Смена допуска внутри эпохи записанные раунды не
+  пересчитывает; ключ принятия и пересчёта — E3/E4 (офер и CAS), не тень (#8796).
 - **Правила** — `office_routing_rules` (`OfficeRoutingRuleRow`, блок контракта e0-1
   дословно). `PgRulesSource` отдаёт активные правила типа задачи через `active_rules`;
   `rule_of` требует в `candidates` непустой список tier, иначе `ValueError` и тень пишет
