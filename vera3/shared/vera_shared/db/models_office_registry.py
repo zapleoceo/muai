@@ -1,4 +1,4 @@
-"""Реестр исполнителей Офиса v2 (миграция 074): блоки контракта e0-1 + epoch (e0-3)."""
+"""Реестр исполнителей Офиса v2 (миграция 075): блоки контракта e0-1 + epoch (e0-3)."""
 from __future__ import annotations
 
 from datetime import datetime

@@ -1,4 +1,4 @@
--- 074 (Офис v2 E1): реестр исполнителей для тени — блоки контракта e0-1
+-- 075 (Офис v2 E1): реестр исполнителей для тени — блоки контракта e0-1
 -- (infra/sql/office_v2_e0_contract.sql) дословно плюс одна колонка:
 --   * office_executors — исполнитель = экземпляр аренды (executor_id = instance_id);
 --     статус, tier и готовность ставит сервер; projects_available — заявка клиента,
@@ -8,7 +8,7 @@
 --   * office_executor_events — журнал переходов (hello, проба, состояние).
 --   * office_probes — пробы живости без задачи, аренды и зачёта SLA; хранится дайджест.
 -- Только новые пустые таблицы; прочее не меняется. Идемпотентна.
--- Применять ДО выкладки кода (scripts/apply_migration.sh), после бэкапа и после 073;
+-- Применять ДО выкладки кода (scripts/apply_migration.sh), после бэкапа и после 074;
 -- старый код таблиц не читает.
 
 \set ON_ERROR_STOP on
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS office_probes (
 CREATE INDEX IF NOT EXISTS ix_office_probes_exec ON office_probes (executor_id, state);
 
 INSERT INTO schema_migrations (version, note)
-VALUES ('074_office_executor_registry', 'office_executors, office_executor_events, office_probes')
+VALUES ('075_office_executor_registry', 'office_executors, office_executor_events, office_probes')
 ON CONFLICT (version) DO NOTHING;
 COMMIT;
 

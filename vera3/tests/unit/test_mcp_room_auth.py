@@ -179,7 +179,7 @@ async def test_office_executor_tools_registered_only_with_activation_flag(room_c
     executor_tools = {"office_hello", "office_wait", "office_probe_result", "office_state"}
     async with room_client() as c:
         assert not executor_tools & await _tool_names(c, ROOM_CODEX)
-    monkeypatch.setenv("OFFICE_EXECUTOR_TOOLS", "1")
+    monkeypatch.setenv("OFFICE_EXECUTOR_TOOLS", "claude")
     async with room_client() as c:
         room_names = await _tool_names(c, ROOM_CODEX)
         owner_names = await _tool_names(c, OWNER_TOKEN)

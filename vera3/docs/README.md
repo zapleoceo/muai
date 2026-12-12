@@ -28,7 +28,7 @@ in the commit message (for cosmetic refactors only).
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
 | [office-dispatch.md](./office-dispatch.md) | Офис v2, E1: диспетчер раундов 0/5/10/15 с в тени (`OFFICE_DISPATCH`), порт Router, SLA захвата (миграция 068) |
-| [office-registry-adapter.md](./office-registry-adapter.md) | Офис v2, E1: реестр исполнителей для тени — `office_hello`/`office_wait`/пробы за `OFFICE_EXECUTOR_TOOLS`, повтор и утеря пробы, снимок `ExecutorDirectory` без непроверенных проектов, tier из конфига (миграция 074) |
+| [office-registry-adapter.md](./office-registry-adapter.md) | Офис v2, E1: реестр исполнителей для тени — `office_hello`/`office_wait`/пробы за `OFFICE_EXECUTOR_TOOLS`, повтор и утеря пробы, снимок `ExecutorDirectory` без непроверенных проектов, tier из конфига (миграция 075) |
 | [office-ports.md](./office-ports.md) | Офис v2, E0: замороженные контракты портов TaskSource/Executor/ModelGateway/AgentRunner/Notifier, DDL новых таблиц, словарь событий |
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |

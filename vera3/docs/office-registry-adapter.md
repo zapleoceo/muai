@@ -1,4 +1,4 @@
-# Реестр исполнителей Офиса v2 — адаптер SOL B для тени (E1, миграция 074)
+# Реестр исполнителей Офиса v2 — адаптер SOL B для тени (E1, миграция 075)
 
 Чистые правила готовности SOL B (`office/registry/readiness.py`,
 [office-registry-sol-b.md](./office-registry-sol-b.md)) получают здесь хранение в
@@ -26,8 +26,10 @@ Postgres, MCP-инструменты и выход в маршрутизацию
 5. `office_state(instance, status, quota_state, quota_reset_at)` — самоотчёт
    `busy`/`sleeping`/`quota`/`offline`; `ready` выставить нельзя (`NotAllowed`).
 
-Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP и только при
-`OFFICE_EXECUTOR_TOOLS=1` (`enabled()`); по умолчанию выключены.
+Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP. Включаются
+поимённо: `OFFICE_EXECUTOR_TOOLS=claude` — список принципалов (`allowed_principals()`),
+остальным вызов отказывает (`PermissionError`); пусто — инструменты не регистрируются
+(`enabled()`). Канарейка: первым claude (сессии на Acer), затем codex.
 
 ## Проба, повтор и утеря
 
@@ -68,7 +70,7 @@ Postgres, MCP-инструменты и выход в маршрутизацию
 его назвать (`rule_of` отклоняет), и `route()` его не ранжирует. По умолчанию конфиг пуст
 — боевые tier не назначены (Dot, #8791).
 
-## Хранение (миграция 074)
+## Хранение (миграция 075)
 
 Блоки контракта e0-1 дословно: `office_executors` (`OfficeExecutorRow`),
 `office_executor_events` (`OfficeExecutorEventRow`: `hello`, `reconnect`, `probe_issued`,
@@ -82,14 +84,15 @@ SQL — `registry_repo.py`: строка исполнителя и проба б
 `store_readiness`, `record_of`; время в БД naive UTC (`naive`, `naive_at`), наружу и в SOL
 B — aware UTC.
 
-Выкатка: после 073; бэкап → `apply_migration.sh 074_office_executor_registry.sql` →
-мёрж → деплой (`OFFICE_EXECUTOR_TOOLS=0`) → проверка тени → включение инструментов
+Выкатка: после 074; бэкап → `apply_migration.sh 075_office_executor_registry.sql` →
+мёрж → деплой (`OFFICE_EXECUTOR_TOOLS` пуст) → проверка тени → включение инструментов
 отдельным решением. Откат — redeploy прежнего кода; таблицы остаются.
 
 ## Тесты
 
 `tests/unit/test_office_registry_adapter.py` — hello и tier, проба → ready, повтор
 ответа, замена утерянной пробы, лимит, resume, самоотчёт, снимок без проверки доступа и с
-ней, `shadow_router` до `ranked`. `tests/integration/test_office_registry_pg.py` — 074
+ней, `shadow_router` до `ranked`. `tests/integration/test_office_registry_pg.py` — 075
 идемпотентна, гонка двух ответов на пробу, тень с реестром без эпох и аренд.
-`tests/unit/test_mcp_room_auth.py` — инструменты только с флагом и только room-токену.
+`tests/unit/test_mcp_room_auth.py` — инструменты только с флагом и только room-токену;
+`tests/unit/test_office_executor_tools.py` — вызов только допущенным принципалом.

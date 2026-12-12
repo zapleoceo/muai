@@ -90,7 +90,7 @@ aware-времени в `route()` не ослаблена.
 `projects=None` (список проектов не фиксируется — допуск решает политика; задача без
 проекта — `unknown_project`), политика `GrantPolicy` над `PgExecutorIndex`, правила
 `PgRulesSource`, каталог `PgExecutorDirectory` — реестр SOL B
-([office-registry-adapter.md](./office-registry-adapter.md), миграция 074).
+([office-registry-adapter.md](./office-registry-adapter.md), миграция 075).
 
 - **Допуск проекта** — `office_project_grants` (`OfficeProjectGrantRow`): кому из
   принципалов (имя токена, как `client_of`) разрешены задачи проекта в комнате. Только

@@ -1,6 +1,6 @@
-"""Реестр исполнителей Офиса v2 (миграция 074) на живом Postgres.
+"""Реестр исполнителей Офиса v2 (миграция 075) на живом Postgres.
 
-074 накатывается дважды и совместима с контрактной DDL; два одновременных ответа на одну
+075 накатывается дважды и совместима с контрактной DDL; два одновременных ответа на одну
 пробу засчитываются один раз (строки под FOR UPDATE); тень с реестром пишет только
 office_dispatch_shadow — ни office_task_dispatch, ни аренд.
 """
@@ -19,7 +19,7 @@ from sqlalchemy import text as sa_text
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 INFRA = Path(__file__).resolve().parents[2] / "infra"
-MIGRATION = INFRA / "migrations" / "074_office_executor_registry.sql"
+MIGRATION = INFRA / "migrations" / "075_office_executor_registry.sql"
 CONTRACT = INFRA / "sql" / "office_v2_e0_contract.sql"
 TABLES = ("office_probes", "office_executor_events", "office_executors")
 
@@ -53,7 +53,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
-async def test_migration_074_is_idempotent_and_matches_the_contract(pg_db):
+async def test_migration_075_is_idempotent_and_matches_the_contract(pg_db):
     from vera_shared.db.engine import get_engine
     async with get_engine().begin() as conn:
         await conn.execute(sa_text(f"DROP TABLE {', '.join(TABLES)}"))
@@ -71,7 +71,7 @@ async def test_migration_074_is_idempotent_and_matches_the_contract(pg_db):
             "WHERE table_name = 'office_executors'"))).scalars())
         applied = (await conn.execute(sa_text(
             "SELECT count(*) FROM schema_migrations "
-            "WHERE version = '074_office_executor_registry'"))).scalar_one()
+            "WHERE version = '075_office_executor_registry'"))).scalar_one()
     assert {"executor_id", "status", "ready_until", "tier", "epoch"} <= columns
     assert applied == 1
 
