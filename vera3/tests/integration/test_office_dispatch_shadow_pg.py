@@ -1,0 +1,145 @@
+"""Теневой диспетчер Офиса v2 и замер SLA на живом Postgres.
+
+Два прохода сразу и проход после рестарта не дублируют раунд (уникальность в БД);
+задача у исполнителя в тень не попадает; у старого диспетчера — попадает с меткой.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import timedelta
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select, text
+
+TEST_DB_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
+
+pytestmark = [
+    pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
+                       reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
+    pytest.mark.asyncio,
+]
+
+
+@pytest_asyncio.fixture
+async def pg_db(monkeypatch, pg_schema_reset):
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    import vera_shared.db.engine as engine_mod
+    from vera_shared.db import (  # noqa: F401
+        models,
+        models_office,
+        models_office_dispatch,
+        models_room,
+    )
+    from vera_shared.db.engine import close_engine, get_session, init_engine
+
+    if engine_mod._engine is not None:
+        await close_engine()
+    engine = await init_engine(TEST_DB_URL)
+    async with engine.begin() as conn:
+        await pg_schema_reset(conn)
+    yield get_session
+    await close_engine()
+
+
+class Router:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def decide(self, ctx, now):
+        from vera_shared.office.ports.router import RouteOutcome
+        self.calls += 1
+        await asyncio.sleep(0)
+        return RouteOutcome("ranked", 2, ("li_a", "li_b"))
+
+
+async def _task(get_session, task_id: str, *, age_s: float = 0, holder: str | None = None,
+                status: str = "open") -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.timeutil import utc_naive_now
+    now = utc_naive_now()
+    async with get_session() as s:
+        s.add(RoomTaskRow(room="main", task_id=task_id, created_by="dot", status=status,
+                          fencing_token=1 if holder else 0, paths=[], project="Vera",
+                          created_at=now - timedelta(seconds=age_s),
+                          lease_holder=holder,
+                          lease_until=now + timedelta(minutes=5) if holder else None))
+
+
+async def _rounds(get_session, task_id: str) -> list[tuple[int, str | None]]:
+    from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow as R
+    async with get_session() as s:
+        return list((await s.execute(select(R.round, R.legacy_holder).where(
+            R.task_id == task_id).order_by(R.round))).all())
+
+
+async def test_due_rounds_are_written_once_even_with_concurrent_passes(pg_db, monkeypatch):
+    from vera_shared.office.dispatch import shadow
+
+    await _task(pg_db, "fresh")
+    await _task(pg_db, "late", age_s=11)
+    router = Router()
+    counts = await asyncio.gather(*(shadow.shadow_pass(router) for _ in range(4)))
+    assert sum(counts) == 1 + 3
+    assert [r for r, _ in await _rounds(pg_db, "fresh")] == [1]
+    assert [r for r, _ in await _rounds(pg_db, "late")] == [1, 2, 3]
+    assert await shadow.shadow_pass(router) == 0  # «рестарт»: всё уже записано
+
+    real_now = shadow.utc_naive_now
+    monkeypatch.setattr(shadow, "utc_naive_now", lambda: real_now() + timedelta(seconds=16))
+    assert await shadow.shadow_pass(router) == 3 + 1
+    assert [r for r, _ in await _rounds(pg_db, "fresh")] == [1, 2, 3, 4]
+    async with pg_db() as s:
+        epochs = (await s.execute(text(
+            "SELECT task_id, offer_epoch FROM office_task_dispatch ORDER BY task_id"))).all()
+        row = (await s.execute(text(
+            "SELECT reason, rule_version, executor_ids, due_at < decided_at "
+            "FROM office_dispatch_shadow WHERE task_id='late' AND round=3"))).one()
+    assert [tuple(e) for e in epochs] == [("fresh", 1), ("late", 1)]
+    assert tuple(row) == ("ranked", 2, ["li_a", "li_b"], True)
+
+
+async def test_only_waiting_tasks_of_the_window_are_shadowed(pg_db):
+    from vera_shared.office.dispatch import shadow
+
+    await _task(pg_db, "held-by-executor", holder="claude")
+    await _task(pg_db, "held-by-old-dispatcher", holder="vera")
+    await _task(pg_db, "finished", status="done")
+    await _task(pg_db, "blocked", status="blocked")
+    await _task(pg_db, "too-old", age_s=3600)
+    await shadow.shadow_pass(Router())
+    assert await _rounds(pg_db, "held-by-executor") == []
+    assert await _rounds(pg_db, "held-by-old-dispatcher") == [(1, "vera")]
+    assert await _rounds(pg_db, "finished") == []
+    assert await _rounds(pg_db, "blocked") == []
+    assert await _rounds(pg_db, "too-old") == []
+
+
+async def test_sla_window_counts_only_executor_capture(pg_db):
+    from vera_shared.db.models_room import RoomTaskEventRow
+    from vera_shared.office.sla_service import sla_window
+    from vera_shared.timeutil import utc_naive_now
+
+    base = utc_naive_now() - timedelta(minutes=10)
+    for task_id in ("fast", "slow", "none"):
+        await _task(pg_db, task_id, age_s=600)
+    async with pg_db() as s:
+        await s.execute(text("UPDATE room_tasks SET created_at = :at"), {"at": base})
+        s.add(RoomTaskEventRow(room="main", task_id="fast", kind="claimed", agent="vera",
+                               at=base + timedelta(seconds=1)))
+        s.add(RoomTaskEventRow(room="main", task_id="fast", kind="handoff_accept",
+                               agent="claude", at=base + timedelta(seconds=4)))
+        s.add(RoomTaskEventRow(room="main", task_id="slow", kind="claimed", agent="codex",
+                               at=base + timedelta(seconds=40)))
+        s.add(RoomTaskEventRow(room="main", task_id="none", kind="progress", agent="dot",
+                               at=base + timedelta(seconds=2)))
+    report = await sla_window(since=base - timedelta(minutes=1), until=utc_naive_now())
+    d = report["dispatch"]
+    assert (d["tasks"], d["captured"], d["within_target"]) == (3, 2, 1)
+    assert d["p50_s"] == pytest.approx(4, abs=0.01) and d["meets_target"] is False
+    assert report["full"]["tasks"] == 3
+    async with pg_db() as s:
+        assert (await s.execute(select(func.count()).select_from(RoomTaskEventRow))
+                ).scalar_one() == 4
