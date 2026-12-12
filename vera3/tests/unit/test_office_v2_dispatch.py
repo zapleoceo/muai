@@ -6,6 +6,10 @@ from datetime import datetime, timedelta
 import pytest
 from vera_shared.office.dispatch.mode import DispatchModeUnsupported, dispatch_mode
 from vera_shared.office.dispatch.schedule import due_at, due_rounds
+from vera_shared.office.ports.executor_directory import (
+    EmptyDirectory,
+    ExecutorDirectory,
+)
 from vera_shared.office.ports.router import NoRouter, RouteContext, Router
 from vera_shared.office.sla import sla_report
 
@@ -69,3 +73,10 @@ async def test_no_router_is_a_router_that_routes_nowhere():
     assert isinstance(router, Router)
     out = await router.decide(RouteContext("main", "t", "Vera", "default", 1), T0)
     assert (out.reason, out.executor_ids) == ("no_router", ())
+
+
+@pytest.mark.asyncio
+async def test_empty_directory_grants_nothing():
+    directory = EmptyDirectory()
+    assert isinstance(directory, ExecutorDirectory)
+    assert await directory.snapshots(T0) == ()

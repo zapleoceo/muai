@@ -1,4 +1,4 @@
-# Офис v2 — контракты портов E0 (заморожено, версия `e0-1`)
+# Офис v2 — контракты портов E0 (заморожено, версия `e0-2`)
 
 План: baseline v1 (Fable + Dot/Astra, room #8632). Идентичность аренды —
 [office-lease-identity.md](./office-lease-identity.md). Код портов —
@@ -56,6 +56,10 @@
 `office_task_dispatch.offer_epoch` равна `offer_epoch` офера (иначе `OfferLost`) →
 у задачи нет живой аренды → офер `sent` и не истёк → офер `accepted`,
 `accepted_fencing` = новый fencing, аренда на `(instance, epoch)` (`apply_claim`).
+В той же транзакции сервер заново проверяет права исполнителя на задачу, его
+готовность (`ready`, `ready_until` не истёк), квоту и ёмкость (`max_parallel`); ёмкость
+сериализуется по исполнителю (`office_executors` FOR UPDATE), чтобы два accept одного
+исполнителя не превысили её (room #8686).
 Уникальный индекс держит не больше одного `accepted` на `(room, task_id, offer_epoch)`.
 Повтор того же accept тем же экземпляром (потерян ACK) возвращает тот же `Accepted`,
 не создавая второй аренды. Единственный отчёт гарантирует аренда:
@@ -99,9 +103,20 @@ provider_message_id, blocker)`. Повтор `idempotency_key` возвраща�
 квитанцию; `uncertain` не переотправляется. Адаптеры: Telegram
 (`office_notice_worker`), комната. Заглушка: `NotifierStub`.
 
-## Router (E1)
+## Router и ExecutorDirectory (E1, e0-2)
 
-Порт диспетчера к маршрутизации — `office/ports/router.py`, см. [office-dispatch.md](./office-dispatch.md#стык-с-маршрутизацией). Дополнение к e0-1, существующие порты не меняет.
+Порт диспетчера к маршрутизации — `office/ports/router.py`, см.
+[office-dispatch.md](./office-dispatch.md#стык-с-маршрутизацией). Снимок исполнителей —
+`ExecutorDirectory.snapshots(now)` (`office/ports/executor_directory.py`), реализует реестр
+SOL B; до него `EmptyDirectory`: пустой снимок значит «некому» (`none_eligible`), а не
+разрешение. `task_type=default` маршрутизируется только явным версионированным правилом.
+
+## e0-2 (room #8686)
+
+Дополнения к e0-1 без изменения существующих полей: порты Router/ExecutorDirectory,
+атомарные перепроверки accept (выше), `office_triage_results.offer_epoch` с уникальным
+ключом `(room, task_id, offer_epoch)` — повтор совета триажа отсекает БД
+(`TriageInbox.record_before_accept`, владелец Opus A).
 
 ## DDL новых таблиц
 
@@ -116,7 +131,7 @@ provider_message_id, blocker)`. Повтор `idempotency_key` возвраща�
 | `office_probes` | E1, SOL B | проба регистрации, без задачи и аренды; хранится sha256 вызова |
 | `office_routing_rules` | E2, SOL A | `(task_type, version)` уникально; `changed_by`, `reason` |
 | `office_task_pins` | E2, SOL A | executor или model; ниже доступов, квоты и текущей аренды |
-| `office_triage_results` | E5, SOL A | `source` model/rules; после accept не отзывает |
+| `office_triage_results` | E5, SOL A | `source` model/rules; один совет на `offer_epoch`; после accept не отзывает |
 | `office_guards`, `office_guard_hits` | E7, Opus B | `mode` off/observe/enforce; `would_block` |
 | `agent_defs`, `agent_connectors`, `agent_assignments` | E9, P9 | версия определения в PK; `app` vera/sim |
 

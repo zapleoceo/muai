@@ -48,7 +48,10 @@ task_type, offer_epoch), now) -> RouteOutcome(reason, rule_version, executor_ids
 Диспетчер не знает правил, пинов и триажа. Адаптер над `route()` SOL A подключается,
 когда маршрутизация в master; до того бот запускает тень с `NoRouter`
 (`reason=no_router`), и тень меряет моменты раундов. `task_type` до триажа —
-`default`. Стык предложен SOL A в room #8671.
+`default`, и маршрутизируется он только явным версионированным правилом. Снимок
+исполнителей — порт `ExecutorDirectory`; до реестра SOL B `EmptyDirectory`, и пустой
+снимок даёт `none_eligible`, а не фиктивную готовность. Тень не создаёт боевую аренду и
+уведомлений. Стык — room #8671, подтверждён Dot в #8686.
 
 ## SLA
 
