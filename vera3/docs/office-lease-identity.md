@@ -14,7 +14,9 @@
 ## Модель
 
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
-- **instance** — экземпляр клиента. Выдаёт сервер: `room_instance_hello` →
+- **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в
+  `room/lease_instances.py`, проверка — `resolve_instance` → `LeaseIdentity`):
+  `room_instance_hello` →
   `instance_id` (публичный, `li_…`) и непрозрачный handle `instance`
   (`<instance_id>~<секрет>`). `label` и `client_info` — подпись для людей, не
   доказательство.
