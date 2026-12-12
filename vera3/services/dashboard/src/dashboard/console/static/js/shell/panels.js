@@ -11,7 +11,7 @@ export function panels(stage, { onChange }) {
     const key = windowKey(id, params);
     if (id !== "task") back = id;
     const body = h("div", { class: "body" });
-    const bar = h("header", { class: "titlebar" },
+    const bar = APPS[id].desktop ? null : h("header", { class: "titlebar" },
       id === "task"
         ? h("button", { type: "button", "aria-label": "Назад", onclick: () => show(back) }, icon("back"))
         : null,

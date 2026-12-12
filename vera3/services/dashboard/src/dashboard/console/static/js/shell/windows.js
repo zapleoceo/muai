@@ -35,6 +35,9 @@ function drag(frame, handle, stage, done) {
 
 export function desktop(stage, { onChange }) {
   const open = new Map();
+  const wallpaper = h("div", { class: "wallpaper", "data-window": "home" });
+  stage.append(wallpaper);
+  let home = null;
   const layout = savedLayout();
   let top = 1;
 
@@ -62,7 +65,7 @@ export function desktop(stage, { onChange }) {
   /** Без сохранённого места: первое окно и сводка — во весь стол, остальные — у правого края лесенкой. */
   function initial(id, size) {
     const offset = open.size * 28;
-    if (size === "fill" || open.size === 0) return [16, 16, stage.clientWidth - 32, stage.clientHeight - 32];
+    if (open.size === 0) return [stage.clientWidth * 0.3, 16, stage.clientWidth * 0.7 - 16, stage.clientHeight - 32];
     const [w, hh] = size;
     return [stage.clientWidth - w - 16 - offset, 16 + offset, w, Math.max(hh, stage.clientHeight * 0.6)];
   }
@@ -78,7 +81,14 @@ export function desktop(stage, { onChange }) {
     frame.style.top = `${clamp(y, stage.clientHeight - 40)}px`;
   }
 
+  function showHome() {
+    for (const key of [...open.keys()]) close(key);
+    home ??= APPS.home.render(wallpaper, { params: {}, open: show });
+    onChange("home");
+  }
+
   function show(id, params = {}) {
+    if (APPS[id].desktop) return showHome();
     const key = windowKey(id, params);
     if (open.has(key)) return focus(key);
     const body = h("div", { class: "body" });
@@ -100,7 +110,10 @@ export function desktop(stage, { onChange }) {
 
   return {
     show,
-    refresh: () => open.forEach((w) => w.view.refresh({ keepInput: true })),
+    refresh: () => {
+      home?.refresh({ keepInput: true });
+      open.forEach((w) => w.view.refresh({ keepInput: true }));
+    },
     destroy: () => { save(); open.clear(); stage.replaceChildren(); },
   };
 }

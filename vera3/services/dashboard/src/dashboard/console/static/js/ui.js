@@ -9,8 +9,8 @@ const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
 export const STATUS = {
   needs_owner: { word: "ждёт тебя", tone: "accent", icon: "hand", group: "me" },
   recovery_hold: { word: "ждёт твоего решения", tone: "accent", icon: "hand", group: "me" },
-  stale_progress: { word: "застряло", tone: "serious", icon: "alert", group: "stuck", since: true },
-  lease_expired: { word: "брошена", tone: "serious", icon: "alert", group: "stuck", since: true },
+  stale_progress: { word: "нет движения", tone: "serious", icon: "alert", group: "stuck", since: true },
+  lease_expired: { word: "исполнитель пропал", tone: "serious", icon: "alert", group: "stuck", since: true },
   unassigned: { word: "никто не взял", tone: "warning", icon: "clock", group: "stuck", since: true },
   in_progress: { word: "в работе", tone: "good", icon: "play", group: "work" },
   answered: { word: "ответ получен", tone: "neutral", icon: "message", group: "work" },
@@ -88,6 +88,15 @@ export function plain(text) {
     .replace(/\(\s*[,;]?\s*\)/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+/** Русское множественное число: 1 задача, 2 задачи, 5 задач. */
+export function plural(n, one, few, many) {
+  const tens = Math.abs(n) % 100;
+  const ones = tens % 10;
+  if (tens > 10 && tens < 20) return many;
+  if (ones === 1) return one;
+  return ones >= 2 && ones <= 4 ? few : many;
 }
 
 export function firstSentence(text, limit = 140) {

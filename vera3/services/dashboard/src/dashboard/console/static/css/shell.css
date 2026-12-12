@@ -10,8 +10,8 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 #dock button[aria-current="true"] { color: var(--text); background: var(--raised); border-color: var(--line); }
 #dock .badge-count { background: var(--accent); color: var(--accent-ink); border-radius: 99px;
   font-size: 12px; font-weight: 700; padding: 0 7px; line-height: 20px; }
-#dock .spacer { flex: 1; }
-@media (min-width: 1024px) { #dock .mobile-only { display: none; } }
+#dock { justify-content: center; }
+.wallpaper { position: absolute; inset: 0; overflow: auto; container-type: inline-size; }
 
 .window {
   position: absolute; display: flex; flex-direction: column; overflow: hidden; resize: both;
