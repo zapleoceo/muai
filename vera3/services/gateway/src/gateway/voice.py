@@ -27,8 +27,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.graph.voice_names import load_voice_names
 from vera_shared.text_chunks import clip_content, clip_transcript
 
 from gateway.auth import check_internal_secret
@@ -173,6 +175,15 @@ async def ingest_voice_session(
     return result
 
 
+async def name_reference() -> list[str]:
+    """Справочник — подсказка, не условие приёма: без него разговор не теряется."""
+    try:
+        return await load_voice_names()
+    except (SQLAlchemyError, OSError):
+        log.warning("voice: справочник имён не прочитался", exc_info=True)
+        return []
+
+
 async def _process(body: VoiceSession, src_id: str) -> VoiceSessionResult:
     # Осмысление получает разговор БЕЗ эха: задвоенные реплики и сбивают
     # выжимку, и приписывают слова собеседника владельцу. Стенограмма ниже
@@ -183,7 +194,8 @@ async def _process(body: VoiceSession, src_id: str) -> VoiceSessionResult:
     # не обязан верить клиенту на слово, а пустая выжимка хуже неточной.
     for_summary = [u for u in body.utterances if not u.echo] or body.utterances
     distilled, report = await distill(for_summary, app=body.app,
-                                      title=body.window_title)
+                                      title=body.window_title,
+                                      names=await name_reference())
     if not report["transcript_chars"]:
         return VoiceSessionResult(ok=False, event_id=None)
 
