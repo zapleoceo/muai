@@ -137,9 +137,10 @@ GuardMode = Literal["off", "observe", "enforce"]
 
 
 class Guard(BaseModel):
-    key: str
-    title: str = ""
-    why: str = ""
+    """Поля совпадают с `list_guards` / `guard_history` ограничителей E7."""
+    guard_key: str
+    title: str
+    why: str
     mode: GuardMode
     version: int
     changed_by: str
@@ -148,11 +149,13 @@ class Guard(BaseModel):
 
 
 class GuardChange(BaseModel):
-    key: str
+    guard_key: str
     version: int
     mode: GuardMode
+    prev_mode: GuardMode | None
     changed_by: str
     reason: str
+    rollback_of: int | None
     at: datetime
 
 

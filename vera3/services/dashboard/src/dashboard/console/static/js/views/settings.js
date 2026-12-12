@@ -7,31 +7,31 @@ import { liveView, reasonForm } from "../view.js";
 const MODES = ["off", "observe", "enforce"];
 
 function guard(entry, reload) {
-  const select = h("select", { "aria-label": `Режим ${entry.key}` },
+  const select = h("select", { "aria-label": `Режим ${entry.guard_key}` },
     ...MODES.map((m) => h("option", { value: m, selected: m === entry.mode }, m)));
   const form = reasonForm("Применить", "Почему меняем", async (reason) => {
-    await api.setGuard(entry.key, select.value, reason, entry.version);
+    await api.setGuard(entry.guard_key, select.value, reason, entry.version);
     form.reset();
     document.activeElement?.blur();
     await reload();
   });
   form.prepend(select);
-  return h("li", { "data-guard": entry.key },
-    h("p", {}, h("b", {}, entry.title || entry.key), ` — ${entry.mode}, версия ${entry.version}`),
-    entry.why ? h("p", { class: "muted" }, `Ловит: ${entry.why}`) : null,
+  return h("li", { "data-guard": entry.guard_key },
+    h("p", {}, h("b", {}, entry.title), ` — ${entry.mode}, версия ${entry.version}`),
+    h("p", { class: "muted" }, `Ловит: ${entry.why}`),
     h("p", { class: "muted" }, `${entry.changed_by}, ${when(entry.updated_at)}: ${entry.reason}`),
     form);
 }
 
 function change(entry, current, reload) {
   const rollback = current && entry.version < current.version
-    ? h("button", { type: "button", "data-rollback": `${entry.key}:${entry.version}` },
+    ? h("button", { type: "button", "data-rollback": `${entry.guard_key}:${entry.version}` },
       `Вернуть версию ${entry.version}`)
     : null;
   const slot = h("div", {});
   rollback?.addEventListener("click", () => {
     const form = reasonForm("Откатить", "Почему откатываем", async (reason) => {
-      await api.rollbackGuard(entry.key, entry.version, reason, current.version);
+      await api.rollbackGuard(entry.guard_key, entry.version, reason, current.version);
       form.reset();
       document.activeElement?.blur();
       await reload();
@@ -40,7 +40,8 @@ function change(entry, current, reload) {
     form.querySelector("input").focus();
   });
   return h("li", {},
-    h("p", {}, `${entry.key} v${entry.version}: ${entry.mode}`),
+    h("p", {}, `${entry.guard_key} v${entry.version}: ${entry.mode}`
+      + (entry.rollback_of ? ` (откат к v${entry.rollback_of})` : "")),
     h("p", { class: "muted" }, `${entry.changed_by}, ${when(entry.at)}: ${entry.reason}`),
     rollback, slot);
 }
@@ -52,12 +53,12 @@ export function settingsView(root) {
       return [h("h3", {}, "Ограничители"),
         h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`), always];
     }
-    const byKey = new Map(data.items.map((g) => [g.key, g]));
+    const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
     return [
       h("h3", {}, "Ограничители"), always,
       h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
       h("h3", {}, "История"),
-      h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.key), reload))),
+      h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload))),
     ];
   });
 }

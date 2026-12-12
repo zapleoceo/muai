@@ -20,22 +20,26 @@ class FakeGuardStore:
     """Стор в памяти с версиями: то, что на E7 будет делать `office_guards`."""
 
     def __init__(self) -> None:
-        self.history = [GuardChange(key="sla_watch", version=1, mode="observe",
-                                    changed_by="owner", reason="старт", at=utc_naive_now())]
+        self.history = [GuardChange(
+            guard_key="sla_watch", version=1, mode="observe", prev_mode=None,
+            changed_by="system", reason="старт", rollback_of=None, at=utc_naive_now())]
 
     def _current(self, key: str) -> GuardChange:
-        return [c for c in self.history if c.key == key][-1]
+        return [c for c in self.history if c.guard_key == key][-1]
 
-    def _push(self, key: str, mode: GuardMode, reason: str, expected: int) -> None:
+    def _push(self, key: str, mode: GuardMode, reason: str, expected: int,
+              rollback_of: int | None = None) -> None:
         current = self._current(key)
         if current.version != expected:
             raise GuardConflict("версия устарела")
-        self.history.append(GuardChange(key=key, version=expected + 1, mode=mode,
-                                        changed_by="owner", reason=reason, at=utc_naive_now()))
+        self.history.append(GuardChange(
+            guard_key=key, version=expected + 1, mode=mode, prev_mode=current.mode,
+            changed_by="owner", reason=reason, rollback_of=rollback_of, at=utc_naive_now()))
 
     async def view(self) -> GuardsView:
-        last = {c.key: c for c in self.history}
-        items = [Guard(key=c.key, mode=c.mode, version=c.version, changed_by=c.changed_by,
+        last = {c.guard_key: c for c in self.history}
+        items = [Guard(guard_key=c.guard_key, title="Сторож SLA", why="захват дольше 15 с",
+                       mode=c.mode, version=c.version, changed_by=c.changed_by,
                        reason=c.reason, updated_at=c.at) for c in last.values()]
         return GuardsView(available=True, items=items, history=self.history[::-1])
 
@@ -45,8 +49,8 @@ class FakeGuardStore:
 
     async def rollback(self, key: str, to_version: int, *, reason: str,
                        expected_version: int) -> None:
-        old = next(c for c in self.history if c.key == key and c.version == to_version)
-        self._push(key, old.mode, reason, expected_version)
+        old = next(c for c in self.history if c.guard_key == key and c.version == to_version)
+        self._push(key, old.mode, reason, expected_version, to_version)
 
 
 def console_app(guards: FakeGuardStore | None = None) -> FastAPI:
