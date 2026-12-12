@@ -46,8 +46,8 @@ class _Result:
 
 
 class TestDeviceChain:
-    def test_npu_first_cpu_last(self):
-        assert device_chain("NPU") == ["NPU", "CPU"]
+    def test_npu_then_gpu_then_cpu(self):
+        assert device_chain("NPU") == ["NPU", "GPU", "CPU"]
 
     def test_gpu_falls_back_to_cpu(self):
         assert device_chain("GPU") == ["GPU", "CPU"]
@@ -56,7 +56,7 @@ class TestDeviceChain:
         assert device_chain("CPU") == ["CPU"]
 
     def test_case_does_not_matter(self):
-        assert device_chain("npu") == ["NPU", "CPU"]
+        assert device_chain("npu") == ["NPU", "GPU", "CPU"]
 
 
 class TestSegments:
@@ -371,8 +371,17 @@ class TestLoadFallback:
         self._fake_genai(monkeypatch, tried)
 
         assert t._load() == "пайплайн на CPU"
-        assert tried == ["NPU", "CPU"]
+        assert tried == ["NPU", "GPU", "CPU"]
         assert t.device == "CPU"
+
+    def test_gpu_takes_over_when_npu_fails(self, tmp_path, monkeypatch):
+        t = Transcriber(Config(root=tmp_path, internal_secret="x"))
+        monkeypatch.setattr(t, "_model_dir", lambda: tmp_path)
+        tried: list[str] = []
+        self._fake_genai(monkeypatch, tried, working="GPU")
+
+        assert t._load() == "пайплайн на GPU"
+        assert tried == ["NPU", "GPU"]
 
     def test_npu_is_used_when_it_works(self, tmp_path, monkeypatch):
         t = Transcriber(Config(root=tmp_path, internal_secret="x"))
@@ -404,7 +413,7 @@ class TestLoadFallback:
 
         with pytest.raises(RuntimeError, match="ни одно устройство"):
             t._load()
-        assert tried == ["NPU", "CPU"]
+        assert tried == ["NPU", "GPU", "CPU"]
 
     def test_device_is_unknown_before_loading(self, tmp_path):
         assert Transcriber(Config(root=tmp_path, internal_secret="x")).device is None
@@ -439,7 +448,7 @@ class TestRuntimeFailure:
         with pytest.raises(RuntimeError, match="отвалилось"):
             t.transcribe(self._pcm())
         # Пайплайн сброшен, устройство в чёрном списке — следующий кусок
-        # поедет на CPU, а не потеряется молча до перезапуска процесса.
+        # поедет на запасном устройстве, а не потеряется молча до перезапуска процесса.
         assert t._pipe is None and t.device is None
         assert "NPU" in t._banned
 
@@ -451,11 +460,11 @@ class TestRuntimeFailure:
         TestLoadFallback._fake_genai(monkeypatch, tried, working="CPU")
 
         t._load()
-        assert tried == ["CPU"]
+        assert tried == ["GPU", "CPU"]
 
     def test_all_devices_banned_says_so(self, tmp_path, monkeypatch):
         t = self._transcriber(tmp_path)
-        t._banned.update({"NPU", "CPU"})
+        t._banned.update({"NPU", "GPU", "CPU"})
         monkeypatch.setattr(t, "_model_dir", lambda: tmp_path)
         TestLoadFallback._fake_genai(monkeypatch, [], working="NPU")
 
