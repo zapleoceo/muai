@@ -2,16 +2,21 @@
 
 Промт минимальный (решение Димы #8616): персона агента + текст задания + вход. Никаких
 запретительных блоков — политика живёт в ограничителях сервера (office/policy).
+Возможности объявлены явно (`capabilities`): у Веры есть полосы брокера (`lanes`), поэтому
+interactive-задание идёт в интерактивную полосу. Дедлайн задания держит сам раннер.
 """
 from __future__ import annotations
 
+import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from vera_shared.office.agents.output import parse_output, schema_errors
 from vera_shared.office.ports.agent_runner import AgentDef, Assignment, RunResult
 from vera_shared.office.ports.model_gateway import Completed, Completion, ModelGateway, QuotaWait
+
+LANES = "lanes"
 
 
 def build_messages(agent_def: AgentDef, assignment: Assignment,
@@ -29,18 +34,35 @@ def check_scope(agent_def: AgentDef, assignment: Assignment) -> None:
                          f"{assignment.agent_def_id}, not {agent_def.agent_def_id}")
 
 
+def read_answer(raw: Any, schema: dict[str, Any], model: str,
+                details: dict[str, Any]) -> RunResult:
+    output = parse_output(raw)
+    if output is None:
+        return RunResult("invalid_output", None, model,
+                         {**details, "errors": ["answer is not a JSON object"]})
+    if errors := schema_errors(output, schema):
+        return RunResult("invalid_output", None, model, {**details, "errors": errors})
+    return RunResult("ok", output, model, details)
+
+
 @dataclass(frozen=True)
 class VeraAgentRunner:
     gateway: ModelGateway
+    capabilities: frozenset[str] = field(default=frozenset({LANES}))
 
     async def run(self, agent_def: AgentDef, assignment: Assignment,
                   payload: dict[str, Any]) -> RunResult:
         check_scope(agent_def, assignment)
-        res = await self.gateway.complete(agent_def.model, Completion(
+        call = self.gateway.complete(agent_def.model, Completion(
             request={"messages": build_messages(agent_def, assignment, payload)},
             priority=assignment.priority, deadline_s=assignment.deadline_s,
             json_schema=assignment.output_schema,
             label=f"agent:{agent_def.agent_def_id}:{assignment.assignment_id}"))
+        try:
+            res = await asyncio.wait_for(call, timeout=assignment.deadline_s)
+        except TimeoutError:
+            return RunResult("failed", None, agent_def.model,
+                             {"reason": "deadline", "retryable": True})
         if isinstance(res, QuotaWait):
             return RunResult("quota_wait", None, agent_def.model,
                              {"reason": res.reason,
@@ -48,11 +70,5 @@ class VeraAgentRunner:
         if not isinstance(res, Completed):
             return RunResult("failed", None, agent_def.model,
                              {"reason": res.reason, "retryable": res.retryable})
-        output = parse_output(res.output)
-        if output is None:
-            return RunResult("invalid_output", None, res.model,
-                             {"errors": ["answer is not a JSON object"], "job_id": res.job_id})
-        if errors := schema_errors(output, assignment.output_schema):
-            return RunResult("invalid_output", None, res.model,
-                             {"errors": errors, "job_id": res.job_id})
-        return RunResult("ok", output, res.model, {"job_id": res.job_id})
+        return read_answer(res.output, assignment.output_schema, res.model,
+                           {"job_id": res.job_id})

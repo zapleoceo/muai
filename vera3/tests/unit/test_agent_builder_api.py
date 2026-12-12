@@ -12,7 +12,7 @@ from vera_shared.db import models_agents  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 SAME = {"Sec-Fetch-Site": "same-origin"}
-AGENT = {"name": "Триаж", "model": "codex-sub", "app": "vera", "connectors": {"vera": {}}}
+AGENT = {"name": "Триаж", "model": "codex-sub", "app": "vera", "connectors": [{"grant": "vera"}]}
 JOB = {"assignment_id": "classify", "prompt": "Вид задачи?",
        "output_schema": {"type": "object", "required": ["kind"]}, "priority": "interactive",
        "deadline_s": 60, "schedule": "on:task_intake"}
@@ -60,7 +60,10 @@ async def test_owner_builds_an_agent_with_an_assignment(owner):
     ("/office/agents/triage", {**AGENT, "expected_version": 0, "app": "x"}, 422),
     ("/office/agents/triage", {**AGENT, "expected_version": 0, "connectors": [1]}, 422),
     ("/office/agents/triage", {**AGENT, "expected_version": 0,
-                               "connectors": {"vera": {"token": "x"}}}, 422),
+                               "connectors": [{"grant": "vera", "token": "x"}]}, 422),
+    ("/office/agents/triage", {**AGENT, "expected_version": 0, "active": "yes"}, 422),
+    ("/office/agents/triage", {**AGENT, "expected_version": 0, "extra": 1}, 422),
+    ("/office/agents/triage", {**AGENT, "expected_version": 0, "active": True}, 422),
     ("/office/agents/ghost/assignments", JOB, 404),
     ("/office/agents/ghost/assignments", {**JOB, "deadline_s": "1"}, 422),
 ])

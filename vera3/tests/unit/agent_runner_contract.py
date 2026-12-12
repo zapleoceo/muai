@@ -1,4 +1,4 @@
-"""Общий контрактный набор порта AgentRunner (E9, версия набора `e9-1`).
+"""Общий контрактный набор порта AgentRunner (E9, версия набора `e9-2`).
 
 Один набор на обе реализации — Вера (muai) и SIM. Файл переносится в SIM ДОСЛОВНО, кроме
 строки с меткой `port-import` (у SIM свои типы порта той же формы); расхождение видно по
@@ -19,9 +19,9 @@ from typing import Any, Literal
 import pytest
 from vera_shared.office.ports import agent_runner as port  # port-import
 
-SUITE_VERSION = "e9-1"
+SUITE_VERSION = "e9-2"
 
-ReplyKind = Literal["json", "text", "quota", "fail"]
+ReplyKind = Literal["json", "text", "quota", "fail", "hang"]
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class Reply:
 
 @dataclass(frozen=True)
 class ModelCall:
-    """priority/deadline_s — None, если у бэкенда реализации нет полос и дедлайна (SIM LlmPort)."""
+    """priority/deadline_s — None, если бэкенд реализации их не принимает (SIM LlmPort)."""
     model: str
     priority: str | None
     deadline_s: int | None
@@ -47,6 +47,8 @@ class ScriptedModel:
 
 
 MakeRunner = Callable[[ScriptedModel], port.AgentRunner]
+#: Возможность реализации, объявленная в `runner.capabilities`: полосы брокера.
+LANES = "lanes"
 
 SCHEMA = {"type": "object", "required": ["kind", "score"],
           "properties": {"kind": {"type": "string"}, "score": {"type": "integer"}}}
@@ -54,7 +56,11 @@ AGENT = port.AgentDef(agent_def_id="triage", version=3, model="codex-sub", conne
                  persona="Ты разбираешь задачи Офиса.")
 JOB = port.Assignment(assignment_id="classify", agent_def_id="triage",
                  prompt="Определи вид задачи.", output_schema=SCHEMA,
-                 priority="interactive", deadline_s=60)
+                 priority="batch", deadline_s=60)
+URGENT = port.Assignment(assignment_id="urgent", agent_def_id="triage", prompt="Срочно.",
+                    output_schema=SCHEMA, priority="interactive", deadline_s=60)
+SHORT = port.Assignment(assignment_id="short", agent_def_id="triage", prompt="Быстро.",
+                   output_schema=SCHEMA, deadline_s=1)
 PAYLOAD = {"title": "Почини выкат SIM"}
 
 
@@ -104,7 +110,7 @@ async def call_carries_agent_model_and_assignment_terms(make: MakeRunner) -> Non
     await make(model).run(AGENT, JOB, PAYLOAD)
     [call] = model.calls
     assert call.model == "codex-sub" and call.json_schema == SCHEMA
-    assert call.priority in (None, "interactive") and call.deadline_s in (None, 60)
+    assert call.priority in (None, "batch") and call.deadline_s in (None, 60)
 
 
 async def prompt_is_minimal(make: MakeRunner) -> None:
@@ -131,12 +137,37 @@ async def foreign_assignment_is_refused_before_any_call(make: MakeRunner) -> Non
     assert model.calls == []
 
 
+async def fenced_json_is_parsed(make: MakeRunner) -> None:
+    """Обе реализации читают ответ одинаково: ограждения ``` и слова вокруг объекта."""
+    text = 'Вот:\n```json\n{"kind": "ops", "score": 3}\n```'
+    res = await make(ScriptedModel(Reply("text", text))).run(AGENT, JOB, PAYLOAD)
+    assert (res.status, res.output) == ("ok", {"kind": "ops", "score": 3})
+
+
+async def interactive_needs_declared_lanes(make: MakeRunner) -> None:
+    """Неподдерживаемый режим выключен явно: без полос interactive не выдаётся за batch."""
+    model = ScriptedModel(Reply("json", {"kind": "bug", "score": 2}))
+    runner = make(model)
+    res = await runner.run(AGENT, URGENT, PAYLOAD)
+    if LANES in getattr(runner, "capabilities", frozenset()):
+        assert res.status == "ok" and model.calls[0].priority == "interactive"
+    else:
+        assert (res.status, res.details.get("reason")) == ("failed", "unsupported_priority")
+        assert model.calls == []
+
+
+async def deadline_is_enforced_by_the_runner(make: MakeRunner) -> None:
+    res = await make(ScriptedModel(Reply("hang"))).run(AGENT, SHORT, PAYLOAD)
+    assert (res.status, res.output, res.details.get("reason")) == ("failed", None, "deadline")
+
+
 CASES: tuple[Callable[[MakeRunner], Awaitable[None]], ...] = (
     ok_output_passes_schema, missing_required_field_is_invalid_output,
     wrong_field_type_is_invalid_output, non_json_text_is_invalid_output, json_text_is_parsed,
     quota_is_quota_wait_without_fallback, failure_is_failed,
     call_carries_agent_model_and_assignment_terms, prompt_is_minimal,
-    foreign_assignment_is_refused_before_any_call,
+    foreign_assignment_is_refused_before_any_call, fenced_json_is_parsed,
+    interactive_needs_declared_lanes, deadline_is_enforced_by_the_runner,
 )
 
 

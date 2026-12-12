@@ -22,9 +22,9 @@ async def insert_version(s: AsyncSession, draft: AgentDraft, version: int,
                       active=draft.active, changed_by=changed_by)
     s.add(row)
     await s.flush()
-    for connector, scope in draft.connectors.items():
+    for connector in draft.connectors:
         s.add(AgentConnectorRow(agent_def_id=draft.agent_def_id, version=version,
-                                connector=connector, scope=scope))
+                                connector=connector.grant, scope={"tools": list(connector.tools)}))
     await s.flush()
     return row
 
@@ -39,11 +39,11 @@ async def def_row(s: AsyncSession, agent_def_id: str, version: int | None) -> Ag
 
 
 async def connectors_of(s: AsyncSession, agent_def_id: str,
-                        version: int) -> dict[str, dict[str, Any]]:
+                        version: int) -> list[dict[str, Any]]:
     rows = (await s.execute(select(AgentConnectorRow).where(
         AgentConnectorRow.agent_def_id == agent_def_id,
         AgentConnectorRow.version == version).order_by(AgentConnectorRow.connector))).scalars()
-    return {r.connector: r.scope for r in rows}
+    return [{"grant": r.connector, "tools": list(r.scope.get("tools", []))} for r in rows]
 
 
 async def latest_defs(s: AsyncSession, app: str | None) -> list[AgentDefRow]:
@@ -78,7 +78,9 @@ async def assignment_row(s: AsyncSession, assignment_id: str) -> AgentAssignment
     return await s.get(AgentAssignmentRow, assignment_id)
 
 
-async def assignments_of(s: AsyncSession, agent_def_id: str) -> list[AgentAssignmentRow]:
-    return list((await s.execute(select(AgentAssignmentRow).where(
-        AgentAssignmentRow.agent_def_id == agent_def_id).order_by(
-            AgentAssignmentRow.assignment_id))).scalars())
+async def assignments_of(s: AsyncSession, agent_def_id: str,
+                         version: int | None = None) -> list[AgentAssignmentRow]:
+    query = select(AgentAssignmentRow).where(AgentAssignmentRow.agent_def_id == agent_def_id)
+    if version is not None:
+        query = query.where(AgentAssignmentRow.version == version)
+    return list((await s.execute(query.order_by(AgentAssignmentRow.assignment_id))).scalars())

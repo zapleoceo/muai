@@ -1,44 +1,128 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://dima.veranda.my/schemas/office-v2/agent-def/e9-1",
-  "title": "Office v2 agent definition (E9, e9-1): one schema for Office executors (app=vera) and SIM personas (app=sim)",
+  "$id": "https://dima.veranda.my/schemas/office-v2/agent-def/e9-2",
+  "title": "Office v2 agent definition (E9, e9-2): one schema for Office executors (app=vera) and SIM personas (app=sim)",
   "type": "object",
-  "required": ["agent_def_id", "name", "model", "app"],
+  "required": [
+    "agent_def_id",
+    "name",
+    "model",
+    "app"
+  ],
   "additionalProperties": false,
   "properties": {
-    "agent_def_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$"},
-    "name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S"},
-    "model": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$",
-              "description": "broker model id (ModelGateway.catalog); no paid fallback"},
-    "app": {"enum": ["vera", "sim"]},
-    "persona": {"type": ["string", "null"], "maxLength": 20000,
-                "description": "minimal: role, task, done criterion, whom to report; no prohibition blocks"},
-    "active": {"type": "boolean", "default": true},
+    "agent_def_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "\\S"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$",
+      "description": "broker model id (ModelGateway.catalog); no paid fallback"
+    },
+    "app": {
+      "enum": [
+        "vera",
+        "sim"
+      ]
+    },
+    "persona": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 20000,
+      "description": "minimal: role, task, done criterion, whom to report; no prohibition blocks"
+    },
+    "active": {
+      "type": "boolean",
+      "default": false,
+      "description": "activation checks model and lanes against the broker catalog"
+    },
     "connectors": {
-      "type": "object",
-      "description": "hub grants (`project` or `project/upstream`) → scope; secrets stay in the hub",
-      "propertyNames": {"pattern": "^(vera|aib|sniffer|sim|stepan|itstep|personal)(/[a-z][a-z0-9]{1,15})?$"},
-      "additionalProperties": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "references to hub grants (`project` or `project/upstream`) with an optional short tool list; no secrets, no nesting. Declared only: not passed to runs until bound to hub rights",
+      "items": {
         "type": "object",
-        "propertyNames": {"not": {"pattern": "(?i)(secret|token|password|passwd|api[_-]?key|auth|credential|cookie)"}}
+        "required": [
+          "grant"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "grant": {
+            "type": "string",
+            "pattern": "^(vera|aib|sniffer|sim|stepan|itstep|personal)(/[a-z][a-z0-9]{1,15})?$"
+          },
+          "tools": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,64}$"
+            }
+          }
+        }
       }
     },
     "assignments": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["assignment_id", "prompt", "output_schema"],
+        "required": [
+          "assignment_id",
+          "prompt",
+          "output_schema"
+        ],
         "additionalProperties": false,
         "properties": {
-          "assignment_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$"},
-          "prompt": {"type": "string", "minLength": 1, "maxLength": 20000},
-          "output_schema": {"type": "object", "required": ["type"],
-                            "properties": {"type": {"const": "object"}}},
-          "priority": {"enum": ["interactive", "batch"], "default": "batch"},
-          "deadline_s": {"type": "integer", "minimum": 1, "maximum": 86400, "default": 600},
-          "schedule": {"type": ["string", "null"],
-                       "pattern": "^(on:[a-z][a-z0-9_.-]{1,60}|[0-9*/,-]+( [0-9*/,-]+){4})$",
-                       "description": "5-field cron or on:<event>; null = manual only"}
+          "assignment_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "object"
+              }
+            }
+          },
+          "priority": {
+            "enum": [
+              "interactive",
+              "batch"
+            ],
+            "default": "batch"
+          },
+          "deadline_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 600
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(on:[a-z][a-z0-9_.-]{1,60}|[0-9*/,-]+( [0-9*/,-]+){4})$",
+            "description": "5-field cron or on:<event>; null = manual only"
+          }
         }
       }
     }
