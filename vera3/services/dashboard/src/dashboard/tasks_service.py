@@ -10,10 +10,8 @@ from vera_shared.room import owner_actions, owner_task_actions, questions, recov
 from vera_shared.room.attention import (
     CANCELLED,
     DONE,
-    LEASE_EXPIRED,
     NEEDS_OWNER,
     RECOVERY_HOLD,
-    STALE_PROGRESS,
     WAITING,
     Attention,
 )
@@ -33,7 +31,10 @@ from dashboard.tasks_gantt import GanttRow
 from dashboard.tasks_questions_view import Questions
 
 TABS = ("work", "me", "done")
-ME_STATES = (NEEDS_OWNER, RECOVERY_HOLD, LEASE_EXPIRED, STALE_PROGRESS)
+#: «Нужен я» — только то, что двигает сам владелец: открытый вопрос к нему и решение
+#: о старте после recover. Истёкшая аренда и застой — забота исполнителя и сторожа,
+#: они остаются в «В работе» со своей подписью.
+ME_STATES = (NEEDS_OWNER, RECOVERY_HOLD)
 _FAR_PAST = datetime(1970, 1, 1)
 # Личный блок /tasks; всё остальное — «Рабочие проекты». Сравнение без учёта регистра.
 PERSONAL_PROJECTS = frozenset({"личное", "личные проекты", "личные интеграции", "устройства",
@@ -51,9 +52,12 @@ class TaskItem:
 
 
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None) -> TaskItem:
-    if delivery in (SENDING, CHECK):
-        att = replace(att, state=WAITING if delivery == SENDING else NEEDS_OWNER,
-                      label_ru=VOICE_STATUS_TEXT[delivery])
+    """Завершённая задача остаётся завершённой: неподтверждённая доставка меняет подпись,
+    но не возвращает задачу владельцу (12.12.2026 так в «Нужен я» висели три done)."""
+    if delivery == SENDING:
+        att = replace(att, state=WAITING, label_ru=VOICE_STATUS_TEXT[delivery])
+    elif delivery == CHECK:
+        att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery])
     return TaskItem(row, att, delivery)
 
 
