@@ -113,7 +113,7 @@ provider_message_id, blocker)`. Повтор `idempotency_key` возвраща�
 | `office_routing_rules` | E2, SOL A | `(task_type, version)` уникально; `changed_by`, `reason` |
 | `office_task_pins` | E2, SOL A | executor или model; ниже доступов, квоты и текущей аренды |
 | `office_triage_results` | E5, SOL A | `source` model/rules; после accept не отзывает |
-| `office_guards`, `office_guard_hits` | E7, Opus B | `mode` off/observe/enforce; `would_block` |
+| `office_guards`, `office_guard_hits` | E7, Opus B | `mode` off/observe/enforce; `would_block`. Миграция 070 + аддитивная `office_guard_changes` (журнал версий для отката) — [office-guards.md](./office-guards.md) |
 | `agent_defs`, `agent_connectors`, `agent_assignments` | E9, P9 | версия определения в PK; `app` vera/sim |
 
 Миграция 067 этого PR (`room_lease_instances`, `room_tasks.holder_instance/holder_epoch`) — на прод только после бэкапа и подтверждённой выкладки.
