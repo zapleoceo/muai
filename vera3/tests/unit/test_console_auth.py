@@ -1,0 +1,124 @@
+"""Вход в пульт: код с дашборда, привязка к nonce, сроки, ротация и выход."""
+from __future__ import annotations
+
+import time
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from console_kit import BASE, client, console_app, console_token
+from dashboard.app import app as dashboard_app
+from dashboard.auth import COOKIE_NAME, issue_session, sign
+from dashboard.console import session
+
+pytestmark = pytest.mark.asyncio
+
+
+def browser(application, **cookies: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=application),
+                             base_url="https://testserver", cookies=cookies)
+
+
+def query(url: str, name: str) -> str:
+    return parse_qs(urlsplit(url).query)[name][0]
+
+
+async def test_full_sso_handoff_opens_a_console_session():
+    async with browser(dashboard_app) as b:
+        start = await b.get("/console/login")
+        state = query(start.headers["location"], "state")
+        assert start.headers["location"].startswith("https://dima.veranda.my/console-sso?")
+
+        anonymous = await b.get(f"/console-sso?state={state}")
+        assert anonymous.headers["location"] == "/login"
+        assert b.cookies[session.SSO_STATE_COOKIE] == state
+
+        b.cookies.set(COOKIE_NAME, issue_session()[0], domain="testserver.local")
+        back = await b.get(f"/console-sso?state={state}")
+        callback = urlsplit(back.headers["location"])
+        assert callback.netloc == "my.zapleo.com" and callback.path == "/auth/callback"
+
+        done = await b.get(f"/console/auth/callback?{callback.query}")
+        assert done.status_code == 303 and done.headers["location"] == "../"
+        assert session.session_times(b.cookies[session.CONSOLE_COOKIE]) is not None
+        assert session.NONCE_COOKIE not in b.cookies
+
+
+async def test_telegram_login_returns_to_console_only_for_hex_state(monkeypatch):
+    from dashboard import auth_routes
+    monkeypatch.setattr(auth_routes, "verify_telegram_auth", lambda data: auth_routes.OWNER_ID)
+    state = "a" * 64
+    async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: state}) as b:
+        ok = await b.get("/api/tg_login?id=1")
+    assert ok.headers["location"] == f"/console-sso?state={state}"
+    async with browser(dashboard_app, **{session.SSO_STATE_COOKIE: "//evil.example"}) as b:
+        bad = await b.get("/api/tg_login?id=1")
+    assert bad.headers["location"] == "/"
+
+
+async def test_callback_rejects_foreign_nonce_and_stale_code(monkeypatch):
+    app = console_app()
+    code = session.issue_code(session.state_of("mine"))
+    async with browser(app, **{session.NONCE_COOKIE: "other"}) as b:
+        denied = await b.get(f"/console/auth/callback?code={code}")
+    assert denied.status_code == 403 and "../login" in denied.text
+    async with browser(app) as b:
+        assert (await b.get(f"/console/auth/callback?code={code}")).status_code == 403
+
+    later = time.time() + session.CODE_TTL_S + 5
+    monkeypatch.setattr(session.time, "time", lambda: later)
+    assert not session.code_matches(code, "mine")
+
+
+async def test_sso_rejects_a_non_hex_state():
+    async with browser(dashboard_app) as b:
+        assert (await b.get("/console-sso?state=https://evil.example")).status_code == 400
+
+
+async def test_dashboard_cookie_and_forged_token_are_not_console_sessions():
+    assert session.session_times(issue_session()[0]) is None
+    assert session.session_times("console:169510539:1:1.deadbeef") is None
+    assert session.session_times(sign("console:1:1:1")) is None
+    assert session.session_times("ж.ж") is None
+
+
+async def test_session_expires_by_idle_and_absolute_age(monkeypatch):
+    token = console_token()
+    old = console_token(login_at=int(time.time()) - session.MAX_TTL_S - 5)
+    assert session.session_times(token) is not None
+    assert session.session_times(old) is None
+    later = time.time() + session.IDLE_TTL_S + 5
+    monkeypatch.setattr(session.time, "time", lambda: later)
+    assert session.session_times(token) is None
+
+
+async def test_old_token_is_rotated_keeping_the_login_time(sqlite_db, monkeypatch):
+    login_at = int(time.time()) - 100
+    token = console_token(login_at=login_at)
+    later = time.time() + session.ROTATE_AFTER_S + 5
+    monkeypatch.setattr(session.time, "time", lambda: later)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=console_app()),
+                                 base_url=BASE, cookies={session.CONSOLE_COOKIE: token}) as b:
+        response = await b.get("/console/api/guards")
+    issued = response.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    assert issued != token and session.session_times(issued)[0] == login_at
+
+
+async def test_index_shows_login_until_signed_in_and_sets_csp():
+    app = console_app()
+    async with client(app, signed_in=False) as c:
+        page = await c.get("/console/")
+        assert "Войти через Telegram" in page.text
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        assert (await c.get("/console/api/queue")).status_code == 401
+    async with client(app) as c:
+        assert "static/js/main.js" in (await c.get("/console/")).text
+        assert (await c.get("/console/static/js/main.js")).status_code == 200
+
+
+async def test_logout_needs_same_origin():
+    async with client(console_app()) as c:
+        foreign = await c.post("/console/logout", headers={"origin": "https://evil.example"})
+        assert foreign.status_code == 403
+        out = await c.post("/console/logout")
+    assert out.status_code == 200 and 'vera3_console=""' in out.headers["set-cookie"]

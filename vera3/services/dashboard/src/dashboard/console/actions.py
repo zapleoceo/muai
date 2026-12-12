@@ -1,0 +1,95 @@
+"""Действия владельца: те же функции, что у кнопок `/tasks`; свои правила не заводятся."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from vera_shared.room.questions import QuestionNotFound, QuestionState
+from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
+
+from dashboard.console import deps, session
+from dashboard.console.contracts import GuardMode
+from dashboard.console.ports import GuardConflict, GuardStore, NotAvailable
+from dashboard.csrf import same_origin_or_403
+from dashboard.tasks_service import owner_move, owner_pause, owner_resolve_wait, submit_answer
+
+OWNER_ACTOR = "owner"
+
+
+def require_same_origin(request: Request) -> None:
+    if same_origin_or_403(request) is not None:
+        raise HTTPException(403, "cross-origin request refused")
+
+
+router = APIRouter(prefix="/console/api", dependencies=[
+    Depends(session.require_console), Depends(require_same_origin)])
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class AnswerBody(BaseModel):
+    qid: int = Field(ge=1, le=2**31 - 1)
+    text: str = Field(min_length=1, max_length=8000)
+
+
+class GuardBody(ReasonBody):
+    mode: GuardMode
+    expected_version: int = Field(ge=0)
+
+
+class RollbackBody(ReasonBody):
+    to_version: int = Field(ge=1)
+    expected_version: int = Field(ge=0)
+
+
+async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
+    try:
+        await call()
+    except (TaskNotFound, QuestionNotFound) as e:
+        raise HTTPException(404, str(e)) from e
+    except (TaskBusy, StaleLease, QuestionState, GuardConflict, NotAvailable) as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {"ok": True}
+
+
+@router.post("/tasks/{room}/{task_id}/answer")
+async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
+    return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
+
+
+@router.post("/tasks/{room}/{task_id}/actions/{action}")
+async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
+    calls: dict[str, Callable[[], Awaitable[Any]]] = {
+        "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
+        "resume": lambda: owner_pause(room, task_id, body.reason, paused=False),
+        "wait_resolve": lambda: owner_resolve_wait(room, task_id, body.reason),
+        "continue": lambda: owner_move(room, task_id, body.reason, action="continue"),
+        "snooze": lambda: owner_move(room, task_id, body.reason, action="snooze"),
+        "cancel": lambda: owner_move(room, task_id, body.reason, action="cancel"),
+    }
+    if action not in calls:
+        raise HTTPException(404, "unknown action")
+    return await _run(calls[action])
+
+
+@router.post("/guards/{key}")
+async def set_guard(key: str, body: GuardBody,
+                    store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
+    return await _run(lambda: store.set_mode(
+        key, body.mode, reason=body.reason, expected_version=body.expected_version,
+        by=OWNER_ACTOR))
+
+
+@router.post("/guards/{key}/rollback")
+async def rollback_guard(
+        key: str, body: RollbackBody,
+        store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
+    return await _run(lambda: store.rollback(
+        key, body.to_version, reason=body.reason, expected_version=body.expected_version,
+        by=OWNER_ACTOR))

@@ -1,0 +1,53 @@
+"""JSON API пульта (чтение) и отдача оболочки."""
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+
+from dashboard.console import deps, session
+from dashboard.console.contracts import ExecutorsView, GuardsView, QueueView, SlaView, TaskCard
+from dashboard.console.executors import executors_view
+from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
+from dashboard.console.ports import ExecutorRegistry, GuardStore
+from dashboard.console.queue_view import queue_view, task_card
+from dashboard.console.sla import sla_view
+
+router = APIRouter()
+api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+
+
+@router.get("/console/", response_class=HTMLResponse)
+async def console_index(request: Request) -> HTMLResponse:
+    signed_in = session.session_times(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+    return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
+
+
+@api.get("/queue", response_model=QueueView)
+async def get_queue(tab: str = "work") -> QueueView:
+    return await queue_view(tab)
+
+
+@api.get("/tasks/{room}/{task_id}", response_model=TaskCard)
+async def get_task(room: str, task_id: str) -> TaskCard:
+    card = await task_card(room, task_id)
+    if card is None:
+        raise HTTPException(404, "задача не найдена")
+    return card
+
+
+@api.get("/executors", response_model=ExecutorsView)
+async def get_executors(
+        registry: Annotated[ExecutorRegistry, Depends(deps.executor_registry)]) -> ExecutorsView:
+    return await executors_view(registry)
+
+
+@api.get("/sla", response_model=SlaView)
+async def get_sla(days: Annotated[int, Query(ge=1, le=90)] = 7) -> SlaView:
+    return await sla_view(days)
+
+
+@api.get("/guards", response_model=GuardsView)
+async def get_guards(store: Annotated[GuardStore, Depends(deps.guard_store)]) -> GuardsView:
+    return await store.view()

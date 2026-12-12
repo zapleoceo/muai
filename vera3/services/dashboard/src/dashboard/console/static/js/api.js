@@ -1,0 +1,39 @@
+/** Единственный вход в API очереди. Типы ответов — `console/contracts.py`. */
+
+async function request(path, options) {
+  const response = await fetch(path, { credentials: "same-origin", ...options });
+  if (response.status === 401) {
+    location.reload();
+    throw new Error("Сессия закончилась");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
+    throw new Error(detail);
+  }
+  return body;
+}
+
+const post = (path, payload) => request(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload ?? {}),
+});
+
+const enc = encodeURIComponent;
+const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
+
+export const api = {
+  queue: (tab) => request(`api/queue?tab=${enc(tab)}`),
+  task: (room, id) => request(taskPath(room, id)),
+  act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
+  answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
+  executors: () => request("api/executors"),
+  sla: (days) => request(`api/sla?days=${enc(days)}`),
+  guards: () => request("api/guards"),
+  setGuard: (key, mode, reason, version) =>
+    post(`api/guards/${enc(key)}`, { mode, reason, expected_version: version }),
+  rollbackGuard: (key, toVersion, reason, version) =>
+    post(`api/guards/${enc(key)}/rollback`, { to_version: toVersion, reason, expected_version: version }),
+  logout: () => post("logout"),
+};

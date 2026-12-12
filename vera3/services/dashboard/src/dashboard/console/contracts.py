@@ -1,0 +1,161 @@
+"""Типы JSON-ответов пульта: то, на что опирается интерфейс."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+
+class Availability(BaseModel):
+    """`available=False` — бэкенда этапа ещё нет; интерфейс не выдумывает данные."""
+    available: bool
+    stage: str | None = None
+
+
+class Holder(BaseModel):
+    agent: str
+    session: str | None
+    account: str | None
+    lease_until: datetime | None
+
+
+class QueueItem(BaseModel):
+    room: str
+    task_id: str
+    title: str
+    project: str | None
+    priority: int
+    state: str
+    state_label: str
+    age_s: int | None
+    progress_text: str | None
+    progress_age_s: int | None
+    holder: Holder | None
+    next_step: str | None
+
+
+class QueueView(BaseModel):
+    generated_at: datetime
+    tab: str
+    counts: dict[str, int]
+    items: list[QueueItem]
+
+
+class EventView(BaseModel):
+    id: int
+    at: datetime
+    kind: str
+    agent: str | None
+    text: str | None
+    data: dict[str, Any] | None
+
+
+class AnswerView(BaseModel):
+    text: str
+    by: str
+    at: datetime
+
+
+class QuestionView(BaseModel):
+    qid: int
+    asked_by: str
+    question: str
+    asked_at: datetime
+    status: str
+    answers: list[AnswerView]
+
+
+class TaskCard(BaseModel):
+    item: QueueItem
+    note: str | None
+    responsible: str | None
+    owner: str | None
+    created_by: str
+    created_at: datetime | None
+    waiting_until: datetime | None
+    waiting_reason: str | None
+    actions: list[str]
+    events: list[EventView]
+    questions: list[QuestionView]
+
+
+class LeaseHolderView(BaseModel):
+    agent: str
+    session: str | None
+    account: str | None
+    tasks: list[str]
+    lease_until: datetime
+
+
+class InstanceView(BaseModel):
+    instance_id: str
+    principal: str
+    label: str | None
+    epoch: int
+    seen_age_s: int
+
+
+class ExecutorEntry(BaseModel):
+    """Поля реестра по контракту e0-1 (`office_executors`)."""
+    executor_id: str
+    principal: str
+    runtime: str
+    machine: str
+    account: str | None
+    status: Literal["enrolling", "ready", "busy", "sleeping", "quota", "offline", "disabled"]
+    tier: str
+    quota_state: Literal["ok", "low", "exhausted"]
+    quota_reset_at: datetime | None
+    ready_until: datetime | None
+
+
+class RegistryView(Availability):
+    executors: list[ExecutorEntry] = []
+
+
+class ExecutorsView(BaseModel):
+    holders: list[LeaseHolderView]
+    instances: list[InstanceView]
+    registry: RegistryView
+
+
+class SlaView(BaseModel):
+    window_days: int
+    target_s: int
+    target_pct: int
+    measured: Literal["first_claim", "office_accept"]
+    total: int
+    claimed: int
+    within: int
+    share_pct: float | None
+    median_s: float | None
+    p95_s: float | None
+
+
+GuardMode = Literal["off", "observe", "enforce"]
+
+
+class Guard(BaseModel):
+    key: str
+    title: str = ""
+    why: str = ""
+    mode: GuardMode
+    version: int
+    changed_by: str
+    reason: str
+    updated_at: datetime
+
+
+class GuardChange(BaseModel):
+    key: str
+    version: int
+    mode: GuardMode
+    changed_by: str
+    reason: str
+    at: datetime
+
+
+class GuardsView(Availability):
+    items: list[Guard] = []
+    history: list[GuardChange] = []
