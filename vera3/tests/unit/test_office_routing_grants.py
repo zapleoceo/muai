@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 from vera_shared.db import models_office_routing  # noqa: F401 — таблицы для sqlite_db
+from vera_shared.office.dispatch.route_adapter import SolRouter
 from vera_shared.office.dispatch.wiring import shadow_router
 from vera_shared.office.ports.router import RouteContext
 from vera_shared.office.ports.routing_policy import Authorization, NoExecutors
@@ -19,6 +20,11 @@ from vera_shared.office.routing.grants_service import (
 )
 from vera_shared.office.routing.pg_policy import GrantPolicy, PgRulesSource, rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot
+from vera_shared.office.routing.project_key import (
+    BadProjectKey,
+    project_key,
+    project_key_or_none,
+)
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
@@ -117,6 +123,27 @@ async def test_project_names_compare_by_one_canonical_key(sqlite_db, written, as
     ctx = RouteContext("main", "t-1", asked, "default", 1)
     assert (await shadow_router(executors=Index({"claude": "li_c"})).decide(
         ctx, NOW)).reason == "no_rule"
+
+
+@pytest.mark.parametrize("name", ["", "   ", "проект", "a b", "-vera", "x" * 65, "ИИ-звонилка"])
+async def test_project_key_is_non_empty_ascii(sqlite_db, name) -> None:
+    with pytest.raises(BadProjectKey):
+        project_key(name)
+    assert project_key_or_none(name) is None
+    with pytest.raises(ValueError, match="bad project"):
+        await set_project_grants(room="main", project=name, principals=["claude"],
+                                 changed_by="dima", reason="r")
+
+
+async def test_explicit_project_list_compares_canonical_keys(sqlite_db) -> None:
+    await _grant(["claude"])
+    router = SolRouter(room="main", projects=frozenset({"Vera", "bad name"}),
+                       policy=GrantPolicy(Index({"claude": "li_c"})), rules=PgRulesSource(),
+                       directory=Directory())
+    assert (await router.decide(_ctx("vera"), NOW)).reason == "no_rule"
+    assert (await router.decide(_ctx(" VERA "), NOW)).reason == "no_rule"
+    for other in ("Sim", "bad name", "проект", ""):
+        assert (await router.decide(_ctx(other), NOW)).reason == "unknown_project"
 
 
 async def test_broken_grant_row_means_nobody(sqlite_db) -> None:

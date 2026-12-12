@@ -8,7 +8,7 @@ from datetime import datetime
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.routing import policy_repo
-from vera_shared.room.task_fields import PROJECT_RE
+from vera_shared.office.routing.project_key import project_key
 
 ROOM_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 PRINCIPAL_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
@@ -27,8 +27,7 @@ def _validate(room: str, project: str, principals: list[str], changed_by: str,
               reason: str) -> list[str]:
     if not ROOM_RE.match(room):
         raise ValueError(f"bad room {room!r}")
-    if not PROJECT_RE.match(project.strip()):
-        raise ValueError(f"bad project {project!r}")
+    project_key(project)
     bad = [p for p in principals if not PRINCIPAL_RE.match(p)]
     if bad:
         raise ValueError(f"bad principal names: {', '.join(map(repr, bad))}")

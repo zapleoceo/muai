@@ -83,11 +83,13 @@ async def test_migration_074_is_idempotent_and_matches_the_contract(pg_db):
                 await conn.execute(sa_text(
                     "INSERT INTO office_project_grants (room, project, version, principals, "
                     "changed_by, reason) VALUES ('main', 'vera', 2, '{}', 'dima', 'r')"))
-        with pytest.raises(IntegrityError, match="ck_office_project_grants_key"):
-            async with conn.begin_nested():
-                await conn.execute(sa_text(
-                    "INSERT INTO office_project_grants (room, project, version, principals, "
-                    "changed_by, reason) VALUES ('main', 'Vera', 3, '[]', 'dima', 'r')"))
+        for bad in ("Vera", "", " vera", "проект"):
+            with pytest.raises(IntegrityError, match="ck_office_project_grants_key"):
+                async with conn.begin_nested():
+                    await conn.execute(sa_text(
+                        "INSERT INTO office_project_grants (room, project, version, principals, "
+                        "changed_by, reason) VALUES ('main', :p, 3, '[]', 'dima', 'r')"),
+                        {"p": bad})
     assert applied == 1
 
 

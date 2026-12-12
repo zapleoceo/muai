@@ -99,9 +99,13 @@ aware-времени в `route()` не ослаблена.
   наибольшая (`current_grant`). Все версии — журнал (`grant_history`,
   `project_grant_history` → `GrantVersion`). Нет версии, пустой список или битая
   запись (`principals_of`) — «никому». Проект — канонический ключ `project_key` (trim +
-  casefold, `office/routing/project_key.py`): `Vera`, `vera` и ` VERA ` — один допуск; пишется
-  и ищется только по ключу, CHECK `ck_office_project_grants_key` в БД держит то же правило.
-  `SolRouter` тем же ключом сравнивает проект задачи с проектами снимка исполнителей.
+  casefold, затем только непустой ASCII `KEY_RE` = `^[a-z0-9][a-z0-9_.-]{0,63}$`;
+  `office/routing/project_key.py`, room #8799): `Vera`, `vera` и ` VERA ` — один допуск;
+  пишется и ищется только по ключу, недопустимое имя — `BadProjectKey`, а CHECK
+  `ck_office_project_grants_key` (регулярное выражение) держит тот же алфавит в БД.
+  `SolRouter` приводит проект задачи к ключу (`project_key_or_none`) до всех проверок:
+  явный список `projects`, политика и проекты снимка сравниваются по нему; недопустимое
+  имя — `unknown_project`.
 - **Принципал → исполнители.** Допуск выдаётся принципалу, а не экземпляру: экземпляр
   эфемерен. `GrantPolicy` переводит принципалов в `executor_id` через порт
   `ExecutorIndex.executors_of` (реестр SOL B); до него `NoExecutors`, и ответ —

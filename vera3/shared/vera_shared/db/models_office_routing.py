@@ -25,7 +25,9 @@ class OfficeProjectGrantRow(Base):
     __tablename__ = "office_project_grants"
     __table_args__ = (
         CheckConstraint("version >= 1", name="ck_office_project_grants_version"),
-        CheckConstraint("project = lower(trim(project))", name="ck_office_project_grants_key"),
+        # регулярное выражение есть только в Postgres; SQLite-тесты держат ключ кодом
+        CheckConstraint("project ~ '^[a-z0-9][a-z0-9_.-]{0,63}$'",
+                        name="ck_office_project_grants_key").ddl_if(dialect="postgresql"),
     )
 
     room: Mapped[str] = mapped_column(String(64), primary_key=True)
