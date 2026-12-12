@@ -6,6 +6,10 @@ import time
 from ctypes import wintypes
 
 
+# Offsets from the starting point, in pixels.
+PATH = ((0, 2), (-2, 2), (-2, 4), (0, 4), (0, 2), (2, 2), (2, 0), (0, 0))
+
+
 class LastInput(ctypes.Structure):
     _fields_ = [("size", wintypes.UINT), ("tick", wintypes.DWORD)]
 
@@ -14,6 +18,7 @@ class Screen:
     def __init__(self):
         self.enabled = False
         self._lock = threading.Lock()
+        self._cancel = threading.Event()
         self._due = 0.0
         self._user = ctypes.windll.user32
         self._user.OpenInputDesktop.restype = wintypes.HANDLE
@@ -25,6 +30,8 @@ class Screen:
 
     def set_enabled(self, enabled):
         with self._lock:
+            self._cancel.set()
+            self._cancel = threading.Event()
             self.enabled = enabled
             self._due = 0.0
 
@@ -60,14 +67,24 @@ class Screen:
             start = wintypes.POINT()
             if not self._user.GetCursorPos(ctypes.byref(start)):
                 return
-            x = start.x + (random.randint(-3, 3) or 2)
-            y = start.y + (random.randint(-3, 3) or -2)
-            if self._user.SetCursorPos(x, y):
-                moved_tick = self._input_tick()
-                time.sleep(0.110)
-                current = wintypes.POINT()
-                if (self._desktop_active() and moved_tick == self._input_tick()
-                        and self._user.GetCursorPos(ctypes.byref(current))
-                        and (current.x, current.y) == (x, y)):
-                    self._user.SetCursorPos(start.x, start.y)
+            cancel = self._cancel
             self._due = time.monotonic() + random.randint(10, 27) + random.randint(10, 27)
+
+        previous = (start.x, start.y)
+        for index, (dx, dy) in enumerate(PATH):
+            if index and cancel.wait(0.2):
+                return
+            with self._lock:
+                if cancel.is_set() or not self._desktop_active():
+                    return
+                current = wintypes.POINT()
+                if not self._user.GetCursorPos(ctypes.byref(current)):
+                    return
+                if (current.x, current.y) != previous or self._input_tick() != tick:
+                    return
+                previous = (start.x + dx, start.y + dy)
+                if not self._user.SetCursorPos(*previous):
+                    return
+                tick = self._input_tick()
+                if tick is None:
+                    return
