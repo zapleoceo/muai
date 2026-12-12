@@ -26,14 +26,12 @@ async function questions(items) {
 function headline(asks, groups, sla) {
   const n = asks.length;
   const title = n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
-  const problems = [];
-  const s = groups.stuck.length;
-  if (s) problems.push(`${plural(s, "застряла", "застряли", "застряли")} ${s} ${plural(s, "задача", "задачи", "задач")}`);
-  if (sla.share_pct !== null && sla.share_pct < sla.target_pct) {
-    problems.push(`за 15 секунд взяли ${Math.round(sla.share_pct)}% задач при цели ${sla.target_pct}%`);
-  }
-  const line = problems.length ? `${problems.join(" · ")}.` : "Всё идёт по плану.";
-  return h("header", { class: "lead" }, h("h1", {}, title), h("p", {}, line[0].toUpperCase() + line.slice(1)));
+  // застрявшие уже видны крупной цифрой ниже: здесь только то, чего на экране больше нет
+  const slow = sla.share_pct !== null && sla.share_pct < sla.target_pct;
+  const line = slow
+    ? `За 15 секунд в работу взяли ${Math.round(sla.share_pct)}% задач при цели ${sla.target_pct}%.`
+    : groups.stuck.length ? "Посмотри застрявшие задачи." : "Всё идёт по плану.";
+  return h("header", { class: "lead" }, h("h1", {}, title), h("p", {}, line));
 }
 
 function ask({ card, q }, reload) {
@@ -50,11 +48,19 @@ function figure(value, caption, tone, onclick) {
     h("b", { class: tone ? `tone-${tone}` : "" }, String(value)), h("span", {}, caption));
 }
 
+const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
+
+/** Заголовок графика — вывод, а не повтор цифры над ним. */
+function flowFinding(flow) {
+  const gap = total(flow, "created") - total(flow, "done");
+  if (gap > 0) return `Задач ставят больше, чем закрывают: за сутки на ${gap} больше`;
+  if (gap < 0) return `Закрывают быстрее, чем ставят: за сутки очередь меньше на ${-gap}`;
+  return "Сколько поставили, столько и закрыли";
+}
+
 function flow(overview) {
-  const made = overview.flow.reduce((sum, f) => sum + f.created, 0);
-  const closed = overview.flow.reduce((sum, f) => sum + f.done, 0);
   return h("section", { class: "wide" },
-    h("h2", {}, `За сутки поставили ${made}, закрыли ${closed}`),
+    h("h2", {}, flowFinding(overview.flow)),
     columns({
       caption: "Задачи по часам за сутки",
       labels: overview.flow.map((f) => hourLabel(f.hour)),
@@ -99,7 +105,7 @@ export function homeView(root, ctx) {
       h("div", { class: "figures3" },
         figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(groups.work.length, "в работе", "", go("work")),
-        figure(groups.done.length, "закрыто за сутки", "", go("done"))),
+        figure(total(overview.flow, "done"), "закрыто за сутки", "", go("done"))),
       rich ? wrong(groups, ctx.open) : null,
       flow(overview),
       rich ? people(overview) : null)];

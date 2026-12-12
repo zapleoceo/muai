@@ -3,11 +3,12 @@
 .lead h1 { font-size: clamp(28px, 4.4vw, 44px); line-height: 1.08; font-weight: 700; letter-spacing: -.02em; }
 .lead p { margin-top: 10px; font-size: clamp(16px, 1.6vw, 19px); color: var(--text-2); max-width: 60ch; }
 .plain { list-style: none; margin: 0; padding: 0; }
+.home .ghost { padding-left: 0; color: var(--text-2); }
 .asks { display: flex; flex-direction: column; gap: 14px; }
 .ask { border-left: 3px solid var(--accent); padding: 4px 0 4px 16px; }
 .ask .question { font-size: 18px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .figures3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.big { flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; padding: 4px 0; border-radius: 0; }
+.big { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; background: none; border: 0; padding: 4px 0; border-radius: 0; }
 .big:hover { background: none; }
 .big b { font-size: clamp(40px, 6vw, 64px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .big span { color: var(--text-2); font-size: 15px; }
@@ -19,6 +20,6 @@
 .row-link:hover .row-title { text-decoration: underline; }
 .row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 520px) {
-  .row-link { flex-direction: column; gap: 4px; }
+  .row-link { flex-direction: column; align-items: flex-start; gap: 4px; }
   .row-title { white-space: normal; }
 }

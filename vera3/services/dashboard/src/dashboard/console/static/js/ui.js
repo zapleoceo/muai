@@ -1,7 +1,6 @@
 /** Как задача выглядит для человека: статус словами, кто делает, проект, короткая фраза. */
 import { h } from "./dom.js";
 import { duration } from "./format.js";
-import { icon } from "./icons.js";
 
 const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
 
@@ -61,7 +60,7 @@ export function statusPill(item) {
   const s = statusOf(item);
   const age = s.since ? since(item.state_since) : null;
   const text = age !== null ? `${s.word} ${duration(age)}` : s.word;
-  return h("span", { class: `status tone-${s.tone}`, title: item.state_label }, icon(s.icon), text);
+  return h("span", { class: `status tone-${s.tone}`, title: item.state_label }, text);
 }
 
 export function avatar(agent, { big = false } = {}) {
