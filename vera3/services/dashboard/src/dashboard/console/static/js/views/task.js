@@ -39,14 +39,15 @@ function actions(card, reload) {
   const slot = h("div", {});
   const buttons = card.actions.map((action) => h("button", {
     type: "button", class: action === "cancel" ? "danger" : "", "data-action": action,
-    onclick: () => {
+    onclick: (event) => {
+      for (const other of event.currentTarget.parentNode.children) other.setAttribute("aria-pressed", String(other === event.currentTarget));
       // подпись «Подтвердить», а не имя действия: иначе на экране две одинаковые кнопки
       const form = reasonForm("Подтвердить", "Причина", async (reason) => {
         await api.act(room, id, action, reason);
         invalidate();
         slot.replaceChildren();
         await reload();
-      }, { danger: action === "cancel" });
+      }, { danger: action === "cancel", caption: `Причина — «${ACTIONS[action][0]}»`, hint: "Например: дубль, уже не нужно" });
       slot.replaceChildren(form);
       form.querySelector("input").focus();
     },
