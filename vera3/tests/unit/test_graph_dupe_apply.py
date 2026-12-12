@@ -137,6 +137,43 @@ class TestPlanApplyUndo:
         assert {e["case"] for e in result["entries"]} == {4}
 
 
+    @pytest.mark.asyncio
+    async def test_third_namesake_appearing_after_the_plan_stops_the_merge(self, tmp_path):
+        await _seed()
+        plan = await _plan()
+        async with get_session() as s:
+            s.add(EntityRow(type="person", name="Ivan Petrenko", attributes={}))
+        result = await apply_plan(plan, tmp_path / "r.json", cases={1})
+        assert result["entries"] == []
+        assert "свежий план" in result["skipped"][0]["reason"]
+
+    @pytest.mark.asyncio
+    async def test_candidates_are_never_applied(self, tmp_path):
+        async with get_session() as s:
+            s.add_all([EntityRow(type="person", name="Card", attributes={"tg_username": "u"}),
+                       EntityRow(type="person", name="Acc", attributes={"username": "u",
+                                                                        "tg_id": 9})])
+        plan = await _plan()
+        assert [a["action"] for a in plan["actions"]] == ["candidate"] and plan["to_apply"] == 0
+        assert (await apply_plan(plan, tmp_path / "r.json"))["entries"] == []
+
+    @pytest.mark.asyncio
+    async def test_tracker_is_renamed_only_after_it_became_an_organization(self, tmp_path):
+        async with get_session() as s:
+            ent = EntityRow(type="person", name="Olga (JIRA)", attributes={})
+            s.add(ent)
+            await s.flush()
+            s.add(EntityAliasRow(entity_id=ent.id, source="gmail",
+                                 identifier="jira@corp.atlassian.net"))
+        plan = await _plan()
+        skipped = await apply_plan(plan, tmp_path / "a.json", cases={7})
+        assert skipped["entries"] == [] and skipped["skipped"]
+        await apply_plan(plan, tmp_path / "b.json", cases={5, 7})
+        async with get_session() as s:
+            [row] = (await s.execute(select(EntityRow))).scalars().all()
+        assert (row.type, row.name) == ("organization", "Jira")
+
+
 @pytest.mark.usefixtures("sqlite_db")
 class TestCrashSafety:
 

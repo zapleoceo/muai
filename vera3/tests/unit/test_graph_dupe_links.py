@@ -16,15 +16,24 @@ def plan(entities: list[tuple], aliases: list[tuple] = ()) -> list[dict[str, Any
     }))
 
 
-def test_hr_username_joins_card_and_telegram_account():
-    [action] = plan([(1, "Ruslan Kovtiukh", {"tg_username": "@Rusik"}),
+def test_hr_username_only_proposes_a_pair():
+    [action] = plan([(1, "Ruslan Kovtiukh", {"tg_username": "@Rusik", "hr_source": "hr_sheet"}),
                      (2, "Русик", {"username": "rusik", "tg_id": 5})])
-    assert (action["case"], action["keep"], action["drop"]) == (6, 1, [2])
+    assert (action["case"], action["action"], action["keep"], action["drop"]) == (
+        6, "candidate", 1, [2])
+    assert "tg id 5" in action["reason"] and "hr_sheet" in action["reason"]
+
+
+def test_overlapping_pairs_are_not_proposed():
+    actions = plan([(1, "A", {"tg_username": "u"}), (2, "B", {"username": "u", "tg_id": 1,
+                                                          "tg_username": "w"}),
+                    (3, "C", {"username": "w", "tg_id": 2})])
+    assert [a["action"] for a in actions] == ["skip", "skip"]
 
 
 def test_username_link_skips_ambiguous_and_own_account():
     two = plan([(1, "A", {"tg_username": "u"}), (2, "B", {"tg_username": "u"}),
-                (3, "C", {"username": "u"})])
+                (3, "C", {"username": "u", "tg_id": 3})])
     assert [a["action"] for a in two] == ["skip"]
     own = plan([(1, "A", {"tg_username": "u", "tg_id": 1}), (2, "B", {"username": "u", "tg_id": 2})])
     assert [a["action"] for a in own] == ["skip"]
@@ -38,9 +47,10 @@ def test_tracker_mailbox_becomes_organization_named_after_tool():
     assert actions[1]["new_name"] == "Jira"
 
 
-def test_service_addresses_found_on_prod():
+def test_only_confirmed_addresses_become_organizations():
     for addr in ("jira@itstep.atlassian.net", "security@news.synology.com",
-                 "mailer-daemon@googlemail.example", "noreplycustsupport@airasia.com",
+                 "mailer-daemon@googlemail.com", "noreplycustsupport@airasia.com",
                  "dvc_bca@noreply.vnpay.vn"):
         assert entity_kind_for_email(addr) == "organization", addr
-    assert entity_kind_for_email("jiraya@corp.com") == "person"
+    for addr in ("jira@corp.com", "security@corp.com", "daemon@corp.com", "ivan@news.corp.com"):
+        assert entity_kind_for_email(addr) == "person", addr

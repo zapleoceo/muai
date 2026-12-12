@@ -183,9 +183,9 @@ def build_plan(snap: Snapshot) -> list[Action]:
     generic = detect_generic_names(snap, renamed | merged)
     generic += tracker_renames(snap, {a["entity"] for a in retypes} - renamed)
     # заглушка вливается в группу раньше, чем сама группа — в супергруппу
-    # доказанные пары идут первыми: сущность, ушедшая в них, по имени уже не сливается
+    # сущность из пары на ручной проверке по имени сама не сливается
     linked = detect_username_links(snap)
-    taken = {i for a in linked if a["action"] == "merge" for i in (a["keep"], *a["drop"])}
+    taken = {i for a in linked if a["action"] == "candidate" for i in (a["keep"], *a["drop"])}
     by_name = [a for a in detect_people(snap)
                if a["action"] != "merge" or not taken & {a["keep"], *a["drop"]}]
     merges = [*linked, *by_name, *detect_placeholders(snap), *detect_migrated_chats(snap)]

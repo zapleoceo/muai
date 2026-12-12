@@ -608,13 +608,23 @@ RUN="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts \
   -v /var/lib/vera3-reports:/reports brain-triage python /scripts/merge_graph_duplicates.py"
 
 # 0. страховка: дамп всех таблиц, которые меняет слияние (читает, ничего не меняет)
-D=/var/lib/vera3-reports/graph-before-$(date +%F).dump
+D=/var/lib/vera3-reports/graph-before-$(date +%F-%H%M%S).dump   # имя не повторяется
+TABLES="entities entity_aliases entity_avatars memberships relationships identity_nodes
+  merge_suggestions event_entities entity_nicknames voice_speaker_map connection_suppressions"
 docker exec vera3-postgres pg_dump -U vera -d vera -Fc \
-  -t entities -t entity_aliases -t entity_avatars -t memberships \
-  -t relationships -t identity_nodes -t merge_suggestions \
-  -t event_entities -t entity_nicknames -t voice_speaker_map \
-  -t connection_suppressions > $D
-docker exec -i vera3-postgres pg_restore --list < $D | grep -c "TABLE DATA"   # 11
+  $(printf ' -t %s' $TABLES) > $D
+
+# пробное восстановление: дамп читается ещё не значит, что из него можно вернуть
+docker exec vera3-postgres createdb -U vera vera_restore_check
+docker exec vera3-postgres sh -c "pg_dump -U vera -d vera -s | psql -q -U vera -d vera_restore_check"
+docker exec -i vera3-postgres pg_restore -U vera -d vera_restore_check \
+  --data-only --disable-triggers --exit-on-error < $D
+for t in $TABLES; do                      # числа совпадают (±записи за время дампа)
+  for db in vera vera_restore_check; do
+    echo "$db $t $(docker exec vera3-postgres psql -U vera -d $db -Atc "select count(*) from $t")"
+  done
+done
+docker exec vera3-postgres dropdb -U vera vera_restore_check
 
 # 1. план — БД не меняет (режим по умолчанию)
 $RUN --plan /reports/plan.json
@@ -625,6 +635,9 @@ less /var/lib/vera3-reports/plan.json
 
 # 3. применение; без --report скрипт откажется. Можно по случаям (1–7): --case 6
 $RUN --apply /reports/plan.json --report /reports/rollback-$(date +%F).json
+
+# кандидаты случая 6 (не применяются) — в очередь на ручную проверку
+$RUN --propose /reports/plan.json
 
 # 4. откат всего (или упавшего на середине прогона) по отчёту
 $RUN --undo /reports/rollback-2026-10-03.json

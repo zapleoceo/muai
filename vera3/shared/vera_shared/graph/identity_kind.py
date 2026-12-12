@@ -17,12 +17,28 @@ _SERVICE_LOCALPARTS = (
     "feedback", "digest", "updates", "update", "reply", "noreply-app",
     "account", "accounts", "service", "help", "notify", "payment", "payments",
     "statements", "receipts", "reviews", "analytics", "webinar",
-    "jira", "confluence", "security", "daemon",
 )
 _SERVICE_SUBDOMAINS = ("mail.", "email.", "alert.", "alerts.", "notification.",
                        "notifications.", "update.", "updates.", "reply.",
                        "newsletter.", "communication.", "communications.",
-                       "mailing.", "notificationmail.", "noreply.", "news.")
+                       "mailing.", "notificationmail.")
+
+
+#: Общие ящики уведомлений трекеров Atlassian: local-part → название инструмента.
+_TRACKERS = {"jira": "Jira", "confluence": "Confluence"}
+#: Служебные адреса, найденные записанными людьми и проверенные глазами (12.12.2026).
+#: Список вместо широких шаблонов: `security@` или `news.` бывают и у живых людей.
+_CONFIRMED_SERVICE = frozenset({
+    "security@news.synology.com", "sns@synologynotification.com",
+    "security@facebookmail.com", "mailer-daemon@googlemail.com",
+    "noreplycustsupport@airasia.com", "dvc_bca@noreply.vnpay.vn",
+})
+
+
+def tracker_brand(addr: str | None) -> str | None:
+    """«Jira» для `jira@<site>.atlassian.net`; None — это не общий ящик трекера."""
+    local, _, domain = (addr or "").strip().lower().partition("@")
+    return _TRACKERS.get(local) if domain.endswith(".atlassian.net") else None
 
 
 def entity_kind_for_email(addr: str | None) -> str:
@@ -36,6 +52,8 @@ def entity_kind_for_email(addr: str | None) -> str:
     """
     if not addr or "@" not in addr:
         return "person"
+    if tracker_brand(addr) or addr.strip().lower() in _CONFIRMED_SERVICE:
+        return "organization"
     local, _, domain = addr.strip().lower().partition("@")
     if domain in FREE_MAIL:
         return "person"
@@ -43,8 +61,7 @@ def entity_kind_for_email(addr: str | None) -> str:
     # совпадение по ЦЕЛОМУ токену, чтобы `supportive-care` не считался
     # `support`, а `informationsecurity` — `info`.
     tokens = local.split("+")[0].replace("_", "-").replace(".", "-").split("-")
-    # «noreply» бывает слеплен с соседним словом: `noreplycustsupport@`
-    if any(t in _SERVICE_LOCALPARTS or "noreply" in t for t in tokens):
+    if any(t in _SERVICE_LOCALPARTS for t in tokens):
         return "organization"
     if domain.startswith(_SERVICE_SUBDOMAINS):
         return "organization"
