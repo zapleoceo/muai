@@ -414,7 +414,9 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
         row.help_state = "result_unknown"
         row.source = {**guard, "delivery": {"owner": "executor", "state": "unknown"}}
     assert cards_by_id(await load_report())[task_id].status == "Ревью"
-    assert task_id in {item.row.task_id for item in (await load_tabs())["me"]}
+    tabs = await load_tabs()  # свежая неподтверждённая доставка — признак в работе, не владельцу
+    assert task_id in {item.row.task_id for item in tabs["work"]}
+    assert task_id not in {item.row.task_id for item in tabs["me"]}
 
     assert await store_result_receipt(command, 8, utc_naive_now())
     assert task_id not in cards_by_id(await load_report())

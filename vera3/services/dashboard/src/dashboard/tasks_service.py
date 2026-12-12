@@ -53,16 +53,16 @@ class TaskItem:
 
 
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
-               now: datetime | None = None) -> TaskItem:
-    """Неподтверждённая доставка результата — признак в «В работе», а не дело владельца
-    (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW` после
-    закрытия задача уходит в «Готовые» с той же подписью: подтвердить старую отправку
-    уже нечем, а повторять её нельзя."""
+               now: datetime | None = None, closed_at: datetime | None = None) -> TaskItem:
+    """Идущая или неподтверждённая доставка результата — признак в «В работе», а не дело
+    владельца (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW`
+    после закрытия (`closed_at` — событие `done` журнала, оно не переписывается) задача
+    уходит в «Готовые» с той же подписью: подтвердить старую отправку уже нечем, а
+    повторять её нельзя. Без известного времени закрытия окно считается истёкшим."""
     if delivery not in (SENDING, CHECK):
         return TaskItem(row, att, delivery)
-    fresh = delivery == SENDING or (
-        now is not None and row.updated_at is not None
-        and now - row.updated_at <= DELIVERY_CHECK_WINDOW)
+    fresh = (now is not None and closed_at is not None
+             and now - closed_at <= DELIVERY_CHECK_WINDOW)
     att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery],
                   state=WAITING if fresh else att.state)
     return TaskItem(row, att, delivery)
@@ -134,8 +134,9 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
         rows = await tasks_repo.all_tasks(s)
         amap = await attention_map(s, rows, now)
         delivery = await load_voice_delivery(s, rows, now)
-    return split_tabs([_task_item(r, amap[(r.room, r.task_id)],
-                                  delivery.get((r.room, r.task_id)), now) for r in rows])
+        closed = await tasks_repo.closed_times(s, list(delivery))
+    return split_tabs([_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
+                       for r in rows for key in [(r.room, r.task_id)]])
 
 
 async def load_detail(room: str, task_id: str, now: datetime | None = None,
@@ -149,8 +150,9 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None,
         events = await tasks_repo.task_events(s, room, task_id)
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
+        closed = await tasks_repo.closed_times(s, list(delivery))
     key = (row.room, row.task_id)
-    return _task_item(row, amap[key], delivery.get(key), now), events, qs
+    return _task_item(row, amap[key], delivery.get(key), now, closed.get(key)), events, qs
 
 
 async def submit_answer(room: str, task_id: str, qid: int, text: str,

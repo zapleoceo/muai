@@ -171,14 +171,20 @@ def test_detail_event_without_via_shows_agent_only():
     assert "<span class=\"muted\">claude</span>" in html
 
 
-def test_unconfirmed_delivery_is_a_work_flag_never_the_owners_and_has_no_actions():
+def test_delivery_flag_is_work_for_a_day_from_the_close_event_then_done():
     from dashboard.console.queue_view import _actions
     from dashboard.office_voice_delivery import CHECK, SENDING, VOICE_STATUS_TEXT
-    from dashboard.tasks_service import _task_item
-    fresh = make_row(status="done", lease_holder=None, lease_until=None)
-    old = make_row(status="done", lease_holder=None, lease_until=None,
-                   updated_at=NOW - timedelta(days=2))
-    for row, phase, tab in ((fresh, CHECK, "work"), (fresh, SENDING, "work"), (old, CHECK, "done")):
-        it = _task_item(row, attention(row, NOW), phase, NOW)
-        assert classify(it.attention) == tab and it.attention.label_ru == VOICE_STATUS_TEXT[phase]
-        assert _actions(it, owner_paused=False) == []
+    from dashboard.tasks_service import DELIVERY_CHECK_WINDOW, _task_item
+    # правка метаданных после закрытия сдвигает updated_at, но не время закрытия
+    row = make_row(status="done", lease_holder=None, lease_until=None, updated_at=NOW)
+    edge = NOW - DELIVERY_CHECK_WINDOW
+    cases = ((NOW - timedelta(hours=1), "work"), (edge, "work"),
+             (edge - timedelta(seconds=1), "done"), (NOW - timedelta(days=60), "done"),
+             (None, "done"))
+    for phase in (CHECK, SENDING):
+        for closed_at, tab in cases:
+            it = _task_item(row, attention(row, NOW), phase, NOW, closed_at)
+            assert classify(it.attention) == tab, (phase, closed_at)
+            assert it.attention.label_ru == VOICE_STATUS_TEXT[phase]
+            assert it.attention.state != "needs_owner"
+            assert _actions(it, owner_paused=False) == []
