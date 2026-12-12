@@ -11,6 +11,9 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
+from vera_shared.office.dispatch import shadow as office_shadow
+from vera_shared.office.dispatch.mode import dispatch_mode
+from vera_shared.office.ports.router import NoRouter
 from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.voice_help.result_state import log_delivery_mode
@@ -183,6 +186,7 @@ async def main():
     log.info("Vera 3.0 bot starting, owner=%s", OWNER_ID)
     log_delivery_mode(log)
     single_executor_mode()  # неверный ROOM_SINGLE_EXECUTOR валит старт, а не каждый проход диспетчера
+    office_mode = dispatch_mode()  # так же: неверный или преждевременный OFFICE_DISPATCH — отказ старта
     from vera_shared.db.engine import init_engine
     await init_engine()
     worker = asyncio.create_task(voice_worker.run_forever(send_to_owner, OWNER_ID),
@@ -193,6 +197,9 @@ async def main():
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
+    if office_mode == "shadow":
+        workers.append(asyncio.create_task(office_shadow.run_forever(NoRouter()),
+                                           name="office-dispatch-shadow"))
     if stall_worker.enabled():
         workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
                                            name="stall-board"))

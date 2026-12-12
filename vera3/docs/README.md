@@ -27,8 +27,11 @@ in the commit message (for cosmetic refactors only).
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
+| [office-dispatch.md](./office-dispatch.md) | Офис v2, E1: диспетчер раундов 0/5/10/15 с в тени (`OFFICE_DISPATCH`), порт Router, SLA захвата (миграция 068) |
 | [office-ports.md](./office-ports.md) | Офис v2, E0: замороженные контракты портов TaskSource/Executor/ModelGateway/AgentRunner/Notifier, DDL новых таблиц, словарь событий |
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
+| [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |
+| [office-agents.md](./office-agents.md) | Офис v2 E9: конструктор агентов (модель брокера + коннекторы хаба + задания/триггеры), версии, API пульта `/office/agents`, общий контракт AgentRunner (Вера + SIM) и его контрактный набор; схема — [agent-def.schema.json](./agent-def.schema.json) |
 
 ## How to update
 
