@@ -11,7 +11,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.office.agents import builder
-from vera_shared.office.agents.draft import AgentDraft, AssignmentDraft
+from vera_shared.office.agents.draft import AgentDraft, AssignmentDraft, Connector
+from vera_shared.office.ports.model_gateway import ModelInfo
 
 MIGRATION = Path(__file__).resolve().parents[2] / "infra/migrations/071_agent_builder.sql"
 URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -19,6 +20,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
     not (os.getenv("RUN_INTEGRATION_TESTS") or os.getenv("TEST_DATABASE_URL")),
     reason="requires isolated PostgreSQL")]
 OUT = {"type": "object", "required": ["kind"]}
+CATALOG = (ModelInfo("claude-sub", True, ("batch",)),)
 
 
 def _sql() -> str:
@@ -65,15 +67,18 @@ async def test_migration_is_idempotent_and_holds_constraints(db):
 
 async def test_builder_round_trip_on_postgres(db):
     draft = AgentDraft(agent_def_id="sim-marina", name="Марина", model="claude-sub",
-                       app="sim", persona="Ты Марина.", connectors={"sim/media": {"n": 1}})
-    await builder.save_agent_def(draft, expected_version=0, changed_by="owner")
-    await builder.save_agent_def(draft, expected_version=1, changed_by="owner")
+                       app="sim", persona="Ты Марина.", active=True,
+                       connectors=(Connector("sim/media", ("list_albums",)),))
+    await builder.save_agent_def(draft, expected_version=0, changed_by="owner", catalog=CATALOG)
     await builder.add_assignment(AssignmentDraft(
         assignment_id="reply", agent_def_id="sim-marina", prompt="Ответь.",
-        output_schema=OUT, schedule="*/5 * * * *"))
-    agent, job = await builder.load_for_run("reply")
-    assert (agent.version, agent.connectors, job.deadline_s) == (2, ("sim/media",), 600)
+        output_schema=OUT, schedule="*/5 * * * *"), catalog=CATALOG)
+    await builder.save_agent_def(draft, expected_version=1, changed_by="owner", catalog=CATALOG)
+    agent, job = await builder.load_for_run("reply", "sim")
+    assert (agent.version, agent.connectors, job.deadline_s) == (1, (), 600)
     [latest] = await builder.list_agent_defs("sim")
-    assert latest["connectors"] == {"sim/media": {"n": 1}}
+    assert (latest["version"], latest["connectors"]) == (
+        2, [{"grant": "sim/media", "tools": ["list_albums"]}])
     with pytest.raises(builder.AgentVersionConflict):
-        await builder.save_agent_def(draft, expected_version=1, changed_by="owner")
+        await builder.save_agent_def(draft, expected_version=1, changed_by="owner",
+                                     catalog=CATALOG)

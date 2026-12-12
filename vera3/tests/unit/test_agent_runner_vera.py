@@ -1,6 +1,7 @@
 """Реализация Веры проходит общий контрактный набор AgentRunner (agent_runner_contract.py)."""
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +40,8 @@ class ScriptedGateway:
             json_schema=completion.json_schema,
             messages=tuple(completion.request["messages"])))
         reply = self.scripted.reply
+        if reply.kind == "hang":
+            await asyncio.sleep(30)
         if reply.kind == "quota":
             return QuotaWait(retry_at=datetime(2026, 12, 13, tzinfo=UTC), reason="weekly cap")
         if reply.kind == "fail":
