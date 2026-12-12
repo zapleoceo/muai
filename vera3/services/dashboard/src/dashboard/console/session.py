@@ -22,7 +22,10 @@ NONCE_TTL_S = 600
 IDLE_TTL_S = 24 * 3600
 MAX_TTL_S = 7 * 24 * 3600
 ROTATE_AFTER_S = 3600
+CLOCK_SKEW_S = 5
 _STATE = re.compile(r"[0-9a-f]{64}")
+_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10})")
+_SESSION = re.compile(r"console:([0-9]{1,20}):([0-9]{10}):([0-9]{10})")
 
 
 def console_base_url() -> str:
@@ -46,10 +49,11 @@ def issue_code(state: str) -> str:
 
 
 def code_matches(code: str, nonce: str) -> bool:
-    parts = (read_signed(code) or "").split(":")
-    if len(parts) != 4 or parts[0] != "sso" or parts[1] != str(OWNER_ID):
+    claims = _CODE.fullmatch(read_signed(code) or "")
+    if claims is None or claims[1] != str(OWNER_ID):
         return False
-    return parts[2] == state_of(nonce) and time.time() - int(parts[3]) <= CODE_TTL_S
+    age = time.time() - int(claims[3])
+    return claims[2] == state_of(nonce) and -CLOCK_SKEW_S <= age <= CODE_TTL_S
 
 
 def set_session(response: Response, login_at: int | None = None) -> None:
@@ -61,11 +65,13 @@ def set_session(response: Response, login_at: int | None = None) -> None:
 
 def session_times(token: str | None) -> tuple[int, int] | None:
     """(время входа, время выдачи) действующей сессии или None."""
-    parts = (read_signed(token) or "").split(":")
-    if len(parts) != 4 or parts[0] != "console" or parts[1] != str(OWNER_ID):
+    claims = _SESSION.fullmatch(read_signed(token) or "")
+    if claims is None or claims[1] != str(OWNER_ID):
         return None
-    login_at, issued = int(parts[2]), int(parts[3])
+    login_at, issued = int(claims[2]), int(claims[3])
     now = time.time()
+    if not login_at <= issued <= now + CLOCK_SKEW_S:
+        return None
     if now - issued > IDLE_TTL_S or now - login_at > MAX_TTL_S:
         return None
     return login_at, issued

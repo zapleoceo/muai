@@ -1,0 +1,21 @@
+/** Код приходит во фрагменте адреса: фрагмент не уходит на сервер и не попадает в логи. */
+const code = new URLSearchParams(location.hash.slice(1)).get("code");
+history.replaceState(null, "", location.pathname);
+
+async function enter() {
+  if (!code) return false;
+  const response = await fetch("callback", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  return response.ok;
+}
+
+if (await enter().catch(() => false)) {
+  location.replace("../");
+} else {
+  document.getElementById("status").textContent = "Вход не подтверждён или устарел.";
+  document.getElementById("retry").hidden = false;
+}

@@ -146,3 +146,21 @@ async def test_window_drags_and_keeps_its_place_and_logout_returns_to_login(serv
     await page.locator("#dock").get_by_role("button", name="Выход").click()
     await page.get_by_text("Войти через Telegram").wait_for()
     assert problems == []
+
+
+async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
+    code = session.issue_code(session.state_of("nonce-1"))
+    requested: list[str] = []
+    context = await chromium.new_context(viewport={"width": 375, "height": 740})
+    await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "nonce-1", "url": served}])
+    page = await context.new_page()
+    page.on("request", lambda r: requested.append(r.url))
+    await page.goto(f"{served}/console/auth/callback#code={code}")
+    await page.locator("[data-task='T-free']").wait_for()
+    assert page.url == f"{served}/console/"
+    assert not any("code=" in url.split("#")[0] for url in requested)
+
+    await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "nonce-1", "url": served}])
+    await page.goto(f"{served}/console/auth/callback#code={code}")
+    await page.get_by_text("Вход не подтверждён или устарел.").wait_for()
+    assert code.split(".")[0] not in page.url
