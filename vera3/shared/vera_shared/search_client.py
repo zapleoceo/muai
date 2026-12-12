@@ -1,10 +1,13 @@
 """Клиент к brain-search `/search` — один на шлюз и MCP-сервер.
 
-brain-search ВСЕГДА зовёт брокерную LLM для `answer`, даже при
+Без `retrieve_only` brain-search зовёт брокерную LLM для `answer`, даже при
 `use_agent=false` (пропускается только ReAct-цикл с инструментами), и у этого
 вызова свой внутренний таймаут 90с с текстовым фолбэком. Таймаут клиента
 обязан быть выше, иначе мы оборвём запрос раньше, чем сработает фолбэк.
 Замер на проде: реальный вызов занял 101с под нагрузкой брокера.
+
+Кому `answer` не нужен, шлёт `retrieve_only`: замер 12.12.2026 на пяти запросах —
+14-54с против 0.8-2.3с при тех же первых десяти результатах.
 """
 from __future__ import annotations
 
@@ -26,13 +29,16 @@ class SearchUnavailable(Exception):
 
 async def search_brain(base_url: str, secret: str, q: str, limit: int = 15,
                        use_agent: bool = False,
-                       filters: dict[str, Any] | None = None) -> dict[str, Any]:
+                       filters: dict[str, Any] | None = None,
+                       retrieve_only: bool = False) -> dict[str, Any]:
     """`filters` — фильтр по людям/виду/периоду (`links.filters.to_dict`): сужает кандидатов
     ДО ранжирования."""
     url = f"{base_url}/search"
     body: dict[str, Any] = {"q": q, "limit": limit, "use_agent": use_agent}
     if filters:
         body["filters"] = filters
+    if retrieve_only:
+        body["retrieve_only"] = True
     try:
         async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as c:
             r = await c.post(url, json=body, headers={"X-Internal-Secret": secret})
