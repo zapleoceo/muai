@@ -47,9 +47,9 @@ async def _enrolled(principal: str = "claude") -> tuple[str, str]:
 async def _ready(principal: str = "claude") -> tuple[str, str]:
     executor_id, handle = await _enrolled(principal)
     probe = (await probing.office_wait(principal, handle))["probes"][0]
-    verdict = await probing.office_probe_result(principal, handle, probe["probe_id"],
-                                                probe["challenge"])
-    assert verdict.passed and verdict.status == "ready"
+    reply = await probing.office_probe_result(principal, handle, probe["probe_id"],
+                                              probe["challenge"])
+    assert reply.verdict.passed and reply.verdict.status == "ready"
     return executor_id, handle
 
 
@@ -76,15 +76,44 @@ async def test_probe_makes_ready_and_a_replayed_answer_returns_the_stored_outcom
     first = await probing.office_wait("claude", handle)
     probe = first["probes"][0]
     assert first["status"] == "enrolling" and first["offers"] == []
-    verdict = await probing.office_probe_result("claude", handle, probe["probe_id"],
-                                                probe["challenge"])
+    first_reply = await probing.office_probe_result("claude", handle, probe["probe_id"],
+                                                    probe["challenge"])
+    granted = first_reply.verdict.ready_until
+    assert first_reply.verdict.passed and first_reply.current_ready_until == granted
     replay = await probing.office_probe_result("claude", handle, probe["probe_id"],
                                                probe["challenge"])
-    assert verdict.passed and replay == verdict
+    assert replay == first_reply
     assert await _events(sqlite_db, "probe_passed") == 1
     again = await probing.office_wait("claude", handle)
     assert again["status"] == "ready" and again["probes"] == []
-    assert datetime.fromisoformat(again["ready_until"]) >= verdict.ready_until
+    extended = datetime.fromisoformat(again["ready_until"])
+    assert extended > granted
+    # успешная проба → wait → повтор: исход пробы прежний, текущая готовность — новая (#8796)
+    later = await probing.office_probe_result("claude", handle, probe["probe_id"],
+                                              probe["challenge"])
+    assert later.verdict == first_reply.verdict
+    assert (later.current_status, later.current_ready_until) == ("ready", extended)
+    assert await _events(sqlite_db, "probe_passed") == 1
+
+
+async def test_replay_after_the_window_closed_reports_current_not_ready(sqlite_db,
+                                                                        monkeypatch) -> None:
+    _, handle = await _enrolled()
+    probe = (await probing.office_wait("claude", handle))["probes"][0]
+    first = await probing.office_probe_result("claude", handle, probe["probe_id"],
+                                              probe["challenge"])
+    real_now = probing.datetime.now
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_now(tz) + timedelta(hours=1)
+
+    monkeypatch.setattr(probing, "datetime", Later)
+    replay = await probing.office_probe_result("claude", handle, probe["probe_id"],
+                                               probe["challenge"])
+    assert replay.verdict == first.verdict
+    assert (replay.current_status, replay.current_ready_until) == ("offline", None)
 
 
 async def test_wrong_answer_fails_and_a_lost_challenge_is_replaced(sqlite_db) -> None:
@@ -93,9 +122,9 @@ async def test_wrong_answer_fails_and_a_lost_challenge_is_replaced(sqlite_db) ->
     replaced = (await probing.office_wait("claude", handle))["probes"][0]
     assert replaced["probe_id"] != old["probe_id"]
     stale = await probing.office_probe_result("claude", handle, old["probe_id"], old["challenge"])
-    assert not stale.passed and stale.status == "enrolling"
+    assert not stale.verdict.passed and stale.verdict.status == "enrolling"
     wrong = await probing.office_probe_result("claude", handle, replaced["probe_id"], "nope")
-    assert not wrong.passed
+    assert not wrong.verdict.passed
     with pytest.raises(ValueError, match="unknown probe"):
         await probing.office_probe_result("claude", handle, "pr_missing", "x")
 

@@ -59,10 +59,13 @@ async def office_probe_result(
     ctx: Context, instance: Handle, probe_id: Short,
     answer: Annotated[str, Field(min_length=1, max_length=200)],
 ) -> dict[str, Any]:
-    """Ответ на пробу из office_wait: верни challenge как есть. Повтор того же ответа безопасен. Answer a readiness probe."""
-    verdict = await probing.office_probe_result(_principal(ctx), instance, probe_id, answer)
+    """Ответ на пробу из office_wait: верни challenge как есть. Повтор того же ответа безопасен: вернёт исход той пробы, а текущую готовность — в current_status/current_ready_until. Answer a readiness probe."""
+    reply = await probing.office_probe_result(_principal(ctx), instance, probe_id, answer)
+    verdict, current = reply.verdict, reply.current_ready_until
     return {"ok": True, "status": verdict.status, "passed": verdict.passed,
-            "ready_until": verdict.ready_until.isoformat() if verdict.ready_until else None}
+            "ready_until": verdict.ready_until.isoformat() if verdict.ready_until else None,
+            "current_status": reply.current_status,
+            "current_ready_until": current.isoformat() if current else None}
 
 
 async def office_state(

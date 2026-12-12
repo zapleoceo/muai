@@ -40,6 +40,14 @@ async def open_probe(s: AsyncSession, executor_id: str, epoch: int) -> OfficePro
     ).order_by(OfficeProbeRow.sent_at.desc()).limit(1).with_for_update())).scalar_one_or_none()
 
 
+async def probe_event(s: AsyncSession, executor_id: str, probe_id: str,
+                      kind: str) -> OfficeExecutorEventRow | None:
+    rows = (await s.execute(select(OfficeExecutorEventRow).where(
+        OfficeExecutorEventRow.executor_id == executor_id, OfficeExecutorEventRow.kind == kind,
+    ).order_by(OfficeExecutorEventRow.id.desc()))).scalars()
+    return next((r for r in rows if (r.data or {}).get("probe_id") == probe_id), None)
+
+
 async def probes_issued(s: AsyncSession, executor_id: str, epoch: int) -> tuple[int, datetime | None]:
     count, last = (await s.execute(select(func.count(), func.max(OfficeProbeRow.sent_at)).where(
         OfficeProbeRow.executor_id == executor_id, OfficeProbeRow.epoch == epoch))).one()

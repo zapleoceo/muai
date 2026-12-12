@@ -86,8 +86,9 @@ async def test_two_concurrent_answers_count_the_probe_once(pg_db):
     await enrollment.office_hello("claude", handle, enrollment.HelloClaim(
         "claude-code", "acer", None, ("Vera",)))
     probe = (await probing.office_wait("claude", handle))["probes"][0]
-    verdicts = await asyncio.gather(*(probing.office_probe_result(
+    replies = await asyncio.gather(*(probing.office_probe_result(
         "claude", handle, probe["probe_id"], probe["challenge"]) for _ in range(3)))
+    verdicts = [r.verdict for r in replies]
     assert all(v.passed and v.status == "ready" for v in verdicts)
     assert len({v.ready_until for v in verdicts}) == 1
     async with pg_db() as s:

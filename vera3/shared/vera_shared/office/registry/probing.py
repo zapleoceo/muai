@@ -4,19 +4,20 @@
 Сервер хранит лишь дайджест challenge, поэтому утерянный challenge не переотправляется:
 после паузы открытая проба атомарно заменяется новой (старая → expired), не больше
 MAX_PROBES_PER_EPOCH на эпоху. Повтор того же ответа на уже засчитанную пробу возвращает
-сохранённый исход без записи и без продления окна; после истечения окна или смены эпохи
-— текущий ready=false."""
+исторический исход (ready_until из журнала засчитывания) без записи и без продления окна;
+текущая готовность отдаётся отдельно (ProbeReply) и после истечения окна — не ready."""
 from __future__ import annotations
 
 import hashlib
 import hmac
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow, OfficeProbeRow
-from vera_shared.office.ports.executor import ProbeVerdict
+from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.enrollment import READY_TTL_S
 from vera_shared.office.registry.readiness import (
@@ -101,25 +102,42 @@ def _digest(answer: str) -> str:
     return hashlib.sha256(answer.encode("utf-8")).hexdigest()
 
 
-def _replayed(row: OfficeExecutorRow, probe: OfficeProbeRow, epoch: int, answer: str,
-              now: datetime) -> ProbeVerdict | None:
+@dataclass(frozen=True)
+class ProbeReply:
+    """Исход пробы (как при засчитывании) и текущая готовность — раздельно (room #8796)."""
+    verdict: ProbeVerdict
+    current_status: ExecutorStatus
+    current_ready_until: datetime | None
+
+
+def _current(row: OfficeExecutorRow, epoch: int,
+             now: datetime) -> tuple[ExecutorStatus, datetime | None]:
+    current = expire_readiness(readiness_of(row), now)
+    ready = current.is_ready(now) and current.epoch == epoch
+    return current.status, current.ready_until if ready else None
+
+
+async def _replayed(s: Any, row: OfficeExecutorRow, probe: OfficeProbeRow, epoch: int,
+                    answer: str, now: datetime) -> ProbeReply | None:
+    """Повтор того же ответа: исход из журнала засчитывания, без записи и продления."""
     if not (probe.state == "passed" and probe.epoch == epoch
             and hmac.compare_digest(probe.challenge_sha256, _digest(answer))):
         return None
-    current = expire_readiness(readiness_of(row), now)
-    ready = current.is_ready(now) and current.epoch == epoch
-    return ProbeVerdict(current.status, True, current.ready_until if ready else None)
+    passed = await repo.probe_event(s, row.executor_id, probe.probe_id, "probe_passed")
+    granted = (passed.data or {}).get("ready_until") if passed is not None else None
+    verdict = ProbeVerdict("ready", True, datetime.fromisoformat(granted) if granted else None)
+    return ProbeReply(verdict, *_current(row, epoch, now))
 
 
 async def office_probe_result(principal: str, instance: str, probe_id: str,
-                              answer: str) -> ProbeVerdict:
+                              answer: str) -> ProbeReply:
     now = datetime.now(UTC)
     async with get_session() as s:
         ident, row = await _locked(s, principal, instance)
         probe = await repo.probe_for_update(s, probe_id)
         if probe is None or probe.executor_id != row.executor_id:
             raise ValueError("unknown probe")
-        replay = _replayed(row, probe, ident.epoch, answer, now)
+        replay = await _replayed(s, row, probe, ident.epoch, answer, now)
         if replay is not None:
             return replay
         active = await repo.open_probe(s, row.executor_id, ident.epoch)
@@ -129,7 +147,10 @@ async def office_probe_result(principal: str, instance: str, probe_id: str,
         store_readiness(row, result.executor)
         if result.probe.state != probe.state:
             probe.state, probe.answered_at = result.probe.state, naive_at(now)
+            granted = result.verdict.ready_until
             repo.add_event(s, row.executor_id, f"probe_{result.probe.state}", naive_at(now),
-                           {"probe_id": probe.probe_id})
+                           {"probe_id": probe.probe_id, "epoch": ident.epoch,
+                            "ready_until": granted.isoformat() if granted else None})
+        reply = ProbeReply(result.verdict, *_current(row, ident.epoch, now))
         await s.commit()
-    return result.verdict
+    return reply
