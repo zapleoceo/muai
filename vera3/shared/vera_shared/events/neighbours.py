@@ -2,6 +2,8 @@
 
 Поиск отдаёт отдельное сообщение, и на вопрос находится сам вопрос без ответа.
 Соседи берутся из уже сохранённых событий: без LLM и без изменения ранжирования.
+Они не шире самой выборки поиска: тот же аккаунт (для Slack это workspace), те же
+фильтры запроса (период, люди, вид, источник) и та же видимость.
 """
 from __future__ import annotations
 
@@ -9,7 +11,7 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, or_, select, text
+from sqlalchemy import ColumnElement, DateTime, Select, bindparam, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +19,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.ingest.envelope import message_body
+from vera_shared.links.filters import EventFilter, build_where
 from vera_shared.redact_view import redact_view
 
 log = logging.getLogger(__name__)
@@ -54,6 +57,24 @@ def _chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None
     return [*scope, text(_SL_FEED).bindparams(ts=ts)]
 
 
+def _filter_scope(flt: EventFilter | None, owner_id: int | None) -> list[ColumnElement]:
+    """Фильтры запроса поиска — теми же условиями, что отбирали само попадание."""
+    if flt is None or flt.empty:
+        return []
+    where, params = build_where(flt, owner_id, "events")
+    binds = [bindparam(k, v, type_=DateTime) if k in ("f_start", "f_end") else bindparam(k, v)
+             for k, v in params.items() if f":{k}" in where]
+    return [text(f"({where})").bindparams(*binds)]
+
+
+def _visible(hit: EventRow) -> list[ColumnElement]:
+    """Тот же аккаунт и та же видимость, что у выдачи поиска: скрытое и разговоры
+    с Верой в неё не попадают."""
+    return [EventRow.account.is_not_distinct_from(hit.account),
+            EventRow.triage_status != HIDDEN_STATUS,
+            or_(EventRow.nature.is_(None), EventRow.nature != "conversation_with_me")]
+
+
 def _side(scope: list[ColumnElement], hit: EventRow, size: int, *, after: bool) -> Select:
     at, eid = EventRow.occurred_at, EventRow.id
     if after:
@@ -65,7 +86,7 @@ def _side(scope: list[ColumnElement], hit: EventRow, size: int, *, after: bool) 
                   or_(at < hit.occurred_at, eid < hit.id)]
         order = [at.desc(), eid.desc()]
     return (select(EventRow)
-            .where(*scope, *bounds, EventRow.triage_status != HIDDEN_STATUS)
+            .where(*scope, *_visible(hit), *bounds)
             .order_by(*order).limit(size))
 
 
@@ -79,16 +100,19 @@ def _brief(row: EventRow) -> dict[str, Any]:
             "author": meta.get("author_label") or meta.get("sender_username"), "text": body}
 
 
-async def _around(s: AsyncSession, hit: EventRow, size: int) -> list[EventRow]:
-    scope = _chat_scope(hit.source, hit.metadata_ or {})
-    if scope is None:
+async def _around(s: AsyncSession, hit: EventRow, size: int,
+                  filters: list[ColumnElement]) -> list[EventRow]:
+    chat = _chat_scope(hit.source, hit.metadata_ or {})
+    if chat is None:
         return []
+    scope = [*chat, *filters]
     before = (await s.scalars(_side(scope, hit, size, after=False))).all()
     after = (await s.scalars(_side(scope, hit, size, after=True))).all()
     return [*reversed(before), *after]
 
 
-async def neighbours(event_ids: list[int], size: int) -> dict[int, list[dict[str, Any]]]:
+async def neighbours(event_ids: list[int], size: int, flt: EventFilter | None = None,
+                     owner_id: int | None = None) -> dict[int, list[dict[str, Any]]]:
     """{event_id: соседи по времени}. Каждое сообщение — в выдаче один раз: само
     попадание и уже показанный сосед не повторяются. Не уложились в таймаут —
     отдаём, что успели: контекст дополняет поиск и не должен его ронять."""
@@ -96,6 +120,7 @@ async def neighbours(event_ids: list[int], size: int) -> dict[int, list[dict[str
     if size <= 0 or not wanted:
         return {}
     shown, found = set(event_ids), {}
+    filters = _filter_scope(flt, owner_id)
     try:
         async with get_session() as s:
             if s.bind is not None and s.bind.dialect.name == "postgresql":
@@ -105,7 +130,7 @@ async def neighbours(event_ids: list[int], size: int) -> dict[int, list[dict[str
             for event_id in wanted:
                 if event_id not in hits:
                     continue
-                around = [r for r in await _around(s, hits[event_id], size) if r.id not in shown]
+                around = [r for r in await _around(s, hits[event_id], size, filters) if r.id not in shown]
                 if around:
                     shown.update(r.id for r in around)
                     found[event_id] = [_brief(r) for r in around]

@@ -59,7 +59,8 @@ async def search(
     except SearchUnavailable as e:
         raise RuntimeError(e.detail) from e
     results = redact_tree(data.get("results") or [])
-    around = await neighbours([r["event_id"] for r in results[:limit]], context)
+    owner = await owner_entity_id() if flt.with_owner and context and results else None
+    around = await neighbours([r["event_id"] for r in results[:limit]], context, flt, owner)
     for r in results[:limit]:
         if r["event_id"] in around:
             r["context"] = redact_tree(around[r["event_id"]])
