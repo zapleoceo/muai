@@ -60,6 +60,41 @@ task_type, offer_epoch), now) -> RouteOutcome(reason, rule_version, executor_ids
 снимок даёт `none_eligible`, а не фиктивную готовность. Тень не создаёт боевую аренду и
 уведомлений. Стык — room #8671, подтверждён Dot в #8686.
 
+## Адаптер SolRouter (поверх #134)
+
+`SolRouter` (`office/dispatch/route_adapter.py`) реализует порт `Router` через `route()`
+SOL A. Собирается сервером с явными зависимостями: доверенная `room`, множество известных
+`projects`, `ExecutorPolicy`, `RulesSource`, `ExecutorDirectory`
+(порты политики — `office/ports/routing_policy.py`; заглушки `DenyAllPolicy`, `NoRules`).
+Условия Dot (room #8734, #8755):
+
+| Случай | Ответ |
+|---|---|
+| комната задачи ≠ комнаты адаптера (main не берётся неявно) | `untrusted_room` |
+| `project=None` или проект не из известных | `unknown_project`, политику не спрашивает |
+| политика вернула пусто — «никому», а не «всем» | `none_authorized` |
+| нет активного правила для типа (`default` — только явным правилом) | `no_rule` |
+| неоднозначные правила или снимки (`route()` бросает `ValueError`) | `routing_invalid` |
+| иначе | ответ `route()`: `ranked` / `none_eligible` / `pin_unavailable` |
+
+Время: БД отдаёт UTC без tzinfo; `as_utc` явно делает aware UTC из `now`,
+`ready_until` и `paused_until` снимков, проверка aware-времени в `route()` не ослаблена.
+Граница TTL: `ready_until == now` — не готов.
+
+Бот пока запускает тень с `NoRouter`; `SolRouter` подключается, когда есть реальный
+реестр (SOL B) и политика — до того он с заглушками отвечал бы `none_authorized`.
+
+### Условия перед боевой интеграцией (E3/E4, не в этом адаптере)
+
+- Совет триажа: ключ записи минимум `(room, task_id, offer_epoch)` — уникальный индекс
+  `office_triage_results` в контракте e0-2 (room #8755).
+- Перед записью офера и `office_accept` сверять актуальную версию правила/политики и
+  допуски исполнителя в той же транзакции; фейковый CAS в тестах не доказывает
+  атомарность в проде (#8755).
+- Реестр (SOL B) подтверждает доступ к конкретному проекту, рабочему дереву и
+  инструменту безопасной пробой; возврат nonce или `office_hello` доказательством не
+  считается. Утеря ответа на пробу — управляемое продление/повтор пробы (#8756).
+
 ## SLA
 
 Baseline п. 4: доля задач, захваченных исполнителем за ≤15 с, цель ≥90%.
@@ -95,5 +130,7 @@ docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime impo
 ## Тесты
 
 `tests/integration/test_office_dispatch_shadow_pg.py` — конкурентные проходы,
-«рестарт», окно и фильтры, SLA на Postgres. `tests/unit/test_office_v2_dispatch.py` —
+«рестарт», окно и фильтры, SLA на Postgres, тень с `SolRouter` (пишет только
+`office_dispatch_shadow`: ни эпох, ни аренд, ни сообщений). `tests/unit/test_office_route_adapter.py` —
+валидный маршрут, неизвестный проект/ACL, граница TTL, комната, UTC. `tests/unit/test_office_v2_dispatch.py` —
 расписание, режим, статистика, `NoRouter`.
