@@ -30,9 +30,9 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
   #dock { justify-content: space-around; }
   #dock .spacer { display: none; }
   #dock button { flex: 1; min-width: 0; min-height: 44px; padding: 6px 2px; }
+  button, .button, input, select { min-height: 44px; }
 }
 @media (max-width: 519px) {
   #dock { gap: 0; padding-inline: 2px; }
   #dock button { font-size: 11px; padding-inline: 0; }
-  button, .button, input, select { min-height: 44px; }
 }
