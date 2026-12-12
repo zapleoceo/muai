@@ -1,8 +1,16 @@
 """Ограничители E7: каждое правило — тест «сработал бы» и тест «не сработал бы»; чистые функции."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
-from vera_shared.office.policy.action import Decision, GuardAction, GuardHit
+from vera_shared.office.policy.action import (
+    Decision,
+    GuardAction,
+    GuardFacts,
+    GuardHit,
+    InvalidAction,
+)
 from vera_shared.office.policy.catalog import (
     CATALOG,
     GUARD_KEYS,
@@ -13,12 +21,13 @@ from vera_shared.office.policy.evaluate import evaluate
 
 
 def act(kind: str, **facts) -> GuardAction:
-    return GuardAction(kind=kind, actor="claude", room="main", task_id="t1", facts=facts)
+    return GuardAction(kind=kind, actor="claude", room="main", task_id="t1",
+                       facts=GuardFacts.parse(facts))
 
 
 FIRES = {
     "backup_before_delete": [act("db_delete"), act("db_drop", backup_age_s=90_000),
-                             act("volume_delete", backup_age_s="fresh")],
+                             act("volume_delete")],
     "protected_branch": [act("git_push", branch="master", force=True),
                          act("branch_delete", branch="main")],
     "sim_live_call_deploy": [act("deploy", project="SIM", live_call=True),
@@ -43,7 +52,7 @@ QUIET = {
 
 def test_every_catalog_guard_has_fire_and_quiet_cases():
     assert set(FIRES) == set(QUIET) == set(GUARD_KEYS)
-    assert len(GUARD_KEYS) == len(set(GUARD_KEYS))
+    assert len(GUARD_KEYS) == len(set(GUARD_KEYS)) == len(CATALOG)
 
 
 @pytest.mark.parametrize(("key", "action"),
@@ -58,11 +67,32 @@ def test_guard_stays_quiet(key, action):
     assert guard_spec(key).check(action) is None
 
 
-def test_backup_rule_tolerates_bool_and_reports_age():
-    assert "no backup" in guard_spec("backup_before_delete").check(
-        act("db_delete", backup_age_s=True))
+def test_backup_rule_reports_age():
     assert "90000 s old" in guard_spec("backup_before_delete").check(
         act("db_delete", backup_age_s=90_000))
+
+
+@pytest.mark.parametrize("facts", [
+    {"amount": 10}, {"branch": {"x": 1}}, {"branch": "a b"}, {"force": "yes"},
+    {"backup_age_s": True}, {"backup_age_s": -1}, {"backup_age_s": "fresh"},
+    {"trust_class": "partner"}, {"project": "x" * 101},
+])
+def test_facts_are_typed_and_closed(facts):
+    """Dot #8691: в журнал — только типизированные признаки, без произвольных полей."""
+    with pytest.raises(InvalidAction):
+        GuardFacts.parse(facts)
+
+
+def test_journal_keeps_only_set_typed_facts():
+    assert GuardFacts.parse({"branch": "master", "force": True}).journal() == {
+        "branch": "master", "force": True}
+
+
+def test_unknown_kind_and_as_owner_outside_messages_are_refused():
+    with pytest.raises(InvalidAction):
+        GuardAction(kind="launch_rockets", actor="claude")
+    with pytest.raises(InvalidAction):  # Dot #8687: исключение СимДимы — только отправка
+        GuardAction(kind="deploy", actor="sim", as_owner=True)
 
 
 def test_unknown_key_is_not_switchable():
@@ -76,17 +106,25 @@ def test_catalog_has_no_auth_acl_or_owner_message_guards():
     assert not [k for k in GUARD_KEYS if any(b in k for b in banned)]
 
 
-def test_new_guard_without_mode_row_is_observe_not_enforce():
+def test_no_guard_is_enforceable_without_a_trusted_adapter():
+    assert not [g.key for g in CATALOG if g.enforceable]
+
+
+def test_new_guard_without_mode_row_is_observe():
     decision = evaluate(act("payment"), {})
     assert decision == Decision(True, (GuardHit("money_and_secrets", "observe",
                                                 "payment needs the owner's own hands"),))
 
 
-def test_observe_never_blocks_and_enforce_blocks():
-    modes = dict.fromkeys(GUARD_KEYS, "observe")
-    assert evaluate(act("payment"), modes).allowed
-    modes["money_and_secrets"] = "enforce"
-    blocked = evaluate(act("payment"), modes)
+def test_enforce_row_without_trusted_adapter_still_only_observes():
+    """Режим enforce, записанный в БД в обход настроек, не превращает вопрос в запрет."""
+    decision = evaluate(act("payment"), {"money_and_secrets": "enforce"})
+    assert decision.allowed and [h.mode for h in decision.hits] == ["observe"]
+
+
+def test_enforce_blocks_only_on_an_enforceable_guard():
+    spec = replace(guard_spec("money_and_secrets"), enforceable=True)
+    blocked = evaluate(act("payment"), {"money_and_secrets": "enforce"}, (spec,))
     assert not blocked.allowed and blocked.blocked_by == ("money_and_secrets",)
 
 
@@ -94,18 +132,8 @@ def test_off_skips_the_rule_entirely():
     assert evaluate(act("payment"), {"money_and_secrets": "off"}) == Decision(True, ())
 
 
-def test_owner_voice_is_never_limited_in_any_mode():
-    enforce = dict.fromkeys(GUARD_KEYS, "enforce")
+def test_owner_voice_message_is_never_limited():
+    enforceable = tuple(replace(g, enforceable=True) for g in CATALOG)
     msg = GuardAction(kind="send_message", actor="sim", as_owner=True,
-                      facts={"trust_class": "external"})
-    assert evaluate(msg, enforce) == Decision(True, ())
-
-
-def test_mixed_modes_report_all_hits_but_block_only_on_enforce():
-    action = act("deploy", project="SIM", live_call=True, trust_class="external")
-    decision = evaluate(action, {"sim_live_call_deploy": "observe",
-                                 "untrusted_source_effect": "enforce"})
-    assert [h.guard_key for h in decision.hits] == ["sim_live_call_deploy",
-                                                     "untrusted_source_effect"]
-    assert decision.blocked_by == ("untrusted_source_effect",)
-    assert len(CATALOG) == 5
+                      facts=GuardFacts(trust_class="external"))
+    assert evaluate(msg, dict.fromkeys(GUARD_KEYS, "enforce"), enforceable) == Decision(True)
