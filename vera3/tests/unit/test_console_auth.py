@@ -1,6 +1,7 @@
 """Вход в пульт: код с дашборда, привязка к nonce, сроки, ротация и выход."""
 from __future__ import annotations
 
+import asyncio
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,8 +11,10 @@ from console_kit import BASE, client, console_app, console_token
 from dashboard.app import app as dashboard_app
 from dashboard.auth import COOKIE_NAME, issue_session, sign
 from dashboard.console import session
+from sqlalchemy import text
 
 pytestmark = pytest.mark.asyncio
+SAME = {"origin": "https://testserver"}
 
 
 def browser(application, **cookies: str) -> httpx.AsyncClient:
@@ -23,7 +26,11 @@ def query(url: str, name: str) -> str:
     return parse_qs(urlsplit(url).query)[name][0]
 
 
-async def test_full_sso_handoff_opens_a_console_session():
+def redeem(b: httpx.AsyncClient, code: str, headers: dict | None = None):
+    return b.post("/console/auth/callback", json={"code": code}, headers=headers or SAME)
+
+
+async def test_full_sso_handoff_opens_a_console_session(sqlite_db):
     async with browser(dashboard_app) as b:
         start = await b.get("/console/login")
         state = query(start.headers["location"], "state")
@@ -38,8 +45,11 @@ async def test_full_sso_handoff_opens_a_console_session():
         callback = urlsplit(back.headers["location"])
         assert callback.netloc == "my.zapleo.com" and callback.path == "/auth/callback"
 
-        done = await b.get(f"/console/auth/callback?{callback.query}")
-        assert done.status_code == 303 and done.headers["location"] == "../"
+        assert callback.query == "" and callback.fragment.startswith("code=")
+        page = await b.get("/console/auth/callback")
+        assert "static/js/callback.js" in page.text
+        done = await redeem(b, callback.fragment.removeprefix("code="))
+        assert done.status_code == 200
         assert session.session_times(b.cookies[session.CONSOLE_COOKIE]) is not None
         assert session.NONCE_COOKIE not in b.cookies
 
@@ -56,18 +66,84 @@ async def test_telegram_login_returns_to_console_only_for_hex_state(monkeypatch)
     assert bad.headers["location"] == "/"
 
 
-async def test_callback_rejects_foreign_nonce_and_stale_code(monkeypatch):
+async def test_callback_rejects_foreign_nonce_and_stale_code(sqlite_db, monkeypatch):
     app = console_app()
     code = session.issue_code(session.state_of("mine"))
     async with browser(app, **{session.NONCE_COOKIE: "other"}) as b:
-        denied = await b.get(f"/console/auth/callback?code={code}")
-    assert denied.status_code == 403 and "../login" in denied.text
+        assert (await redeem(b, code)).status_code == 403
     async with browser(app) as b:
-        assert (await b.get(f"/console/auth/callback?code={code}")).status_code == 403
+        assert (await redeem(b, code)).status_code == 403
+    async with browser(app, **{session.NONCE_COOKIE: "mine"}) as b:
+        foreign = await redeem(b, code, headers={"origin": "https://evil.example"})
+    assert foreign.status_code == 403 and "set-cookie" not in foreign.headers
 
     later = time.time() + session.CODE_TTL_S + 5
     monkeypatch.setattr(session.time, "time", lambda: later)
     assert not session.code_matches(code, "mine")
+
+
+async def test_one_code_opens_at_most_one_session_even_in_parallel(sqlite_db):
+    app = console_app()
+    code = session.issue_code(session.state_of("mine"))
+
+    async def attempt() -> httpx.Response:
+        async with browser(app, **{session.NONCE_COOKIE: "mine"}) as b:
+            return await redeem(b, code)
+
+    replies = await asyncio.gather(*(attempt() for _ in range(8)))
+    opened = [r for r in replies if session.CONSOLE_COOKIE in r.headers.get("set-cookie", "")]
+    assert len(opened) == 1 and sorted(r.status_code for r in replies) == [200] + [403] * 7
+    assert (await attempt()).status_code == 403
+
+
+async def test_missing_redemption_table_refuses_login(sqlite_db):
+    async with sqlite_db() as s:
+        await s.execute(text("DROP TABLE console_sso_redemptions"))
+    async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
+        reply = await redeem(b, session.issue_code(session.state_of("mine")))
+    assert reply.status_code == 503 and "set-cookie" not in reply.headers
+
+
+@pytest.mark.parametrize("claims", [
+    "sso:169510539:{state}:soon", "sso:169510539:{state}:", "sso:169510539:{state}:-1",
+    "sso:169510539:{state}:99999999999999999999", "sso:169510539:{state}:9999999999",
+    "sso:x:{state}:1700000000", "sso:169510539:short:1700000000", "sso",
+])
+async def test_signed_but_malformed_claims_are_refused_not_500(claims):
+    code = sign(claims.format(state=session.state_of("mine")))
+    async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
+        assert (await redeem(b, code)).status_code == 403
+
+
+@pytest.mark.parametrize("body", [{}, {"code": ""}, {"code": "x" * 600}, {"code": 7}, []])
+async def test_garbage_callback_bodies_are_4xx(body):
+    async with browser(console_app(), **{session.NONCE_COOKIE: "mine"}) as b:
+        reply = await b.post("/console/auth/callback", json=body, headers=SAME)
+    assert 400 <= reply.status_code < 500
+
+
+@pytest.mark.parametrize("claims", [
+    "console:169510539:soon:later", "console:169510539::", "console:169510539:9999999999:1",
+    "console:169510539:1700000000:9999999999",
+])
+async def test_malformed_session_claims_are_no_session(claims):
+    assert session.session_times(sign(claims)) is None
+
+
+async def test_every_private_reply_is_no_store_and_no_referrer():
+    async with browser(dashboard_app) as b:
+        replies = [
+            await b.get("/console/"), await b.get("/console/login"),
+            await b.get(f"/console-sso?state={'a' * 64}"), await b.get("/console-sso?state=bad"),
+            await b.get("/console/auth/callback"), await redeem(b, "junk"),
+            await b.get("/console/api/queue"), await b.get("/console/api/nothing"),
+            await b.post("/console/logout", headers=SAME), await b.get("/api/tg_login"),
+        ]
+        public = await b.get("/console/static/js/main.js")
+    for reply in replies:
+        assert reply.headers["cache-control"] == "no-store", reply.url
+        assert reply.headers["referrer-policy"] == "no-referrer", reply.url
+    assert public.headers.get("cache-control") != "no-store"
 
 
 async def test_sso_rejects_a_non_hex_state():
