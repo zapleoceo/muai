@@ -16,8 +16,8 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
 from vera_shared.room.question_view import list_questions, load_questions, question_dict
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_refs import validate_refs
-from vera_shared.room.tasks import _locked, _require_lease
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -55,14 +55,13 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 
 
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
-              refs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+              refs: list[dict[str, Any]] | None = None, instance: str | None = None) -> dict[str, Any]:
     question = question.strip()
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise QuestionState("attested task permits only receipt completion")
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=agent,
@@ -138,10 +137,9 @@ async def _close(s: AsyncSession, task: RoomTaskRow, q: RoomTaskQuestionRow, age
 
 
 async def ack(*, room: str, task_id: str, qid: int, agent: str, fencing_token: int,
-              ) -> dict[str, Any]:
+              instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
-        task = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                              fencing_token)
+        task = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise QuestionState("attested task permits only receipt completion")
         q = await _question(s, room, task_id, qid)
@@ -156,10 +154,9 @@ async def ack(*, room: str, task_id: str, qid: int, agent: str, fencing_token: i
 
 
 async def withdraw(*, room: str, task_id: str, qid: int, agent: str, fencing_token: int,
-                   ) -> dict[str, Any]:
+                   instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
-        task = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                              fencing_token)
+        task = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise QuestionState("attested task permits only receipt completion")
         q = await _question(s, room, task_id, qid)

@@ -92,16 +92,25 @@ async def room_oauth_consent(request: Request) -> Response:
         return HTMLResponse("Unsupported redirect URI", status_code=400, headers=HEADERS)
     actors = "".join(f"<option value='{html.escape(a)}'>{html.escape(a)}</option>"
                      for a in data["actors"])
+    memory = data.get("realm") == "memory"
+    title, scope_note, button = (
+        ("Allow access to Vera personal memory?",
+         "Permissions: read and write ALL personal memory (mail, chats, calls, facts). "
+         "No room access.", "Allow memory access")
+        if memory else
+        ("Allow access to Vera room?",
+         "Permissions: room read and write only. No personal memory.",
+         "Allow room access"))
     return HTMLResponse(
-        "<h1>Allow access to Vera room?</h1>"
+        f"<h1>{title}</h1>"
         f"<p>Client: {html.escape(data['client_name'] or '(unnamed)')} "
         f"({html.escape(data['client_id'])})</p>"
         f"<p>Redirect: {html.escape(data['redirect_uri'])}</p>"
-        "<p>Permissions: room read and write only. No personal memory.</p>"
+        f"<p>{scope_note}</p>"
         "<form method='post'>"
         f"<input type='hidden' name='ticket' value='{html.escape(ticket)}'>"
         f"<label>Agent identity <select name='actor'>{actors}</select></label>"
-        "<button type='submit'>Allow room access</button></form>",
+        f"<button type='submit'>{button}</button></form>",
         headers=_consent_headers(callback_origin))
 
 

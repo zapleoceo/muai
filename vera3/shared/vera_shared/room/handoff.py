@@ -13,8 +13,10 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import held_row
 from vera_shared.room.tasks import _locked, _require_lease, clear_holder_wait, task_dict
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -33,12 +35,11 @@ def _pending(row: Any, task_id: str) -> str:
 
 
 async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_agent: str,
-                note: str | None = None) -> dict[str, Any]:
+                note: str | None = None, instance: str | None = None) -> dict[str, Any]:
     if to_agent == agent:
         raise ValueError("cannot hand off a task to yourself")
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise HandoffError("attested task cannot be handed off")
         if row.pending_handoff_to:
@@ -60,8 +61,10 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
 
 async def accept(*, room: str, task_id: str, agent: str, session: str | None = None,
                  account: str | None = None,
-                 lease_seconds: int = DEFAULT_HANDOFF_LEASE_S) -> dict[str, Any]:
+                 lease_seconds: int = DEFAULT_HANDOFF_LEASE_S,
+                 instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
+        identity = await resolve_instance(s, agent, instance)
         row = await _locked(s, room, task_id)
         if await attestation_for(s, room, task_id):
             raise HandoffError("attested task cannot be handed off")
@@ -76,6 +79,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
         row.fencing_token = (row.fencing_token or 0) + 1
         row.holder_session, row.holder_account = session, account
+        row.holder_instance = identity.instance_id if identity else None
+        row.holder_epoch = identity.epoch if identity else None
         row.pending_handoff_to = None
         if row.status == "open":  # blocked остаётся blocked (S6)
             row.status = "in_progress"
@@ -89,14 +94,16 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
 
 
 async def _clear(room: str, task_id: str, agent: str, action: str,
-                 fencing_token: int | None, reason: str | None) -> dict[str, Any]:
+                 fencing_token: int | None, reason: str | None,
+                 instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         to = _pending(row, task_id)
         if action == "decline" and to != agent:
             raise HandoffError(f"handoff of {task_id!r} is not offered to {agent}")
         if action == "cancel":
-            _require_lease(row, room, task_id, agent, fencing_token or 0)
+            _require_lease(row, room, task_id, agent, fencing_token or 0,
+                           await resolve_instance(s, agent, instance))
         row.pending_handoff_to = None
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
@@ -112,5 +119,5 @@ async def decline(*, room: str, task_id: str, agent: str,
 
 
 async def cancel(*, room: str, task_id: str, agent: str, fencing_token: int,
-                 reason: str | None = None) -> dict[str, Any]:
-    return await _clear(room, task_id, agent, "cancel", fencing_token, reason)
+                 reason: str | None = None, instance: str | None = None) -> dict[str, Any]:
+    return await _clear(room, task_id, agent, "cancel", fencing_token, reason, instance)

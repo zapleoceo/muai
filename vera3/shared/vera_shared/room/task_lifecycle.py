@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
+from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -17,10 +18,12 @@ from vera_shared.room.task_fields import clean_responsible, validate_depends_on,
 from vera_shared.room.task_lease import (
     HELD_STATUSES,
     RELEASE_STATUSES,
-    _require_lease,
     _unconfirmed_voice,
     apply_claim,
+    claim_event,
     clear_holder_wait,
+    held_row,
+    require_instance_if_canary,
 )
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.task_store import _locked
@@ -32,9 +35,12 @@ from vera_shared.voice_help.attest_state import attestation_for
 async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 title: str | None = None, paths: list[str] | None = None,
                 session: str | None = None, account: str | None = None,
+                instance: str | None = None, takeover: bool = False,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
+            identity = await resolve_instance(s, agent, instance)
+            require_instance_if_canary(agent, identity)
             row = await _locked(s, room, task_id)
             # время — после блокировки строки: ожидание лока могло длиться дольше аренды
             now = utc_naive_now()
@@ -59,23 +65,33 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                     s, row, now, agent=agent, via="claim")) is not None:
                 raise TaskBusy(refusal.message)
             answered = await answered_questions(s, row)
-            live = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
-                               session=session, account=account)
+            prev_instance = row.holder_instance
+            outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
+                                  session=session, account=account, identity=identity,
+                                  takeover=takeover)
             if title is not None:
                 row.title = title
             if paths is not None:
                 row.paths = paths
-            await record_event(s, room=room, task_id=task_id,
-                               kind="heartbeat" if live else "claimed", agent=agent,
-                               session=session, account=account,
+            await record_event(s, room=room, task_id=task_id, kind=claim_event(outcome),
+                               agent=agent, session=session, account=account,
                                fencing_token=row.fencing_token,
-                               data=None if live or not answered
-                               else {"answered_qids": [a["qid"] for a in answered]})
+                               data=_claim_data(outcome, prev_instance, row, answered))
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None
+
+
+def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
+               answered: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if outcome in ("rebind", "takeover"):
+        return {"mode": outcome, "from_instance": prev_instance,
+                "to_instance": row.holder_instance, "epoch": row.holder_epoch}
+    if outcome == "claimed" and answered:
+        return {"answered_qids": [a["qid"] for a in answered]}
+    return None
 
 
 async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
@@ -84,7 +100,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                  priority: int | None = None, refs: list[dict[str, Any]] | None = None,
                  project: str | None = None, depends_on: list[str] | None = None,
                  auto_pickup: bool | None = None,
-                 responsible: str | None = None) -> dict[str, Any]:
+                 responsible: str | None = None, instance: str | None = None) -> dict[str, Any]:
     if priority is not None and not 0 <= priority <= 3:
         raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -95,8 +111,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
     if status is not None and status not in HELD_STATUSES:
         raise ValueError(f"status while holding must be one of {', '.join(HELD_STATUSES)}")
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if (await attestation_for(s, room, task_id)
                 and (agent != "dot" or status is not None or note is not None
                      or next_action is not None or priority is not None or refs is not None
@@ -158,12 +173,12 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
-                  status: str, note: str | None = None) -> dict[str, Any]:
+                  status: str, note: str | None = None,
+                  instance: str | None = None) -> dict[str, Any]:
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id) and status != "open":
             raise TaskBusy("attested task needs receipt completion or open release")
         state = await owner_block(s, row)

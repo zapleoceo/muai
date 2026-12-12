@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _require_lease
@@ -19,7 +20,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 
 async def complete_attested(*, room: str, task_id: str, agent: str, fencing_token: int,
-                            reply_text: str, receipt_id: str) -> dict[str, Any]:
+                            reply_text: str, receipt_id: str, instance: str | None = None) -> dict[str, Any]:
     """Record dot's assertion of a pre-existing reply; this never sends a message."""
     if agent != "dot" or not receipt_id or len(receipt_id) > 128:
         raise TaskBusy("only dot may record a bounded reply receipt")
@@ -39,7 +40,8 @@ async def complete_attested(*, room: str, task_id: str, agent: str, fencing_toke
             if data.get("receipt_id") == receipt_id and data.get("reply_text") == reply_text:
                 return {"task": task_dict(row), "replayed": True}
             raise TaskBusy("task already completed with another receipt")
-        _require_lease(row, room, task_id, agent, fencing_token)
+        _require_lease(row, room, task_id, agent, fencing_token,
+                       await resolve_instance(s, agent, instance))
         await lock_receipt(s, receipt_id)
         if await receipt_already_used(s, receipt_id):
             raise TaskBusy("receipt is already bound to another completed task")

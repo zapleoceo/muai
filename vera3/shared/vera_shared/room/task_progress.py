@@ -7,7 +7,8 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
 from vera_shared.room.task_events import list_events, record_event
-from vera_shared.room.tasks import _locked, _require_lease, clear_holder_wait, task_dict
+from vera_shared.room.task_lease import held_row
+from vera_shared.room.tasks import clear_holder_wait, task_dict
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -18,14 +19,14 @@ MIN_CHECKPOINT_S, MAX_CHECKPOINT_S = 60, 86_400
 
 
 async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, result: str,
-                   next_checkpoint_seconds: int | None = None) -> dict[str, Any]:
+                   next_checkpoint_seconds: int | None = None,
+                   instance: str | None = None) -> dict[str, Any]:
     if next_checkpoint_seconds is not None and not (
             MIN_CHECKPOINT_S <= next_checkpoint_seconds <= MAX_CHECKPOINT_S):
         raise ValueError(f"next_checkpoint_seconds must be {MIN_CHECKPOINT_S}.."
                          f"{MAX_CHECKPOINT_S}")
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         now = utc_naive_now()
@@ -42,12 +43,11 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
 
 
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,
-                    reason: str) -> dict[str, Any]:
+                    reason: str, instance: str | None = None) -> dict[str, Any]:
     if state not in STATE_KINDS:
         raise ValueError(f"state must be one of {', '.join(STATE_KINDS)}")
     async with get_session() as s:
-        row = _require_lease(await _locked(s, room, task_id), room, task_id, agent,
-                             fencing_token)
+        row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:
