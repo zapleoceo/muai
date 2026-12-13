@@ -1,6 +1,7 @@
 /** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, три цифры и один график.
  * Каждый элемент отвечает на «что мне сделать» или «что идёт не так»; остальное — в разделах. */
 import { api } from "../api.js";
+import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
 import { invalidate, snapshot } from "../store.js";
@@ -90,21 +91,31 @@ function people(overview) {
   return h("p", { class: "muted" }, `${parts.join("; ")}.`);
 }
 
+function only(groups, area) {
+  return Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.filter((i) => inArea(i, area))]));
+}
+
 export function homeView(root, ctx) {
   return liveView(root, async () => {
     const data = await snapshot();
-    return { ...data, asks: await questions(data.groups.me) };
-  }, ({ groups, overview, sla, asks }, reload) => {
+    const area = loadArea();
+    return { ...data, area, groups: only(data.groups, area), asks: await questions(only(data.groups, area).me) };
+  }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
     const go = (group) => () => ctx.open("tasks", { group });
     const s = groups.stuck.length;
+    // поток по часам считается по журналу всех задач; в области — счёт сервера по всей вкладке done
+    const closed = area === "all" ? total(overview.flow, "done") : (doneDay?.[area] ?? 0);
     return [h("div", { class: "home" },
+      h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),
       asks.length ? h("ul", { class: "plain asks" }, ...asks.map((a) => ask(a, reload))) : null,
       h("div", { class: "figures3" },
         figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(groups.work.length, "в работе", "", go("work")),
-        figure(total(overview.flow, "done"), "закрыто за сутки", "", go("done"))),
+        figure(closed, "закрыто за сутки", "", go("done"))),
       wrong(groups, ctx.open),
+      area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },
+        "График и строка об исполнителях ниже — по всем задачам."),
       flow(overview),
       people(overview))];
   });

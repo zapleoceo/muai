@@ -185,7 +185,7 @@ async def test_kanban_area_switch_filters_and_remembers(served, chromium, width)
     await open_app(page, width, "tasks")
     board = page.locator("[data-window='tasks'] .board")
     await board.locator("[data-task='T-work']").wait_for()
-    switch = page.get_by_role("group", name="Область")
+    switch = page.locator("[data-window='tasks']").get_by_role("group", name="Область")
     await switch.get_by_role("button", name="Работа").click()
     await board.locator("[data-task='T-held']").wait_for(state="detached")
     assert await board.locator("[data-task]").evaluate_all(
@@ -202,6 +202,40 @@ async def test_kanban_area_switch_filters_and_remembers(served, chromium, width)
     await board.locator("[data-task='T-work']").click()
     await page.locator("[data-window='task:main:T-work']").get_by_text("Рабочая задача").first.wait_for()
     assert await no_sideways_scroll(page)
+    assert problems == []
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_summary_area_switch_is_shared_with_the_board(served, chromium, width):
+    await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,
+                      title="Рабочая задача", paths=["D:/Projects/SintOS/api"])
+    await tasks.release(room="main", task_id="T-work", agent="codex", fencing_token=1,
+                        status="open")
+    page, problems = await open_console(chromium, served, width)
+    summary = page.locator("[data-window='summary']")
+    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    switch = summary.get_by_role("group", name="Область")
+    # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
+    await switch.get_by_role("button", name="Работа").click()
+    await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary.locator("[data-area-note]").wait_for()
+    assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
+    await open_app(page, width, "tasks")
+    board = page.locator("[data-window='tasks'] .board")
+    await board.locator("[data-task='T-work']").wait_for()
+    assert await board.locator("[data-task]").evaluate_all(
+        "cards => cards.map(c => c.dataset.task)") == ["T-work"]
+    await page.reload()
+    summary_again = page.locator("[data-window='summary']")
+    if width < 1024:
+        await open_app(page, width, "summary")
+    else:
+        # после перезагрузки сверху окно «Задачи»: поднять сводку кнопкой панели задач
+        await page.locator("#taskbar [data-window-button='summary']").click()
+    await summary_again.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary_again.get_by_role("group", name="Область").get_by_role("button", name="Все").click()
+    await summary_again.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    assert await summary_again.locator("[data-area-note]").count() == 0
     assert problems == []
 
 

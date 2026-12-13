@@ -120,3 +120,28 @@ async def test_queue_carries_area_and_filters_by_it(sqlite_db):
     assert work["counts"] == {"work": 1, "me": 0, "done": 0}
     assert [i["task_id"] for i in mine["items"]] == ["T-held"]
     assert none["items"] == [] and bad.status_code == 422
+
+
+async def _closed(task_id: str, **fields: Any) -> None:
+    await tasks.claim(room="main", task_id=task_id, agent="codex", lease_seconds=60,
+                      title=task_id, **fields)
+    await tasks.release(room="main", task_id=task_id, agent="codex", fencing_token=1,
+                        status="done")
+
+
+@pytest.mark.asyncio
+async def test_closed_today_is_counted_per_area_before_the_done_list_is_cut(sqlite_db,
+                                                                            monkeypatch):
+    from dashboard.console import queue_view
+
+    monkeypatch.setattr(queue_view, "DONE_LIMIT", 2)
+    for n in range(3):
+        await _closed(f"P-{n}")
+    for n in range(2):
+        await _closed(f"W-{n}", paths=["D:/Projects/SintOS/api"])
+    async with client(console_app()) as c:
+        done = (await c.get("/console/api/queue?tab=done")).json()
+        work = (await c.get("/console/api/queue?tab=done&area=work")).json()
+    assert len(done["items"]) == 2 and done["counts"]["done"] == 5
+    assert done["done_day"] == {"all": 5, "work": 2, "personal": 3}
+    assert work["done_day"]["work"] == 2

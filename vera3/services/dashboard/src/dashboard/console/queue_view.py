@@ -1,7 +1,7 @@
 """Очередь и карточка: сериализация того, что уже считают сервисы `/tasks`."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
@@ -27,6 +27,8 @@ from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import TABS, TaskItem, load_detail, load_tabs
 
 DONE_LIMIT = 100
+# «закрыто за сутки» на сводке: то же окно, что у клиента (state done, state_since за 24 ч)
+DONE_DAY = timedelta(hours=24)
 
 
 def _text(value: str | None) -> str | None:
@@ -68,8 +70,21 @@ async def queue_view(tab: str, now: datetime | None = None,
     items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
+                     done_day=done_day(tabs["done"], now, rules),
                      items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
                             for i in items])
+
+
+def done_day(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict[str, int]:
+    """Закрыто за сутки по областям — по всей вкладке, до обрезки списка по DONE_LIMIT."""
+    out = {"all": 0, "work": 0, "personal": 0}
+    for item in done:
+        at = item.attention.since
+        if item.attention.state != DONE or at is None or now - at > DONE_DAY:
+            continue
+        out["all"] += 1
+        out[area_of(item.row, rules)] += 1
+    return out
 
 
 def _event(event: RoomTaskEventRow) -> EventView:

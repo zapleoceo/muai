@@ -1,4 +1,5 @@
 /** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
+import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
 import { agentName, firstSentence, statusOf } from "../ui.js";
@@ -10,7 +11,6 @@ const COLUMNS = [
   ["stuck", "Застряло"],
   ["done", "Готово (сегодня)"],
 ];
-const AREAS = [["all", "Все"], ["work", "Работа"], ["personal", "Личное"]];
 const ALL_PROJECTS = "";
 const NO_PROJECT = "__none__";
 const STORE = "console.kanban";
@@ -20,15 +20,12 @@ function columnOf(item) {
   return item.state === "unassigned" ? "new" : statusOf(item).group;
 }
 
-function loadPrefs() {
+function loadProject() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE)) ?? {};
-    return {
-      area: AREAS.some(([id]) => id === saved.area) ? saved.area : "all",
-      project: typeof saved.project === "string" ? saved.project : ALL_PROJECTS,
-    };
+    return typeof saved.project === "string" ? saved.project : ALL_PROJECTS;
   } catch {
-    return { area: "all", project: ALL_PROJECTS };
+    return ALL_PROJECTS;
   }
 }
 
@@ -64,14 +61,6 @@ function column([id, title], items, open) {
       : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
 }
 
-function areaSwitch(prefs, change) {
-  return h("div", { class: "segmented", role: "group", "aria-label": "Область" },
-    ...AREAS.map(([id, label]) => h("button", {
-      type: "button", "data-area": id, "aria-pressed": String(prefs.area === id),
-      onclick: () => change({ area: id }),
-    }, label)));
-}
-
 function projectFilter(items, prefs, change) {
   const names = [...new Set(items.map(projectOf))].sort((a, b) => a.localeCompare(b, "ru"));
   if (prefs.project !== ALL_PROJECTS && !names.includes(prefs.project)) names.push(prefs.project);
@@ -84,21 +73,27 @@ function projectFilter(items, prefs, change) {
 
 /** Состояние доски живёт между перерисовками liveView: выбор, прокрутка колонок. */
 export function kanbanBoard({ firstColumn = null } = {}) {
-  let prefs = loadPrefs();
+  let prefs = { area: loadArea(), project: loadProject() };
   let scrollLeft = 0;
   let scrolled = false;
 
   function change(next, reload) {
+    if (next.area) {
+      saveArea(next.area);
+      reload();
+      return;
+    }
     prefs = { ...prefs, ...next };
-    if (next.area) prefs.project = ALL_PROJECTS;
     localStorage.setItem(STORE, JSON.stringify(prefs));
     reload();
   }
 
   function draw(groups, open, reload) {
+    // область общая со сводкой: перечитывается на каждой перерисовке
+    prefs = { area: loadArea(), project: loadProject() };
     const every = Object.values(groups).flat();
-    const inArea = every.filter((item) => prefs.area === "all" || item.area === prefs.area);
-    const shown = inArea.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
+    const inChosen = every.filter((item) => inArea(item, prefs.area));
+    const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
     const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
       ...COLUMNS.map((col) => column(col, shown.filter((item) => columnOf(item) === col[0]), open)));
@@ -111,7 +106,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       }
     });
     return [h("div", { class: "kanban" },
-      h("div", { class: "toolbar kbar" }, areaSwitch(prefs, set), projectFilter(inArea, prefs, set)),
+      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set)),
       board)];
   }
 
