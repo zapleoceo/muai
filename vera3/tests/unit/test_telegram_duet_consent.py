@@ -74,3 +74,18 @@ async def test_telegram_consent_refuses_any_writer_role_but_agent(monkeypatch, s
     code = query(accepted.json()["redirect_uri"])["code"][0]
     grant = await provider.load_authorization_code(await provider.get_client(client_id), code)
     assert grant.subject == duet.ACTOR and grant.resource == duet.RESOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rules", [False, True])
+async def test_rules_scope_only_with_its_own_box_called_directly(monkeypatch, sqlite_db, rules):
+    async with synthetic_app(monkeypatch) as oauth:
+        client_id = await register(oauth)
+        monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
+        ticket = (await authorize(oauth, client_id))["ticket"][0]
+        provider = RoomOAuthProvider()
+        url = await provider.approve_pending(ticket, duet.ACTOR, allow_telegram_rules=rules)
+        code = query(url)["code"][0]
+        grant = await provider.load_authorization_code(await provider.get_client(client_id), code)
+    expected = {duet.READ, duet.SEARCH} | ({duet.RULES} if rules else set())
+    assert set(grant.scopes) == expected
