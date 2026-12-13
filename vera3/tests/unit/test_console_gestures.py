@@ -8,7 +8,12 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import test_console_browser as browser
 from test_console_browser import console_token, go, session, studio_api
+
+# pytest discovers fixtures in the test module's own namespace.
+served = browser.served
+chromium = browser.chromium
 
 # снимки туда же, куда остальные браузерные тесты; без CONSOLE_SHOTS — во временную папку
 folder = Path(os.environ.get("CONSOLE_SHOTS") or tempfile.gettempdir()) / "gestures"
