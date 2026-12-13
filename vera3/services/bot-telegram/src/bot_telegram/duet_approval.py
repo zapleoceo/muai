@@ -68,6 +68,21 @@ async def _close(bot: Bot, owner_id: int, message_id: int | None, note: str) -> 
         log.info("duet approval: preview %s already gone", message_id)
 
 
+async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
+    """At most once: a notice is claimed before sending and never resent after it went out."""
+    if not await direct.take_notice(item.id):
+        return
+    try:
+        sent = await bot.send_message(owner_id, direct_notice_html(item))
+    except Exception:
+        await direct.untake_notice(item.id)
+        raise
+    try:
+        await direct.shown(item.id, sent.message_id)
+    except Exception:
+        log.exception("duet direct notice %s shown but not recorded", item.id)
+
+
 async def sync(bot: Bot, owner_id: int) -> None:
     if owner_id == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
@@ -77,8 +92,7 @@ async def sync(bot: Bot, owner_id: int) -> None:
         sent = await bot.send_message(owner_id, preview_html(item), reply_markup=buttons(item.id))
         await pending.announced(item.id, sent.message_id)
     for item in await direct.unshown():
-        sent = await bot.send_message(owner_id, direct_notice_html(item))
-        await direct.shown(item.id, sent.message_id)
+        await _show_direct(bot, owner_id, item)
     await react_llm_notice.announce(bot, owner_id)
 
 

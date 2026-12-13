@@ -140,4 +140,6 @@ async def test_every_contract_refusal_has_a_distinct_fixed_code() -> None:
     from vera_mcp.tool_errors import REFUSALS
 
     codes = [text.split(":", 1)[0] for _, text in REFUSALS]
-    assert codes == [oec.STALE_MARK, oec.NO_EXECUTOR_MARK, oec.DISABLED_MARK]
+    assert len(set(codes)) == len(codes)
+    assert codes[:3] == [oec.STALE_MARK, oec.NO_EXECUTOR_MARK, oec.DISABLED_MARK]
+    assert codes[3:] == ["offer_lost", "not_allowed"]

@@ -85,6 +85,9 @@ class Accepted:
     fencing_token: int
     instance_id: str
     epoch: int
+    # раскрываются только здесь, после подтверждённого accept: офер непрозрачен (#8939)
+    project: str | None = None
+    title: str | None = None
 
 
 class OfferLost(RuntimeError):
