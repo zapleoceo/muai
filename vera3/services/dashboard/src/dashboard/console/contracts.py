@@ -20,11 +20,21 @@ class Holder(BaseModel):
     lease_until: datetime | None
 
 
+class JanitorNote(BaseModel):
+    """Последний вердикт сторожа карточек; applied=False — только «сделал бы» (observe)."""
+    verdict: str
+    verdict_label: str
+    reason: str
+    applied: bool
+    at: datetime
+
+
 class QueueItem(BaseModel):
     room: str
     task_id: str
     title: str
     project: str | None
+    area: Literal["work", "personal"]
     priority: int
     state: str
     state_label: str
@@ -36,12 +46,15 @@ class QueueItem(BaseModel):
     progress_age_s: int | None
     holder: Holder | None
     next_step: str | None
+    janitor: JanitorNote | None = None
 
 
 class QueueView(BaseModel):
     generated_at: datetime
     tab: str
     counts: dict[str, int]
+    # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
+    done_day: dict[str, int] = {}
     items: list[QueueItem]
 
 

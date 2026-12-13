@@ -18,5 +18,5 @@ def guard_store() -> GuardStore:
     return PolicyGuardStore()
 
 
-def site_analytics() -> SiteAnalytics:
-    return get_analytics()
+async def site_analytics() -> SiteAnalytics:
+    return await get_analytics()

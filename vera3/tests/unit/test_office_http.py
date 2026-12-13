@@ -89,7 +89,7 @@ async def test_realm_dispatch_never_serves_office_realm():
     async def send(message):
         sent.append(message)
 
-    dispatch = _RealmDispatch(app, app)
+    dispatch = _RealmDispatch(app, app, app)
     await dispatch({"type": "http", REALM_SCOPE_KEY: OFFICE_REALM}, None, send)
     assert sent[0]["status"] == 403
 

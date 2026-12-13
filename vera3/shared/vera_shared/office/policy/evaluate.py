@@ -20,6 +20,8 @@ def evaluate(action: GuardAction, modes: Mapping[str, GuardMode],
         return Decision(allowed=True)
     hits: list[GuardHit] = []
     for spec in catalog:
+        if spec.server_side:
+            continue
         mode = modes.get(spec.key, DEFAULT_MODE)
         if mode == "enforce" and not spec.enforceable:
             mode = "observe"

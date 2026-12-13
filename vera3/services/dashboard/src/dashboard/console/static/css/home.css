@@ -8,3 +8,5 @@
 .big b { font-size: clamp(40px, 6vw, 64px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .big span { color: var(--text-2); font-size: 15px; }
 .big:hover span { color: var(--text); text-decoration: underline; }
+/* в окне и на телефоне поля уже даёт рамка приложения */
+.body > .home { padding: 4px 0 16px; }
