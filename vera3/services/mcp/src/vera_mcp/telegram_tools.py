@@ -1,10 +1,11 @@
-"""Only the dedicated Telegram MCP server registers these five tools."""
+"""Only the dedicated Telegram MCP server registers these six tools."""
 from __future__ import annotations
 
 from typing import Annotated, Any
 
 import httpx
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from vera_shared import telegram_duet as duet
@@ -16,6 +17,9 @@ Offset = Annotated[int, Field(ge=0, le=2_147_483_647)]
 Peer = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Text = Annotated[str, Field(min_length=1, max_length=3500)]
+DirectText = Annotated[str, Field(min_length=1, max_length=4096)]
+DIRECT_HINT = ("Direct sending is not granted; use telegram_send_prepare so the owner "
+               "confirms the message in Vera's bot")
 MessageId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 PendingId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 USERBOT = "http://ingestor-telegram:8000"
@@ -30,6 +34,8 @@ async def _call(ctx: Context, operation: str, **body: Any) -> dict[str, Any]:
     scope = ctx.request_context.request.scope
     if (scope.get(REALM_SCOPE_KEY) != duet.TELEGRAM or client_of(ctx) != duet.ACTOR
             or duet.OPERATIONS[operation] not in scope.get(DUET_SCOPES_KEY, ())):
+        if operation == "send_direct":
+            raise ToolError(DIRECT_HINT)
         raise PermissionError("Telegram permission required")
     token = bearer_of(scope.get("headers", []))
     if not token:
@@ -40,9 +46,25 @@ async def _call(ctx: Context, operation: str, **body: Any) -> dict[str, Any]:
                                        headers={"Authorization": f"Bearer {token}"})
     except httpx.RequestError:
         raise RuntimeError("Telegram unavailable; check history before retrying a send") from None
+    if result.status_code == 403 and operation == "send_direct":
+        raise ToolError(DIRECT_HINT)
+    if result.status_code == 429 and operation == "send_direct":
+        raise ToolError(f"Direct send limit reached ({_reason(result)}); wait, or use "
+                        "telegram_send_prepare for the owner to confirm")
     if result.status_code != 200:
-        raise RuntimeError(f"Telegram operation declined (HTTP {result.status_code})")
+        # mcp 2.x shows the client the text of a ToolError only; the reason is a code, never content.
+        raise ToolError(f"Telegram operation declined: {_reason(result)} "
+                        f"(HTTP {result.status_code})")
     return result.json()
+
+
+def _reason(result: httpx.Response) -> str:
+    """The userbot's reason code only; it never carries message content."""
+    try:
+        detail = result.json().get("detail")
+    except ValueError:
+        return "unknown"
+    return detail if isinstance(detail, str) else "invalid_arguments"
 
 
 async def telegram_chats(ctx: Context, limit: Page = 30, after_chat_id: Peer | None = None,
@@ -74,8 +96,16 @@ async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str,
     return await _call(ctx, "status", pending_id=pending_id)
 
 
+async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText,
+                        reply_to: MessageId | None = None) -> dict[str, Any]:
+    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. On an unknown result check telegram_history before retrying."""
+    return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to)
+
+
 def register_telegram_tools(server: Any) -> None:
     for tool in (telegram_chats, telegram_history, telegram_search, telegram_send_status):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True))(tool)
     server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                             idempotentHint=False))(telegram_send_prepare)
+    server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                            idempotentHint=False, openWorldHint=True))(telegram_send)

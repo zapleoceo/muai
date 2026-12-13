@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from ingestor_telegram import duet_dialogs
+from ingestor_telegram import duet_direct
 from ingestor_telegram.duet_http import router
 from sqlalchemy import select
 from telegram_duet_support import bearer, connect, register, revoke, rpc, synthetic_app
@@ -73,6 +74,7 @@ async def in_process_apps(monkeypatch):
         monkeypatch.setenv("DUET_APPROVAL_SECRET", SECRET)
         telegram = TelegramDouble()
         private_app = FastAPI()
+        private_app.include_router(duet_direct.router(telegram))
         private_app.include_router(router(telegram))
         transport = httpx.ASGITransport(app=private_app)
 

@@ -1,9 +1,11 @@
 """Serialize bounded Telegram operations and keep only delivery metadata."""
 from __future__ import annotations
 
+import os
 from datetime import timedelta
 
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import telegram_duet as duet
 from vera_shared.db.duet_grants import DuetGrant, current_grant
@@ -15,6 +17,13 @@ from vera_shared.timeutil import utc_naive_now
 KIND = "telegram_duet"
 READ_PER_MINUTE = 40
 SEND_PER_MINUTE = 5
+SENDING = ("prepare", "send", "send_direct")
+
+
+def direct_limits() -> tuple[int, int]:
+    """Direct sends per minute and per day for the connector, from env."""
+    return (int(os.getenv("TELEGRAM_DUET_DIRECT_PER_MINUTE", "10")),
+            int(os.getenv("TELEGRAM_DUET_DIRECT_PER_DAY", "100")))
 
 
 class Denied(Exception):
@@ -47,21 +56,41 @@ async def reserve(token: str, operation: str, chat_id: int | None) -> int:
         if duet.OPERATIONS[operation] not in grant.scopes:
             raise Denied(403, "insufficient_scope")
 
-        owner = (McpAuditRow.target_kind == KIND, McpAuditRow.client == duet.ACTOR)
-        # Each prepare pings the owner's phone, so it has the small quota.
-        preparing = operation == "prepare"
-        used = await db.scalar(select(func.count(McpAuditRow.id)).where(
-            *owner, McpAuditRow.created_at >= utc_naive_now() - timedelta(minutes=1),
-            McpAuditRow.tool == "prepare" if preparing
-            else McpAuditRow.tool.notin_(("prepare", "send"))))
-        if (used or 0) >= (SEND_PER_MINUTE if preparing else READ_PER_MINUTE):
-            raise Denied(429, "rate_limited")
+        if operation == "send_direct":
+            await _within_direct_limits(db)
+        else:
+            await _within_minute_quota(db, operation)
 
         row = McpAuditRow(client=duet.ACTOR, tool=operation, target_kind=KIND,
                           target_id=chat_id, args={}, status="started")
         db.add(row)
         await db.flush()
         return row.id
+
+
+def _used(since: timedelta, *where: object) -> object:
+    return select(func.count(McpAuditRow.id)).where(
+        McpAuditRow.target_kind == KIND, McpAuditRow.client == duet.ACTOR,
+        McpAuditRow.created_at >= utc_naive_now() - since, *where)
+
+
+async def _within_minute_quota(db: AsyncSession, operation: str) -> None:
+    # Each prepare pings the owner's phone, so it has the small quota.
+    preparing = operation == "prepare"
+    used = await db.scalar(_used(timedelta(minutes=1), McpAuditRow.tool == "prepare" if preparing
+                                 else McpAuditRow.tool.notin_(SENDING)))
+    if (used or 0) >= (SEND_PER_MINUTE if preparing else READ_PER_MINUTE):
+        raise Denied(429, "rate_limited")
+
+
+async def _within_direct_limits(db: AsyncSession) -> None:
+    """Counted per connector (actor and pinned client), so refreshing the token resets nothing."""
+    per_minute, per_day = direct_limits()
+    direct = McpAuditRow.tool == "send_direct"
+    if (await db.scalar(_used(timedelta(minutes=1), direct)) or 0) >= per_minute:
+        raise Denied(429, "direct_send_limit_per_minute")
+    if (await db.scalar(_used(timedelta(days=1), direct)) or 0) >= per_day:
+        raise Denied(429, "direct_send_limit_per_day")
 
 
 async def finish(audit_id: int, status: str, message_id: int | None = None) -> None:

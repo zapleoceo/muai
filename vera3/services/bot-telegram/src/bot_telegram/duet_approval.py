@@ -16,6 +16,7 @@ import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 
 log = logging.getLogger(__name__)
@@ -37,6 +38,15 @@ def preview_html(item: pending.Pending) -> str:
     return (f"<b>Claude Duet просит отправить от твоего имени</b>\n"
             f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\n"
             f"Текст:\n<pre>{escape(item.text or '')}</pre>\nКнопки действуют до {until}.")
+
+
+def direct_notice_html(item: pending.Pending) -> str:
+    when = item.created_at.strftime("%Y-%m-%d %H:%M UTC") if item.created_at else "—"
+    reply = f"\nВ ответ на сообщение {item.reply_to}" if item.reply_to else ""
+    return (f"<b>Claude Duet отправил от твоего имени без подтверждения</b>\n"
+            f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\nКогда: {when}\n"
+            f"Начало текста:\n<pre>{escape(item.text or '')}</pre>\n"
+            "Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
 
 
 def buttons(pending_id: str) -> InlineKeyboardMarkup:
@@ -64,6 +74,9 @@ async def sync(bot: Bot, owner_id: int) -> None:
     for item in await pending.unannounced():
         sent = await bot.send_message(owner_id, preview_html(item), reply_markup=buttons(item.id))
         await pending.announced(item.id, sent.message_id)
+    for item in await direct.unshown():
+        sent = await bot.send_message(owner_id, direct_notice_html(item))
+        await direct.shown(item.id, sent.message_id)
 
 
 async def call_userbot(pending_id: str) -> str:
