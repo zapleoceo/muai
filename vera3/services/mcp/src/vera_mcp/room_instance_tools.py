@@ -12,6 +12,7 @@ from vera_shared.room.lease_instances import register_instance
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance
+from vera_mcp.tool_errors import expected_errors
 
 
 async def room_instance_hello(
@@ -23,4 +24,4 @@ async def room_instance_hello(
     return {"ok": True, **issued}
 
 
-INSTANCE_TOOLS = (room_instance_hello,)
+INSTANCE_TOOLS = (expected_errors(room_instance_hello),)

@@ -16,6 +16,7 @@ from vera_shared.office.registry import enrollment, probing
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Project
+from vera_mcp.tool_errors import expected_errors
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
 Short = Annotated[str, Field(min_length=1, max_length=64)]
@@ -80,4 +81,5 @@ async def office_state(
     return {"ok": True, "status": status_now}
 
 
-EXECUTOR_TOOLS = (office_hello, office_wait, office_probe_result, office_state)
+EXECUTOR_TOOLS = tuple(expected_errors(tool) for tool in (
+    office_hello, office_wait, office_probe_result, office_state))

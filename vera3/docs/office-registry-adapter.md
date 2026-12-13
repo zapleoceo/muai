@@ -178,6 +178,14 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
 - **Признаки ошибок** («instance handle is stale», «call office_hello first», «not
   enabled») — строковые, пока у сервера нет машинного кода; их связь с реальными ошибками
   сервера держит `tests/unit/test_office_executor_client_contract.py`.
+- **Текст отказа доходит до клиента.** mcp 2.x показывает текст только у `ToolError`;
+  любое другое исключение уходит как «Error executing tool X» без причины. Поэтому
+  `room_instance_hello` и инструменты исполнителя обёрнуты `expected_errors`
+  (`vera_mcp/tool_errors.py`): ожидаемые отказы из `EXPECTED` (`StaleLease`,
+  `PermissionError`, `ValueError`, `LookupError`) уходят как `ToolError` со своим
+  текстом. Без этого клиент не узнавал устаревший handle и не перерегистрировался
+  (первый запуск на Acer 13.12, room #8855). Контрактный тест гоняет отказы через
+  настоящий `MCPServer`, то есть ровно то, что видит клиент.
 
 Условия запуска на машине (Dot, room #8830):
 - Только после явного «ок» владельца и включения флага для этого токена. До того клиент
