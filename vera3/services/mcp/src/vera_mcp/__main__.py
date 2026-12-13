@@ -9,6 +9,7 @@ from vera_shared.room.single_executor import single_executor_mode
 
 from vera_mcp.auth import validate_room_tokens, validate_tokens
 from vera_mcp.room_oauth import validate_config as validate_room_oauth
+from vera_mcp.room_source_kind import validate_source_kinds
 from vera_mcp.server import build_app
 
 log = logging.getLogger("vera_mcp")
@@ -23,6 +24,7 @@ def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
     single_executor_mode()  # неверный/неподдерживаемый ROOM_SINGLE_EXECUTOR валит старт, не вызовы
     validate_room_oauth()
+    validate_source_kinds()
     names = sorted(set(validate_tokens().values()))
     if names:
         log.info("MCP clients configured: %s", ", ".join(names))

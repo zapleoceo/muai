@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { agentName, plural } from "../ui.js";
+import { cloudflareSection } from "./cloudflare.js";
 import { liveView, reasonForm } from "../view.js";
 
 const MODES = { off: "выключен", observe: "наблюдает", enforce: "блокирует" };
@@ -113,6 +114,7 @@ export function settingsView(root, { open }) {
           ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open)))
           : h("p", { class: "muted" }, "Пока ни одно правило не сработало бы.")),
       h("section", {}, h("h2", {}, "История изменений"),
-        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
+        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))),
+      cloudflareSection())];
   });
 }

@@ -17,7 +17,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.office.policy import service, settings
 from vera_shared.office.policy.action import GuardAction, GuardFacts
-from vera_shared.office.policy.catalog import GUARD_KEYS
+from vera_shared.office.policy.catalog import ACTION_GUARD_KEYS
 
 MIGRATION = Path(__file__).resolve().parents[2] / "infra/migrations/070_office_guards.sql"
 URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -60,9 +60,11 @@ async def db(monkeypatch):
 async def test_migration_is_idempotent_and_seeds_catalog_in_observe(db):
     await db.execute(_sql())
     rows = await db.fetch("SELECT guard_key, mode, version FROM office_guards ORDER BY 1")
+    # 070 сидит ограничители действий; task_janitor (позже) заводит ensure_guards при чтении
     assert [(r["guard_key"], r["mode"], r["version"]) for r in rows] == [
-        (k, "observe", 1) for k in sorted(GUARD_KEYS)]
-    assert await db.fetchval("SELECT count(*) FROM office_guard_changes") == len(GUARD_KEYS)
+        (k, "observe", 1) for k in sorted(ACTION_GUARD_KEYS)]
+    assert await db.fetchval("SELECT count(*) FROM office_guard_changes") == len(
+        ACTION_GUARD_KEYS)
     assert await db.fetchval("SELECT count(*) FROM schema_migrations "
                              "WHERE version = '070_office_guards'") == 1
 

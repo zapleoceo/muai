@@ -1,17 +1,24 @@
-"""Фоновый цикл сторожа задач: раз в минуту, из lifespan дашборда."""
+"""Фоновый цикл сторожа задач: раз в минуту, из lifespan дашборда.
+
+Сторож карточек (`office.janitor`) идёт в этом же цикле, но раз в JANITOR_EVERY:
+он спрашивает публичный GitHub, а у того без токена 60 запросов в час."""
 from __future__ import annotations
 
 import asyncio
 import logging
 from contextlib import suppress
 
+from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.room.watchdog import run_once
 
 log = logging.getLogger(__name__)
 INTERVAL_S = 60
+JANITOR_EVERY = 15  # проходов сторожа задач
 
 
-async def watchdog_loop(interval_s: float = INTERVAL_S) -> None:
+async def watchdog_loop(interval_s: float = INTERVAL_S,
+                        janitor_every: int = JANITOR_EVERY) -> None:
+    tick = 0
     while True:
         try:
             await run_once()
@@ -19,7 +26,20 @@ async def watchdog_loop(interval_s: float = INTERVAL_S) -> None:
             raise
         except Exception:
             log.exception("watchdog pass crashed")
+        if tick % janitor_every == 0:
+            await janitor_pass()
+        tick += 1
         await asyncio.sleep(interval_s)
+
+
+async def janitor_pass() -> None:
+    """Сбой сторожа карточек не останавливает сторожа задач."""
+    try:
+        await janitor_once()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("janitor pass crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:
