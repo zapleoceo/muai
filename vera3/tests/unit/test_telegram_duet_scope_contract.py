@@ -6,7 +6,7 @@ from telegram_duet_support import connect, register, synthetic_app
 from vera_shared import telegram_duet as duet
 
 pytestmark = pytest.mark.asyncio
-WITHOUT_SENDING = {duet.READ, duet.SEARCH, duet.RULES}
+READ_ONLY = {duet.READ, duet.SEARCH}
 
 
 async def refresh(client, client_id, token, scope=None):
@@ -31,23 +31,25 @@ async def test_an_old_refresh_token_never_gains_the_new_scopes(monkeypatch, sqli
         assert set(same.json()["scope"].split()) == {duet.READ, duet.SEARCH, duet.SEND}
 
 
-async def test_consent_without_any_choice_grants_no_sending(monkeypatch, sqlite_db):
+async def test_consent_without_any_choice_is_read_and_search_only(monkeypatch, sqlite_db):
     async with synthetic_app(monkeypatch) as client:
         client_id = await register(client)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
         plain = await connect(client, client_id, scopes=duet.SCOPES, send=False, direct=False)
-        assert set(plain["scope"].split()) == WITHOUT_SENDING
+        assert set(plain["scope"].split()) == READ_ONLY
 
 
-@pytest.mark.parametrize(("send", "direct", "expected"), [
-    (True, False, WITHOUT_SENDING | {duet.SEND}),
-    (False, True, WITHOUT_SENDING | {duet.DIRECT}),
-    (True, True, set(duet.SCOPES)),
+@pytest.mark.parametrize(("send", "direct", "rules", "expected"), [
+    (True, False, False, READ_ONLY | {duet.SEND}),
+    (False, True, False, READ_ONLY | {duet.DIRECT}),
+    (False, False, True, READ_ONLY | {duet.RULES}),
+    (True, True, True, set(duet.SCOPES)),
 ])
-async def test_direct_sending_comes_only_from_its_own_checkbox(monkeypatch, sqlite_db,
-                                                               send, direct, expected):
+async def test_each_checkbox_grants_only_its_own_scope(monkeypatch, sqlite_db,
+                                                       send, direct, rules, expected):
     async with synthetic_app(monkeypatch) as client:
         client_id = await register(client)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
-        granted = await connect(client, client_id, scopes=duet.SCOPES, send=send, direct=direct)
+        granted = await connect(client, client_id, scopes=duet.SCOPES, send=send, direct=direct,
+                                rules=rules)
         assert set(granted["scope"].split()) == expected
