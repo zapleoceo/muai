@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from bot_telegram import duet_approval
 from ingestor_telegram import duet_dialogs
 from sqlalchemy import select
@@ -245,21 +247,46 @@ async def test_owner_notice_goes_out_once_even_if_recording_it_fails(monkeypatch
         assert len(bot.sent) == 1
 
 
-async def test_owner_notice_is_retried_when_the_bot_could_not_send_it(monkeypatch, sqlite_db):
+async def test_owner_notice_is_retried_when_telegram_refused_it(monkeypatch, sqlite_db):
     async with in_process_apps(monkeypatch) as apps:
         headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
         assert (await direct(apps, headers, request_id="notice-retry")).status_code == 200
         bot = BotDouble()
         sent = bot.send_message
 
-        async def flaky(*args, **kwargs):
+        async def refused(*args, **kwargs):
             bot.send_message = sent
-            raise RuntimeError("synthetic Telegram outage")
+            raise TelegramBadRequest(method=None, message="synthetic refusal")
 
-        bot.send_message = flaky
-        with pytest.raises(RuntimeError):
+        bot.send_message = refused
+        with pytest.raises(TelegramBadRequest):
             await duet_approval.sync(bot, OWNER)
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1
         stored, = await notices()
         assert stored.status == duet_direct.SHOWN
+
+
+@pytest.mark.parametrize("lost", [TelegramNetworkError(method=None, message="synthetic timeout"),
+                                  TimeoutError("synthetic timeout")])
+async def test_owner_notice_with_no_answer_is_unknown_and_never_resent(monkeypatch, sqlite_db, lost):
+    async with in_process_apps(monkeypatch) as apps:
+        token = (await connect(apps.public, apps.client_id, direct=True))["access_token"]
+        send_id = (await invoke(apps, token, "send", chat_id=CHAT, text=TEXT,
+                                request_id="notice-lost"))["send_id"]
+        bot, attempts = BotDouble(), []
+
+        async def no_answer(*args, **kwargs):
+            attempts.append(args)
+            raise lost
+
+        bot.send_message = no_answer
+        with contextlib.suppress(TimeoutError):
+            await duet_approval.sync(bot, OWNER)
+        for _ in range(2):
+            await duet_approval.sync(bot, OWNER)
+        assert len(attempts) == 1
+        status = await invoke(apps, token, "send_status", pending_id=send_id)
+        assert status["status"] == "sent" and status["owner_notice"] == "unknown"
+        stored, = await notices()
+        assert stored.status == duet_direct.NOTICE_UNKNOWN and stored.text is None
