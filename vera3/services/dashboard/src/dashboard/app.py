@@ -18,6 +18,7 @@ from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
 from dashboard.console.mount import mount_console
+from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.events_routes import router as events_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
@@ -50,9 +51,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     single_executor_mode()  # неверный ROOM_SINGLE_EXECUTOR валит старт, а не каждый проход сторожа
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
+    studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield
     finally:
+        await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
         await close_engine()
 
