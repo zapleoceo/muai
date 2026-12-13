@@ -349,8 +349,8 @@ async def test_failure_after_the_model_call_never_pays_for_the_model_twice(
     async def open_circuit(_capability):
         return 0.0
 
-    async def save(rule_id, chat_id, reply_to, text):
-        saves.append(chat_id)
+    async def save(rule_id, incoming, reply_to, text):
+        saves.append(incoming.chat_id)
         if failure == "after_model":
             raise RuntimeError("synthetic crash between the model and the journal")
         return "draft_saved"
