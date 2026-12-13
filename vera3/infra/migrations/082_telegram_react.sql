@@ -44,11 +44,16 @@ CREATE TABLE IF NOT EXISTS telegram_react_log (
     rule_id     INTEGER,
     action      VARCHAR(16)  NOT NULL,
     outcome     VARCHAR(32)  NOT NULL,
-    created_at  TIMESTAMP    NOT NULL
+    created_at  TIMESTAMP    NOT NULL,
+    message_key VARCHAR(48)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_telegram_react_log_event
     ON telegram_react_log (event_id);
+-- Одно сообщение бывает двумя событиями (tg:11:7 и tg:-11:7): ключ «маркированный чат:msg_id»
+-- пропускает к действию только первое. NULL (нет msg_id) уникальность не ограничивает.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_telegram_react_log_message
+    ON telegram_react_log (message_key);
 CREATE INDEX IF NOT EXISTS ix_telegram_react_log_action
     ON telegram_react_log (action, created_at);
 
