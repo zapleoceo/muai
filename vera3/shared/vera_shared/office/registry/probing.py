@@ -1,4 +1,4 @@
-"""office_wait (в E1 — только пробы, без оферов) и office_probe_result поверх SOL B.
+"""office_wait (пробы; оферы канарейки E4 — только живому ready) и office_probe_result поверх SOL B.
 
 Проба доказывает живость экземпляра текущей эпохи, а не доступ к проекту (room #8791).
 Сервер хранит лишь дайджест challenge, поэтому утерянный challenge не переотправляется:
@@ -17,6 +17,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow, OfficeProbeRow
+from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.enrollment import READY_TTL_S
@@ -80,7 +81,7 @@ async def _next_probe(s: Any, row: OfficeExecutorRow, epoch: int,
 
 
 async def office_wait(principal: str, instance: str) -> dict[str, Any]:
-    """Не держит соединение: в E1 оферов нет, ждать нечего."""
+    """Не держит соединение (с E3 — длинный опрос). Оферы — только живому ready (E4)."""
     now = datetime.now(UTC)
     async with get_session() as s:
         ident, row = await _locked(s, principal, instance)
@@ -92,7 +93,9 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         probe = await _next_probe(s, row, ident.epoch, now) if row.status in _PROBED_STATES else None
         row.last_seen_at = naive_at(now)
         await s.flush()
-        out = {"offers": [], "probes": [probe] if probe else [], "cursor": str(ident.epoch),
+        offers = (await deliverable_offers(s, row.executor_id, naive_at(now))
+                  if row.status == "ready" else [])
+        out = {"offers": offers, "probes": [probe] if probe else [], "cursor": str(ident.epoch),
                "status": row.status,
                "ready_until": current.ready_until.isoformat() if current.ready_until else None}
         await s.commit()

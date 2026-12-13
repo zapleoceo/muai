@@ -31,6 +31,9 @@ Postgres, MCP-инструменты и выход в маршрутизацию
 остальным вызов отказывает (`PermissionError`); пусто — инструменты не регистрируются
 (`enabled()`). Канарейка: первым claude (сессии на Acer), затем codex.
 
+С E4 к ним добавлены `office_accept` и `office_decline`, а `office_wait` несёт оферы
+проектов канарейки живому `ready` — см. [office-dispatch.md](./office-dispatch.md#боевые-оферы-и-cas-office_accept-e4-миграция-076).
+
 ## Проба, повтор и утеря
 
 Проба доказывает живость экземпляра текущей эпохи и ничего больше. Сервер хранит
@@ -181,6 +184,8 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   `hello_required` (`HelloRequired` из `office/registry/refusals.py` — повтор
   `office_hello`), `tools_disabled` (`ToolsDisabled` — выход). Их отдаёт обёртка
   `contract_refusals` (`refusal_text`) на `room_instance_hello` и инструментах исполнителя.
+  С E4 к ним добавлены `offer_lost` (`OfferLost`) и `not_allowed` (`NotAllowed`) у
+  `office_accept`/`office_decline` — тоже кодом, без причины отказа.
   Текст исключения наружу не идёт. Всё остальное, включая `ValueError`, `LookupError`
   и `PermissionError` из зависимостей, остаётся непрозрачным: mcp 2.x отдаёт
   «Error executing tool X» без причины. Клиент на такой отказ отвечает выходом без

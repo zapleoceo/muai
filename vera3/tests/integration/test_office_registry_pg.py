@@ -10,11 +10,14 @@ import asyncio
 import os
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy import text as sa_text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -53,22 +56,28 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
-async def test_migration_075_is_idempotent_and_matches_the_contract(pg_db):
-    from vera_shared.db.engine import get_engine
-    async with get_engine().begin() as conn:
-        await conn.execute(sa_text(f"DROP TABLE {', '.join(TABLES)}"))
+async def test_migration_075_is_idempotent_and_matches_the_contract():
+    schema = f"registry_075_{uuid4().hex}"
+    # Closing this uncommitted connection rolls back the entire test schema.
+    async with create_async_engine(TEST_DB_URL, poolclass=NullPool).connect() as conn:
+        await conn.execute(sa_text(f"CREATE SCHEMA {schema}"))
+        await conn.execute(sa_text(f"SET LOCAL search_path TO {schema}"))
+        await conn.execute(sa_text("CREATE TABLE room_lease_instances (instance_id varchar(64) PRIMARY KEY)"))
         await conn.execute(sa_text(
-            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "CREATE TABLE schema_migrations ("
             "version text PRIMARY KEY, note text, applied_at timestamp DEFAULT now())"))
         for _ in range(2):
             for stmt in _statements(MIGRATION):
                 await conn.execute(sa_text(stmt))
+        created = set((await conn.execute(sa_text(
+            "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema()"))).scalars())
+        assert created == {*TABLES, "room_lease_instances", "schema_migrations"}
         for stmt in _statements(CONTRACT):
             if any(f"EXISTS {t} " in stmt or f"ON {t} " in stmt for t in TABLES):
                 await conn.execute(sa_text(stmt))
         columns = set((await conn.execute(sa_text(
             "SELECT column_name FROM information_schema.columns "
-            "WHERE table_name = 'office_executors'"))).scalars())
+            "WHERE table_schema = current_schema() AND table_name = 'office_executors'"))).scalars())
         applied = (await conn.execute(sa_text(
             "SELECT count(*) FROM schema_migrations "
             "WHERE version = '075_office_executor_registry'"))).scalar_one()
