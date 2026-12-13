@@ -16,6 +16,7 @@ from vera_shared.office.registry import enrollment, probing
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Project
+from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
 Short = Annotated[str, Field(min_length=1, max_length=64)]
@@ -33,7 +34,7 @@ def enabled() -> bool:
 def _principal(ctx: Context) -> str:
     principal = client_of(ctx)
     if principal not in allowed_principals():
-        raise PermissionError(f"office executor tools are not enabled for {principal}")
+        raise ToolsDisabled(f"office executor tools are not enabled for {principal}")
     return principal
 
 
@@ -80,4 +81,5 @@ async def office_state(
     return {"ok": True, "status": status_now}
 
 
-EXECUTOR_TOOLS = (office_hello, office_wait, office_probe_result, office_state)
+EXECUTOR_TOOLS = tuple(contract_refusals(tool) for tool in (
+    office_hello, office_wait, office_probe_result, office_state))

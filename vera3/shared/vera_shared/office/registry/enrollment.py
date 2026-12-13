@@ -15,6 +15,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.office.ports.executor import ExecutorStatus, QuotaState, SelfStatus
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.readiness import reconnect, self_report
+from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive, naive_at, readiness_of, store_readiness
 from vera_shared.office.registry.tiers import tier_of
 from vera_shared.room.lease_instances import resolve_instance
@@ -76,7 +77,7 @@ async def office_state(principal: str, instance: str, status: SelfStatus,
             raise ValueError("office_state needs the instance handle from room_instance_hello")
         row = await repo.executor_for_update(s, ident.instance_id)
         if row is None:
-            raise ValueError("call office_hello first")
+            raise HelloRequired
         store_readiness(row, self_report(readiness_of(row), ident.epoch, status))
         row.quota_state, row.quota_reset_at = quota_state, naive(quota_reset_at)
         row.last_seen_at = naive_at(now)
