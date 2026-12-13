@@ -180,7 +180,7 @@ async def test_old_token_is_rotated_keeping_the_login_time(sqlite_db, monkeypatc
     assert issued != token and session.session_times(issued)[0] == login_at
 
 
-async def test_index_shows_login_until_signed_in_and_sets_csp():
+async def test_index_shows_login_until_signed_in_and_sets_csp(sqlite_db):
     app = console_app()
     async with client(app, signed_in=False) as c:
         page = await c.get("/console/")
@@ -192,7 +192,7 @@ async def test_index_shows_login_until_signed_in_and_sets_csp():
         assert (await c.get("/console/static/js/main.js")).status_code == 200
 
 
-async def test_logout_needs_same_origin():
+async def test_logout_needs_same_origin(sqlite_db):
     async with client(console_app()) as c:
         foreign = await c.post("/console/logout", headers={"origin": "https://evil.example"})
         assert foreign.status_code == 403

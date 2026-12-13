@@ -1,4 +1,4 @@
-"""Таблицы пульта: вход (миграция 072) и секреты владельца (078)."""
+"""Таблицы пульта: вход (072), секреты владельца (078), отозванные входы (081)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -31,4 +31,14 @@ class ConsoleSecretRow(Base):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now())
+
+
+class ConsoleRevokedSessionRow(Base):
+    """Отозванный вход пульта (миграция 081): кука с этим sid больше не действует."""
+    __tablename__ = "console_revoked_sessions"
+    __table_args__ = (Index("ix_console_revoked_sessions_at", "revoked_at"),)
+
+    sid: Mapped[str] = mapped_column(String(32), primary_key=True)
+    revoked_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now())
