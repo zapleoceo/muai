@@ -146,12 +146,12 @@ async def test_closed_today_is_counted_per_area_before_the_done_list_is_cut(sqli
         work = (await c.get("/console/api/queue?tab=done&area=work")).json()
     assert len(done["items"]) == 2 and done["counts"]["done"] == 5
     assert done["done_day"] == {"all": 5, "work": 2, "personal": 3}
-    assert all(item["done_today"] for item in done["items"])
+    assert all(item["closed_24h"] for item in done["items"])
     assert work["done_day"]["work"] == 2
 
 
 
-def test_done_today_needs_state_done_within_the_day():
+def test_closed_24h_needs_state_done_within_the_last_24_hours():
     from dashboard.console import queue_view
     from vera_shared.room.attention import CANCELLED, DONE
 
@@ -161,8 +161,8 @@ def test_done_today_needs_state_done_within_the_day():
         since = None if hours is None else now - timedelta(hours=hours)
         return SimpleNamespace(attention=SimpleNamespace(state=state, since=since))
 
-    assert queue_view.is_done_today(item(DONE, 1), now)
-    assert queue_view.is_done_today(item(DONE, 24), now)
-    assert not queue_view.is_done_today(item(DONE, 24.1), now)
-    assert not queue_view.is_done_today(item(CANCELLED, 1), now)
-    assert not queue_view.is_done_today(item(DONE, None), now)
+    assert queue_view.is_closed_24h(item(DONE, 1), now)
+    assert queue_view.is_closed_24h(item(DONE, 24), now)
+    assert not queue_view.is_closed_24h(item(DONE, 24.1), now)
+    assert not queue_view.is_closed_24h(item(CANCELLED, 1), now)
+    assert not queue_view.is_closed_24h(item(DONE, None), now)

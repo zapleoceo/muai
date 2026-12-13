@@ -52,8 +52,8 @@ const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
 /** Заголовок графика — вывод, а не повтор цифры над ним. */
 function flowFinding(flow) {
   const gap = total(flow, "created") - total(flow, "done");
-  if (gap > 0) return `Задач ставят больше, чем закрывают: за сутки на ${gap} больше`;
-  if (gap < 0) return `Закрывают быстрее, чем ставят: за сутки очередь меньше на ${-gap}`;
+  if (gap > 0) return `Задач ставят больше, чем закрывают: за 24 ч на ${gap} больше`;
+  if (gap < 0) return `Закрывают быстрее, чем ставят: за 24 ч очередь меньше на ${-gap}`;
   return "Сколько поставили, столько и закрыли";
 }
 
@@ -61,7 +61,7 @@ function flow(overview) {
   return h("section", { class: "wide" },
     h("h2", {}, flowFinding(overview.flow)),
     columns({
-      caption: "Задачи по часам за сутки",
+      caption: "Задачи по часам за 24 ч",
       labels: overview.flow.map((f) => hourLabel(f.hour)),
       tick: (i) => (i % 6 === 0 ? hourLabel(overview.flow[i].hour) : null),
       height: 200,
@@ -103,7 +103,7 @@ export function homeView(root, ctx) {
   }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
     const go = (group) => () => ctx.open("tasks", { group });
     const s = groups.stuck.length;
-    // тот же счёт, что колонка «Готово (сегодня)» на доске: сервер, вся вкладка done, до обрезки
+    // тот же счёт, что в шапке колонки «Готово за 24 ч» на доске: сервер, вся вкладка done, до обрезки
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
@@ -112,7 +112,7 @@ export function homeView(root, ctx) {
       h("div", { class: "figures3" },
         figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(groups.work.length, "в работе", "", go("work")),
-        figure(closed, "закрыто за сутки", "", go("done"))),
+        figure(closed, "закрыто за 24 ч", "", go("done"))),
       wrong(groups, ctx.open),
       area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },
         "График и строка об исполнителях ниже — по всем задачам."),

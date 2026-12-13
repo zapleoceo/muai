@@ -10,8 +10,8 @@ function groups(items) {
   const out = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of items) {
     const group = statusOf(item).group;
-    // «сегодня» решает сервер (done_today): у сводки и доски одно окно и одни часы
-    if (group !== "done" || item.done_today) out[group].push(item);
+    // «закрыта за 24 ч» решает сервер (closed_24h): у сводки и доски одно окно и одни часы
+    if (group !== "done" || item.closed_24h) out[group].push(item);
   }
   return out;
 }
