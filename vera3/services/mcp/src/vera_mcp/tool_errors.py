@@ -2,8 +2,8 @@
 
 mcp 2.x показывает клиенту текст только у ToolError, остальное — «Error executing tool X».
 Так и должно остаться для неожиданных ошибок: их текст может прийти из зависимостей
-(Dot, room #8862). Клиенту нужны лишь три отказа, чтобы решить «новый экземпляр / повторный
-hello / выход»; они уходят кодом из REFUSALS, а не текстом исключения."""
+(Dot, room #8862). Клиенту нужны лишь эти отказы, чтобы решить «новый экземпляр / повторный
+hello / выход / офер упущен»; они уходят кодом из REFUSALS, а не текстом исключения."""
 from __future__ import annotations
 
 import functools
@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
+from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room.lease_instances import StaleInstance
 
@@ -26,6 +27,8 @@ REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (StaleInstance, "stale_instance: instance handle is stale; call room_instance_hello"),
     (HelloRequired, "hello_required: call office_hello first"),
     (ToolsDisabled, "tools_disabled: office executor tools are not enabled for this token"),
+    (OfferLost, "offer_lost: the offer is no longer yours to accept"),
+    (NotAllowed, "not_allowed: this executor may not take the task now"),
 )
 _KINDS = tuple(kind for kind, _ in REFUSALS)
 
