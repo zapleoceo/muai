@@ -20,7 +20,7 @@ async def never() -> bool:
     return False
 
 
-def always() -> bool:
+async def always() -> bool:
     return True
 
 
@@ -146,7 +146,10 @@ async def test_an_expired_session_closes_the_open_stream(sqlite_db):
     token = await claim("T-1")
     left = [True]
     out: list[str] = []
-    async for frame in live.change_stream(None, never, lambda: left[0], poll_s=0):
+    async def allowed() -> bool:
+        return left[0]
+
+    async for frame in live.change_stream(None, never, allowed, poll_s=0):
         out.append(frame)
         left[0] = False
         await questions.ask(room="main", task_id="T-1", agent="claude",
@@ -157,15 +160,15 @@ async def test_an_expired_session_closes_the_open_stream(sqlite_db):
 
 async def test_the_route_rechecks_the_session_on_every_cycle(sqlite_db, monkeypatch):
     await claim("T-1")
-    real = session.session_times
+    real = session.active_session
     checks = {"n": 0}
 
-    def expiring(token):
+    async def expiring(token):
         checks["n"] += 1
-        return real(token) if checks["n"] <= 2 else None
+        return await real(token) if checks["n"] <= 2 else None
 
     monkeypatch.setattr(live, "POLL_S", 0)
-    monkeypatch.setattr(session, "session_times", expiring)
+    monkeypatch.setattr(session, "active_session", expiring)
     async with client(console_app()) as c:
         response = await c.get("/console/api/stream")
     frames_out = [f for f in response.text.split("\n\n") if f.strip()]

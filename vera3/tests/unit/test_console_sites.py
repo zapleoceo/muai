@@ -10,7 +10,8 @@ from console_kit import client, console_app
 from dashboard.console import deps, sites
 from dashboard.console.cloudflare_rum import REFUSED, UNAVAILABLE, CloudflareRum
 
-pytestmark = pytest.mark.asyncio
+# пульт проверяет отзыв входа в БД на каждом запросе
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 TOKEN = "cf-secret-token-value"
 PATH = "/console/api/sites"
 
