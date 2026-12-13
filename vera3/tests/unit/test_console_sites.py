@@ -7,7 +7,7 @@ import httpx
 import pytest
 from console_kit import client, console_app
 from dashboard.console import deps, sites
-from dashboard.console.cloudflare_rum import CloudflareRum
+from dashboard.console.cloudflare_rum import REFUSED, UNAVAILABLE, CloudflareRum
 
 pytestmark = pytest.mark.asyncio
 TOKEN = "cf-secret-token-value"
@@ -72,28 +72,38 @@ async def test_vitals_refusal_keeps_the_traffic():
         return reply(TRAFFIC)
 
     view = await analytics(handler).report("zapleo.com", 1)
-    assert view.views == 10 and view.vitals is None and "unknown field" in view.vitals_error
+    assert view.views == 10 and view.vitals is None and view.vitals_error == REFUSED
 
 
-@pytest.mark.parametrize("response", [
-    httpx.Response(403, json={"errors": [{"message": "not authorized"}]}),
-    httpx.Response(200, text="<html>"),
-    httpx.Response(200, json={"data": None}),
+@pytest.mark.parametrize(("response", "said"), [
+    (httpx.Response(403, json={"errors": [{"message": "not authorized acc-42"}]}), REFUSED),
+    (httpx.Response(200, text="<html>"), UNAVAILABLE),
+    (httpx.Response(200, json={"data": None}), REFUSED),
 ])
-async def test_upstream_failure_is_a_502_without_the_token(response):
+async def test_upstream_failure_is_a_fixed_502_without_provider_details(response, said):
     async with client(app_with(analytics(lambda _: response))) as c:
         failed = await c.get(PATH)
-    assert failed.status_code == 502 and TOKEN not in failed.text
+    assert failed.status_code == 502 and failed.json() == {"detail": said}
 
 
 async def test_without_a_token_the_window_says_not_connected(monkeypatch):
     monkeypatch.delenv("CF_ANALYTICS_TOKEN", raising=False)
     monkeypatch.setattr(sites, "_analytics", None)
+    outgoing: list[httpx.Request] = []
+    real_send = httpx.AsyncClient.send
+
+    async def spy(self, request, *args, **kwargs):
+        if request.url.host != "testserver":
+            outgoing.append(request)
+        return await real_send(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", spy)
     async with client(console_app()) as c:
         view = (await c.get(PATH)).json()
         assert (await c.get(f"{PATH}?host=a%22b")).status_code == 422
         assert (await c.get(f"{PATH}?days=400")).status_code == 422
     assert view["available"] is False and "CF_ANALYTICS_TOKEN" in view["hint"]
+    assert outgoing == []
     async with client(console_app(), signed_in=False) as c:
         assert (await c.get(PATH)).status_code == 401
 

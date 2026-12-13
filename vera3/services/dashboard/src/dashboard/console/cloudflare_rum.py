@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -12,6 +13,9 @@ from dashboard.console.sites_contracts import Count, Vitals
 ENDPOINT = "https://api.cloudflare.com/client/v4/graphql"
 TIMEOUT_S = 20
 TOP = 10
+UNAVAILABLE = "Cloudflare недоступен"
+REFUSED = "Cloudflare отклонил запрос"
+_log = logging.getLogger(__name__)
 HOSTS_LIMIT = 50
 _BREAKDOWNS = {"pages": "requestPath", "referrers": "refererHost", "countries": "countryName"}
 _VITALS = {
@@ -93,11 +97,15 @@ class CloudflareRum:
                     ENDPOINT, json={"query": query},
                     headers={"Authorization": f"Bearer {self._token}"})
             body = response.json()
+        # текст провайдера — только в лог сервера: в браузер уходят фиксированные фразы
         except (httpx.HTTPError, ValueError) as error:
-            raise AnalyticsError(f"Cloudflare недоступен: {type(error).__name__}") from error
+            _log.warning("cloudflare rum unavailable: %s", type(error).__name__)
+            raise AnalyticsError(UNAVAILABLE) from error
         if errors := body.get("errors"):
-            raise AnalyticsError(f"Cloudflare: {str(errors[0].get('message'))[:300]}")
+            _log.warning("cloudflare rum refused: %s", str(errors[0].get("message"))[:300])
+            raise AnalyticsError(REFUSED)
         accounts = ((body.get("data") or {}).get("viewer") or {}).get("accounts")
         if response.status_code != 200 or not accounts:
-            raise AnalyticsError(f"Cloudflare: пустой ответ, HTTP {response.status_code}")
+            _log.warning("cloudflare rum empty answer: HTTP %s", response.status_code)
+            raise AnalyticsError(REFUSED)
         return accounts[0]

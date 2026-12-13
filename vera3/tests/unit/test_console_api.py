@@ -7,6 +7,7 @@ import pytest
 from console_kit import client, console_app, seed_guard_hit, seed_tasks
 from dashboard.console.sla import summarize
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_guards import OfficeGuardChangeRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 
 CARD = "/console/api/tasks/main/T-held"
@@ -123,6 +124,40 @@ async def test_guard_change_history_rollback_and_version_conflict(sqlite_db):
     assert guard["mode"] == "observe" and guard["version"] == 3 and guard["changed_by"] == "owner"
     mine = [h for h in view["history"] if h["guard_key"] == "protected_branch"]
     assert [h["version"] for h in mine] == [3, 2, 1] and mine[0]["rollback_of"] == 1
+
+
+@pytest.mark.asyncio
+async def test_guard_writes_need_the_owner_and_same_origin(sqlite_db):
+    path = "/console/api/guards/protected_branch"
+    change = {"mode": "off", "reason": "r", "expected_version": 1}
+    back = {"to_version": 1, "reason": "r", "expected_version": 1}
+    evil = {"origin": "https://evil.example"}
+    async with client(console_app(), signed_in=False) as c:
+        anonymous = [(await c.post(path, json=change)).status_code,
+                     (await c.post(f"{path}/rollback", json=back)).status_code]
+    async with client(console_app()) as c:
+        foreign = [(await c.post(path, json=change, headers=evil)).status_code,
+                   (await c.post(f"{path}/rollback", json=back, headers=evil)).status_code]
+        view = (await c.get("/console/api/guards")).json()
+    assert anonymous == [401, 401] and foreign == [403, 403]
+    guard = next(g for g in view["items"] if g["guard_key"] == "protected_branch")
+    assert (guard["mode"], guard["version"]) == ("observe", 1) and view["history"][0]["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rollback_cannot_switch_enforce_on(sqlite_db):
+    path = "/console/api/guards/protected_branch"
+    async with client(console_app()) as c:
+        await c.get("/console/api/guards")
+        async with get_session() as s:
+            s.add(OfficeGuardChangeRow(guard_key="protected_branch", version=9, mode="enforce",
+                                       prev_mode="observe", changed_by="planted", reason="r"))
+            await s.commit()
+        refused = await c.post(f"{path}/rollback", json={
+            "to_version": 9, "reason": "r", "expected_version": 1})
+        view = (await c.get("/console/api/guards")).json()
+    assert refused.status_code == 422
+    assert {(g["mode"], g["version"]) for g in view["items"]} == {("observe", 1)}
 
 
 @pytest.mark.asyncio

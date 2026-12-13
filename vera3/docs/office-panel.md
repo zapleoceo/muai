@@ -136,6 +136,10 @@
 `CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
 (кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
 Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
+фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
+(«Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера пишется только в
+лог сервера на WARNING.
 
 Запросы — `console/cloudflare_rum.py` (`CloudflareRum.account`, `traffic_query`,
 `vitals_query`, `parse_traffic`, `parse_vitals`, `counts`, ошибки — `AnalyticsError`);
