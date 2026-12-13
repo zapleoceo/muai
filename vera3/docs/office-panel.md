@@ -70,6 +70,7 @@
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+| `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 `QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
@@ -132,10 +133,30 @@
 сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
 `SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
 
-Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без
-`CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
-(кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
-Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без токена —
+`NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics` (кэш 10 минут в памяти
+процесса, `get_analytics`; адаптер пересоздаётся, когда меняется отпечаток токена).
+`CF_ANALYTICS_ACCOUNT` меняет аккаунт. Токен берётся `current_token`: сначала введённый в
+пульте, затем `CF_ANALYTICS_TOKEN` из `vera3/infra/.env`.
+
+**Подключение из пульта.** Секция «Cloudflare» в окнах «Сайты» и «Настройки»
+(`static/js/views/cloudflare.js`, `cloudflareSection`): поле токена `type=password`,
+кнопки «Подключить», «Заменить» (если токен задан на сервере) и «Отключить».
+`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца и тот же
+сайт — `require_console` и `require_same_origin`; тело читается вручную, чтобы ошибка
+валидации не вернула введённое значение). `cf_connect.connect` проверяет формат, наличие
+`TOKEN_SECRET`, затем `cloudflare_verify.verify`: токен активен (`/user/tokens/verify`,
+для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
+`traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
+`TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
+`cloudflare_analytics` (миграция `076_console_secrets.sql`, модель `ConsoleSecretRow`,
+SQL — `secrets_repo`: `read`, `write`, `remove`). Наружу — только `CfConnection`
+(`connected`, `source` = `console`\|`server`, `verified_at`). Отказы (`ConnectRefused`,
+`TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
+422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503.
+Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
+`DELETE` удаляет сохранённый токен; если в `.env` есть свой, окно возвращается к нему.
+Токен из пульта в браузер не попадает никогда.
 Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
 фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
 («Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
@@ -164,7 +185,7 @@
 ## Проверки
 
 `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
-`test_console_sites.py`, общий `console_kit.py`;
+`test_console_sites.py`, `test_console_cf_connect.py`, общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
 локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).
 

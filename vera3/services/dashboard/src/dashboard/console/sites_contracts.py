@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -36,3 +37,10 @@ class SitesView(Availability):
     vitals: Vitals | None = None
     vitals_error: str | None = None
     fetched_at: datetime | None = None
+
+
+class CfConnection(BaseModel):
+    """Состояние подключения Cloudflare. Сам токен в ответ не попадает никогда."""
+    connected: bool
+    source: Literal["console", "server"] | None = None
+    verified_at: datetime | None = None

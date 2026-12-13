@@ -2,22 +2,22 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import hashlib
 import time
 from datetime import timedelta
 from typing import Protocol
 
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console import cf_connect
 from dashboard.console import cloudflare_rum as rum
 from dashboard.console.sites_contracts import SitesView
 
 DEFAULT_HOST = "zapleo.com"
 CACHE_TTL_S = 600
 CACHE_LIMIT = 200
-DEFAULT_ACCOUNT = "865824c3e1d2ced02b16adb355616363"
-NOT_CONNECTED = ("Не подключено. Нужен токен Cloudflare с правом Account Analytics: Read "
-                 "в CF_ANALYTICS_TOKEN на сервере (vera3/infra/.env), затем деплой дашборда.")
+NOT_CONNECTED = ("Не подключено. Вставь ниже токен Cloudflare с правом "
+                 "Account Analytics: Read — пульт проверит его и сохранит на сервере.")
 
 
 class SiteAnalytics(Protocol):
@@ -62,14 +62,16 @@ class CachedRumAnalytics:
         return view
 
 
-_analytics: SiteAnalytics | None = None
+# (отпечаток токена, адаптер): смена токена в пульте сразу даёт новый адаптер со своим кэшем
+_analytics: tuple[str, SiteAnalytics] | None = None
 
 
-def get_analytics() -> SiteAnalytics:
+async def get_analytics() -> SiteAnalytics:
     global _analytics
-    if _analytics is None:
-        token = os.environ.get("CF_ANALYTICS_TOKEN", "").strip()
-        account = os.environ.get("CF_ANALYTICS_ACCOUNT", "").strip() or DEFAULT_ACCOUNT
-        _analytics = (CachedRumAnalytics(rum.CloudflareRum(token), account)
-                      if token else NotConnectedAnalytics())
-    return _analytics
+    token = await cf_connect.current_token()
+    if not token:
+        return NotConnectedAnalytics()
+    mark = hashlib.sha256(token.encode()).hexdigest()
+    if _analytics is None or _analytics[0] != mark:
+        _analytics = (mark, CachedRumAnalytics(rum.CloudflareRum(token), cf_connect.account()))
+    return _analytics[1]
