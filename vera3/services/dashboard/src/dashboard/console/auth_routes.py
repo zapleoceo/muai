@@ -81,6 +81,11 @@ async def console_callback(
 async def console_logout(request: Request) -> Response:
     if (denied := same_origin_or_403(request)) is not None:
         return denied
-    resp = JSONResponse({"ok": True})
+    # куку удаляем в любом случае; без записи отзыва — честный 503, а не «вышел»
+    try:
+        await session.revoke(request.cookies.get(session.CONSOLE_COOKIE))
+        resp = JSONResponse({"ok": True})
+    except session.SessionCheckUnavailable:
+        resp = JSONResponse({"detail": "выход не записан: проверка входа недоступна"}, status_code=503)
     resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
     return resp
