@@ -22,7 +22,6 @@ from bot_telegram import (
     dispatcher,
     duet_approval,
     office_notice_worker,
-    react_press,
     stall_worker,
     voice_worker,
 )
@@ -39,7 +38,6 @@ bot = Bot(
     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
 )
 dp = Dispatcher()
-dp.include_router(react_press.callbacks(OWNER_ID))
 
 #: Кнопки «Да / Нет» прежней версии (`vh:y:<id>`). Подтверждения больше нет,
 #: но старые сообщения с кнопками остались в чате владельца. Обработчик нужен,
@@ -106,9 +104,6 @@ async def on_message(message: Message):
         return
     query = message.text or ""
     if not query.strip():
-        return
-    reply_to = message.reply_to_message.message_id if message.reply_to_message else None
-    if await react_press.take_reply(bot, OWNER_ID, message.from_user.id, reply_to, query):
         return
 
     chat_id = message.chat.id

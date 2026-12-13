@@ -46,6 +46,11 @@ async def _dialog(client: TelegramClient, chat_id: int) -> Any:
     raise Denied(404, "dialog_not_found")
 
 
+async def find_dialog(client: TelegramClient, chat_id: int) -> Any:
+    """One of the owner's own dialogs, or Denied 404."""
+    return await _dialog(client, chat_id)
+
+
 def _message(message: Any) -> dict[str, Any]:
     return {"id": message.id, "chat_id": message.chat_id, "sender_id": message.sender_id,
             "from_self": bool(message.out), "text": message.raw_text or "",
