@@ -29,6 +29,7 @@ from vera_shared.search_client import SearchUnavailable, search_brain
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 
 from vera_mcp.link_tools import LINK_TOOLS, IdList, Kind, Role, link_filter
+from vera_mcp.sql_errors import explain_sql_error
 from vera_mcp.sql_guard import MAX_ROWS, run_readonly
 
 MAX_EVENTS = 200
@@ -193,7 +194,12 @@ async def sql_query(
     max_rows: Annotated[int, Field(ge=1, le=MAX_ROWS)] = 100,
 ) -> dict[str, Any]:
     """Произвольный READ-ONLY запрос к базе (один SELECT/WITH; таймаут 10 с; не больше 500 строк). Escape hatch for ad-hoc analysis; writes are rejected."""
-    result = await run_readonly(sql, max_rows)
+    try:
+        result = await run_readonly(sql, max_rows)
+    except Exception as exc:
+        if (explained := explain_sql_error(exc)) is None:
+            raise
+        raise explained from exc
     # SQL rows are positional. Reattach column names while redacting so an
     # otherwise opaque value in SELECT access_token is still masked.
     columns = result["columns"]
