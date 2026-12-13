@@ -1,4 +1,4 @@
-"""Клип голосовой просьбы: объявление в строке очереди и сами байты (миграция 082).
+"""Клип голосовой просьбы: объявление в строке очереди и сами байты (миграция 085).
 
 Объявление (`source["audio"]` строки `voice_command_queue`) пишет
 `create_command`; байты приходят отдельным PUT и сверяются с ним. Хранится
@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import io
+import wave
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,7 +45,21 @@ def declared_audio(source: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def is_wav(content: bytes) -> bool:
-    return len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE"
+    """A nonempty, playable PCM16 mono clip in the listener's 16 kHz format."""
+    if len(content) < 12 or int.from_bytes(content[4:8], "little") != len(content) - 8:
+        return False
+    try:
+        with wave.open(io.BytesIO(content), "rb") as audio:
+            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 16000):
+                return False
+            frames = audio.getnframes()
+            if not frames:
+                return False
+            # Check the final sample without allocating a second full-size PCM buffer.
+            audio.setpos(frames - 1)
+            return len(audio.readframes(1)) == 2
+    except (EOFError, OSError, RuntimeError, wave.Error):
+        return False
 
 
 async def command_source(command_id: str) -> tuple[bool, dict[str, Any] | None]:

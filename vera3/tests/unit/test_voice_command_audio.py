@@ -7,9 +7,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import struct
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -18,7 +19,9 @@ from gateway.voice_command import VoiceCommand, accept_voice_command
 from gateway.voice_command_audio_service import ClipRejected, read_capped
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandAudioRow
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.voice_command_audio import (
@@ -50,7 +53,7 @@ def declaration(clip: bytes = CLIP, **over: object) -> dict[str, object]:
 
 def command(command_id: str = "vc-audio1", **extra: object) -> VoiceCommand:
     return VoiceCommand(command_id=command_id, instruction=INSTRUCTION,
-                        spoken_at=datetime.now(timezone.utc), **extra)
+                        spoken_at=datetime.now(UTC), **extra)
 
 
 async def put(command_id: str, body: bytes, secret: str | None = SECRET,
@@ -91,6 +94,35 @@ class TestDeclaration:
 
 
 class TestUpload:
+    @pytest.mark.asyncio
+    async def test_concurrent_command_and_clip_retries(self, sqlite_db, monkeypatch):
+        # Both requests have checked the queue before either inserts its event.
+        flush = AsyncSession.flush
+        ready = asyncio.Barrier(2)
+
+        async def meet_before_insert(session, *args, **kwargs):
+            if any(isinstance(row, EventRow) for row in session.new):
+                await asyncio.wait_for(ready.wait(), timeout=5)
+            return await flush(session, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "flush", meet_before_insert)
+        body = command(audio=declaration())
+        replies = await asyncio.gather(*(accept_voice_command(body, x_internal_secret=SECRET)
+                                         for _ in range(2)))
+        assert replies[0].event_id is not None and replies[0].event_id == replies[1].event_id
+        assert sorted(r.deduped for r in replies) == [False, True]
+        uploads = await asyncio.gather(*(put(body.command_id, CLIP) for _ in range(2)))
+        assert all(reply.status_code == 200 for reply in uploads)
+        assert sorted(reply.json()["deduped"] for reply in uploads) == [False, True]
+        assert len(await clips()) == 1 and await clip_content(body.command_id) == CLIP
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid", [b"RIFF\x04\x00\x00\x00WAVE", CLIP[:-2], wav(b"")])
+    async def test_unplayable_wav_is_not_stored_even_with_matching_hash(self, sqlite_db, invalid):
+        await accept_voice_command(command(audio=declaration(invalid)), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", invalid)).status_code == 422
+        assert not await clips()
+
     @pytest.mark.asyncio
     async def test_clip_is_stored_and_repeat_is_idempotent(self, sqlite_db):
         await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)

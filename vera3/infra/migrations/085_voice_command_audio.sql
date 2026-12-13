@@ -1,4 +1,4 @@
--- 082: voice_command_audio — WAV голосовой просьбы рядом с её поручением.
+-- 085: voice_command_audio — WAV голосовой просьбы рядом с её поручением.
 --
 -- Слушатель объявляет клип в POST /v1/voice/command (поле audio: формат,
 -- размер, длительность, sha256) и после ответа 200 досылает сами байты в
@@ -38,7 +38,7 @@ END
 $$;
 
 INSERT INTO schema_migrations (version, note)
-VALUES ('082_voice_command_audio',
+VALUES ('085_voice_command_audio',
         'клип голосовой просьбы: шлюз принимает WAV, пульт отдаёт владельцу')
 ON CONFLICT (version) DO NOTHING;
 

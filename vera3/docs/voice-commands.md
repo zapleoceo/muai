@@ -278,7 +278,7 @@ ack от другого агента или ack на другое сообщен
 самому голосу. Слушатель вырезает из кольцевого буфера микрофона
 [начало кодовой фразы − 1.5 с, конец просьбы + 1.5 с] и шлёт WAV (PCM16,
 16 кГц, mono) отдельным запросом после того, как поручение принято. Половина
-слушателя — [listener.md](listener.md); здесь — сервер (миграция 082).
+слушателя — [listener.md](listener.md); здесь — сервер (миграция 085).
 
 ```
 слушатель ─POST /v1/voice/command {…, audio:{format,bytes,duration_ms,sha256,lead_ms,tail_ms}}─▶ 200
@@ -308,7 +308,7 @@ WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
 | 404 | поручения с таким `command_id` нет (ещё не дошло — слушатель повторит) |
 | 409 | размер или sha256 не совпали с объявленными; поручение клипа не объявляло; уже лежит другой клип |
 | 413 | больше 16 MiB — по `Content-Length` до чтения тела и по факту при чтении (`read_capped`) |
-| 422 | тело не RIFF/WAVE (`is_wav`) |
+| 422 | не воспроизводимый WAV (`is_wav`): не RIFF/WAVE, не PCM16 16 кГц mono, размер RIFF не совпал, без кадров или обрезан |
 
 Порядок проверок: секрет → `Content-Length` → `declaration_for` (404/409) →
 `read_capped` (413) → `accept_clip` (422, 409, запись). Общий предел тела шлюза
@@ -322,7 +322,7 @@ WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
 `ClipRejected(status, detail)` — отказ с HTTP-кодом; в лог — WARNING с кодом,
 без байтов.
 
-**Хранение** — таблица `voice_command_audio` (миграция 082,
+**Хранение** — таблица `voice_command_audio` (миграция 085,
 `VoiceCommandAudioRow`): `command_id` (PK, ссылка на `voice_command_queue`),
 `content` (bytea), `mime`, `bytes`, `duration_ms`, `sha256`, `created_at`. Клип
 один на поручение. Срока хранения и квот нет (решение владельца) — только

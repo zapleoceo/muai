@@ -104,24 +104,26 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
             triage_status="pending",
         )
         s.add(event)
-        await s.flush()
-        s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
-                              instruction=instruction, spoken_at=spoken_at,
-                              status="pending", kind=kind, confidence=confidence,
-                              source={**(source or {}), "app": app,
-                                      "window_title": window_title,
-                                      "doubts": list(doubts or []),
-                                      "guard": guard,
-                                      "guard_version": guard_version,
-                                      **({AUDIO_KEY: audio} if audio else {})},
-                              help_state=help_state_for(kind, confidence)))
         try:
+            # Concurrent retries can collide on the event's unique source id first.
+            await s.flush()
+            s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
+                                  instruction=instruction, spoken_at=spoken_at,
+                                  status="pending", kind=kind, confidence=confidence,
+                                  source={**(source or {}), "app": app,
+                                          "window_title": window_title,
+                                          "doubts": list(doubts or []),
+                                          "guard": guard,
+                                          "guard_version": guard_version,
+                                          **({AUDIO_KEY: audio} if audio else {})},
+                                  help_state=help_state_for(kind, confidence)))
             await s.flush()
         except IntegrityError:
-            # Два ретрая одной команды разминулись с проверкой выше. Откат
-            # уносит и событие — второе не нужно, первое уже записано.
             await s.rollback()
-            return None, True
+            winner = await s.get(VoiceCommandRow, command_id)
+            if winner is None:
+                raise
+            return winner.event_id, True
         return event.id, False
 
 

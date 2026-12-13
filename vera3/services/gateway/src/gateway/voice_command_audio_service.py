@@ -48,7 +48,7 @@ async def read_capped(chunks: AsyncIterator[bytes], limit: int) -> bytes:
 async def accept_clip(command_id: str, declared: dict[str, Any], content: bytes) -> bool:
     """→ был ли это повтор уже лежащего клипа."""
     if not is_wav(content):
-        raise ClipRejected(422, "body is not a RIFF/WAVE file")
+        raise ClipRejected(422, "body is not a playable PCM16 16 kHz mono WAV")
     digest = hashlib.sha256(content).hexdigest()
     if len(content) != declared.get("bytes") or digest != str(declared.get("sha256", "")).lower():
         raise ClipRejected(409, "audio does not match the declared bytes/sha256")
