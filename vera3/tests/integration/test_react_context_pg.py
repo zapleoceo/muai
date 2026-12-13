@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 SUPERGROUP = -1001234567890
 NEIGHBOUR = -1001234567891
+RAW = 1234567890  # the live path stores the supergroup by this raw id
 
 
 @pytest_asyncio.fixture
@@ -47,13 +48,15 @@ async def test_supergroup_ids_beyond_integer_pick_their_own_chat(pg_db):
         rows = [EventRow(source="telegram", source_event_id=f"tg:{chat}:{n}",
                          content_text=f"head\n---\nsynthetic {chat} {n}",
                          occurred_at=now - timedelta(minutes=10 - n),
-                         metadata_={"chat_id": chat, "direction": "received",
+                         metadata_={"chat_id": chat, "chat_type": kind, "direction": "received",
                                     "author_label": "@x", "msg_id": n})
-                for n, chat in enumerate([SUPERGROUP, NEIGHBOUR, SUPERGROUP])]
+                for n, (chat, kind) in enumerate([(SUPERGROUP, None), (NEIGHBOUR, None),
+                                                  (RAW, "user"), (RAW, "channel")])]
         db.add_all(rows)
         await db.flush()
         last = rows[-1].id
     lines = await chat_lines(SUPERGROUP, last)
-    assert [line.text for line in lines] == [f"synthetic {SUPERGROUP} 0", f"synthetic {SUPERGROUP} 2"]
+    assert [line.text for line in lines] == [f"synthetic {SUPERGROUP} 0", f"synthetic {RAW} 3"]
+    assert [line.text for line in await chat_lines(RAW, last)] == [f"synthetic {RAW} 2"]
     assert await chat_lines(NEIGHBOUR, last) == [
         type(lines[0])(own=False, author="@x", text=f"synthetic {NEIGHBOUR} 1")]
