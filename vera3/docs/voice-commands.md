@@ -272,6 +272,86 @@ ack от другого агента или ack на другое сообщен
 `main` не появляется: `tests/unit/test_voice_help_intake.py`,
 `test_voice_help_tracking.py`, `test_voice_help_hold.py`, `test_redact.py`.
 
+## Аудиоклип просьбы (13.12.2026)
+
+Исполнитель задачи из голосовой просьбы может перепроверить распознанное по
+самому голосу. Слушатель вырезает из кольцевого буфера микрофона
+[начало кодовой фразы − 1.5 с, конец просьбы + 1.5 с] и шлёт WAV (PCM16,
+16 кГц, mono) отдельным запросом после того, как поручение принято. Половина
+слушателя — [listener.md](listener.md); здесь — сервер (миграция 082).
+
+```
+слушатель ─POST /v1/voice/command {…, audio:{format,bytes,duration_ms,sha256,lead_ms,tail_ms}}─▶ 200
+          ─PUT /v1/voice/command/{command_id}/audio (тело — WAV)─▶ voice_command_audio
+бот: open_help_task ─▶ ref {kind:"url", ref:"https://dima.veranda.my/voice/commands/<id>"}
+пульт (вход владельца): /voice/commands/<id> ─▶ текст, фрагмент, <audio> ─▶ /voice/commands/<id>/audio.wav
+```
+
+**Объявление.** `VoiceCommand.audio` — необязательное `AudioDeclaration`:
+`format` только `"wav"`, `bytes` 1..16 MiB (`AUDIO_MAX_BYTES`), `duration_ms` > 0,
+`sha256` — 64 hex, `lead_ms`/`tail_ms` ≥ 0. Старый слушатель без поля работает
+как раньше. `create_command` кладёт объявление в `voice_command_queue.source`
+под ключом `audio` (`AUDIO_KEY`), а не в метаданные события: эту строку уже
+читают и приём клипа, и бот при открытии задачи (`open_help_task` получает
+`source`), значит ни лишнего запроса, ни новой колонки. Повтор поручения без
+поля объявления не добавит — первое тело поручения решает.
+
+**Приём клипа** — `PUT /v1/voice/command/{command_id}/audio`, тело — байты
+WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
+`upload_voice_command_audio` → ответ `AudioUploadResult {ok, bytes, deduped}`;
+логика — `gateway/voice_command_audio_service.py`):
+
+| Код | Когда |
+|---|---|
+| 200 | клип записан; повтор того же клипа — тоже 200, `deduped: true` |
+| 401 | нет или неверный секрет |
+| 404 | поручения с таким `command_id` нет (ещё не дошло — слушатель повторит) |
+| 409 | размер или sha256 не совпали с объявленными; поручение клипа не объявляло; уже лежит другой клип |
+| 413 | больше 16 MiB — по `Content-Length` до чтения тела и по факту при чтении (`read_capped`) |
+| 422 | тело не RIFF/WAVE (`is_wav`) |
+
+Порядок проверок: секрет → `Content-Length` → `declaration_for` (404/409) →
+`read_capped` (413) → `accept_clip` (422, 409, запись). Общий предел тела шлюза
+— 2 МБ (`GATEWAY_MAX_BODY_BYTES`); `body_limit` в `gateway/app.py` поднимает
+его до 16 MiB только для PUT на этот путь (`AUDIO_UPLOAD_PATH`). nginx перед
+шлюзом тоже должен пропускать 16 MiB на `/v1/voice/command/*/audio`
+(`client_max_body_size`) — это настройка сервера, в репозитории её нет.
+`ClipRejected(status, detail)` — отказ с HTTP-кодом; в лог — WARNING с кодом,
+без байтов.
+
+**Хранение** — таблица `voice_command_audio` (миграция 082,
+`VoiceCommandAudioRow`): `command_id` (PK, ссылка на `voice_command_queue`),
+`content` (bytea), `mime`, `bytes`, `duration_ms`, `sha256`, `created_at`. Клип
+один на поручение. Срока хранения и квот нет (решение владельца) — только
+16 MiB на клип. Роли `vera_ro` таблица не выдана: голос владельца агентам через
+SQL недоступен. Репозиторий — `vera_shared/voice_command_audio.py`:
+`command_source`, `declared_audio`, `stored_clip` (`StoredClip` без байтов),
+`save_clip` (гонку повторов ловит PK), `clip_content`, `load_command_view`
+(`VoiceCommandView`: строка очереди, событие, `StoredClip`).
+
+**Ссылка в задаче.** `audio_ref` (`vera_shared/voice_help/audio_ref.py`)
+добавляет к refs задачи `{"kind": "url", "ref": voice_command_url(id),
+"excerpt": "Аудио просьбы (N с) — прослушать в пульте; распознано: …"}`;
+excerpt ≤ 300 символов, текст уже через `redact_secrets`. Ставится по
+объявлению, даже если байты ещё в пути; при 20 refs (`MAX_REFS`) не
+добавляется. Адрес — `DASHBOARD_BASE_URL` (по умолчанию
+`https://dima.veranda.my`, `DEFAULT_DASHBOARD_BASE_URL`) + `/voice/commands/`.
+В карточке задачи `url` рендерится ссылкой.
+
+**Пульт** (`dashboard/voice_command_routes.py`, разметка —
+`dashboard/voice_command_view.py`), вход тот же, что у `/events/{id}`
+(`owner_or_redirect`: без сессии владельца — 303 на `/login`):
+
+- `GET /voice/commands/{command_id}` — `voice_command_card`: когда сказано,
+  guard/уверенность/сомнения, распознанный текст (`recognized_text`: из очереди,
+  после ответа — из события), строки фрагмента и `<audio controls>`; клипа нет —
+  «клип ещё не загружен». Разметку собирает `voice_command_page`.
+- `GET /voice/commands/{command_id}/audio.wav` — `voice_command_audio`:
+  `audio/wav`, `Cache-Control: private, no-store`; клипа нет — 404.
+
+Тесты: `test_voice_command_audio.py` (объявление, все коды PUT, повтор, ссылка
+в задаче), `test_dashboard_voice_command.py` (вход владельца, плеер, WAV).
+
 ## Гарантии
 
 - **Адресат — только владелец** (`OWNER_TELEGRAM_ID`, fail-closed): без него
