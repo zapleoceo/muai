@@ -33,10 +33,11 @@ def test_sla_days_count_claims_within_target_and_skip_fresh_unclaimed():
 
 def test_executors_are_busy_online_or_offline_and_skip_service_senders():
     seen = {"claude": NOW, "dot": NOW - timedelta(minutes=5), "codex": NOW - timedelta(hours=3),
-            "owner": NOW, "system": NOW}
+            "owner": NOW, "system": NOW, "e2e-script": NOW - timedelta(hours=2),
+            "smoke-console": NOW, "watchdog": NOW, "Watchdog-office": NOW}
     done = [("dot", NOW - timedelta(days=1)), ("dot", NOW - timedelta(days=2)),
-            ("codex", NOW - timedelta(days=10)), (None, NOW)]
-    people = executors([("claude", TASK)], done, seen, NOW)
+            ("codex", NOW - timedelta(days=10)), (None, NOW), ("e2e-script", NOW)]
+    people = executors([("claude", TASK), ("smoke-console", TASK)], done, seen, NOW)
     assert [(e.agent, e.state, e.done_7d) for e in people] == [
         ("claude", "busy", 0), ("dot", "online", 2), ("codex", "offline", 0)]
     assert people[0].tasks == [TASK]

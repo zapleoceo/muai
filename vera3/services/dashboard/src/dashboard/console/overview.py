@@ -23,6 +23,13 @@ SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
 # служебные отправители журнала: не исполнители
 NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system"})
+# проверки и сторожа пишут в журнал под своими именами: e2e-script, smoke-…, watchdog
+SERVICE_PREFIXES = ("e2e", "smoke", "watchdog")
+
+
+def is_executor(agent: str) -> bool:
+    name = agent.lower()
+    return name not in NOT_EXECUTORS and not name.startswith(SERVICE_PREFIXES)
 
 
 def _hour(at: datetime) -> datetime:
@@ -59,7 +66,7 @@ def executors(leases: list[tuple[str, ActiveTask]], done: list[tuple[str | None,
         held.setdefault(agent, []).append(task)
     week = now - timedelta(days=7)
     done_7d = Counter(agent for agent, at in done if agent and at >= week)
-    agents = (set(held) | set(done_7d) | set(seen)) - NOT_EXECUTORS
+    agents = {a for a in set(held) | set(done_7d) | set(seen) if is_executor(a)}
     result = []
     for agent in agents:
         last = seen.get(agent)
