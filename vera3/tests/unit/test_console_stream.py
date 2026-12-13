@@ -55,13 +55,13 @@ async def test_stream_is_owner_only(sqlite_db):
 async def test_hello_then_change_after_a_task_changes(sqlite_db):
     token = await claim("T-1")
     async with aclosing(live.change_stream(None, never, poll_s=0)) as stream:
-        hello = await anext(stream)
+        hello = await stream.__anext__()
         assert hello.startswith(f"retry: {live.RETRY_MS}\n")
         kind, start, data = parse(hello)
         assert kind == "hello" and data == {"cursor": start} and start > 0
         await questions.ask(room="main", task_id="T-1", agent="claude",
                             fencing_token=token, question="Какой домен?")
-        kind, cursor, data = parse(await anext(stream))
+        kind, cursor, data = parse(await stream.__anext__())
     assert kind == "change" and cursor > start and data["cursor"] == cursor
     assert data["tasks"] == [{"room": "main", "task_id": "T-1"}]
 
@@ -123,8 +123,8 @@ async def test_route_resumes_from_last_event_id_with_unbuffered_headers(sqlite_d
 
     async def two(after: int | None, gone) -> AsyncIterator[str]:
         async with aclosing(real(after, gone, poll_s=0)) as stream:
-            yield await anext(stream)
-            yield await anext(stream)
+            yield await stream.__anext__()
+            yield await stream.__anext__()
 
     monkeypatch.setattr(routes.live, "change_stream", two)
     async with client(console_app()) as c:
