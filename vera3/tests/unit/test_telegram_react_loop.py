@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from bot_telegram import react_draft, react_loop, react_notify
+from bot_telegram import react_draft, react_loop, react_notify, react_prompt
 from sqlalchemy import select, update
 from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.engine import get_session
@@ -279,6 +279,52 @@ async def test_draft_goes_to_the_hook_and_its_outcome_is_journalled(sqlite_db, o
     assert await react_loop.tick(bot, OWNER) == ["notified_no_llm"]
     assert len(bot.sent) == 1 and "Synthetic rule" in bot.sent[0][1]
     assert (await journal())[-1] == (second, "draft", "notified_no_llm")
+
+
+@pytest.mark.parametrize("failure", ["journal", "after_model"])
+async def test_failure_after_the_model_call_never_pays_for_the_model_twice(
+        monkeypatch, sqlite_db, on, failure):
+    """The claim is written before the model is asked, so no retry reaches the model again."""
+    bot, model_calls, saves = BotDouble(), [], []
+
+    async def model(messages, **options):
+        model_calls.append(len(messages))
+        return "synthetic draft", {}
+
+    async def open_circuit(_capability):
+        return 0.0
+
+    async def save(rule_id, chat_id, reply_to, text):
+        saves.append(chat_id)
+        if failure == "after_model":
+            raise RuntimeError("synthetic crash between the model and the journal")
+        return "draft_saved"
+
+    async def broken(*_args):
+        raise RuntimeError("synthetic database outage")
+
+    monkeypatch.setenv("DUET_APPROVAL_SECRET", "synthetic-approval-secret")
+    monkeypatch.setattr(react_prompt, "chat_async", model)
+    monkeypatch.setattr(react_prompt, "llm_cooldown_remaining_s", open_circuit)
+    monkeypatch.setattr(react_draft, "save_in_chat", save)
+    await a_rule(action="draft", allow_llm=True)
+    await started(bot)
+    event_id = await stored()
+    if failure == "journal":
+        settle = react_feed.settle
+        monkeypatch.setattr(react_feed, "settle", broken)
+        with pytest.raises(RuntimeError):
+            await react_loop.tick(bot, OWNER)
+        monkeypatch.setattr(react_feed, "settle", settle)
+        left = "claimed"
+    else:
+        assert await react_loop.tick(bot, OWNER) == ["unknown"]
+        left = "unknown"
+    assert len(model_calls) == 1 and saves == [-5]
+    for _ in range(3):
+        assert await react_loop.tick(bot, OWNER) == []
+    assert len(model_calls) == 1 and saves == [-5]
+    assert await journal() == [(event_id, "draft", left)] and await react_log.cursor() == event_id
 
 
 async def test_refuses_to_run_without_the_owner_id(sqlite_db, on):
