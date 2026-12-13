@@ -1,6 +1,7 @@
 """Actions "notify" and "digest": what the owner sees in Vera's bot about new messages."""
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from html import escape
 
@@ -11,6 +12,7 @@ from vera_shared.telegram_react import settings
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
 
+log = logging.getLogger(__name__)
 EXCERPT_CHARS = 200
 DIGEST_LINE_CHARS = 100
 DIGEST_CHATS = 20
@@ -35,7 +37,8 @@ def notice_html(item: Incoming, rule: Rule) -> str:
 async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
     """One message to the owner, within the hourly limit; over it, one note per hour."""
     since = utc_naive_now() - timedelta(hours=1)
-    if await react_log.count_since("notify", since) >= settings.notify_per_hour():
+    # The loop has already claimed this event, so its own row is in the count.
+    if await react_log.count_since("notify", since) > settings.notify_per_hour():
         if await react_feed.outcomes_since(RATE_LIMITED, since) == 0:
             await bot.send_message(owner_id, LIMIT_NOTE)
         return RATE_LIMITED
@@ -68,15 +71,23 @@ async def send_due_digests(bot: Bot, owner_id: int, rules: list[Rule]) -> int:
         rule = by_id.get(rule_id)
         if rule is None:
             # The rule was switched off or changed: its backlog must not surface later.
-            await react_feed.close_digest(event_ids, react_feed.DROPPED)
+            await react_feed.close_digest(event_ids, react_feed.QUEUED, react_feed.DROPPED)
             continue
         minutes = max(rule.digest_minutes or 0, settings.MIN_DIGEST_MINUTES)
         if waiting[0][1] > utc_naive_now() - timedelta(minutes=minutes):
             continue
-        events = await react_feed.events_by_ids(event_ids)
+        # Taken before sending: a second worker or a later pass finds nothing left to send.
+        taken = await react_feed.take_digest(event_ids)
+        events = await react_feed.events_by_ids(taken)
         items = [item for item in map(incoming_from_event, events) if item is not None]
-        if items:
+        if not items:
+            continue
+        try:
             await bot.send_message(owner_id, digest_html(rule, items))
-            sent += 1
-        await react_feed.close_digest(event_ids, react_feed.DIGESTED)
+        except Exception:
+            # Telegram may have accepted it: a second summary is worse than a missing one.
+            log.exception("telegram react: digest for rule %s, delivery unknown", rule.id)
+            await react_feed.close_digest(taken, react_feed.DIGESTED, react_feed.UNKNOWN)
+            continue
+        sent += 1
     return sent

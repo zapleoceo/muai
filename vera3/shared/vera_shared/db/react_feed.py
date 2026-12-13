@@ -10,6 +10,8 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_react import TelegramReactLog
 from vera_shared.timeutil import utc_naive_now
 
+CLAIMED = "claimed"
+UNKNOWN = "unknown"
 QUEUED = "queued"
 DIGESTED = "digested"
 DROPPED = "dropped"
@@ -48,10 +50,27 @@ async def queued_digests() -> dict[int, list[tuple[int, datetime]]]:
     return waiting
 
 
-async def close_digest(event_ids: list[int], outcome: str) -> None:
+async def settle(event_id: int, outcome: str) -> None:
+    """The claimed row gets its real outcome once the action is over."""
     async with get_session() as db:
         await db.execute(update(TelegramReactLog).where(
+            TelegramReactLog.event_id == event_id, TelegramReactLog.outcome == CLAIMED).values(
+            outcome=outcome))
+
+
+async def take_digest(event_ids: list[int]) -> list[int]:
+    """queued → digested before the summary is sent; only the rows this caller won."""
+    async with get_session() as db:
+        taken = (await db.scalars(update(TelegramReactLog).where(
             TelegramReactLog.event_id.in_(event_ids), TelegramReactLog.outcome == QUEUED).values(
+            outcome=DIGESTED).returning(TelegramReactLog.event_id))).all()
+    return sorted(taken)
+
+
+async def close_digest(event_ids: list[int], frm: str, outcome: str) -> None:
+    async with get_session() as db:
+        await db.execute(update(TelegramReactLog).where(
+            TelegramReactLog.event_id.in_(event_ids), TelegramReactLog.outcome == frm).values(
             outcome=outcome))
 
 

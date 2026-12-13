@@ -56,15 +56,25 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
     if item is None or item.at < utc_naive_now() - max_age():
         return None
     rule = match(rules, item)
-    if rule is None or rule.action == "none" or await react_log.already_handled(event.id):
+    if rule is None or rule.action == "none":
         return None
     if rule.action == "digest":
-        outcome = react_feed.QUEUED
-    elif rule.action == "draft":
-        outcome = await draft(bot, owner_id, item, rule)
-    else:
-        outcome = await react_notify.notify(bot, owner_id, item, rule)
-    await react_log.record(event.id, rule.id, rule.action, outcome)
+        return react_feed.QUEUED if await react_log.record(
+            event.id, rule.id, rule.action, react_feed.QUEUED) else None
+    # The unique event_id makes this row the claim: whoever inserts it acts, once. It is
+    # written before anything leaves, so neither a second worker nor a crash can repeat it.
+    if not await react_log.record(event.id, rule.id, rule.action, react_feed.CLAIMED):
+        return None
+    try:
+        if rule.action == "draft":
+            outcome = await draft(bot, owner_id, item, rule)
+        else:
+            outcome = await react_notify.notify(bot, owner_id, item, rule)
+    except Exception:
+        # Telegram may have accepted the message before failing: never retried on its own.
+        log.exception("telegram react: event %s, delivery unknown", event.id)
+        outcome = react_feed.UNKNOWN
+    await react_feed.settle(event.id, outcome)
     return outcome
 
 
@@ -84,7 +94,6 @@ async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[
         outcome = await _react(bot, owner_id, event, rules, draft or draft_hook())
         if outcome is not None:
             outcomes.append(outcome)
-        # After the reaction: a failed send is retried on the next pass, not skipped.
         await react_log.advance(event.id)
     await react_notify.send_due_digests(bot, owner_id, rules)
     return outcomes
