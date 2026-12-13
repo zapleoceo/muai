@@ -11,10 +11,11 @@ from mcp.server.auth.settings import (
     RevocationOptions,
 )
 from pydantic import AnyHttpUrl
+from vera_shared import telegram_duet as duet
 
 from vera_mcp.auth import load_room_tokens, load_tokens
 
-PUBLIC_ORIGIN = "https://dima.veranda.my"
+PUBLIC_ORIGIN = duet.OAUTH_ORIGIN
 RESOURCE = f"{PUBLIC_ORIGIN}/mcp"
 SCOPES = ["room:read", "room:write"]
 MEMORY_SCOPE_NAMES = ["memory:read", "memory:write"]
@@ -68,6 +69,9 @@ def validate_config() -> None:
 
 
 def settings() -> AuthSettings:
+    # Registration advertises supported scopes; only a separately pinned client
+    # and an owner's approval can obtain an actual Telegram grant.
+    scopes = SCOPES + MEMORY_SCOPE_NAMES + duet.SCOPES
     return AuthSettings(
         issuer_url=AnyHttpUrl(PUBLIC_ORIGIN),
         resource_server_url=AnyHttpUrl(RESOURCE),
@@ -75,8 +79,7 @@ def settings() -> AuthSettings:
         required_scopes=SCOPES,
         # Области обоих ресурсов: какой из них получит токен, решает authorize.
         client_registration_options=ClientRegistrationOptions(
-            enabled=True, valid_scopes=SCOPES + MEMORY_SCOPE_NAMES,
-            default_scopes=SCOPES + MEMORY_SCOPE_NAMES),
+            enabled=True, valid_scopes=scopes, default_scopes=scopes),
         revocation_options=RevocationOptions(enabled=True),
     )
 

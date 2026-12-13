@@ -21,6 +21,7 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
+from vera_shared import telegram_duet as duet
 from vera_shared.office.acl import (
     OfficePrincipal,
     check_disjoint,
@@ -204,6 +205,7 @@ class BearerAuthMiddleware:
                 "/.well-known/oauth-authorization-server",
                 "/.well-known/oauth-protected-resource/mcp",
                 "/.well-known/oauth-protected-resource/mcp/memory",
+                "/.well-known/oauth-protected-resource/mcp/telegram",
                 "/authorize", "/token", "/register", "/revoke",
                 "/oauth/internal/consent"}):
             from vera_mcp.oauth_discovery import discovery_response
@@ -214,6 +216,9 @@ class BearerAuthMiddleware:
             scope[REALM_SCOPE_KEY] = ROOM_REALM
             await self.app(scope, receive, send)
             return
+        if path == duet.PATH:
+            await self._telegram(scope, receive, send)
+            return
         if path == MEMORY_PATH:
             await self._memory(scope, receive, send)
             return
@@ -223,7 +228,7 @@ class BearerAuthMiddleware:
         kind = static_source_kind(room_client or client or DEFAULT_CLIENT)
         if room_client is None and self.room_oauth is not None and provided:
             grant = await self.room_oauth.load_access_token(provided)
-            if grant is not None:
+            if grant is not None and grant.resource == f"{duet.OAUTH_ORIGIN}/mcp":
                 room_client = grant.subject
                 kind = getattr(grant, "source_kind", AGENT)
         if client is None and room_client is None:
@@ -247,6 +252,23 @@ class BearerAuthMiddleware:
         # Род автора — свойство токена, не имени: его читает record_event (room/source_kind).
         with writing_as(kind):
             await self.app(scope, receive, send)
+
+    async def _telegram(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from vera_mcp.oauth_discovery import TELEGRAM_METADATA_PATH
+        from vera_mcp.telegram_tools import DUET_SCOPES_KEY
+
+        provided = bearer_of(scope.get("headers", []))
+        grant = (await self.room_oauth.load_telegram_token(provided)
+                 if self.room_oauth and duet.pinned_client() and provided else None)
+        if grant is None:
+            challenge = f'Bearer resource_metadata="{duet.OAUTH_ORIGIN}{TELEGRAM_METADATA_PATH}"'
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": challenge})(scope, receive, send)
+            return
+        # No forwarding header can substitute the subject authenticated by the issuer.
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        CLIENT_SCOPE_KEY: grant.subject, REALM_SCOPE_KEY: duet.TELEGRAM,
+                        DUET_SCOPES_KEY: frozenset(grant.scopes)}, receive, send)
 
     async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
         """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.

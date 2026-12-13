@@ -53,6 +53,8 @@ class QueueView(BaseModel):
     generated_at: datetime
     tab: str
     counts: dict[str, int]
+    # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
+    done_day: dict[str, int] = {}
     items: list[QueueItem]
 
 

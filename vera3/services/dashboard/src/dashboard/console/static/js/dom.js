@@ -2,7 +2,7 @@
 
 /**
  * @param {string} tag
- * @param {Record<string, unknown>} [props] class, свойства DOM, on* — обработчики, data-* и aria-*
+ * @param {Record<string, unknown>} [props] class, свойства DOM, on* — обработчики, data-*, aria-* и role
  * @param {...(Node|string|null|undefined|false)} children
  * @returns {HTMLElement}
  */
@@ -11,7 +11,7 @@ export function h(tag, props = {}, ...children) {
   for (const [key, value] of Object.entries(props)) {
     if (value === null || value === undefined) continue;
     if (key === "class") node.className = String(value);
-    else if (key.startsWith("data-") || key.startsWith("aria-")) node.setAttribute(key, String(value));
+    else if (key.startsWith("data-") || key.startsWith("aria-") || key === "role") node.setAttribute(key, String(value));
     else node[key] = value;
   }
   node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));

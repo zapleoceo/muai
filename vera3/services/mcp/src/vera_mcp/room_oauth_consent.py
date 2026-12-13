@@ -8,6 +8,7 @@ import secrets
 from urllib.parse import urlencode
 
 from mcp.server.auth.provider import AuthorizationParams, OAuthClientInformationFull
+from vera_shared import telegram_duet as duet
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
 from vera_shared.room.source_kind import AGENT, SOURCE_KINDS, check_source_kind
@@ -40,8 +41,8 @@ class RoomOAuthConsentMixin:
                     "actors": sorted(actors_for(realm)) if realm else [],
                     "source_kinds": list(SOURCE_KINDS)}
 
-    async def approve_pending(self, ticket: str, actor: str,
-                              source_kind: str = AGENT) -> str | None:
+    async def approve_pending(self, ticket: str, actor: str, source_kind: str = AGENT, *,
+                              allow_telegram_send: bool = False) -> str | None:
         """Internal dashboard call only; consumes a ticket once and returns redirect."""
         check_source_kind(source_kind)
         async with get_session() as db:
@@ -50,11 +51,20 @@ class RoomOAuthConsentMixin:
                 return None
             params = AuthorizationParams.model_validate_json(row.data_json)
             realm = realm_of_resource(params.resource)
-            if realm is None or actor not in actors_for(realm):
+            if (realm is None or actor not in actors_for(realm)
+                    or not duet.client_for_realm(realm, row.client_id)):
                 return None
+            # Telegram tokens never write room events, so the role is fixed, not chosen.
+            if realm == duet.TELEGRAM and source_kind != AGENT:
+                raise ValueError("telegram grants are always source_kind=agent")
+            scopes = params.scopes or SCOPES
+            if realm == duet.TELEGRAM and not allow_telegram_send:
+                scopes = [s for s in scopes if s != duet.SEND]
+                if not scopes:
+                    return None
             code = secrets.token_urlsafe(32)
             code_data = {
-                "scopes": params.scopes or SCOPES,
+                "scopes": scopes,
                 "expires_at": expiry_after(CODE_SECONDS).timestamp(),
                 "client_id": row.client_id,
                 "code_challenge": params.code_challenge,

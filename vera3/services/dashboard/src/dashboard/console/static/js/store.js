@@ -26,7 +26,7 @@ async function load() {
   const [work, me, done, overview, sla] = await Promise.all([
     api.queue("work"), api.queue("me"), api.queue("done"), api.overview(), api.sla(1),
   ]);
-  return { groups: groups([...me.items, ...work.items, ...done.items]), overview, sla };
+  return { groups: groups([...me.items, ...work.items, ...done.items]), overview, sla, doneDay: done.done_day };
 }
 
 /** Несколько экранов в одном цикле получают один ответ, а не по запросу каждый. */

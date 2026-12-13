@@ -4,8 +4,3 @@
   border-radius: 50%; background: var(--warning); transition: background-color .2s var(--ease);
 }
 [data-live-status][data-state="online"] { background: var(--good); }
-#dock .live-dock { order: 99; margin-inline-start: 8px; }
-@media (max-width: 1023px) {
-  #dock .live-dock { position: absolute; right: 6px; bottom: 6px; margin: 0; }
-  #dock { position: relative; }
-}
