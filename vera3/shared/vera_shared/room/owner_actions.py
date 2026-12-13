@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow
 from vera_shared.room.owner_block import BY_OWNER, clear_all_wait, owner_wait, pause_state
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.questions import QuestionNotFound, QuestionState
+from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
 from vera_shared.timeutil import utc_naive_now
@@ -47,7 +48,8 @@ async def _set_owner_pause(room: str, task_id: str, reason: str, *, paused: bool
             await record_event(s, room=room, task_id=task_id, kind=kind, agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
                                data={"by": BY_OWNER, "actor": actor, "reason": reason,
-                                     "via": via})
+                                     "via": via},
+                               source_kind=HUMAN)
         await s.refresh(row)
         return {**task_dict(row), "changed": changed, "owner_paused": paused}
 
@@ -90,7 +92,8 @@ async def resolve_wait_by_owner(*, room: str, task_id: str, reason: str,
             await record_event(s, room=room, task_id=task_id, kind="wait_resolved",
                                agent=OWNER_AGENT, fencing_token=row.fencing_token, text=reason,
                                data={"by": BY_OWNER, "actor": actor, "reason": reason,
-                                     "via": "dashboard", "was": was})
+                                     "via": "dashboard", "was": was},
+                               source_kind=HUMAN)
         await s.refresh(row)
         return {**task_dict(row), "changed": changed}
 
@@ -128,6 +131,7 @@ async def close_question_by_owner(*, room: str, task_id: str, qid: int, reason: 
         await record_event(s, room=room, task_id=task_id, kind="question_closed",
                            agent=OWNER_AGENT, fencing_token=row.fencing_token, text=reason,
                            data={"by": BY_OWNER, "actor": actor, "qid": qid, "reason": reason,
-                                 "was": prior, "via": "dashboard"})
+                                 "was": prior, "via": "dashboard"},
+                           source_kind=HUMAN)
         await s.flush()
         return {"question": question_dict(q, await _answers_of(s, q)), "changed": True}

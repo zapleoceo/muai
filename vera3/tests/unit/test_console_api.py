@@ -101,8 +101,10 @@ async def test_guards_come_from_e7_policy_with_hits_and_enforce_refused(sqlite_d
             "mode": "enforce", "reason": "пора", "expected_version": 1})
         unknown = await c.post("/console/api/guards/auth", json={
             "mode": "off", "reason": "r", "expected_version": 1})
-    assert view["available"] is True and len(view["items"]) == 5
-    assert {(g["mode"], g["enforceable"]) for g in view["items"]} == {("observe", False)}
+    assert view["available"] is True and len(view["items"]) == 6
+    assert {(g["guard_key"], g["mode"], g["enforceable"]) for g in view["items"]
+            if g["enforceable"]} == {("task_janitor", "observe", True)}
+    assert {g["mode"] for g in view["items"]} == {"observe"}
     assert view["hits"][0]["guard_key"] == "money_and_secrets"
     assert view["hits"][0]["task_id"] == "T-held" and view["hits"][0]["reason"]
     assert enforce.status_code == 422 and unknown.status_code == 404
@@ -178,3 +180,24 @@ def test_summary_counts_misses_and_skips_fresh_unclaimed_tasks():
     assert (view.share_pct, view.median_s, view.p95_s) == (50.0, 15.0, 738.0)
     empty = summarize([], NOW, 7)
     assert empty.share_pct is None and empty.median_s is None
+
+
+@pytest.mark.asyncio
+async def test_queue_and_card_carry_the_janitor_verdict(sqlite_db):
+    from vera_shared.office.janitor import repository as janitor_repo
+    from vera_shared.office.janitor.rules import RETURN_TO_POOL, Verdict
+
+    await seed_tasks()
+    async with get_session() as s:
+        await janitor_repo.insert_hit(s, "main", "T-free", Verdict(
+            RETURN_TO_POOL, "держатель codex пропал: аренда истекла 7 ч назад", "pool:1:x"),
+            mode="observe", applied=False)
+    async with client(console_app()) as c:
+        work = (await c.get("/console/api/queue?tab=work")).json()
+        card = (await c.get("/console/api/tasks/main/T-free")).json()
+        held = (await c.get(CARD)).json()
+    note = work["items"][0]["janitor"]
+    assert (note["verdict"], note["verdict_label"], note["applied"]) == (
+        "janitor_return_to_pool", "возврат в пул", False)
+    assert "codex" in note["reason"] and card["item"]["janitor"] == note
+    assert held["item"]["janitor"] is None
