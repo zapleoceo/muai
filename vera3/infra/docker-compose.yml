@@ -525,7 +525,7 @@ services:
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
       # пульт не показывает задачи этих проектов (по project и префиксу task_id), история цела
-      CONSOLE_HIDDEN_PROJECTS: ${CONSOLE_HIDDEN_PROJECTS:-SINOS}
+      CONSOLE_HIDDEN_PROJECTS: ${CONSOLE_HIDDEN_PROJECTS:-SINOS,SINTOS,Sintegrum OS}
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}

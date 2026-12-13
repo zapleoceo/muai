@@ -19,6 +19,17 @@ def test_matching_by_project_name_and_task_prefix(monkeypatch):
     assert not is_hidden("Vera", "T-4", frozenset())
 
 
+def test_the_compose_default_covers_every_sinos_alias(monkeypatch):
+    monkeypatch.setenv(HIDDEN_ENV, "SINOS,SINTOS,Sintegrum OS")
+    hidden = hidden_projects()
+    for project in ("SINOS", "SinOS", "SintOS", "sintos", "Sintegrum OS", "sintegrum-os"):
+        assert is_hidden(project, "T-1", hidden), project
+    for task_id in ("SINOS-323", "SINTOS-7"):
+        assert is_hidden(None, task_id, hidden), task_id
+    # только проект и префикс task_id: упоминание в заголовке задачу не скрывает
+    assert not is_hidden("Vera", "T-2", hidden) and not is_hidden("Sintegrum", "T-3", hidden)
+
+
 def test_nothing_hidden_by_default(monkeypatch):
     monkeypatch.delenv(HIDDEN_ENV, raising=False)
     assert hidden_projects() == frozenset()
