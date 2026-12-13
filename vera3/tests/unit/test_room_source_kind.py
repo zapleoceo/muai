@@ -1,6 +1,7 @@
-"""Род автора события (076): явный параметр, род токена через MCP, сервисные писатели."""
+"""Род автора события (079): явный параметр, род токена через MCP, сервисные писатели."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 from contextlib import asynccontextmanager
@@ -136,3 +137,65 @@ async def test_oauth_grant_role_survives_exchange_and_refresh(monkeypatch, sqlit
         assert (grant.subject, grant.source_kind) == ("dot", "test")
         await _open(c, refreshed["access_token"], "T-oauth")
     assert await _kinds(sqlite_db, "T-oauth") == [("dot", "test")]
+
+
+@pytest.mark.asyncio
+async def test_parallel_requests_keep_their_own_kind_and_reset_the_context(
+        monkeypatch, sqlite_db):
+    monkeypatch.setenv("ROOM_TOKENS", f"claude:{ROOM_CLAUDE},smoke:{ROOM_SMOKE}")
+    monkeypatch.setenv("ROOM_SOURCE_KINDS", "smoke:test")
+    calls = [(ROOM_SMOKE if i % 2 else ROOM_CLAUDE, f"T-par-{i}") for i in range(12)]
+    async with _client() as c:
+        await asyncio.gather(*(_open(c, token, task_id) for token, task_id in calls))
+        assert current_source_kind() is None
+    for token, task_id in calls:
+        expected = ("smoke", "test") if token == ROOM_SMOKE else ("claude", "agent")
+        assert await _kinds(sqlite_db, task_id) == [expected]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_argument_cannot_set_the_kind(monkeypatch, sqlite_db):
+    monkeypatch.setenv("ROOM_TOKENS", f"claude:{ROOM_CLAUDE}")
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "room_task_open",
+        "arguments": {"task_id": "T-forged", "source_kind": "service"}}}
+    async with _client() as c:
+        r = await c.post("/mcp", json=rpc,
+                         headers={**HEADERS, "Authorization": f"Bearer {ROOM_CLAUDE}"})
+    assert r.status_code == 200
+    assert await _kinds(sqlite_db, "T-forged") in ([], [("claude", "agent")])
+
+
+@pytest.mark.asyncio
+async def test_client_cannot_pick_its_kind_in_registration_or_authorize(
+        monkeypatch, sqlite_db):
+    monkeypatch.setenv("ROOM_OAUTH_ENABLED", "1")
+    monkeypatch.setenv("ROOM_OAUTH_ACTORS", "dot")
+    monkeypatch.setenv("ROOM_OAUTH_KEY", OAUTH_KEY)
+    monkeypatch.setenv("INTERNAL_SECRET", "test-internal-secret")
+    verifier = "test-verifier-" + "b" * 64
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    async with _client() as c:
+        cred = (await c.post("/register", json={
+            "redirect_uris": ["https://chatgpt.com/oauth/callback"], "client_name": "t",
+            "token_endpoint_auth_method": "client_secret_post", "source_kind": "human",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"], "scope": "room:read room:write"})).json()
+        started = await c.get("/authorize", params={
+            "response_type": "code", "client_id": cred["client_id"],
+            "redirect_uri": "https://chatgpt.com/oauth/callback",
+            "code_challenge": challenge, "code_challenge_method": "S256", "state": "s",
+            "scope": "room:read room:write", "resource": RESOURCE, "source_kind": "service"},
+            follow_redirects=False)
+        ticket = parse_qs(urlparse(started.headers["location"]).query)["ticket"][0]
+        approved = await c.post("/oauth/internal/consent",
+                                headers={"X-Internal-Secret": "test-internal-secret"},
+                                json={"ticket": ticket, "actor": "dot"})
+        code = parse_qs(urlparse(approved.json()["redirect_uri"]).query)["code"][0]
+        token = (await c.post("/token", data={
+            "grant_type": "authorization_code", "code": code, "code_verifier": verifier,
+            "redirect_uri": "https://chatgpt.com/oauth/callback", "resource": RESOURCE,
+            "client_id": cred["client_id"], "client_secret": cred["client_secret"]})).json()
+    grant = await RoomOAuthProvider().load_access_token(token["access_token"])
+    assert grant.source_kind == "agent"

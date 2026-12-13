@@ -851,10 +851,10 @@ the same transaction. Already acked questions and answer rows remain unchanged.
 The single `cancelled` audit event records the cancellation reason and the
 withdrawn question IDs; authorization and fencing rules are unchanged.
 
-## Род автора события (`source_kind`, миграция 076)
+## Род автора события (`source_kind`, миграция 079)
 
 Кто написал событие журнала — свойство токена, а не догадка по имени.
-`room_task_events.source_kind` — `human | agent | service | test` или NULL (строка до 076
+`room_task_events.source_kind` — `human | agent | service | test` или NULL (строка до 079
 либо писатель вне контекста). Модуль `vera_shared/room/source_kind.py`:
 
 - `record_event(..., source_kind=None)`: явный параметр побеждает; без него берётся
@@ -873,7 +873,20 @@ withdrawn question IDs; authorization and fencing rules are unchanged.
   `owner_task_actions`, `recovery`) — `human`.
 - `list_events`/`room_task_history` отдают поле `source_kind`.
 
-Миграция `infra/migrations/076_room_event_source_kind.sql`: `room_task_events.source_kind
+**Род не даёт прав и не задаётся клиентом.** Сервер выводит его только из проверенной
+роли: токена (`ROOM_SOURCE_KINDS` в env сервера), гранта (выбор владельца) или серверного
+кода. Ни один MCP-инструмент не принимает `source_kind` аргументом (лишний аргумент
+ничего не меняет); у OAuth-клиента нет способа выбрать род — ни метаданными `/register`,
+ни параметрами `/authorize`: значение «Writes as» приходит только из формы согласия,
+которую отправляет владелец (сессия владельца + проверка `Origin`), страница всегда
+открывается с `agent`, внутренний `/oauth/internal/consent` закрыт `INTERNAL_SECRET`.
+`source_kind` нигде не участвует в проверках доступа, аренды, fencing или маршрутизации:
+его читает только пульт, чтобы не показывать сервисы и проверки исполнителями. Тесты:
+`tests/unit/test_room_source_kind.py` (параллельные запросы с разными токенами, сброс
+контекста после запроса, подделка аргументом, `/register` и `/authorize`),
+`tests/unit/test_room_oauth.py` (форма согласия).
+
+Миграция `infra/migrations/079_room_event_source_kind.sql`: `room_task_events.source_kind
 VARCHAR(16)` NULL без DEFAULT (правка каталога; старые строки — NULL, по ним пульт держит
 запасную проверку по имени) и `room_oauth_grants.source_kind VARCHAR(16) NOT NULL DEFAULT
 'agent'` (fast default PG 11+, выданные гранты — агенты). CHECK `ck_room_task_events_source_kind`

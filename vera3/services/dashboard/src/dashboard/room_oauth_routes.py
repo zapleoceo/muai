@@ -94,7 +94,7 @@ async def room_oauth_consent(request: Request) -> Response:
         return HTMLResponse("Unsupported redirect URI", status_code=400, headers=HEADERS)
     actors = "".join(f"<option value='{html.escape(a)}'>{html.escape(a)}</option>"
                      for a in data["actors"])
-    # Род автора событий (076): сервисы и проверки не попадают в исполнители пульта.
+    # Род автора событий (079): сервисы и проверки не попадают в исполнители пульта.
     kinds = "".join(f"<option value='{html.escape(k)}'{' selected' if k == 'agent' else ''}>"
                     f"{html.escape(k)}</option>" for k in data.get("source_kinds", ["agent"]))
     memory = data.get("realm") == "memory"

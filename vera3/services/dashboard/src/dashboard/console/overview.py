@@ -53,7 +53,7 @@ def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> li
 
 def executors(leases: list[tuple[str, ActiveTask]], done: list[tuple[str | None, datetime]],
               seen: dict[str, datetime], now: datetime,
-              kinds: dict[str, str] | None = None) -> list[Executor]:
+              kinds: dict[str, frozenset[str]] | None = None) -> list[Executor]:
     kinds = kinds or {}
     held: dict[str, list[ActiveTask]] = {}
     for agent, task in leases:

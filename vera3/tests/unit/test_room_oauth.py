@@ -173,6 +173,41 @@ async def test_dashboard_consent_requires_owner_and_same_origin(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_only_the_signed_in_owner_form_sets_the_source_kind(monkeypatch):
+    monkeypatch.setenv("ROOM_OAUTH_ENABLED", "1")
+    posted: list[str | None] = []
+
+    async def fake_internal(method: str, *, ticket: str, actor: str | None = None,
+                            source_kind: str | None = None):
+        if method == "GET":
+            return httpx.Response(200, json={
+                "client_id": "c", "client_name": "x",
+                "redirect_uri": "https://chatgpt.com/oauth/callback", "scopes": SCOPES,
+                "actors": ["dot"], "source_kinds": ["human", "agent", "service", "test"]})
+        posted.append(source_kind)
+        return httpx.Response(200, json={"redirect_uri": "https://chatgpt.com/cb?code=x"})
+
+    monkeypatch.setattr(room_oauth_routes, "_internal", fake_internal)
+    url = "/room/oauth/consent?ticket=t&source_kind=service"
+    form = {"ticket": "t", "actor": "dot", "source_kind": "human"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dashboard_app),
+                                 base_url=PUBLIC_ORIGIN) as c:
+        assert (await c.post(url, data=form, headers={"Origin": PUBLIC_ORIGIN})
+                ).status_code == 401
+        cookie, _ = issue_session()
+        c.cookies.set("vera3_session", cookie)
+        page = await c.get(url)
+        assert "<option value='agent' selected>" in page.text
+        assert "value='service' selected" not in page.text
+        assert (await c.post(url, data=form, headers={"Origin": "https://evil.example"})
+                ).status_code == 403
+        assert posted == []
+        await c.post(url, data={"ticket": "t", "actor": "dot"},
+                     headers={"Origin": PUBLIC_ORIGIN}, follow_redirects=False)
+    assert posted == ["agent"]
+
+
+@pytest.mark.asyncio
 async def test_dashboard_to_mcp_internal_consent_round_trip(monkeypatch, sqlite_db):
     monkeypatch.setenv("ROOM_OAUTH_ENABLED", "1")
     monkeypatch.setenv("ROOM_OAUTH_ACTORS", "dot")

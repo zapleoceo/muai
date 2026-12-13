@@ -1,6 +1,6 @@
 """Durable, room-scoped OAuth state. Secret values are never stored in cleartext.
 
-`room_oauth_grants.source_kind` (migration 076) is the writer role the owner picked at consent."""
+`room_oauth_grants.source_kind` (migration 079) is the writer role the owner picked at consent."""
 from __future__ import annotations
 
 from datetime import datetime

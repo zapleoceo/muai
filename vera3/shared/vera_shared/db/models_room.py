@@ -1,4 +1,4 @@
-"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 076)."""
+"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -153,7 +153,7 @@ class RoomTaskEventRow(Base):
     fencing_token: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     data: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
-    # NULL = строка до 076 или писатель вне контекста writing_as (см. room/source_kind)
+    # NULL = строка до 079 или писатель вне контекста writing_as (см. room/source_kind)
     source_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 

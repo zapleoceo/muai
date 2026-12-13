@@ -1,4 +1,4 @@
-"""Миграция 076 на живом Postgres (изолированная схема).
+"""Миграция 079 на живом Postgres (изолированная схема).
 
 Идемпотентна; старые события остаются NULL, старые гранты получают 'agent'; CHECK держит
 четыре рода и после повторного наката; record_event пишет род через ORM в эту колонку.
@@ -17,13 +17,13 @@ from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.room.task_events import record_event
 
 MIGRATION = (Path(__file__).resolve().parents[2]
-             / "infra/migrations/076_room_event_source_kind.sql")
+             / "infra/migrations/079_room_event_source_kind.sql")
 URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
     not (os.getenv("RUN_INTEGRATION_TESTS") or os.getenv("TEST_DATABASE_URL")),
     reason="requires isolated PostgreSQL")]
 
-# Таблицы до 076 в объёме, который она трогает (полная DDL — 047/048/067).
+# Таблицы до 079 в объёме, который она трогает (полная DDL — 047/048/067).
 BEFORE = """
 CREATE TABLE schema_migrations (version text PRIMARY KEY, note text,
                                 applied_at timestamp DEFAULT now());
@@ -66,7 +66,7 @@ async def test_migration_is_idempotent_and_keeps_old_rows(db):
     assert await c.fetchval("SELECT source_kind FROM room_task_events") is None
     assert await c.fetchval("SELECT source_kind FROM room_oauth_grants") == "agent"
     assert await c.fetchval("SELECT count(*) FROM schema_migrations "
-                            "WHERE version = '076_room_event_source_kind'") == 1
+                            "WHERE version = '079_room_event_source_kind'") == 1
     valid = await c.fetch("SELECT conname, convalidated FROM pg_constraint "
                           "WHERE conname LIKE 'ck_%_source_kind' ORDER BY 1")
     assert [(r["conname"], r["convalidated"]) for r in valid] == [

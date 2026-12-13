@@ -1,11 +1,11 @@
--- 076 (Офис v2): род автора события задачи — human | agent | service | test.
+-- 079 (Офис v2): род автора события задачи — human | agent | service | test.
 --   * room_task_events.source_kind — NULLABLE VARCHAR(16), без DEFAULT. Почему не
 --     NOT NULL DEFAULT 'agent': (1) ADD COLUMN без DEFAULT — правка только каталога, без
 --     перезаписи таблицы; (2) старые строки честно остаются NULL = «род неизвестен»: по ним
 --     пульт держит запасную проверку по имени (e2e-, smoke-, watchdog-). DEFAULT 'agent'
 --     записал бы сторожа и проверки в исполнители задним числом.
 --   * room_oauth_grants.source_kind — NOT NULL DEFAULT 'agent': у гранта род обязан быть,
---     а все выданные до 076 гранты — агенты. Константный DEFAULT в PG 11+ тоже правка
+--     а все выданные до 079 гранты — агенты. Константный DEFAULT в PG 11+ тоже правка
 --     каталога (fast default), таблица не перезаписывается.
 --   * CHECK ставится NOT VALID (короткая блокировка на ALTER), а VALIDATE идёт отдельной
 --     транзакцией: проверка существующих строк держит SHARE UPDATE EXCLUSIVE и не мешает
@@ -49,7 +49,7 @@ ALTER TABLE room_task_events VALIDATE CONSTRAINT ck_room_task_events_source_kind
 ALTER TABLE room_oauth_grants VALIDATE CONSTRAINT ck_room_oauth_grants_source_kind;
 
 INSERT INTO schema_migrations (version, note)
-VALUES ('076_room_event_source_kind',
+VALUES ('079_room_event_source_kind',
         'room_task_events.source_kind (nullable) and room_oauth_grants.source_kind '
         '(default agent), CHECK human/agent/service/test')
 ON CONFLICT (version) DO NOTHING;
