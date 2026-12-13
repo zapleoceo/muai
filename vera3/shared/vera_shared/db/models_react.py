@@ -41,6 +41,7 @@ class TelegramReactRule(Base):
     digest_minutes: Mapped[int | None] = mapped_column(Integer)
     instructions: Mapped[str | None] = mapped_column(Text)
     allow_llm: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    llm_notice_due: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 

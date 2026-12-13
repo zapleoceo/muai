@@ -37,8 +37,7 @@ def notice_html(item: Incoming, rule: Rule) -> str:
 async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
     """One message to the owner, within the hourly limit; over it, one note per hour."""
     since = utc_naive_now() - timedelta(hours=1)
-    # The loop has already claimed this event, so its own row is in the count.
-    if await react_log.count_since("notify", since) > settings.notify_per_hour():
+    if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
         if await react_feed.outcomes_since(RATE_LIMITED, since) == 0:
             await bot.send_message(owner_id, LIMIT_NOTE)
         return RATE_LIMITED

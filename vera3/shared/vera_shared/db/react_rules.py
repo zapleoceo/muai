@@ -90,6 +90,20 @@ async def enabled_rules() -> list[Rule]:
     return [r for r in await list_rules() if r.enabled]
 
 
+_SCOPE = ("enabled", "chat_ids", "sender_ids", "chat_kinds", "keywords", "weekdays",
+          "hour_from", "hour_to", "tz")
+_DEFAULTS = {"enabled": True, "tz": DEFAULT_TZ}
+
+
+def _sends_more_to_model(old: TelegramReactRule | None, new: dict[str, Any]) -> bool:
+    """Owner hears whenever a rule starts, or keeps but re-scopes, feeding chats to a model."""
+    if not new.get("allow_llm"):
+        return False
+    if old is None or not old.allow_llm:
+        return True
+    return any(getattr(old, key) != new.get(key, _DEFAULTS.get(key)) for key in _SCOPE)
+
+
 async def set_rule(rule_id: int | None = None, **values: Any) -> Rule:
     """Create (rule_id None) or replace a rule; raises RuleInvalid, LookupError."""
     clean = validate(values)
@@ -98,17 +112,34 @@ async def set_rule(rule_id: int | None = None, **values: Any) -> Rule:
         if rule_id is None:
             if len((await db.scalars(select(TelegramReactRule.id))).all()) >= MAX_RULES:
                 raise RuleInvalid(f"at most {MAX_RULES} rules")
-            row = TelegramReactRule(created_at=now, updated_at=now, **clean)
+            row = TelegramReactRule(created_at=now, updated_at=now, **clean,
+                                    llm_notice_due=_sends_more_to_model(None, clean))
             db.add(row)
         else:
             row = await db.get(TelegramReactRule, rule_id)
             if row is None:
                 raise LookupError(f"rule {rule_id} not found")
+            if _sends_more_to_model(row, clean):
+                row.llm_notice_due = True
             for key, value in clean.items():
                 setattr(row, key, value)
             row.updated_at = now
         await db.flush()
         return _rule(row)
+
+
+async def llm_notices_due() -> list[Rule]:
+    async with get_session() as db:
+        rows = (await db.scalars(select(TelegramReactRule).where(
+            TelegramReactRule.llm_notice_due.is_(True)).order_by(TelegramReactRule.id))).all()
+        return [_rule(r) for r in rows]
+
+
+async def llm_notice_sent(rule_id: int) -> None:
+    async with get_session() as db:
+        row = await db.get(TelegramReactRule, rule_id)
+        if row is not None:
+            row.llm_notice_due = False
 
 
 async def delete_rule(rule_id: int) -> bool:

@@ -29,10 +29,14 @@ async def record(event_id: int, rule_id: int | None, action: str, outcome: str) 
     return True
 
 
-async def count_since(action: str, since: datetime) -> int:
+async def count_since(action: str, since: datetime,
+                      outcomes: tuple[str, ...] | None = None) -> int:
+    """outcomes narrows it to what was actually done (not claims or refusals)."""
+    where = [TelegramReactLog.action == action, TelegramReactLog.created_at >= since]
+    if outcomes is not None:
+        where.append(TelegramReactLog.outcome.in_(outcomes))
     async with get_session() as db:
-        return await db.scalar(select(func.count(TelegramReactLog.id)).where(
-            TelegramReactLog.action == action, TelegramReactLog.created_at >= since)) or 0
+        return await db.scalar(select(func.count(TelegramReactLog.id)).where(*where)) or 0
 
 
 async def cursor() -> int | None:

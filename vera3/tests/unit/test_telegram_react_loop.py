@@ -152,6 +152,17 @@ async def test_one_message_stored_as_two_events_gets_one_action(sqlite_db, on, a
     assert await react_loop.tick(bot, OWNER) == []
 
 
+async def test_live_row_and_its_backfilled_twin_without_chat_type_notify_once(sqlite_db, on):
+    """Astra's reproduction (#9330): tg:11:7 from the live path, tg:-11:7 from the backfill."""
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    await stored("same", chat_id=11, kind="group", chat_type="chat", msg_id=7)
+    await stored("same", chat_id=-11, kind="group", msg_id=7)
+    await react_loop.tick(bot, OWNER)
+    assert len(bot.sent) == 1 and len(await journal()) == 1
+
+
 async def test_events_without_a_message_id_fall_back_to_the_event_id(sqlite_db, on):
     bot = BotDouble()
     await a_rule()

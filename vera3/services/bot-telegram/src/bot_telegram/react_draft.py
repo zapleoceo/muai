@@ -15,7 +15,7 @@ from html import escape
 
 import httpx
 from aiogram import Bot
-from vera_shared.db import react_context, react_log
+from vera_shared.db import react_context, react_log, react_rules
 from vera_shared.db.react_rules import Rule
 from vera_shared.llm.client import LLMCallFailed
 from vera_shared.telegram_react import settings
@@ -27,6 +27,9 @@ from bot_telegram.react_prompt import compose
 log = logging.getLogger(__name__)
 EXCERPT_CHARS = 200
 HISTORY = 10
+# Outcomes where the model was actually asked: only these count toward draft_per_hour.
+MODEL_OUTCOMES = ("draft_saved", "owner_draft_kept", "draft_failed", "notified_llm_failed",
+                  "notified_empty")
 USERBOT = "http://ingestor-telegram:8000"
 
 
@@ -63,13 +66,22 @@ async def _say(bot: Bot, owner_id: int, html: str, outcome: str) -> str:
     return outcome
 
 
+async def current(rule: Rule) -> Rule | None:
+    """The rule as stored now: the loop's snapshot may be older than the owner's last edit."""
+    fresh = next((r for r in await react_rules.enabled_rules() if r.id == rule.id), None)
+    return fresh if fresh is not None and fresh.action == "draft" else None
+
+
 async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str:
     """Outcome for react_log; only the owner gets a message from here."""
     if owner_id == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     since = utc_naive_now() - timedelta(hours=1)
-    if await react_log.count_since("draft", since) >= settings.draft_per_hour():
+    if await react_log.count_since("draft", since, MODEL_OUTCOMES) >= settings.draft_per_hour():
         return "rate_limited"
+    rule = await current(rule)
+    if rule is None:
+        return "rule_inactive"
     if not rule.allow_llm:
         return await _say(bot, owner_id, notice_html(
             incoming, rule, "Новое сообщение; черновик без модели выключен (нет allow_llm)"),
@@ -79,6 +91,10 @@ async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str
             incoming, rule, "Новое сообщение; черновик не записать: нет DUET_APPROVAL_SECRET"),
             "notified_no_secret")
     lines = await react_context.chat_lines(incoming.chat_id, incoming.event_id, HISTORY)
+    # Re-read right before the model sees the chat: allow_llm may have been switched off.
+    rule = await current(rule)
+    if rule is None or not rule.allow_llm:
+        return "rule_inactive"
     try:
         text = await compose(rule, incoming.chat_title, lines)
     except LLMCallFailed as exc:
