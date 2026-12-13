@@ -16,12 +16,14 @@ from vera_shared.office.policy.action import GuardAction
 class GuardSpec:
     """enforceable — у правила есть доверенный адаптер: сервер сам видит действие и его
     состояние (не добровольный вопрос исполнителя). Без него enforce не включается: запрет,
-    который исполнитель может не спросить, — не защита (Dot #8687). Сейчас таких нет."""
+    который исполнитель может не спросить, — не защита (Dot #8687). Сейчас такой один —
+    task_janitor: его «действие» совершает сам сервер."""
     key: str
     title: str
     why: str
     check: Callable[[GuardAction], str | None]
     enforceable: bool = False
+    server_side: bool = False  # режим серверного прохода, а не проверка действия исполнителя
 
 
 CATALOG: tuple[GuardSpec, ...] = (
@@ -36,9 +38,16 @@ CATALOG: tuple[GuardSpec, ...] = (
     GuardSpec("untrusted_source_effect", "Внешний источник",
               "внешний эффект по задаче из недоверенного источника",
               rules.untrusted_source_effect),
+    # Не проверка действия, а режим серверного прохода `office.janitor`: на действия
+    # исполнителя не срабатывает, а enforce у него безопасен — сервер сам видит карточку,
+    # и даже в enforce сторож ничего не закрывает (только ожидание, пул и предложение).
+    GuardSpec("task_janitor", "Сторож карточек",
+              "брошенные, сделанные, отменённые и ждущие решения карточки",
+              rules.server_side_only, enforceable=True, server_side=True),
 )
 
 GUARD_KEYS: tuple[str, ...] = tuple(g.key for g in CATALOG)
+ACTION_GUARD_KEYS: tuple[str, ...] = tuple(g.key for g in CATALOG if not g.server_side)
 
 
 def guard_spec(key: str) -> GuardSpec:

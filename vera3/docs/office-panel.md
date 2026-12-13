@@ -76,6 +76,10 @@
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
 «Главной». `state_since` — с какого момента задача в этом состоянии («нет движения 2 ч»).
 У готовых и отменённых задач действий нет.
+`QueueItem.janitor` (`JanitorNote`) — последний вердикт сторожа карточек за 7 дней
+(`janitor_notes`, [office-janitor.md](./office-janitor.md)): `verdict`, `verdict_label`,
+`reason`, `applied` (false — только «сделал бы»). Строка задачи показывает его строкой
+«Сторож сделал бы: …»; карточка — в `item.janitor`.
 
 Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
 `last_seen`, `writer_kinds`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:

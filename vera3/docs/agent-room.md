@@ -740,6 +740,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с держателем
 (`CANDIDATE_STATUSES`); каждая обрабатывается в своей транзакции под `FOR UPDATE`
 (`check_task`), решения принимает чистая `watchdog_rules.decide` (время — аргумент).
+Раз в `JANITOR_EVERY` (15) проходов тот же цикл зовёт `janitor_pass` — сторож брошенных
+карточек Офиса ([office-janitor.md](./office-janitor.md)); его сбой пишется в лог и цикл
+сторожа задач не останавливает.
 
 Правила (`Action` — результат решения):
 - Аренда истекла: одно событие `lease_expired` на пару (задача, `fencing_token`) —
