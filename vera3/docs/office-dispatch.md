@@ -186,9 +186,13 @@ aware-времени в `route()` не ослаблена.
 находит и вне окна `WINDOW` по `created_at` — `offers_repo.reopened`: свободные `open`
 с принятым офером текущей эпохи или с эпохой, начатой внутри окна. Задача, взятая ручным
 claim и отпущенная в `open`, принятого офера не имеет и новой эпохи не получает.
+Экземпляр, который уже принимал задачу и вернул её в `open`, в новой эпохе её не получает
+(`offers_repo.earlier_acceptors`), даже если он единственный кандидат: иначе тот же отказ
+(канарейка A без сессии на проект, брокер без workspace) повторялся бы каждый проход.
+Тогда задача ждёт другого исполнителя, ручного claim или сторожа.
 
 SQL — `office/dispatch/offers_repo.py`: `dispatch_row`, `dispatch_epoch`, `advance_epoch`,
-`reopened`, `task_offers`, `offer_address`, `offer_for_update`, `withdraw_open`.
+`reopened`, `earlier_acceptors`, `task_offers`, `offer_address`, `offer_for_update`, `withdraw_open`.
 
 **Выдача.** `office_wait` отдаёт оферы (`deliverable_offers`, `office/dispatch/delivery.py`)
 только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке. Офер

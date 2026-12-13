@@ -68,6 +68,12 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         .with_for_update())).scalars().all()
 
 
+async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[str]:
+    return set((await s.execute(select(OfficeOfferRow.executor_id).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
+        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.state == "accepted"))).scalars())
+
+
 async def offer_address(s: AsyncSession, offer_id: str) -> tuple[str, str, str] | None:
     """(room, task_id, executor_id) без загрузки объекта: сам офер читается под блокировкой."""
     row = (await s.execute(select(OfficeOfferRow.room, OfficeOfferRow.task_id,

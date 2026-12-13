@@ -49,15 +49,17 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
-async def _reopened(pg_db, handle: str):
+async def _reopened(pg_db, *handles: str):
+    """Принять офер эпохи 1 адресатом и вернуть задачу в open; второй экземпляр свободен."""
     from vera_shared.room import tasks
 
     await open_task(pg_db, "t1")
     old = await offered(pg_db, "t1")
-    first = await accept_offer(handle, old)
+    held = next(h for h in handles if h.split("~")[0] == old.executor_id)
+    first = await accept_offer(held, old)
     await tasks.release(room="main", task_id="t1", agent="claude",
-                        fencing_token=first.fencing_token, status="open", instance=handle)
-    return old, first
+                        fencing_token=first.fencing_token, status="open", instance=held)
+    return old, held, first, next(h for h in handles if h != held)
 
 
 async def test_parallel_passes_after_reopen_advance_the_epoch_once(pg_db):
@@ -65,9 +67,9 @@ async def test_parallel_passes_after_reopen_advance_the_epoch_once(pg_db):
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.office.dispatch import live
 
-    handle = await ready_executor()
+    handles = (await ready_executor(), await ready_executor())
     await set_policy(pg_db, ["claude"])
-    await _reopened(pg_db, handle)
+    await _reopened(pg_db, *handles)
     sent = await asyncio.gather(*(live.offer_due(router(), "main", "t1") for _ in range(4)))
     assert sum(sent) == 1
     async with pg_db() as s:
@@ -84,15 +86,15 @@ async def test_old_and_new_offer_race_gives_one_lease(pg_db):
     from vera_shared.office.dispatch import live
     from vera_shared.office.ports.executor import Accepted, OfferLost
 
-    handle = await ready_executor(max_parallel=2)
+    handles = (await ready_executor(), await ready_executor())
     await set_policy(pg_db, ["claude"])
-    old, first = await _reopened(pg_db, handle)
+    old, held, first, other = await _reopened(pg_db, *handles)
     assert await live.offer_due(router(), "main", "t1") == 1
     async with pg_db() as s:
         new = (await s.execute(select(OfficeOfferRow).where(
             OfficeOfferRow.offer_epoch == 2))).scalar_one()
-    got = await asyncio.gather(outcome(accept_offer(handle, old)),
-                               outcome(accept_offer(handle, new)))
+    got = await asyncio.gather(outcome(accept_offer(held, old)),
+                               outcome(accept_offer(other, new)))
     assert isinstance(got[0], OfferLost) and isinstance(got[1], Accepted)
     assert got[1].fencing_token == first.fencing_token + 1
     async with pg_db() as s:
@@ -100,6 +102,6 @@ async def test_old_and_new_offer_race_gives_one_lease(pg_db):
         claims = (await s.execute(select(RoomTaskEventRow.kind).where(
             RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.kind == "claimed"))).all()
     assert (task.lease_holder, task.fencing_token) == ("claude", got[1].fencing_token)
-    assert len(claims) == 2
+    assert task.holder_instance == other.split("~")[0] and len(claims) == 2
     with pytest.raises(OfferLost):
-        await accept_offer(handle, old)
+        await accept_offer(held, old)

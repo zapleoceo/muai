@@ -125,8 +125,14 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
                 or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
+        # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
+        # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
+        returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
+        eligible = [e for e in ranked if e not in returned]
+        if not eligible:
+            return 0
         tried = {o.executor_id for o in offers}
-        target = next((e for e in ranked if e not in tried), ranked[0])
+        target = next((e for e in eligible if e not in tried), eligible[0])
         offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=room,
                                task_id=task_id, executor_id=target, round=round_no,
                                offer_epoch=epoch, state="sent", sent_at=now,

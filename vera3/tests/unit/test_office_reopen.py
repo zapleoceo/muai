@@ -47,7 +47,8 @@ async def _offers(db) -> list[tuple[int, int, str]]:
     return [tuple(r) for r in rows]
 
 
-async def _accepted(db, handle: str):
+async def _accepted(db, *handles: str):
+    """Принимает выданный офер тем экземпляром, которому он адресован."""
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.office.dispatch import live
 
@@ -55,7 +56,12 @@ async def _accepted(db, handle: str):
     async with db() as s:
         offer = (await s.execute(select(OfficeOfferRow).where(OfficeOfferRow.state == "sent"))
                  ).scalar_one()
-    return offer, await accept_offer(handle, offer)
+    handle = next(h for h in handles if h.split("~")[0] == offer.executor_id)
+    return offer, handle, await accept_offer(handle, offer)
+
+
+async def _two() -> tuple[str, str]:
+    return await ready_executor(max_parallel=2), await ready_executor(max_parallel=2)
 
 
 async def _release(handle: str, fencing: int, status: str) -> None:
@@ -69,18 +75,18 @@ async def test_released_to_open_gets_a_new_epoch_and_one_new_lease(sqlite_db, ca
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.office.dispatch import live
 
-    handle = await ready_executor()
+    a, b = await _two()
     await set_policy(sqlite_db, ["claude"])
     await open_task(sqlite_db, "t1")
-    old, first = await _accepted(sqlite_db, handle)
-    await _release(handle, first.fencing_token, "open")
+    old, held, first = await _accepted(sqlite_db, a, b)
+    await _release(held, first.fencing_token, "open")
 
-    again, second = await _accepted(sqlite_db, handle)
-    assert (again.offer_epoch, again.round) == (2, 1)
+    again, other, second = await _accepted(sqlite_db, a, b)
+    assert (again.offer_epoch, again.round) == (2, 1) and other != held
     assert second.fencing_token == first.fencing_token + 1
     assert await live.offer_due(router(), "main", "t1") == 0
     with pytest.raises(OfferLost):
-        await accept_offer(handle, old)
+        await accept_offer(held, old)
     assert await _offers(sqlite_db) == [(1, 1, "accepted"), (2, 1, "accepted")]
     async with sqlite_db() as s:
         task = await s.get(RoomTaskRow, ("main", "t1"))
@@ -90,11 +96,11 @@ async def test_released_to_open_gets_a_new_epoch_and_one_new_lease(sqlite_db, ca
 async def test_two_passes_after_reopen_advance_the_epoch_once(sqlite_db, canary) -> None:
     from vera_shared.office.dispatch import live
 
-    handle = await ready_executor()
+    a, b = await _two()
     await set_policy(sqlite_db, ["claude"])
     await open_task(sqlite_db, "t1")
-    _, first = await _accepted(sqlite_db, handle)
-    await _release(handle, first.fencing_token, "open")
+    _, held, first = await _accepted(sqlite_db, a, b)
+    await _release(held, first.fencing_token, "open")
     assert await live.live_pass(router()) == 1
     assert await live.live_pass(router()) == 0
     assert await _offers(sqlite_db) == [(1, 1, "accepted"), (2, 1, "sent")]
@@ -107,7 +113,7 @@ async def test_release_not_to_open_keeps_the_epoch(sqlite_db, canary, status: st
     handle = await ready_executor()
     await set_policy(sqlite_db, ["claude"])
     await open_task(sqlite_db, "t1")
-    _, first = await _accepted(sqlite_db, handle)
+    _, _, first = await _accepted(sqlite_db, handle)
     await _release(handle, first.fencing_token, status)
     assert await live.offer_due(router(), "main", "t1") == 0
     assert await _offers(sqlite_db) == [(1, 1, "accepted")]
@@ -133,13 +139,30 @@ async def test_a_task_older_than_the_window_is_reoffered_after_release(sqlite_db
                                                                        canary) -> None:
     from vera_shared.db.models_room import RoomTaskRow
 
-    handle = await ready_executor()
+    a, b = await _two()
     await set_policy(sqlite_db, ["claude"])
     await open_task(sqlite_db, "t1")
-    _, first = await _accepted(sqlite_db, handle)
+    _, held, first = await _accepted(sqlite_db, a, b)
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, ("main", "t1"))).created_at -= timedelta(hours=3)
         await s.commit()
-    await _release(handle, first.fencing_token, "open")
-    again, _ = await _accepted(sqlite_db, handle)
+    await _release(held, first.fencing_token, "open")
+    again, _, _ = await _accepted(sqlite_db, a, b)
     assert (again.offer_epoch, again.round) == (2, 1)
+
+
+async def test_the_executor_that_returned_the_task_is_not_offered_it_again(sqlite_db,
+                                                                          canary) -> None:
+    from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
+    from vera_shared.office.dispatch import live
+
+    handle = await ready_executor()
+    await set_policy(sqlite_db, ["claude"])
+    await open_task(sqlite_db, "t1")
+    _, _, first = await _accepted(sqlite_db, handle)
+    await _release(handle, first.fencing_token, "open")
+    assert await live.live_pass(router()) == 0
+    assert await live.live_pass(router()) == 0
+    async with sqlite_db() as s:
+        assert (await s.get(OfficeTaskDispatchRow, ("main", "t1"))).offer_epoch == 2
+    assert await _offers(sqlite_db) == [(1, 1, "accepted")]
