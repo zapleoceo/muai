@@ -26,6 +26,7 @@ from vera_shared.office.registry.readiness import (
     issue_probe,
     refresh_on_wait,
 )
+from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import (
     naive_at,
     readiness_of,
@@ -47,7 +48,7 @@ async def _locked(s: Any, principal: str, instance: str) -> tuple[LeaseIdentity,
         raise ValueError("pass the instance handle from room_instance_hello")
     row = await repo.executor_for_update(s, ident.instance_id)
     if row is None:
-        raise ValueError("call office_hello first")
+        raise HelloRequired
     return ident, row
 
 

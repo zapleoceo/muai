@@ -175,17 +175,21 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
 - **Ошибки** наружу — только общий код (`error_code`: `tools_disabled`,
   `stale_instance`, `tool_refused`, `already_running`, `transport_error`), без текста
   ответа сервера. Код выхода 2 — отказ или сбой сети.
-- **Признаки ошибок** («instance handle is stale», «call office_hello first», «not
-  enabled») — строковые, пока у сервера нет машинного кода; их связь с реальными ошибками
-  сервера держит `tests/unit/test_office_executor_client_contract.py`.
-- **Текст отказа доходит до клиента.** mcp 2.x показывает текст только у `ToolError`;
-  любое другое исключение уходит как «Error executing tool X» без причины. Поэтому
-  `room_instance_hello` и инструменты исполнителя обёрнуты `expected_errors`
-  (`vera_mcp/tool_errors.py`): ожидаемые отказы из `EXPECTED` (`StaleLease`,
-  `PermissionError`, `ValueError`, `LookupError`) уходят как `ToolError` со своим
-  текстом. Без этого клиент не узнавал устаревший handle и не перерегистрировался
-  (первый запуск на Acer 13.12, room #8855). Контрактный тест гоняет отказы через
-  настоящий `MCPServer`, то есть ровно то, что видит клиент.
+- **Явные отказы сервера** — три, фиксированным кодом и коротким текстом
+  (`vera_mcp/tool_errors.py`, `REFUSALS`; Dot, room #8862):
+  `stale_instance` (`StaleInstance`: handle устарел — новый экземпляр),
+  `hello_required` (`HelloRequired` из `office/registry/refusals.py` — повтор
+  `office_hello`), `tools_disabled` (`ToolsDisabled` — выход). Их отдаёт обёртка
+  `contract_refusals` (`refusal_text`) на `room_instance_hello` и инструментах исполнителя.
+  Текст исключения наружу не идёт. Всё остальное, включая `ValueError`, `LookupError`
+  и `PermissionError` из зависимостей, остаётся непрозрачным: mcp 2.x отдаёт
+  «Error executing tool X» без причины. Клиент на такой отказ отвечает выходом без
+  нового экземпляра (`tool_refused`). Без явных кодов клиент не узнавал устаревший handle
+  (первый запуск на Acer 13.12, room #8855). Сквозной контракт на синтетике — настоящий
+  `Client` против настоящего `MCPServer` поверх SQLite — держит
+  `tests/unit/test_office_executor_client_contract.py`: stale восстанавливается штатно,
+  disabled и неожиданный отказ не ведут к новой регистрации, внутренний текст не
+  попадает в ответ.
 
 Условия запуска на машине (Dot, room #8830):
 - Только после явного «ок» владельца и включения флага для этого токена. До того клиент

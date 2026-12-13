@@ -16,7 +16,9 @@ import office_executor_client as oec  # noqa: E402
 from executor_state import StateBusy, StateFile  # noqa: E402
 from room_mcp_client import ToolError  # noqa: E402
 
-STALE = "instance handle is stale or not yours; call room_instance_hello"
+STALE = "Error executing tool office_wait: stale_instance: instance handle is stale"
+HELLO = "Error executing tool office_wait: hello_required: call office_hello first"
+DISABLED = "Error executing tool office_wait: tools_disabled: not enabled for this token"
 
 
 class Server:
@@ -94,10 +96,10 @@ def test_only_a_stale_handle_during_wait_creates_a_new_instance(state) -> None:
     server.fail["office_wait"] = [ToolError(STALE)]
     client.beat()
     assert _names(server).count("room_instance_hello") == 2
-    server.fail["office_wait"] = [ToolError("call office_hello first")]
+    server.fail["office_wait"] = [ToolError(HELLO)]
     client.beat()
     assert _names(server).count("room_instance_hello") == 2
-    server.fail["office_wait"] = [ToolError("office executor tools are not enabled for claude")]
+    server.fail["office_wait"] = [ToolError(DISABLED)]
     with pytest.raises(ToolError):
         client.beat()
     assert _names(server).count("room_instance_hello") == 2
@@ -156,7 +158,7 @@ def test_redirects_are_refused() -> None:
 
 def test_errors_surface_only_as_safe_codes(tmp_path, monkeypatch, capsys) -> None:
     def refuse(*_a, **_k):
-        raise ToolError("office executor tools are not enabled for claude; secret detail")
+        raise ToolError(DISABLED + "; secret detail")
 
     monkeypatch.setenv("ROOM_MCP_TOKEN", "t" * 40)
     monkeypatch.delenv("VERA_MCP_URL", raising=False)

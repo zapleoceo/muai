@@ -1,107 +1,143 @@
-"""Строковые признаки клиента исполнителя совпадают с реальными ошибками сервера.
+"""Сквозной контракт клиента исполнителя и сервера, на синтетике (Dot, room #8830, #8862).
 
-Клиент решает «новый экземпляр / повторный hello / выход» по тексту ошибки инструмента;
-пока у сервера нет машинного кода ошибки, этот тест держит признаки и сервер вместе
-(Dot, room #8830)."""
+Настоящий клиент (`Client`) ходит в настоящий `MCPServer` с инструментами комнаты и
+исполнителя поверх SQLite; транспорт заменён вызовом в процессе, текст ответа — ровно тот,
+что сервер отдаёт в `CallToolResult`. Явные отказы приходят фиксированным кодом, прочие —
+непрозрачной общей ошибкой без внутреннего текста."""
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-import office_executor_client as oec
-from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
+import office_executor_client as oec  # noqa: E402
+from executor_state import StateFile  # noqa: E402
+from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
     models_office_registry,
     models_room_lease,
 )
 
 pytestmark = pytest.mark.asyncio
-
-
-async def test_stale_handle_error_carries_the_client_mark(sqlite_db) -> None:
-    from vera_shared.office.registry import probing
-    from vera_shared.room.lease_instances import StaleInstance, register_instance
-
-    issued = await register_instance(principal="claude")
-    await register_instance(principal="claude", resume=issued["instance"])
-    with pytest.raises(StaleInstance) as stale:
-        await probing.office_wait("claude", issued["instance"])
-    assert oec.STALE_MARK in str(stale.value)
-    assert oec.error_code(oec.ToolError(str(stale.value))) == "stale_instance"
-
-
-async def test_missing_executor_error_carries_the_client_mark(sqlite_db) -> None:
-    from vera_shared.office.registry import probing
-    from vera_shared.room.lease_instances import register_instance
-
-    issued = await register_instance(principal="claude")
-    with pytest.raises(ValueError) as missing:
-        await probing.office_wait("claude", issued["instance"])
-    assert oec.NO_EXECUTOR_MARK in str(missing.value)
-
-
-async def test_disabled_tools_error_maps_to_tools_disabled(monkeypatch) -> None:
-    from vera_mcp import office_executor_tools as tools
-    from vera_mcp.auth import CLIENT_SCOPE_KEY
-
-    monkeypatch.setenv(tools.ENV, "codex")
-    ctx = SimpleNamespace(request_context=SimpleNamespace(
-        request=SimpleNamespace(scope={CLIENT_SCOPE_KEY: "claude"})))
-    with pytest.raises(PermissionError) as refused:
-        await tools.office_wait(ctx, "li_x~s")
-    assert oec.error_code(oec.ToolError(str(refused.value))) == "tools_disabled"
+SECRET = "internal detail from a dependency"
 
 
 @pytest.fixture
-def wire(monkeypatch):
-    """Настоящий MCPServer: клиент видит ровно тот текст, что отдаёт SDK."""
+def server(monkeypatch):
     from mcp.server.mcpserver import MCPServer
     from vera_mcp import office_executor_tools, room_instance_tools
 
     for module in (office_executor_tools, room_instance_tools):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setenv(office_executor_tools.ENV, "claude")
-    server = MCPServer("wire")
+    built = MCPServer("contract")
     for tool in (*room_instance_tools.INSTANCE_TOOLS, *office_executor_tools.EXECUTOR_TOOLS):
-        server.tool()(tool)
-    return server
+        built.tool()(tool)
+    return built
 
 
-async def _refusal(server, name: str, arguments: dict) -> str:
-    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+class Wire:
+    """Синхронный вызов клиента → сервер в цикле теста; отказ — как его видит клиент."""
 
-    with pytest.raises(ToolError) as refused:
-        await server.call_tool(name, arguments)
-    assert not isinstance(refused.value, UnexpectedToolError)
-    return str(refused.value)
+    def __init__(self, server: Any, loop: asyncio.AbstractEventLoop) -> None:
+        self.server, self.loop = server, loop
+        self.calls: list[str] = []
+        self.refusals: list[str] = []
+
+    def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(name)
+        future = asyncio.run_coroutine_threadsafe(self.server.call_tool(name, arguments),
+                                                  self.loop)
+        try:
+            result = future.result(timeout=30)
+        except Exception as exc:  # noqa: BLE001 — так SDK превращает любой отказ в текст
+            self.refusals.append(str(exc))
+            raise oec.ToolError(str(exc)) from None
+        return result.structured_content or json.loads(result.content[0].text)
 
 
-async def test_stale_resume_reaches_the_client_as_stale_instance(sqlite_db, wire) -> None:
+async def _client(server: Any, tmp_path: Path) -> tuple[oec.Client, Wire, StateFile]:
+    wire = Wire(server, asyncio.get_running_loop())
+    state = StateFile(tmp_path / "office_executor.json").__enter__()
+    client = oec.Client(wire, projects=["Vera"], machine="acer", max_parallel=1, state=state)
+    return client, wire, state
+
+
+async def test_stale_handle_re_enrolls_through_the_normal_path(sqlite_db, server,
+                                                               tmp_path) -> None:
     from vera_shared.room.lease_instances import register_instance
 
-    issued = await register_instance(principal="claude")
-    await register_instance(principal="claude", resume=issued["instance"])
-    for name, arguments in (("room_instance_hello", {"resume": issued["instance"]}),
-                            ("office_wait", {"instance": issued["instance"]})):
-        text = await _refusal(wire, name, arguments)
-        assert oec.error_code(oec.ToolError(text)) == "stale_instance"
+    client, wire, state = await _client(server, tmp_path)
+    try:
+        await asyncio.to_thread(client.enroll)
+        old = client.instance
+        await register_instance(principal="claude", resume=old)
+        waited = await asyncio.to_thread(client.beat)
+        assert client.instance != old and state.load() == client.instance
+        assert wire.calls.count("room_instance_hello") == 3
+        assert all("stale_instance:" in r for r in wire.refusals) and len(wire.refusals) == 2
+        assert waited["status"] == "ready"
+    finally:
+        state.__exit__(None, None, None)
 
 
-async def test_missing_executor_reaches_the_client_with_its_mark(sqlite_db, wire) -> None:
+async def test_a_new_instance_needs_hello_and_gets_it(sqlite_db, server, tmp_path) -> None:
     from vera_shared.room.lease_instances import register_instance
 
-    issued = await register_instance(principal="claude")
-    text = await _refusal(wire, "office_wait", {"instance": issued["instance"]})
-    assert oec.NO_EXECUTOR_MARK in text
+    client, wire, state = await _client(server, tmp_path)
+    try:
+        client.instance = (await register_instance(principal="claude"))["instance"]
+        await asyncio.to_thread(client.beat)
+        assert wire.refusals == [wire.refusals[0]] and "hello_required:" in wire.refusals[0]
+        assert "room_instance_hello" not in wire.calls and "office_hello" in wire.calls
+    finally:
+        state.__exit__(None, None, None)
 
 
-async def test_disabled_tools_reach_the_client_as_tools_disabled(wire, monkeypatch) -> None:
+async def test_disabled_tools_stop_without_re_enrolling(sqlite_db, server, tmp_path,
+                                                        monkeypatch) -> None:
     from vera_mcp import office_executor_tools
 
-    monkeypatch.setenv(office_executor_tools.ENV, "codex")
-    text = await _refusal(wire, "office_wait", {"instance": "li_x~s"})
-    assert oec.error_code(oec.ToolError(text)) == "tools_disabled"
+    client, wire, state = await _client(server, tmp_path)
+    try:
+        await asyncio.to_thread(client.enroll)
+        monkeypatch.setenv(office_executor_tools.ENV, "codex")
+        with pytest.raises(oec.ToolError) as refused:
+            await asyncio.to_thread(client.beat)
+        assert oec.error_code(refused.value) == "tools_disabled"
+        assert "codex" not in str(refused.value) and "claude" not in str(refused.value)
+        assert wire.calls.count("room_instance_hello") == 1
+    finally:
+        state.__exit__(None, None, None)
+
+
+async def test_unexpected_refusal_is_opaque_and_does_not_re_enroll(sqlite_db, server, tmp_path,
+                                                                   monkeypatch) -> None:
+    from vera_mcp import office_executor_tools
+
+    async def broken(principal: str, instance: str) -> dict[str, Any]:
+        raise ValueError(SECRET)
+
+    client, wire, state = await _client(server, tmp_path)
+    try:
+        await asyncio.to_thread(client.enroll)
+        monkeypatch.setattr(office_executor_tools.probing, "office_wait", broken)
+        with pytest.raises(oec.ToolError) as refused:
+            await asyncio.to_thread(client.beat)
+        assert str(refused.value) == "Error executing tool office_wait"
+        assert oec.error_code(refused.value) == "tool_refused"
+        assert wire.calls.count("room_instance_hello") == 1
+    finally:
+        state.__exit__(None, None, None)
+
+
+async def test_every_contract_refusal_has_a_distinct_fixed_code() -> None:
+    from vera_mcp.tool_errors import REFUSALS
+
+    codes = [text.split(":", 1)[0] for _, text in REFUSALS]
+    assert codes == [oec.STALE_MARK, oec.NO_EXECUTOR_MARK, oec.DISABLED_MARK]

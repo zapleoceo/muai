@@ -30,8 +30,10 @@ DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
 #: токен уходит только сюда, по HTTPS и без переадресаций (room #8825)
 ALLOWED_ORIGINS = frozenset({"https://dima.veranda.my"})
 RUNTIME = "claude-code"
-STALE_MARK = "instance handle is stale"
-NO_EXECUTOR_MARK = "call office_hello first"
+#: коды явных отказов сервера (vera_mcp/tool_errors.REFUSALS); прочие отказы непрозрачны
+STALE_MARK = "stale_instance"
+NO_EXECUTOR_MARK = "hello_required"
+DISABLED_MARK = "tools_disabled"
 Call = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
@@ -39,10 +41,10 @@ def error_code(exc: BaseException) -> str:
     """Наружу — только общий код, не текст ответа сервера."""
     text = str(exc)
     if isinstance(exc, ToolError):
-        if "not enabled" in text:
-            return "tools_disabled"
+        if DISABLED_MARK in text:
+            return DISABLED_MARK
         if STALE_MARK in text:
-            return "stale_instance"
+            return STALE_MARK
         return "tool_refused"
     if isinstance(exc, StateBusy):
         return "already_running"
