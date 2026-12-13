@@ -44,11 +44,11 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
     if rule is None or rule.action == "none":
         return None
     if rule.action == "digest":
-        return react_feed.QUEUED if await react_log.record(
-            event.id, rule.id, rule.action, react_feed.QUEUED) else None
-    # The unique event_id makes this row the claim: whoever inserts it acts, once. It is
-    # written before anything leaves, so neither a second worker nor a crash can repeat it.
-    if not await react_log.record(event.id, rule.id, rule.action, react_feed.CLAIMED):
+        return react_feed.QUEUED if await react_feed.claim(
+            event, rule.id, rule.action, react_feed.QUEUED) else None
+    # Whoever inserts this row acts, once. It is written before anything leaves, so neither
+    # a second worker, a crash, nor the same message stored as another event can repeat it.
+    if not await react_feed.claim(event, rule.id, rule.action, react_feed.CLAIMED):
         return None
     try:
         if rule.action == "draft":

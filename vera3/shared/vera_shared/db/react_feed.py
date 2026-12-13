@@ -4,10 +4,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_react import TelegramReactLog
+from vera_shared.telegram_react.match import marked_chat_id
 from vera_shared.timeutil import utc_naive_now
 
 CLAIMED = "claimed"
@@ -48,6 +50,31 @@ async def queued_digests() -> dict[int, list[tuple[int, datetime]]]:
     for rule_id, event_id, queued_at in rows:
         waiting.setdefault(rule_id or 0, []).append((event_id, queued_at))
     return waiting
+
+
+def message_key(event: EventRow) -> str | None:
+    """Same for every stored spelling of one Telegram message; None when it cannot be told."""
+    meta = event.metadata_ or {}
+    chat_id, msg_id = marked_chat_id(meta), meta.get("msg_id")
+    if chat_id is None or not isinstance(msg_id, int) or isinstance(msg_id, bool):
+        return None
+    return f"{chat_id}:{msg_id}"
+
+
+async def claim(event: EventRow, rule_id: int, action: str, outcome: str) -> bool:
+    """The journal row that lets exactly one caller act on a message; False if it is taken.
+
+    Unique on the event and on the message key, so neither a replay of the event nor the
+    message's second spelling gets through.
+    """
+    try:
+        async with get_session() as db:
+            db.add(TelegramReactLog(event_id=event.id, rule_id=rule_id, action=action,
+                                    outcome=outcome, created_at=utc_naive_now(),
+                                    message_key=message_key(event)))
+    except IntegrityError:
+        return False
+    return True
 
 
 async def settle(event_id: int, outcome: str) -> None:

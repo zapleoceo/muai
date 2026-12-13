@@ -40,14 +40,15 @@ def on(monkeypatch):
 
 
 async def stored(text=TEXT, direction="received", source="telegram", chat_id=-5, kind="private",
-                 age=timedelta(0), title="Synthetic chat", chat_type=None):
+                 age=timedelta(0), title="Synthetic chat", chat_type=None, msg_id=None):
     async with get_session() as db:
         row = EventRow(source=source, source_event_id=f"s:{chat_id}:{utc_naive_now().timestamp()}:{text[:20]}",
                        content_text=f"Author: @x [counterparty]\nChat: {title}\n---\n{text}",
                        occurred_at=utc_naive_now() - age,
                        metadata_={"direction": direction, "chat_id": chat_id, "chat_kind": kind,
                                   "chat_title": title, "sender_id": 9, "author_label": "@sender",
-                                  **({"chat_type": chat_type} if chat_type else {})})
+                                  **({"chat_type": chat_type} if chat_type else {}),
+                                  **({"msg_id": msg_id} if msg_id else {})})
         db.add(row)
         await db.flush()
         return row.id
@@ -132,6 +133,32 @@ async def test_own_messages_other_sources_and_backfilled_history_are_ignored(sql
     await started(bot)
     await stored(**event)
     assert await react_loop.tick(bot, OWNER) == [] and not bot.sent and not await journal()
+
+
+@pytest.mark.parametrize("action", ["notify", "digest"])
+async def test_one_message_stored_as_two_events_gets_one_action(sqlite_db, on, action):
+    bot = BotDouble()
+    await a_rule(action=action, digest_minutes=15)
+    await started(bot)
+    first = await stored("same message", chat_id=11, kind="group", chat_type="chat", msg_id=7)
+    await stored("same message", chat_id=-11, kind="group", msg_id=7)
+    other = await stored("next message", chat_id=-11, kind="group", msg_id=8)
+    await stored("same number, other chat", chat_id=-12, kind="group", msg_id=7)
+    done = "notified" if action == "notify" else "queued"
+    assert await react_loop.tick(bot, OWNER) == [done] * 3
+    rows = await journal()
+    assert [event_id for event_id, _, _ in rows][:2] == [first, other] and len(rows) == 3
+    assert len(bot.sent) == (3 if action == "notify" else 0)
+    assert await react_loop.tick(bot, OWNER) == []
+
+
+async def test_events_without_a_message_id_fall_back_to_the_event_id(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    await stored("no id, first")
+    await stored("no id, second")
+    assert await react_loop.tick(bot, OWNER) == ["notified", "notified"] and len(bot.sent) == 2
 
 
 async def test_two_workers_on_one_event_act_once(sqlite_db, on):

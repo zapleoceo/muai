@@ -59,9 +59,12 @@ class TelegramReactLog(Base):
     action: Mapped[str] = mapped_column(String(16), nullable=False)
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # "<marked chat id>:<Telegram message id>": one message stored as two events is one claim.
+    message_key: Mapped[str | None] = mapped_column(String(48))
 
     __table_args__ = (
         Index("ux_telegram_react_log_event", "event_id", unique=True),
+        Index("ux_telegram_react_log_message", "message_key", unique=True),
         Index("ix_telegram_react_log_action", "action", "created_at"),
     )
 
