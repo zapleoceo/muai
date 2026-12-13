@@ -69,6 +69,26 @@ def post_json_body(url: str, secret: str,
         return (False, True, f"{type(e).__name__}: {e}", "")
 
 
+def put_bytes(url: str, secret: str, body: bytes,
+              content_type: str) -> tuple[bool, bool, str]:
+    """PUT готовых байтов (клип поручения). → как у `post_json`."""
+    request = urllib.request.Request(
+        url, data=body, method="PUT",
+        headers={"Content-Type": content_type,
+                 "X-Internal-Secret": secret,
+                 "User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            return (200 <= response.status < 300, True, f"HTTP {response.status}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="ignore")[:200]
+        poison = 400 <= e.code < 500 and e.code not in (404, 408, 429)
+        return (False, not poison, f"HTTP {e.code}: {detail}")
+    except OSError as e:
+        return (False, True, f"{type(e).__name__}: {e}")
+
+
 class Sender:
     def __init__(self, config: Config, outbox: Outbox):
         self.config = config

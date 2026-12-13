@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from vera_listener.capture import MIC, SYSTEM, Capture, Frame
-from vera_listener.command_outbox import CommandOutbox, gateway_post
+from vera_listener.command_audio import with_audio
+from vera_listener.command_outbox import CommandOutbox, gateway_post, gateway_upload
 from vera_listener.commands import CommandWatch
 from vera_listener.config import Config
 from vera_listener.counterpart import counterpart
@@ -24,6 +25,7 @@ from vera_listener.dedup import mark_echo
 from vera_listener.diagnostics import CaptureActivity, command_stage
 from vera_listener.gate import judge, system_audio_allowed
 from vera_listener.hold import BYTES_PER_S, Hold
+from vera_listener.mic_ring import MicRing
 from vera_listener.outbox import Outbox, read_payload
 from vera_listener.preroll import PreRoll
 from vera_listener.recorder import PAUSE_FLUSH_S, TrackRecorder
@@ -64,7 +66,12 @@ class Listener:
         self.transcriber = Transcriber(config)
         self.sender = Sender(config, self.outbox)
         self.commands = CommandOutbox(
-            config.queue_dir, gateway_post(config.gateway_url, config.internal_secret))
+            config.queue_dir, gateway_post(config.gateway_url, config.internal_secret),
+            upload=gateway_upload(config.gateway_url, config.internal_secret))
+        # Звук поручения режется отсюда, а не из `TrackRecorder`: тот теряет
+        # тишину по краям и забывает звук сразу после распознавания.
+        self.mic_ring = (MicRing() if config.voice_commands and config.command_audio
+                         else None)
         # Слежение за кодовой фразой — своё на каждую сессию, по её файлу:
         # задания распознавания несут путь, и по нему находят своё слежение
         # даже когда главный поток уже открыл следующую сессию.
@@ -139,6 +146,8 @@ class Listener:
             if self.status.pause.active():
                 self._hold_paused()
                 continue
+            if frame.track == MIC and self.mic_ring is not None:
+                self.mic_ring.push(frame.at, frame.pcm)
             if self._silent_ticks:
                 self._silent_ticks = 0
                 if self.segmenter.current is None:
@@ -230,7 +239,8 @@ class Listener:
         self._session_activity[self.session] = CaptureActivity()
         if self.config.voice_commands:
             self._watches[self.session] = CommandWatch(
-                session_id, self._session_wall, self.commands.put,
+                session_id, self._session_wall,
+                lambda command, zero=self._session_zero: self._deliver(command, zero),
                 phrase=self.config.codeword, app=session.app,
                 window_title=session.window_title,
                 clock=lambda zero=self._session_zero: time.monotonic() - zero)
@@ -241,6 +251,13 @@ class Listener:
         else:
             log.info("разговор начался (%s / %s)", session.app or "?",
                      session.window_title or "?")
+
+    def _deliver(self, command: dict[str, Any], session_zero: float) -> None:
+        """`start`/`end` поручения — часы сессии, кольцо — часы захвата."""
+        if self.mic_ring is None:
+            self.commands.put(command)
+            return
+        self.commands.put(*with_audio(command, self.mic_ring, session_zero))
 
     def _replay_preroll(self, watch: CommandWatch) -> None:
         replayed = self._preroll.replay(
