@@ -165,3 +165,29 @@ def test_raw_channel_id_never_lands_on_a_user_with_the_same_number():
     assert stored_chat_ids(-1000012345678) == ("-1000012345678", "12345678")
     assert stored_chat_ids(-12345678) == ("-12345678", "12345678")
     assert stored_chat_ids(12345678) == ("12345678",)
+
+
+@pytest.mark.asyncio
+async def test_owner_is_told_when_a_rule_starts_or_rescopes_feeding_chats_to_a_model(sqlite_db):
+    quiet = await react_rules.set_rule(name="n", action="draft")
+    assert await react_rules.llm_notices_due() == []
+    fed = await react_rules.set_rule(quiet.id, name="n", action="draft", allow_llm=True,
+                                     chat_kinds=["private"])
+    assert [r.id for r in await react_rules.llm_notices_due()] == [fed.id]
+    await react_rules.llm_notice_sent(fed.id)
+    await react_rules.set_rule(fed.id, name="renamed", action="draft", allow_llm=True,
+                               chat_kinds=["private"])
+    assert await react_rules.llm_notices_due() == []
+    await react_rules.set_rule(fed.id, name="renamed", action="draft", allow_llm=True)
+    assert [r.id for r in await react_rules.llm_notices_due()] == [fed.id]
+    born = await react_rules.set_rule(name="new", action="draft", allow_llm=True)
+    assert {r.id for r in await react_rules.llm_notices_due()} == {fed.id, born.id}
+
+
+@pytest.mark.asyncio
+async def test_count_since_can_count_only_what_was_done(sqlite_db):
+    for event_id, outcome in [(1, "claimed"), (2, "draft_saved"), (3, "rate_limited")]:
+        assert await react_log.record(event_id, 1, "draft", outcome)
+    hour_ago = datetime(2000, 1, 1)
+    assert await react_log.count_since("draft", hour_ago) == 3
+    assert await react_log.count_since("draft", hour_ago, ("draft_saved",)) == 1
