@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -73,7 +74,7 @@ def test_person_sql_reads_only_the_persons_events():
     from brain_search.person_rows import person_rows_sql
 
     sql = str(person_rows_sql(with_words=True, with_vec=True))
-    assert "entity_id IN" in sql and "ORDER BY event_id DESC" in sql
+    assert "entity_id IN" in sql and "ORDER BY lnk.event_id DESC" in sql
     assert "ts_rank" in sql and "embedding_vec" in sql
     assert "ts_rank" not in str(person_rows_sql(with_words=False, with_vec=False))
 
@@ -110,3 +111,32 @@ async def test_people_lookup_goes_through_the_graph_repository(monkeypatch):
     monkeypatch.setattr(person_scope, "get_session", lambda: _Session())
     assert await person_scope.resolve_people("о чём договорились с Вадимом Кудрявцевым") == [7]
     assert seen and seen[0].startswith(r"\m(")
+
+
+def test_person_sql_applies_the_main_contract_before_the_limit():
+    from brain_search.person_rows import person_rows_sql
+    from brain_search.retrieval_filters import semantic_filter
+
+    allowed, params = semantic_filter(SimpleNamespace(name="itstep"),
+                                      (NOW - timedelta(days=30), NOW))
+    sql = str(person_rows_sql(with_words=False, with_vec=False, allowed=allowed))
+    ids = sql[sql.index("WITH ids AS"):sql.index("pool AS")]
+    assert "lnk.scope_ok" in ids and allowed in ids and ids.index(allowed) < ids.index("LIMIT")
+    assert ":pname" in allowed and ":t_start" in allowed and "hidden" in allowed
+    assert {"pname", "t_start", "t_end"} <= set(params)
+
+
+@pytest.mark.asyncio
+async def test_person_pool_passes_project_and_window(monkeypatch):
+    seen: dict = {}
+
+    async def fake_rows(_s, people, **kwargs):
+        seen.update(kwargs, people=people)
+        return []
+
+    monkeypatch.setattr(person_search, "resolve_people", AsyncMock(return_value=[7]))
+    monkeypatch.setattr(person_search, "fetch_person_rows", fake_rows)
+    project, window = SimpleNamespace(name="itstep"), (NOW - timedelta(days=7), NOW)
+    await person_search.person_pool("с Ольгой Крячко", ts_query="", q_vec=None,
+                                    project=project, time_range=window)
+    assert seen["project"] is project and seen["time_range"] == window and seen["people"] == [7]

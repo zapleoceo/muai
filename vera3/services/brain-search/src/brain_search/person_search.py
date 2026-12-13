@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
@@ -20,15 +22,17 @@ from brain_search.rows import Candidate
 log = logging.getLogger(__name__)
 
 
-async def person_pool(question: str, *, ts_query: str,
-                      q_vec: list[float] | None) -> list[Candidate]:
+async def person_pool(question: str, *, ts_query: str, q_vec: list[float] | None,
+                      project: Any = None,
+                      time_range: tuple[datetime, datetime] | None = None) -> list[Candidate]:
     """События человека из вопроса; пусто — человека нет или запрос не удался."""
     try:
         people = await resolve_people(question)
         if not people:
             return []
         async with get_session() as s:
-            return await fetch_person_rows(s, people, ts_query=ts_query, q_vec=q_vec)
+            return await fetch_person_rows(s, people, ts_query=ts_query, q_vec=q_vec,
+                                           project=project, time_range=time_range)
     except SQLAlchemyError:
         # Подсказка, а не условие поиска: без неё ответ тот же, что до неё.
         log.warning("person focus: people lookup failed", exc_info=True)

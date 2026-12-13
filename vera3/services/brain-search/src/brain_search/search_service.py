@@ -160,7 +160,8 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
     else:
         # человек из вопроса ищется параллельно: время — максимум двух, а не сумма
         found, pool = await asyncio.gather(
-            candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec))
+            candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec,
+                                    project=project, time_range=time_range))
     focus = merge_focus(found, pool)
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)
