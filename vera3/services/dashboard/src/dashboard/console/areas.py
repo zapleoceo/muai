@@ -13,13 +13,15 @@ Area = Literal["work", "personal"]
 WORK: Area = "work"
 PERSONAL: Area = "personal"
 
-# Рабочее — IT STEP и его продукты; всё остальное (GitHub zapleoceo) — личное.
+# Рабочее — IT STEP и его продукты; всё остальное (GitHub zapleoceo) — личное. Это только
+# фильтр отображения в пульте: не права и не граница сводок.
 # Stepan — продукт IT STEP Jakarta (domain-model.md); SIN/STEP и «ИИ-звонилка» —
 # те же рабочие проекты, что office-hourly прячет из часового отчёта.
-WORK_PROJECTS = ("IT STEP", "SintOS", "Sintegrum", "Sinregrum", "SinHRM", "Lamas",
+# SINOS — метка из карточек комнаты (SINOS-…), SintOS — имя репозитория
+WORK_PROJECTS = ("IT STEP", "SintOS", "SINOS", "Sintegrum", "Sinregrum", "SinHRM", "Lamas",
                  "Stepan", "Stepan2", "SIN", "STEP", "ИИ-звонилка")
 WORK_HOSTS = ("gitlab", "itstep.org", "itstep.atlassian.net")
-WORK_TASK_PREFIXES = ("SIN-", "STEP-")
+WORK_TASK_PREFIXES = ("SIN-", "SINOS-", "STEP-")
 WORK_PROJECTS_ENV = "CONSOLE_WORK_PROJECTS"
 WORK_HOSTS_ENV = "CONSOLE_WORK_HOSTS"
 
@@ -53,9 +55,18 @@ class AreaRules:
         return len(key) >= _MIN_FOLDER_KEY and key in self.projects
 
     def is_work_host(self, host: str) -> bool:
+        """Домен (`itstep.org`) — он сам или его поддомен; метка (`gitlab`) — первая часть имени.
+
+        `itstep.org.example` и `mygitlab.io` своими не считаются.
+        """
         host = host.casefold().rstrip(".")
-        return any(host == m or host.endswith(f".{m}") or host.startswith(f"{m}.")
-                   or f".{m}." in host for m in self.hosts)
+        for mark in self.hosts:
+            if "." in mark:
+                if host == mark or host.endswith(f".{mark}"):
+                    return True
+            elif host == mark or host.startswith(f"{mark}."):
+                return True
+        return False
 
 
 def load_rules() -> AreaRules:

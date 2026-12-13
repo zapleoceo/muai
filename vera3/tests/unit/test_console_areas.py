@@ -47,7 +47,7 @@ def test_gitlab_ref_is_work(url):
     assert area(refs=[ref(url)]) == WORK
 
 
-@pytest.mark.parametrize("project", ["SintOS", "sintos", "Sintegrum", "sinregrum", "LAMAS",
+@pytest.mark.parametrize("project", ["SintOS", "sintos", "SINOS", "SinOS", "Sintegrum", "sinregrum", "LAMAS",
                                      "IT STEP", "it-step", "ItStep", "Stepan2"])
 def test_work_project_name_is_work(project):
     assert area(project=project) == WORK
@@ -60,6 +60,9 @@ def test_work_project_name_is_work(project):
     {"project": None},
     {"project": "SIM", "paths": ["src/step/run.py", "D:/Projects/sin/x"]},
     {"refs": [ref("https://mygitlab.io/x"), "not a url", 42]},
+    {"refs": [ref("https://itstep.org.example/a"), ref("https://evil-itstep.org/x")]},
+    {"refs": [ref("https://jira.itstep.atlassian.net.evil.com/b"), ref("https://notgitlab.com/c")]},
+    {"paths": ["D:/Projects/itstep.org.example/x"]},
 ])
 def test_github_and_everything_else_is_personal(fields):
     assert area(**fields) == PERSONAL
@@ -73,7 +76,15 @@ def test_paths_into_a_work_repo_or_gitlab_are_work():
 
 def test_task_id_prefix_is_work():
     assert area(task_id="SIN-42") == WORK
+    assert area(task_id="SINOS-7") == WORK
     assert area(task_id="step-7") == WORK
+
+
+@pytest.mark.parametrize("url", [
+    "https://itstep.org/x", "https://lms.itstep.org/y", "https://itstep.atlassian.net/browse/S-1",
+])
+def test_known_corporate_domains_and_their_subdomains_are_work(url):
+    assert area(refs=[ref(url)]) == WORK
 
 
 def test_env_overrides_both_lists(monkeypatch):

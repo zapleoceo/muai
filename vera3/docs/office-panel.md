@@ -79,15 +79,18 @@
 ### Работа и личное (`QueueItem.area`)
 
 `QueueItem.area` — `work` (IT STEP) или `personal`; правило — `console/areas.py`
-(`area_of`, `load_rules`, `AreaRules`, тип `Area`), без своих таблиц: задача рабочая, если
+(`area_of`, `load_rules`, `AreaRules`, тип `Area`), без своих таблиц. Это **только фильтр
+отображения** в пульте — не права доступа и не граница сводок. Задача рабочая, если
 
-1. `task_id` начинается на `WORK_TASK_PREFIXES` (`SIN-`, `STEP-`, без учёта регистра), или
+1. `task_id` начинается на `WORK_TASK_PREFIXES` (`SIN-`, `SINOS-`, `STEP-`, без учёта
+   регистра), или
 2. `project` совпадает с именем из `WORK_PROJECTS` — сравнение без регистра, пробелов, `-`,
    `_` и точек (`IT STEP` = `it-step` = `ItStep`), или
-3. в `refs` (поле `ref`) или `paths` есть адрес рабочего хоста из `WORK_HOSTS`: хост
-   совпадает с меткой, кончается на `.метка`, начинается на `метка.` или содержит её
-   между точками (`https://gitlab.itstep.org/…`, `git@gitlab.com:…`, `gitlab.itstep.org/…`
-   без схемы; `mygitlab.io` — нет), или
+3. в `refs` (поле `ref`) или `paths` есть адрес рабочего хоста из `WORK_HOSTS`
+   (`AreaRules.is_work_host`): домен (`itstep.org`) — сам он или его поддомен
+   (`lms.itstep.org`); метка без точки (`gitlab`) — первая часть имени хоста
+   (`gitlab.itstep.org`, `git@gitlab.com:…`). `itstep.org.example`, `evil-itstep.org`,
+   `mygitlab.io`, `notgitlab.com` своими не считаются, или
 4. в `paths` есть папка с именем рабочего проекта (`D:/Projects/SintOS/…`). Имена короче
    5 знаков (`SIN`, `STEP`) как папки не считаются: `src/step/` встречается где угодно.
 
@@ -96,7 +99,7 @@
 
 | Список | По умолчанию | Переопределение (env дашборда, через запятую) |
 |---|---|---|
-| `WORK_PROJECTS` | `IT STEP`, `SintOS`, `Sintegrum`, `Sinregrum`, `SinHRM`, `Lamas`, `Stepan`, `Stepan2`, `SIN`, `STEP`, `ИИ-звонилка` | `CONSOLE_WORK_PROJECTS` (`WORK_PROJECTS_ENV`) |
+| `WORK_PROJECTS` | `IT STEP`, `SintOS`, `SINOS`, `Sintegrum`, `Sinregrum`, `SinHRM`, `Lamas`, `Stepan`, `Stepan2`, `SIN`, `STEP`, `ИИ-звонилка` | `CONSOLE_WORK_PROJECTS` (`WORK_PROJECTS_ENV`) |
 | `WORK_HOSTS` | `gitlab`, `itstep.org`, `itstep.atlassian.net` | `CONSOLE_WORK_HOSTS` (`WORK_HOSTS_ENV`) |
 
 Переменная заменяет список целиком; пустая — остаются умолчания. Читается на каждый
