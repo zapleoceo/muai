@@ -56,7 +56,9 @@ async def chromium() -> AsyncIterator:
 
 
 async def open_console(browser, base: str, width: int):
-    context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]})
+    # без анимации открытия: места и размеры окон меряются сразу, а не посреди scale(.985)
+    context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]},
+                                        reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(),
                                 "url": base}])
     page = await context.new_page()
@@ -194,7 +196,8 @@ async def test_window_drags_and_keeps_its_place_and_logout_returns_to_login(serv
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
     code = session.issue_code(session.state_of("nonce-1"))
     requested: list[str] = []
-    context = await chromium.new_context(viewport={"width": 375, "height": 740})
+    context = await chromium.new_context(viewport={"width": 375, "height": 740},
+                                         reduced_motion="reduce")
     await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "nonce-1", "url": served}])
     page = await context.new_page()
     page.on("request", lambda r: requested.append(r.url))
