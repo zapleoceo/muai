@@ -1,50 +1,54 @@
-/** Карточка задачи: поля, действия владельца, вопросы и журнал событий. */
+/** Карточка задачи: суть сверху, решения владельца, вопросы, ход работы; служебное — в раскрытии. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
+import { invalidate } from "../store.js";
+import { agentName, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 const ACTIONS = {
-  continue: "Продолжить", snooze: "Подождать", pause: "Пауза", resume: "Снять паузу",
-  wait_resolve: "Ожидание снято", cancel: "Отменить задачу",
+  continue: "Вернуть в очередь", snooze: "Отложить", pause: "Пауза",
+  resume: "Снять паузу", wait_resolve: "Ожидание снято", cancel: "Отменить задачу",
 };
-const ANSWERABLE = ["open", "answered"];
+// answered уже ждёт исполнителя: форма ответа — только у open
+const ANSWERABLE = ["open"];
+// в ходе работы показываем то, что двигает задачу; продления аренды и служебные отметки — нет
+const STORY = new Set(["created", "claimed", "progress", "question", "answered", "blocked", "unblocked",
+  "handoff_offer", "handoff_accept", "paused", "resumed", "done", "cancelled", "released", "waiting"]);
+const KIND = {
+  created: "поставлена", claimed: "взята в работу", progress: "прогресс", question: "вопрос",
+  answered: "ответ", blocked: "заблокирована", unblocked: "разблокирована", handoff_offer: "предложена передача",
+  handoff_accept: "передана", paused: "пауза", resumed: "продолжена", done: "готово", cancelled: "отменена",
+  released: "отпущена", waiting: "ждёт",
+};
 
-function fields(card) {
+function facts(card) {
   const item = card.item;
-  const holder = item.holder
-    ? [item.holder.agent, item.holder.session].filter(Boolean).join(" · ")
-    : "никто";
   const pairs = [
-    ["Этап", item.state_label],
-    ["Держатель", holder],
-    ["Ответственный", card.responsible],
-    ["Возраст", duration(item.age_s)],
-    ["Прогресс", item.progress_text && `${duration(item.progress_age_s)} назад: ${item.progress_text}`],
-    ["Следующий шаг", item.next_step],
+    // целиком текст прогресса есть в ходе работы; здесь — первая фраза
+    ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
+    ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Ждём до", card.waiting_until && `${when(card.waiting_until)} ${card.waiting_reason ?? ""}`],
-    ["Проект", item.project],
-    ["Заметка", card.note],
-    ["ID", item.task_id],
+    ["Отвечает", card.responsible],
   ];
-  return h("dl", {}, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+  return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
 
-/** Кнопка раскрывает поле причины: без причины сервер действие не примет. */
 function actions(card, reload) {
   if (!card.actions.length) return null;
   const { room, task_id: id } = card.item;
   const slot = h("div", {});
   const buttons = card.actions.map((action) => h("button", {
     type: "button", class: action === "cancel" ? "danger" : "", "data-action": action,
-    onclick: () => {
+    onclick: (event) => {
+      for (const other of event.currentTarget.parentNode.children) other.setAttribute("aria-pressed", String(other === event.currentTarget));
       // подпись «Подтвердить», а не имя действия: иначе на экране две одинаковые кнопки
       const form = reasonForm("Подтвердить", "Причина", async (reason) => {
         await api.act(room, id, action, reason);
-        form.reset();
+        invalidate();
         slot.replaceChildren();
         await reload();
-      }, { danger: action === "cancel" });
+      }, { danger: action === "cancel", caption: `Причина — «${ACTIONS[action]}»`, hint: "Например: дубль, уже не нужно" });
       slot.replaceChildren(form);
       form.querySelector("input").focus();
     },
@@ -52,37 +56,50 @@ function actions(card, reload) {
   return h("section", {}, h("div", { class: "toolbar" }, ...buttons), slot);
 }
 
+/** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
 function question(card, entry, reload) {
   const { room, task_id: id } = card.item;
-  const answers = entry.answers.map((a) => h("p", { class: "text" }, `Ответ ${when(a.at)}: ${a.text}`));
-  const form = ANSWERABLE.includes(entry.status)
-    ? reasonForm("Ответить", "Ответ", async (text) => {
-      await api.answer(room, id, entry.qid, text);
-      form.reset();
-      document.activeElement?.blur();
-      await reload();
-    })
-    : null;
-  return h("li", {},
-    h("p", { class: "text" }, `${entry.asked_by}, ${when(entry.asked_at)}: ${entry.question}`),
-    ...answers, form);
+  const form = reasonForm("Ответить", "Ответ", async (text) => {
+    await api.answer(room, id, entry.qid, text);
+    invalidate();
+    document.activeElement?.blur();
+    await reload();
+  }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ" });
+  return h("li", { class: "ask" }, h("p", { class: "question" }, entry.question), form);
 }
 
-function event(entry) {
-  return h("li", {},
-    h("span", { class: "muted" }, `${when(entry.at)} · ${entry.kind} · ${entry.agent ?? "система"}`),
-    entry.text ? h("div", { class: "text" }, entry.text) : null);
+function story(events) {
+  const shown = [...events].reverse().filter((e) => STORY.has(e.kind)).slice(0, 30);
+  return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
+    h("div", { class: "when" }, `${when(e.at)} · ${KIND[e.kind] ?? e.kind} · ${e.agent ? agentName(e.agent) : "система"}`),
+    e.text ? h("div", { class: "text" }, plain(e.text)) : null)));
+}
+
+function service(card) {
+  const item = card.item;
+  const pairs = [["ID", item.task_id], ["Комната", item.room], ["Создал", agentName(card.created_by)],
+    ["Сессия", item.holder?.session], ["Аккаунт", item.holder?.account], ["Заметка", card.note],
+    ["Поручение целиком", item.next_step]];
+  return h("details", {}, h("summary", {}, "Служебное"),
+    h("dl", { class: "facts", style: "margin-top:10px" },
+      ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "faint" }, v)])));
 }
 
 export function taskView(root, { params }) {
-  return liveView(root, () => api.task(params.room, params.taskId), (card, reload) => [
-    h("h2", {}, card.item.title),
-    fields(card),
-    actions(card, reload),
-    card.questions.length ? h("h3", {}, "Вопросы") : null,
-    card.questions.length
-      ? h("ul", { class: "rows" }, ...card.questions.map((q) => question(card, q, reload))) : null,
-    h("h3", {}, "События"),
-    h("ul", { class: "rows events" }, ...[...card.events].reverse().map(event)),
-  ].filter(Boolean));
+  return liveView(root, () => api.task(params.room, params.taskId), (card, reload) => {
+    const item = card.item;
+    const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
+    // «никто не взял» уже сказано статусом
+    const who = item.holder ? ` · ${agentName(item.holder.agent)}` : "";
+    return [h("div", { class: "page" },
+      h("header", { class: "task-head" },
+        h("h1", {}, item.title),
+        h("p", { class: "meta" }, statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
+        item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
+      open.length ? h("ul", { class: "plain asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      facts(card),
+      actions(card, reload),
+      h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
+      service(card))];
+  });
 }

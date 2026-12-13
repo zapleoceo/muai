@@ -1,32 +1,78 @@
-/** Настройки: режимы ограничителей off / observe / enforce, история и откат. */
+/** Настройки: режимы ограничителей, журнал «сработал бы», история изменений с откатом. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
+import { agentName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
-const MODES = ["off", "observe", "enforce"];
+const MODES = { off: "выключен", observe: "наблюдает", enforce: "блокирует" };
+const ALWAYS = "Вход и разграничение доступа включены всегда и здесь не выключаются.";
+// «блокирует» сервер принимает только у правила с доверенным адаптером (E7, ревью Dot #8687)
+const LOCKED = "«Блокирует» недоступно: исполнитель может не спросить правило, поэтому запрет включается, только когда сервер сам видит действие.";
 
+const ACTIONS = {
+  deploy: "выкат", git_push: "пуш", branch_delete: "удаление ветки", db_delete: "удаление из БД",
+  db_drop: "удаление таблицы", file_delete: "удаление файла", volume_delete: "удаление тома",
+  payment: "платёж", secret_read: "чтение секрета", credential_change: "смена учётных данных",
+  send_message: "сообщение",
+};
+const who = (name) => (name === "system" ? "система" : agentName(name));
+const word = (mode) => MODES[mode] ?? mode;
+
+function lead(items, hits) {
+  const blocking = items.filter((g) => g.mode === "enforce").length;
+  const title = blocking
+    ? `${blocking} ${plural(blocking, "правило блокирует", "правила блокируют", "правил блокируют")} действия`
+    : "Правила наблюдают и ничего не блокируют";
+  const last = hits[0];
+  const line = last
+    ? h("p", {}, `Последний раз сработало бы ${when(last.at)}: ${items.find((g) => g.guard_key === last.guard_key)?.title ?? last.guard_key}.`)
+    : null;
+  return h("header", { class: "lead small" }, h("h1", {}, title), line);
+}
+
+/** Поле причины появляется, только когда режим выбран другой: пять форм сразу — шум. */
 function guard(entry, reload) {
+  const slot = h("div", {});
   const select = h("select", { "aria-label": `Режим ${entry.guard_key}` },
-    ...MODES.map((m) => h("option", { value: m, selected: m === entry.mode }, m)));
-  const form = reasonForm("Применить", "Почему меняем", async (reason) => {
-    await api.setGuard(entry.guard_key, select.value, reason, entry.version);
-    form.reset();
-    document.activeElement?.blur();
-    await reload();
+    ...Object.entries(MODES).map(([m, text]) => {
+      const locked = m === "enforce" && !entry.enforceable;
+      return h("option", { value: m, selected: m === entry.mode, disabled: locked }, locked ? `${text} — недоступно` : text);
+    }));
+  select.addEventListener("change", () => {
+    if (select.value === entry.mode) return slot.replaceChildren();
+    const form = reasonForm("Применить", "Почему меняем", async (reason) => {
+      await api.setGuard(entry.guard_key, select.value, reason, entry.version);
+      document.activeElement?.blur();
+      await reload();
+    }, { caption: `Почему «${word(select.value)}»` });
+    slot.replaceChildren(form);
+    form.querySelector("input").focus();
   });
-  form.prepend(select);
+  const changed = entry.changed_by === "system" ? null
+    : h("p", { class: "faint" }, `${who(entry.changed_by)}, ${when(entry.updated_at)}: ${entry.reason}`);
   return h("li", { "data-guard": entry.guard_key },
-    h("p", {}, h("b", {}, entry.title), ` — ${entry.mode}, версия ${entry.version}`),
-    h("p", { class: "muted" }, `Ловит: ${entry.why}`),
-    h("p", { class: "muted" }, `${entry.changed_by}, ${when(entry.updated_at)}: ${entry.reason}`),
-    form);
+    h("div", { class: "guard-row" },
+      // режим виден в самом переключателе: повторять его текстом не нужно
+      h("div", {}, h("p", {}, h("b", {}, entry.title)),
+        h("p", { class: "muted" }, `Ловит: ${entry.why}`), changed),
+      select),
+    slot);
+}
+
+function hit(entry, titles, open) {
+  const task = entry.task_id && entry.room
+    ? h("button", { type: "button", class: "ghost", onclick: () => open("task", { room: entry.room, taskId: entry.task_id }) }, "задача")
+    : null;
+  return h("li", { "data-hit": entry.guard_key },
+    h("p", {}, h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${agentName(entry.actor)} · ${ACTIONS[entry.action] ?? entry.action}`),
+    h("p", { class: "muted" }, entry.reason), h("p", { class: "faint" }, when(entry.at), task ? " · " : "", task));
 }
 
 function change(entry, current, reload) {
   const rollback = current && entry.version < current.version
     ? h("button", { type: "button", "data-rollback": `${entry.guard_key}:${entry.version}` },
-      `Вернуть версию ${entry.version}`)
+      `Вернуть «${word(entry.mode)}»`)
     : null;
   const slot = h("div", {});
   rollback?.addEventListener("click", () => {
@@ -39,26 +85,34 @@ function change(entry, current, reload) {
     slot.replaceChildren(form);
     form.querySelector("input").focus();
   });
+  const was = entry.prev_mode ? `${word(entry.prev_mode)} → ` : "";
   return h("li", {},
-    h("p", {}, `${entry.guard_key} v${entry.version}: ${entry.mode}`
-      + (entry.rollback_of ? ` (откат к v${entry.rollback_of})` : "")),
-    h("p", { class: "muted" }, `${entry.changed_by}, ${when(entry.at)}: ${entry.reason}`),
+    h("p", {}, `${current?.title ?? entry.guard_key}: ${was}${word(entry.mode)}`
+      + (entry.rollback_of ? " (откат)" : "")),
+    h("p", { class: "faint" }, `${who(entry.changed_by)}, ${when(entry.at)}: ${entry.reason}`),
     rollback, slot);
 }
 
-export function settingsView(root) {
+export function settingsView(root, { open }) {
   return liveView(root, () => api.guards(), (data, reload) => {
-    const always = h("p", { class: "muted" }, "Вход и разграничение доступа включены всегда.");
     if (!data.available) {
-      return [h("h3", {}, "Ограничители"),
-        h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`), always];
+      return [h("div", { class: "page" }, h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`),
+        h("p", { class: "faint" }, ALWAYS))];
     }
     const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
-    return [
-      h("h3", {}, "Ограничители"), always,
-      h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
-      h("h3", {}, "История"),
-      h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload))),
-    ];
+    const titles = new Map(data.items.map((g) => [g.guard_key, g.title]));
+    const locked = data.items.some((g) => !g.enforceable);
+    return [h("div", { class: "page" },
+      lead(data.items, data.hits),
+      h("section", {}, h("h2", {}, "Правила"),
+        h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
+        locked ? h("p", { class: "faint", style: "margin-top:10px" }, LOCKED) : null,
+        h("p", { class: "faint", style: "margin-top:6px" }, ALWAYS)),
+      h("section", {}, h("h2", {}, "Сработал бы"),
+        data.hits.length
+          ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open)))
+          : h("p", { class: "muted" }, "Пока ни одно правило не сработало бы.")),
+      h("section", {}, h("h2", {}, "История изменений"),
+        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
   });
 }

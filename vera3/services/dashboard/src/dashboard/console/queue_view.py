@@ -6,7 +6,7 @@ from datetime import datetime
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.redact_view import redact_tree, redact_view
-from vera_shared.room.attention import CANCELLED, DONE
+from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
@@ -41,7 +41,8 @@ def queue_item(item: TaskItem, now: datetime) -> QueueItem:
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, priority=row.priority, state=item.attention.state,
-        state_label=item.attention.label_ru, age_s=_age(row.created_at, now),
+        state_label=item.attention.label_ru, state_since=item.attention.since,
+        asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
         holder=holder, next_step=_text(row.next_action))

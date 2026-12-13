@@ -1,12 +1,13 @@
-"""Точка подмены адаптеров: тесты и этапы E1/E7 переопределяют эти зависимости."""
+"""Точка подмены адаптеров: тесты и этап E1 переопределяют эти зависимости."""
 from __future__ import annotations
 
+from dashboard.console.guards import PolicyGuardStore
 from dashboard.console.ports import (
     ExecutorRegistry,
     GuardStore,
     PendingExecutorRegistry,
-    PendingGuardStore,
 )
+from dashboard.console.sites import SiteAnalytics, get_analytics
 
 
 def executor_registry() -> ExecutorRegistry:
@@ -14,4 +15,8 @@ def executor_registry() -> ExecutorRegistry:
 
 
 def guard_store() -> GuardStore:
-    return PendingGuardStore()
+    return PolicyGuardStore()
+
+
+def site_analytics() -> SiteAnalytics:
+    return get_analytics()
