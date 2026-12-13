@@ -1,6 +1,7 @@
 """Direct sends: only with the owner's separate checkbox, gated, rate-limited and reported to him."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -8,11 +9,11 @@ from bot_telegram import duet_approval
 from ingestor_telegram import duet_dialogs
 from sqlalchemy import select
 from telegram_duet_support import bearer, connect, register, revoke, rpc
-from test_telegram_duet_userbot import CHAT, TEXT, audit_rows, in_process_apps, invoke
 from test_telegram_duet_approval import OWNER, BotDouble
+from test_telegram_duet_userbot import CHAT, TEXT, audit_rows, in_process_apps, invoke
 from vera_shared import crypto
 from vera_shared import telegram_duet as duet
-from vera_shared.db import duet_direct
+from vera_shared.db import duet_direct, duet_usage
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.office.policy.action import Decision
@@ -21,15 +22,19 @@ pytestmark = pytest.mark.asyncio
 LONG = "synthetic direct text " * 10
 
 
-async def direct(apps, headers, text=TEXT, chat_id=CHAT):
-    return await apps.private.post("/duet/send_direct", json={"chat_id": chat_id, "text": text},
-                                   headers=headers)
+_ids = iter(range(10_000))
+
+
+async def direct(apps, headers, text=TEXT, chat_id=CHAT, request_id=None):
+    request_id = request_id or f"synthetic-{next(_ids):05d}"
+    return await apps.private.post("/duet/send_direct", headers=headers, json={
+        "chat_id": chat_id, "text": text, "request_id": request_id})
 
 
 async def notices():
     async with get_session() as db:
         return (await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status.in_((duet_direct.NOTICE, duet_direct.SHOWN))))).all()
+            DuetPendingSend.status.like("direct_%")))).all()
 
 
 async def test_owner_checkbox_alone_grants_direct_sending(monkeypatch, sqlite_db):
@@ -42,13 +47,15 @@ async def test_owner_checkbox_alone_grants_direct_sending(monkeypatch, sqlite_db
 async def test_direct_send_goes_out_once_audits_no_text_and_notifies_owner(monkeypatch, sqlite_db):
     async with in_process_apps(monkeypatch) as apps:
         token = (await connect(apps.public, apps.client_id, direct=True))["access_token"]
-        result = await invoke(apps, token, "send", chat_id=CHAT, text=LONG)
+        result = await invoke(apps, token, "send", chat_id=CHAT, text=LONG, request_id="first-send-1")
         assert result == {"status": "sent", "chat_id": CHAT, "message_id": 42, "owner_notified": True}
+        again = await invoke(apps, token, "send", chat_id=CHAT, text=LONG, request_id="first-send-1")
+        assert again == {"status": "sent", "chat_id": CHAT, "message_id": 42, "replayed": True}
         assert apps.telegram.sends == [(CHAT, LONG, {"reply_to": None, "parse_mode": None,
                                                      "link_preview": False})]
         action, = apps.actions
         assert action.actor == duet.ACTOR and action.facts.live_send and action.facts.trust_class == "agent"
-        row, = [r for r in await audit_rows() if r.tool == "send_direct"]
+        row, = (r for r in await audit_rows() if r.tool == "send_direct")
         assert row.status == "sent" and row.args == {} and row.after == {"message_id": 42}
         assert LONG[:20] not in json.dumps([row.args, row.after])
         stored, = await notices()
@@ -68,7 +75,8 @@ async def test_without_direct_scope_points_to_prepare_and_sends_nothing(monkeypa
     async with in_process_apps(monkeypatch) as apps:
         token = (await connect(apps.public, apps.client_id, send=True))["access_token"]
         result = (await rpc(apps.public, duet.PATH, token, "tools/call", name="telegram_send",
-                            arguments={"chat_id": CHAT, "text": TEXT})).json()["result"]
+                            arguments={"chat_id": CHAT, "text": TEXT,
+                                       "request_id": "no-scope-1"})).json()["result"]
         assert result["isError"] and "telegram_send_prepare" in json.dumps(result)
         assert (await direct(apps, bearer(token))).status_code == 403
         assert not apps.telegram.sends and not await notices()
@@ -148,4 +156,66 @@ async def test_policy_block_and_telegram_failure_are_reported_without_text(monke
         failed = await direct(apps, headers)
         assert failed.status_code == 502 and TEXT not in failed.text
         assert [r.status for r in await audit_rows() if r.tool == "send_direct"] == ["denied", "unknown"]
+        assert [(n.status, n.text) for n in await notices()] == [(duet_direct.UNKNOWN, None)]
+
+
+async def test_concurrent_retries_with_one_request_id_send_once(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+        results = await asyncio.gather(*[direct(apps, headers, request_id="same-request")
+                                         for _ in range(4)])
+        assert len(apps.telegram.sends) == 1
+        codes = sorted(r.status_code for r in results)
+        assert codes.count(200) >= 1 and set(codes) <= {200, 409}
+        other = await direct(apps, headers, text="different", request_id="same-request")
+        assert other.status_code == 409 and len(apps.telegram.sends) == 1
+
+
+async def test_bookkeeping_failure_after_telegram_is_not_a_retry(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("synthetic database outage")
+
+        monkeypatch.setattr(duet_direct, "mark_sent", broken)
+        monkeypatch.setattr(duet_usage, "finish", broken)
+        first = await direct(apps, headers, request_id="db-fails-after")
+        assert first.status_code == 200
+        assert first.json() == {"status": "sent", "chat_id": CHAT, "message_id": 42,
+                                "owner_notified": False}
+        retry = await direct(apps, headers, request_id="db-fails-after")
+        assert retry.status_code == 409 and len(apps.telegram.sends) == 1
+
+
+async def test_lost_telegram_answer_is_unknown_and_never_resent(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+        apps.telegram.fail_send = True
+        lost = await direct(apps, headers, request_id="lost-answer")
+        assert lost.status_code == 502
+        apps.telegram.fail_send = False
+        retry = await direct(apps, headers, request_id="lost-answer")
+        assert retry.status_code == 409 and "check_history" in retry.json()["detail"]
+        assert len(apps.telegram.sends) == 1
+        stored, = await notices()
+        assert stored.status == duet_direct.UNKNOWN
+
+
+async def test_refused_before_telegram_frees_the_request_id(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+
+        async def block(action):
+            return Decision(allowed=False)
+
+        monkeypatch.setattr(duet_dialogs, "check_action", block)
+        assert (await direct(apps, headers, request_id="blocked-first")).status_code == 403
         assert not await notices()
+
+        async def allow(action):
+            return Decision(allowed=True)
+
+        monkeypatch.setattr(duet_dialogs, "check_action", allow)
+        assert (await direct(apps, headers, request_id="blocked-first")).status_code == 200
+        assert len(apps.telegram.sends) == 1
