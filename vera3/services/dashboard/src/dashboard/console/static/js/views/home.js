@@ -10,9 +10,6 @@ import { liveView, reasonForm } from "../view.js";
 const ANSWERABLE = ["open", "answered"];
 const WRONG_LIMIT = 3;
 
-/** Вариант Б добавляет «что идёт не так» и строку про исполнителей; выбор — `?v=b`. */
-const rich = new URLSearchParams(location.search).get("v") === "b";
-
 function hourLabel(iso) {
   const at = new Date(`${iso}Z`);
   return `${String(at.getHours()).padStart(2, "0")}:00`;
@@ -106,8 +103,8 @@ export function homeView(root, ctx) {
         figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(groups.work.length, "в работе", "", go("work")),
         figure(total(overview.flow, "done"), "закрыто за сутки", "", go("done"))),
-      rich ? wrong(groups, ctx.open) : null,
+      wrong(groups, ctx.open),
       flow(overview),
-      rich ? people(overview) : null)];
+      people(overview))];
   });
 }

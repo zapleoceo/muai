@@ -85,6 +85,7 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await page.get_by_text("Какой домен?").wait_for()
     assert await page.locator(".window").count() == 0
     assert await page.locator("b:text('задача')").count() == 0
+    await page.locator("[data-window='home']").get_by_text("Работают:").wait_for()
     await shot(page, f"{width}-home")
 
     dock = page.locator("#dock")
