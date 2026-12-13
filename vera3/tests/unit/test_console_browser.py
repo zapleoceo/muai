@@ -185,7 +185,7 @@ async def test_kanban_area_switch_filters_and_remembers(served, chromium, width)
     await open_app(page, width, "tasks")
     board = page.locator("[data-window='tasks'] .board")
     await board.locator("[data-task='T-work']").wait_for()
-    switch = page.get_by_role("group", name="Область")
+    switch = page.locator("[data-window='tasks']").get_by_role("group", name="Область")
     await switch.get_by_role("button", name="Работа").click()
     await board.locator("[data-task='T-held']").wait_for(state="detached")
     assert await board.locator("[data-task]").evaluate_all(
