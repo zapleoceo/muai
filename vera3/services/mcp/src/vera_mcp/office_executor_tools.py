@@ -87,10 +87,11 @@ async def office_accept(
     ctx: Context, instance: Handle, offer_id: Short,
     offer_epoch: Annotated[int, Field(ge=1)],
 ) -> dict[str, Any]:
-    """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Повтор того же accept после потери ответа вернёт тот же fencing. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
+    """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Название и проект задачи — только здесь: офер из office_wait непрозрачен. Повтор того же accept после потери ответа вернёт тот же fencing. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
     got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch)
     return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
-            "instance_id": got.instance_id, "epoch": got.epoch}
+            "instance_id": got.instance_id, "epoch": got.epoch, "project": got.project,
+            "title": got.title}
 
 
 async def office_decline(

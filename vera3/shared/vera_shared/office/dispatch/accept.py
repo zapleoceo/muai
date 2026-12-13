@@ -87,7 +87,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")
         await s.commit()
-        return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch)
+        return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch,
+                        task.project, task.title)
 
 
 def _replay(offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow, ident: LeaseIdentity,
@@ -97,7 +98,8 @@ def _replay(offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow, ident: L
             and task.holder_epoch == ident.epoch
             and task.lease_until is not None and task.lease_until > now
             and task.fencing_token == offer.accepted_fencing):
-        return Accepted(task.task_id, offer.accepted_fencing, ident.instance_id, ident.epoch)
+        return Accepted(task.task_id, offer.accepted_fencing, ident.instance_id, ident.epoch,
+                        task.project, task.title)
     raise OfferLost("already accepted")
 
 
