@@ -1,4 +1,4 @@
-"""Поток живых обновлений пульта: SSE по журналу задач, курсор, догон, пульс, отключение."""
+"""Поток живых обновлений пульта: SSE по журналу задач, курсор, догон, пульс, сессия, видимость."""
 from __future__ import annotations
 
 import json
@@ -6,8 +6,11 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import pytest
+from sqlalchemy import select
 from console_kit import client, console_app
-from dashboard.console import live, routes
+from dashboard.console import live, routes, session
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room import questions, tasks
 
 pytestmark = pytest.mark.asyncio
@@ -15,6 +18,10 @@ pytestmark = pytest.mark.asyncio
 
 async def never() -> bool:
     return False
+
+
+def always() -> bool:
+    return True
 
 
 def parse(frame: str) -> tuple[str | None, int | None, dict | None]:
@@ -32,7 +39,7 @@ def parse(frame: str) -> tuple[str | None, int | None, dict | None]:
 
 async def frames(after: int | None, count: int, **timing: float) -> list[str]:
     out: list[str] = []
-    async with aclosing(live.change_stream(after, never, poll_s=0, **timing)) as stream:
+    async with aclosing(live.change_stream(after, never, always, poll_s=0, **timing)) as stream:
         async for frame in stream:
             out.append(frame)
             if len(out) == count:
@@ -54,7 +61,7 @@ async def test_stream_is_owner_only(sqlite_db):
 
 async def test_hello_then_change_after_a_task_changes(sqlite_db):
     token = await claim("T-1")
-    async with aclosing(live.change_stream(None, never, poll_s=0)) as stream:
+    async with aclosing(live.change_stream(None, never, always, poll_s=0)) as stream:
         hello = await stream.__anext__()
         assert hello.startswith(f"retry: {live.RETRY_MS}\n")
         kind, start, data = parse(hello)
@@ -62,14 +69,14 @@ async def test_hello_then_change_after_a_task_changes(sqlite_db):
         await questions.ask(room="main", task_id="T-1", agent="claude",
                             fencing_token=token, question="Какой домен?")
         kind, cursor, data = parse(await stream.__anext__())
-    assert kind == "change" and cursor > start and data["cursor"] == cursor
-    assert data["tasks"] == [{"room": "main", "task_id": "T-1"}]
+    assert kind == "change" and cursor > start and data == {"cursor": cursor}
 
 
-async def test_payload_has_no_task_text(sqlite_db):
+async def test_frames_carry_neither_text_nor_addresses(sqlite_db):
     await claim("T-1")
-    stream = await frames(0, 2)
-    assert "abcdef123456" not in "".join(stream) and "секретный" not in "".join(stream)
+    stream = "".join(await frames(0, 2))
+    for leak in ("abcdef123456", "секретный", "T-1", "main", "task"):
+        assert leak not in stream
 
 
 async def test_resume_sends_what_was_missed_since_last_event_id(sqlite_db):
@@ -80,8 +87,7 @@ async def test_resume_sends_what_was_missed_since_last_event_id(sqlite_db):
     hello, change = await frames(seen, 2)
     assert parse(hello)[1] == seen
     kind, cursor, data = parse(change)
-    assert kind == "change" and cursor > seen
-    assert [t["task_id"] for t in data["tasks"]] == ["T-2", "T-3"]
+    assert kind == "change" and cursor > seen and data == {"cursor": cursor}
 
 
 async def test_too_far_behind_gets_resync(sqlite_db, monkeypatch):
@@ -112,7 +118,7 @@ async def test_disconnect_stops_the_stream_and_frees_the_slot(sqlite_db):
         calls += 1
         return calls > 1
 
-    out = [frame async for frame in live.change_stream(None, gone, poll_s=0)]
+    out = [frame async for frame in live.change_stream(None, gone, always, poll_s=0)]
     assert len(out) == 1 and calls == 2
     assert live._open_streams == 0 and live.stream_slot_free()
 
@@ -121,8 +127,8 @@ async def test_route_resumes_from_last_event_id_with_unbuffered_headers(sqlite_d
     await claim("T-1")
     real = live.change_stream
 
-    async def two(after: int | None, gone) -> AsyncIterator[str]:
-        async with aclosing(real(after, gone, poll_s=0)) as stream:
+    async def two(after: int | None, gone, allowed) -> AsyncIterator[str]:
+        async with aclosing(real(after, gone, allowed, poll_s=0)) as stream:
             yield await stream.__anext__()
             yield await stream.__anext__()
 
@@ -134,6 +140,53 @@ async def test_route_resumes_from_last_event_id_with_unbuffered_headers(sqlite_d
     assert response.headers["x-accel-buffering"] == "no"
     hello, change = response.text.split("\n\n")[:2]
     assert parse(hello)[1] == 1 and parse(change)[0] == "change"
+
+
+async def test_an_expired_session_closes_the_open_stream(sqlite_db):
+    token = await claim("T-1")
+    left = [True]
+    out: list[str] = []
+    async for frame in live.change_stream(None, never, lambda: left[0], poll_s=0):
+        out.append(frame)
+        left[0] = False
+        await questions.ask(room="main", task_id="T-1", agent="claude",
+                            fencing_token=token, question="после протухания")
+    assert len(out) == 1 and parse(out[0])[0] == "hello"
+    assert live._open_streams == 0
+
+
+async def test_the_route_rechecks_the_session_on_every_cycle(sqlite_db, monkeypatch):
+    await claim("T-1")
+    real = session.session_times
+    checks = {"n": 0}
+
+    def expiring(token):
+        checks["n"] += 1
+        return real(token) if checks["n"] <= 2 else None
+
+    monkeypatch.setattr(live, "POLL_S", 0)
+    monkeypatch.setattr(session, "session_times", expiring)
+    async with client(console_app()) as c:
+        response = await c.get("/console/api/stream")
+    frames_out = [f for f in response.text.split("\n\n") if f.strip()]
+    assert response.status_code == 200 and checks["n"] >= 3
+    assert all(parse(f)[0] in ("hello", None) for f in frames_out)
+
+
+async def test_the_stream_has_a_lifetime_limit(sqlite_db):
+    out = [frame async for frame in live.change_stream(None, never, always, poll_s=0, max_s=0)]
+    assert len(out) == 1 and parse(out[0])[0] == "hello"
+
+
+async def test_events_outside_the_queue_are_invisible(sqlite_db):
+    await claim("T-1")
+    async with get_session() as s:
+        s.add(RoomTaskEventRow(room="other", task_id="ghost", kind="progress", agent="claude"))
+        await s.commit()
+    hello, ping = await frames(None, 2, heartbeat_s=0)
+    async with get_session() as s:
+        ghost = max((await s.execute(select(RoomTaskEventRow.id))).scalars().all())
+    assert parse(hello)[1] < ghost and ping == ": ping\n\n"
 
 
 async def test_too_many_streams_get_503(sqlite_db, monkeypatch):

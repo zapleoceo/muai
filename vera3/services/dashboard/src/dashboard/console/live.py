@@ -1,12 +1,13 @@
 """Живые обновления пульта: Server-Sent Events по журналу `room_task_events`.
 
-Событие несёт только курсор и адреса задач — экран сам перечитывает то, что видно.
+Кадр несёт только курсор — сигнал «обновись»; экран сам перечитывает то, что видно.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -22,8 +23,9 @@ RETRY_MS = 3000
 # поэтому окно ниже курсора перечитывается, а уже отданные id помнятся
 LOOKBACK = 64
 RESYNC_AFTER = 200
-MAX_TASKS = 50
 MAX_STREAMS = 8
+# поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
+MAX_STREAM_S = 600
 
 _log = logging.getLogger(__name__)
 _open_streams = 0
@@ -58,7 +60,7 @@ class _Cursor:
 async def _known(cursor: int) -> _Cursor:
     async with get_session() as s:
         rows = await live_repo.events_after(s, max(cursor - LOOKBACK, 0), LOOKBACK)
-    return _Cursor(cursor, {i for i, _, _ in rows if i <= cursor})
+    return _Cursor(cursor, {i for i in rows if i <= cursor})
 
 
 async def _resync() -> tuple[_Cursor, str]:
@@ -71,17 +73,13 @@ async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
     limit = LOOKBACK + RESYNC_AFTER + 1
     async with get_session() as s:
         rows = await live_repo.events_after(s, max(cursor.at - LOOKBACK, 0), limit)
-    if sum(1 for i, _, _ in rows if i > cursor.at) > RESYNC_AFTER:
+    if sum(1 for i in rows if i > cursor.at) > RESYNC_AFTER:
         return await _resync()
-    fresh = [row for row in rows if row[0] not in cursor.seen]
+    fresh = [i for i in rows if i not in cursor.seen]
     if not fresh:
         return cursor, None
-    cursor.remember([i for i, _, _ in fresh])
-    tasks = list(dict.fromkeys((room, task_id) for _, room, task_id in fresh))
-    if len(tasks) > MAX_TASKS:
-        return await _resync()
-    payload = {"cursor": cursor.at, "tasks": [{"room": r, "task_id": t} for r, t in tasks]}
-    return cursor, sse_frame("change", cursor.at, payload)
+    cursor.remember(fresh)
+    return cursor, sse_frame("change", cursor.at, {"cursor": cursor.at})
 
 
 async def _first(after: int | None) -> tuple[_Cursor, str]:
@@ -92,16 +90,21 @@ async def _first(after: int | None) -> tuple[_Cursor, str]:
     return await _known(after), sse_frame("hello", after, {"cursor": after})
 
 
-async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]], *,
-                        poll_s: float = POLL_S,
-                        heartbeat_s: float = HEARTBEAT_S) -> AsyncIterator[str]:
+async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]],
+                        allowed: Callable[[], bool], *,
+                        poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
+                        max_s: float = MAX_STREAM_S) -> AsyncIterator[str]:
+    """allowed() перепроверяет сессию перед каждым чтением журнала: истекла — поток закрыт."""
     global _open_streams
     _open_streams += 1
+    started = time.monotonic()
     try:
         cursor, hello = await _first(after)
         yield f"retry: {RETRY_MS}\n{hello}"
         quiet = 0.0
         while not await disconnected():
+            if not allowed() or time.monotonic() - started >= max_s:
+                break
             cursor, frame = await _tick(cursor)
             if frame is not None:
                 quiet = 0.0

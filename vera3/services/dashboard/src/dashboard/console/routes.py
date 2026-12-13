@@ -88,5 +88,8 @@ async def get_stream(request: Request,
     if not live.stream_slot_free():
         raise HTTPException(503, "слишком много открытых потоков", headers={"Retry-After": "30"})
     cursor = live.parse_cursor(request.headers.get("last-event-id") or after)
-    return StreamingResponse(live.change_stream(cursor, request.is_disconnected),
+    def allowed() -> bool:
+        return session.session_times(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+
+    return StreamingResponse(live.change_stream(cursor, request.is_disconnected, allowed),
                              media_type="text/event-stream", headers=STREAM_HEADERS)
