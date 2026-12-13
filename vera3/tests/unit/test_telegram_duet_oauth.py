@@ -31,10 +31,14 @@ TOOLS = {"telegram_chats", "telegram_history", "telegram_search", "telegram_send
 async def test_only_pinned_client_and_owner_selected_subject(monkeypatch, sqlite_db):
     async with synthetic_app(monkeypatch) as client:
         assert (await client.get(DISCOVERY)).status_code == 404
+        monkeypatch.setenv("TELEGRAM_DUET_SETUP", "1")
+        assert (await client.get(DISCOVERY)).json()["resource"] == duet.RESOURCE
+        assert (await client.post(duet.PATH, json={})).status_code == 401
         client_id = await register(client, [duet.CALLBACK, "https://claude.ai/another-callback"])
         other = await register(client)
         assert "error" in await authorize(client, client_id)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
+        monkeypatch.delenv("TELEGRAM_DUET_SETUP")
         metadata = (await client.get(DISCOVERY)).json()
         assert metadata["resource"] == duet.RESOURCE
         assert metadata["scopes_supported"] == duet.SCOPES

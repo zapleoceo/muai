@@ -79,6 +79,7 @@ async def synthetic_app(monkeypatch):
                        "OWNER_TELEGRAM_ID": "123456"}.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("TELEGRAM_DUET_CLIENT_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_DUET_SETUP", raising=False)
     app = build_app()
     async with (
         app.router.lifespan_context(app),

@@ -43,7 +43,7 @@ def discovery_response(path: str) -> JSONResponse | None:
     if path == AS_METADATA_PATH:
         return JSONResponse(authorization_server_metadata(), headers=_HEADERS)
     if path == TELEGRAM_METADATA_PATH:
-        if not duet.pinned_client():
+        if not duet.discovery_enabled():
             return JSONResponse({"error": "not_enabled"}, status_code=404)
         return JSONResponse({"resource": duet.RESOURCE, "resource_name": "Telegram for Claude Duet",
                              "authorization_servers": [str(settings().issuer_url)],

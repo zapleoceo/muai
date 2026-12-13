@@ -132,6 +132,7 @@ services:
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
+      TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       # Callback-хосты, которым можно регистрироваться публичным клиентом (claude.ai так делает).
       OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai}

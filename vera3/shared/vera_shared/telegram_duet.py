@@ -22,6 +22,12 @@ def pinned_client() -> str:
     return os.getenv("TELEGRAM_DUET_CLIENT_ID", "").strip()
 
 
+def discovery_enabled() -> bool:
+    """Setup exposes only standard resource metadata, so the client can perform DCR before pinning."""
+    return bool(pinned_client()) or (
+        os.getenv("ROOM_OAUTH_ENABLED") == "1" and os.getenv("TELEGRAM_DUET_SETUP") == "1")
+
+
 def client_for_realm(realm: str, client_id: str | None) -> bool:
     """The dedicated registration can receive only Telegram, including on refresh."""
     pinned = pinned_client()
