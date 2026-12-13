@@ -1,0 +1,225 @@
+"""The reaction loop: only new incoming messages, only by a rule, only to the owner, never read."""
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from bot_telegram import react_loop, react_notify
+from sqlalchemy import select, update
+from vera_shared.db import react_feed, react_log, react_rules
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_react import TelegramReactCursor, TelegramReactLog
+from vera_shared.telegram_react import settings
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+OWNER = 123456
+TEXT = "synthetic private line " + "x" * 300
+SERVICES = Path(__file__).parents[2] / "services"
+
+
+class BotDouble:
+    """Has nothing but send_message: any other Telegram call would fail the test."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat_id, text, **options):
+        self.sent.append((chat_id, text))
+        return SimpleNamespace(message_id=len(self.sent))
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_REACT_ENABLED", "1")
+    monkeypatch.setattr(react_feed, "SETTLE", timedelta(seconds=-5))
+
+
+async def stored(text=TEXT, direction="received", source="telegram", chat_id=-5, kind="private",
+                 age=timedelta(0), title="Synthetic chat"):
+    async with get_session() as db:
+        row = EventRow(source=source, source_event_id=f"s:{chat_id}:{utc_naive_now().timestamp()}:{text[:20]}",
+                       content_text=f"Author: @x [counterparty]\nChat: {title}\n---\n{text}",
+                       occurred_at=utc_naive_now() - age,
+                       metadata_={"direction": direction, "chat_id": chat_id, "chat_kind": kind,
+                                  "chat_title": title, "sender_id": 9, "author_label": "@sender"})
+        db.add(row)
+        await db.flush()
+        return row.id
+
+
+async def a_rule(**values):
+    return await react_rules.set_rule(**({"name": "Synthetic rule", "action": "notify"} | values))
+
+
+async def journal():
+    async with get_session() as db:
+        rows = (await db.scalars(select(TelegramReactLog).order_by(TelegramReactLog.id))).all()
+        return [(row.event_id, row.action, row.outcome) for row in rows]
+
+
+async def started(bot):
+    """First pass only parks the cursor on the newest event."""
+    assert await react_loop.tick(bot, OWNER) == [] and not bot.sent
+
+
+async def test_switch_off_means_no_cursor_no_journal_no_message(monkeypatch, sqlite_db):
+    monkeypatch.delenv("TELEGRAM_REACT_ENABLED", raising=False)
+    bot = BotDouble()
+    await a_rule()
+    await stored()
+    assert await react_loop.tick(bot, OWNER) == []
+    assert await react_log.cursor() is None and not await journal() and not bot.sent
+    assert not settings.enabled()
+
+
+async def test_history_before_the_first_start_is_never_reacted_to(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule()
+    old = await stored("history")
+    await started(bot)
+    assert await react_log.cursor() == old
+    assert await react_loop.tick(bot, OWNER) == [] and not bot.sent and not await journal()
+
+
+async def test_without_a_matching_rule_the_loop_stays_silent(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule(chat_ids=[-777])
+    await a_rule(action="none", priority=1, chat_ids=[-6])
+    await started(bot)
+    plain, muted = await stored(), await stored(chat_id=-6)
+    assert await react_loop.tick(bot, OWNER) == []
+    assert not bot.sent and not await journal() and await react_log.cursor() == muted > plain
+
+
+async def test_notify_shows_sender_chat_and_the_first_200_characters_once(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    event_id = await stored()
+    assert await react_loop.tick(bot, OWNER) == [react_notify.NOTIFIED]
+    (chat, html), = bot.sent
+    assert chat == OWNER and "@sender" in html and "Synthetic chat" in html
+    assert TEXT[:200] + "…" in html and TEXT[:201] not in html
+    assert await journal() == [(event_id, "notify", "notified")]
+    assert TEXT[:20] not in str(await journal())
+    assert await react_loop.tick(bot, OWNER) == [] and len(bot.sent) == 1
+
+
+async def test_replay_of_an_already_handled_event_does_nothing(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    event_id = await stored()
+    await react_loop.tick(bot, OWNER)
+    await react_log.advance(event_id)
+    async with get_session() as db:
+        await db.execute(update(TelegramReactCursor).values(last_event_id=event_id - 1))
+    assert await react_loop.tick(bot, OWNER) == []
+    assert len(bot.sent) == 1 and len(await journal()) == 1
+
+
+@pytest.mark.parametrize("event", [{"direction": "sent"}, {"source": "slack"},
+                                   {"age": timedelta(hours=3)}])
+async def test_own_messages_other_sources_and_backfilled_history_are_ignored(sqlite_db, on, event):
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    await stored(**event)
+    assert await react_loop.tick(bot, OWNER) == [] and not bot.sent and not await journal()
+
+
+async def test_a_failed_send_is_retried_instead_of_skipped(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    event_id = await stored()
+    working = bot.send_message
+
+    async def down(chat_id, text, **options):
+        raise RuntimeError("synthetic outage")
+
+    bot.send_message = down
+    with pytest.raises(RuntimeError):
+        await react_loop.tick(bot, OWNER)
+    assert await react_log.cursor() < event_id and not await journal()
+    bot.send_message = working
+    assert await react_loop.tick(bot, OWNER) == [react_notify.NOTIFIED]
+
+
+async def test_notify_limit_says_so_once_and_then_keeps_quiet(monkeypatch, sqlite_db, on):
+    monkeypatch.setenv("TELEGRAM_REACT_NOTIFY_PER_HOUR", "1")
+    bot = BotDouble()
+    await a_rule()
+    await started(bot)
+    for n in range(3):
+        await stored(f"line {n}")
+    assert await react_loop.tick(bot, OWNER) == ["notified", "rate_limited", "rate_limited"]
+    assert [text for _, text in bot.sent][1:] == [react_notify.LIMIT_NOTE]
+
+
+async def test_digest_waits_for_its_window_then_sends_one_summary(sqlite_db, on):
+    bot = BotDouble()
+    rule = await a_rule(action="digest", digest_minutes=15, chat_kinds=["group"])
+    await started(bot)
+    for n in range(3):
+        await stored(f"alpha {n}\nsecond line", chat_id=-10, kind="group", title="Alpha")
+    await stored("beta 0", chat_id=-11, kind="group", title="Beta")
+    assert await react_loop.tick(bot, OWNER) == ["queued"] * 4 and not bot.sent
+    async with get_session() as db:
+        await db.execute(update(TelegramReactLog).values(
+            created_at=utc_naive_now() - timedelta(minutes=16)))
+    await react_loop.tick(bot, OWNER)
+    (chat, html), = bot.sent
+    assert chat == OWNER and "сообщений — 4, чатов — 2" in html
+    assert "Alpha — 3: alpha 0" in html and "second line" not in html and "Beta — 1: beta 0" in html
+    assert {outcome for _, _, outcome in await journal()} == {"digested"}
+    await react_loop.tick(bot, OWNER)
+    assert len(bot.sent) == 1 and rule.digest_minutes == 15
+
+
+async def test_backlog_of_a_switched_off_digest_rule_is_dropped(sqlite_db, on):
+    bot = BotDouble()
+    rule = await a_rule(action="digest", digest_minutes=15)
+    await started(bot)
+    await stored()
+    await react_loop.tick(bot, OWNER)
+    await react_rules.delete_rule(rule.id)
+    async with get_session() as db:
+        await db.execute(update(TelegramReactLog).values(
+            created_at=utc_naive_now() - timedelta(hours=1)))
+    await react_loop.tick(bot, OWNER)
+    assert not bot.sent and [outcome for _, _, outcome in await journal()] == ["dropped"]
+
+
+async def test_draft_goes_to_the_hook_and_falls_back_to_a_notice_without_it(sqlite_db, on):
+    bot, seen = BotDouble(), []
+    rule = await a_rule(action="draft")
+    await started(bot)
+    event_id = await stored()
+
+    async def hook(hook_bot, owner_id, item, hook_rule):
+        seen.append((hook_bot, owner_id, item.event_id, hook_rule.id))
+        return "drafted"
+
+    assert await react_loop.tick(bot, OWNER, hook) == ["drafted"]
+    assert seen == [(bot, OWNER, event_id, rule.id)] and not bot.sent
+    assert await journal() == [(event_id, "draft", "drafted")]
+    await stored("second")
+    assert await react_loop.tick(bot, OWNER, react_loop._notify_instead) == [react_loop.NO_DRAFT_HOOK]
+    assert len(bot.sent) == 1
+
+
+async def test_refuses_to_run_without_the_owner_id(sqlite_db, on):
+    with pytest.raises(RuntimeError):
+        await react_loop.tick(BotDouble(), 0)
+
+
+async def test_nothing_in_the_bot_or_the_userbot_marks_messages_read():
+    for service in ("bot-telegram", "ingestor-telegram"):
+        for path in (SERVICES / service / "src").rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            assert not [word for word in settings.READ_ACK_FORBIDDEN if word in source], path

@@ -16,12 +16,14 @@ from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import shadow_router
 from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
+from vera_shared.telegram_react import settings as react_settings
 from vera_shared.voice_help.result_state import log_delivery_mode
 
 from bot_telegram import (
     dispatcher,
     duet_approval,
     office_notice_worker,
+    react_loop,
     stall_worker,
     voice_worker,
 )
@@ -221,6 +223,9 @@ async def main():
     if duet_approval.enabled():
         workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
                                            name="duet-approval"))
+    if react_settings.enabled():
+        workers.append(asyncio.create_task(react_loop.run_forever(bot, OWNER_ID),
+                                           name="telegram-react"))
     try:
         await dp.start_polling(bot)
     finally:
