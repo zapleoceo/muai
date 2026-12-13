@@ -19,12 +19,13 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
         ticket = (await authorize(oauth, client_id))["ticket"][0]
 
-        async def forward(method, *, ticket, actor=None, allow_telegram_send=False):
+        async def forward(method, *, ticket, actor=None, source_kind=None, allow_telegram_send=False):
             headers = {"X-Internal-Secret": SECRET}
             if method == "GET":
                 return await oauth.get("/oauth/internal/consent", params={"ticket": ticket}, headers=headers)
             return await oauth.post("/oauth/internal/consent", headers=headers,
-                                    json={"ticket": ticket, "actor": actor, "allow_telegram_send": allow_telegram_send})
+                                    json={"ticket": ticket, "actor": actor, "source_kind": source_kind,
+                                          "allow_telegram_send": allow_telegram_send})
 
         monkeypatch.setattr(room_oauth_routes, "_internal", forward)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dashboard_app),

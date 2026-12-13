@@ -52,7 +52,7 @@ async def test_enforce_is_refused_without_a_trusted_adapter_and_off_is_silent(sq
                          changed_by="owner", reason="мешает")
     assert (await check_action(PAY)).hits == ()
     assert [h["mode"] for h in await list_guard_hits()] == ["observe"]
-    assert {g["enforceable"] for g in await list_guards()} == {False}
+    assert {g["guard_key"] for g in await list_guards() if g["enforceable"]} == {"task_janitor"}
 
 
 async def test_quiet_action_writes_nothing(sqlite_db):

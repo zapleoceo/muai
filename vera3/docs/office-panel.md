@@ -55,12 +55,12 @@
 ## API
 
 Все ответы типизированы в `console/contracts.py`; `Availability` помечает то, чего ещё нет. Чтение — `console/routes.py`
-(`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`),
+(`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`, `get_stream`),
 изменения — `console/actions.py`: сессия пульта плюс `require_same_origin`.
 
 | Метод и путь | Ответ / тело | Откуда данные |
 |---|---|---|
-| `GET /console/api/queue?tab=work\|me\|done` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item` |
+| `GET /console/api/queue?tab=work\|me\|done[&area=work\|personal]` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item`, `area_of` |
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
@@ -70,21 +70,65 @@
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+| `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change` / `resync`, пульс | `get_stream` → `change_stream` → `last_event_id`, `events_after` |
+| `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 `QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
 «Главной». `state_since` — с какого момента задача в этом состоянии («нет движения 2 ч»).
 У готовых и отменённых задач действий нет.
+`QueueItem.janitor` (`JanitorNote`) — последний вердикт сторожа карточек за 7 дней
+(`janitor_notes`, [office-janitor.md](./office-janitor.md)): `verdict`, `verdict_label`,
+`reason`, `applied` (false — только «сделал бы»). Карточка канбана показывает его строкой
+«Сторож сделал бы: …»; карточка — в `item.janitor`.
+
+### Работа и личное (`QueueItem.area`)
+
+`QueueItem.area` — `work` (IT STEP) или `personal`; правило — `console/areas.py`
+(`area_of`, `load_rules`, `AreaRules`, тип `Area`), без своих таблиц. Это **только фильтр
+отображения** в пульте — не права доступа и не граница сводок. Задача рабочая, если
+
+1. `task_id` начинается на `WORK_TASK_PREFIXES` (`SIN-`, `SINOS-`, `STEP-`, без учёта
+   регистра), или
+2. `project` совпадает с именем из `WORK_PROJECTS` — сравнение без регистра, пробелов, `-`,
+   `_` и точек (`IT STEP` = `it-step` = `ItStep`), или
+3. в `refs` (поле `ref`) или `paths` есть адрес рабочего хоста из `WORK_HOSTS`
+   (`AreaRules.is_work_host`): домен (`itstep.org`) — сам он или его поддомен
+   (`lms.itstep.org`); метка без точки (`gitlab`) — первая часть имени хоста
+   (`gitlab.itstep.org`, `git@gitlab.com:…`). `itstep.org.example`, `evil-itstep.org`,
+   `mygitlab.io`, `notgitlab.com` своими не считаются, или
+4. в `paths` есть папка с именем рабочего проекта (`D:/Projects/SintOS/…`). Имена короче
+   5 знаков (`SIN`, `STEP`) как папки не считаются: `src/step/` встречается где угодно.
+
+Всё остальное (GitHub `zapleoceo`: Vera, SIM, AIbroker, Veranda, zapleo, Office, задачи
+без проекта) — `personal`.
+
+| Список | По умолчанию | Переопределение (env дашборда, через запятую) |
+|---|---|---|
+| `WORK_PROJECTS` | `IT STEP`, `SintOS`, `SINOS`, `Sintegrum`, `Sinregrum`, `SinHRM`, `Lamas`, `Stepan`, `Stepan2`, `SIN`, `STEP`, `ИИ-звонилка` | `CONSOLE_WORK_PROJECTS` (`WORK_PROJECTS_ENV`) |
+| `WORK_HOSTS` | `gitlab`, `itstep.org`, `itstep.atlassian.net` | `CONSOLE_WORK_HOSTS` (`WORK_HOSTS_ENV`) |
+
+Переменная заменяет список целиком; пустая — остаются умолчания. Читается на каждый
+запрос (`load_rules`). `?area=work|personal` у `GET /console/api/queue` оставляет в
+списке **и в `counts`** только эту область; другое значение — 422, без параметра — все.
 
 Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
-`last_seen`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
+`last_seen`, `writer_kinds`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
 
 - `flow` — сколько задач поставлено и закрыто по часам за сутки;
 - `executors` — кто держит аренду (`busy`), был активен за 15 минут (`online`) или дольше
-  (`offline`), что держит и сколько закрыл за неделю; служебные отправители журнала
-  (`NOT_EXECUTORS`, включая `e2e`, `smoke`, `watchdog`, а также имена на `SERVICE_PREFIXES` —
-  `e2e-`, `smoke-`, `watchdog-`, только с дефисом и без учёта регистра; проверка `is_executor`)
-  не исполнители. Похожие имена без дефиса (`smokey`) остаются исполнителями;
+  (`offline`), что держит и сколько закрыл за неделю. Кто исполнитель, решает
+  `console/writer_kind.py` (`is_executor`) по роду автора из журнала (миграция 079,
+  [agent-room.md](agent-room.md#род-автора-события-source_kind-миграция-079)):
+  `writer_kinds` собирает все явные `source_kind` имени за 7 дней. Имя — НЕ исполнитель,
+  только если каждый его явный род в окне `service` или `test`; хоть одно событие `agent`
+  или `human` — исполнитель (один принципал может и обслуживать, и работать). Это правило
+  и для сводки, и для держателей аренды на экране «Исполнители». Род — только подпись для
+  отображения, прав не даёт.
+  Зарезервированные имена системы (`NOT_EXECUTORS`: owner, office_dashboard, veranda_bot,
+  system) не исполнители при любом роде. **Запасной путь** — только для имён без явного
+  рода (строки до 079): `e2e`, `smoke`, `watchdog` и префиксы `e2e-`, `smoke-`, `watchdog-`
+  (`LEGACY_SERVICE_PREFIXES`, без учёта регистра; `smokey` остаётся исполнителем);
 - `sla_days` — доля задач, взятых за 15 с, по дням за две недели.
 
 ## Экраны
@@ -97,10 +141,23 @@
 | Экран | Что на нём |
 |---|---|
 | Главная (`home.js`) | Вывод («Тебя ждёт 1 вопрос» / «Ничего не ждёт тебя») и одна фраза о проблеме; вопросы с полем ответа; три цифры — застряли, в работе, закрыто за сутки; «Что идёт не так» — до трёх застрявших задач ссылками; график потока с выводом в заголовке; строка-факт: у кого задачи в аренде (или «Нет задач с активной арендой») и от кого нет событий больше 15 минут. Вопросы и формы ответа — только со статусом `open`: `answered` уже ждёт исполнителя |
-| Задачи (`tasks.js`, `task_row.js`) | Группы «Ждёт тебя», «Застряло», «Идёт», «Сделано за сутки»; строка — название, проект, исполнитель, последний шаг, статус словами; кнопка только когда есть решение («Ответить», «Вернуть в очередь») |
+| Задачи (`tasks.js`, `kanban.js`, `css/kanban.css`) | Канбан, см. ниже |
 | Задача (`task.js`) | Открытый вопрос с полем ответа, что сделано и что дальше, действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
 | Исполнители (`executors.js`) | «Работают N из M», кто что держит, один график — сколько каждый закрыл за неделю |
 | Ещё (`more.js`) | Скорость захвата (`sla.js`), Сайты, Настройки, Выйти |
+
+Канбан «Задачи» — пять колонок: «Ждёт тебя» (группа `me`: вопрос владельцу, проверка,
+решение после recover) → «Новые» (`unassigned` — никто не взял) → «В работе» (группа `work`)
+→ «Застряло» (`stale_progress`, `lease_expired`) → «Готово (сегодня)» (`done` за 24 ч, как в
+сводке). Данные — тот же `snapshot()` из `store.js`, что у «Главной», через `liveView`:
+живые обновления доходят сами. Карточка — название, проект простым текстом (без цвета по
+проекту), исполнитель, возраст задачи; щелчок открывает карточку задачи, действия — там.
+В заголовке колонки — число, пустая колонка — бледный прочерк. Над доской — переключатель
+«Все / Работа / Личное» (по `QueueItem.area`) и выбор проекта (проекты выбранной области,
+«без проекта» отдельно); выбор хранится в `localStorage` (`console.kanban`), смена области
+сбрасывает проект. Колонки рядом с горизонтальной прокруткой; уже 1024 px — одна колонка
+на ширину экрана со свайпом (`scroll-snap`), прокрутка доски переживает автообновление.
+Ссылка «и ещё N» с «Главной» открывает доску на колонке «Застряло».
 
 На столе «Главная» — сам рабочий стол без рамки; разделы открываются окнами поверх. В
 нижнем меню четыре пункта: Главная, Задачи, Исполнители, Ещё.
@@ -134,10 +191,47 @@
 сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
 `SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
 
-Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без
-`CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
-(кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
-Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без токена —
+`NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics` (кэш 10 минут в памяти
+процесса, `get_analytics`; адаптер пересоздаётся, когда меняется отпечаток токена).
+`CF_ANALYTICS_ACCOUNT` меняет аккаунт. Токен берётся `current_token`: сначала введённый в
+пульте, затем `CF_ANALYTICS_TOKEN` из `vera3/infra/.env`.
+
+**Подключение из пульта.** Секция «Cloudflare» в окнах «Сайты» и «Настройки»
+(`static/js/views/cloudflare.js`, `cloudflareSection`): поле токена `type=password`,
+кнопки «Подключить», «Заменить» (если токен задан на сервере) и «Отключить».
+`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца —
+`require_console`; тело читается вручную, чтобы ошибка валидации не вернула введённое
+значение). `POST` и `DELETE` дополнительно требуют `require_console_origin`: заголовок
+`Origin` обязан совпасть с `CONSOLE_BASE_URL` по схеме, хосту и порту (`_origin_key`).
+`Sec-Fetch-Site` этой проверки не заменяет и не разрешает противоречащий `Origin`; без
+`Origin` — 403. `cf_connect.connect` проверяет формат, наличие
+`TOKEN_SECRET`, затем `cloudflare_verify.verify`: токен активен (`/user/tokens/verify`,
+для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
+`traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
+`TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
+`cloudflare_analytics` (миграция `078_console_secrets.sql`, модель `ConsoleSecretRow`,
+SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу — только
+`CfConnection` (`connected`, `source` = `console`\|`server`, `verified_at`,
+`server_fallback`).
+
+**Гонка подключения.** Проверка у Cloudflare идёт до записи, поэтому у строки есть
+`generation` — версия намерения. `connect` запоминает поколение до проверки и пишет
+только при том же поколении (`write_if`, compare-and-set); `disconnect` (`clear`)
+оставляет строку с пустым значением и поднимает поколение. Старое «Подключить» после
+«Отключить» или после более позднего «Подключить» получает 409 «Пока токен проверялся,
+подключение изменили» и ничего не пишет. Отказы (`ConnectRefused`,
+`TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
+422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503,
+устаревшее намерение — 409.
+Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
+Ответ провайдера — не контракт: форма JSON проверяется (`_dig`, `parsed` в
+`cloudflare_rum.py`, объект и `result` в `cloudflare_verify`), и неожиданная форма даёт тот
+же нормализованный отказ (`REFUSED`, «токен не принят» или «не читает аналитику»), а не 500.
+`DELETE` убирает токен пульта. Если в `.env` есть свой токен (`server_fallback`), кнопка
+называется «Убрать токен пульта» с подписью, что снова заработает токен сервера;
+иначе — «Отключить».
+Токен из пульта в браузер не попадает никогда.
 Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
 фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
 («Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
@@ -160,15 +254,82 @@
 `localStorage`. «Главная» — фон стола; первое окно без сохранённого места занимает
 правые 70%, остальные открываются у правого края лесенкой; окно разворачивается кнопкой
 или двойным щелчком по заголовку. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
-Экраны и действия общие. Видимые экраны обновляются раз в 15 с и не затирают
-набранный текст.
+Экраны и действия общие. Видимые экраны обновляются сами (см. «Живые обновления») и не
+затирают набранный текст.
+
+## Живые обновления
+
+Страницу не нужно перезагружать: `static/js/live.js` (`startLive`) держит `EventSource` на
+`api/stream`, и любое событие журнала `room_task_events` (взятие, прогресс, вопрос, ответ,
+действие владельца, закрытие) перечитывает видимые экраны — открытые окна стола или текущую
+панель — тем же `liveView.refresh({ keepInput: true })`: экран с непустым или
+сфокусированным полем не перерисовывается, прокрутка сохраняется. События в пределах 250 мс
+сливаются в одно обновление; скрытая вкладка ничего не грузит и обновляется при возврате.
+
+Сервер (`console/live.py`, SQL — `live_repo.py`) раз в 2 с делает один индексный запрос по
+`id` журнала и отдаёт только курсор — сигнал «обновись», без адресов и текста задач
+(кадр собирает `sse_frame`). Журнал читается в том же контуре видимости, что очередь:
+событие учитывается, только если его задача есть в `room_tasks` (`live_repo`, тот же
+источник, что `tasks_repo.all_tasks`):
+
+```
+retry: 3000
+id: 41
+event: hello
+data: {"cursor":41}
+
+id: 43
+event: change
+data: {"cursor":43}
+
+: ping
+```
+
+- `id` — последний id журнала; браузер возвращает его в `Last-Event-ID`, а `live.js` при
+  своём переподключении — в `?after=N` (`parse_cursor`; заголовок главнее). Пропущенное за
+  обрыв приходит одним `change` сразу после `hello`.
+- Отстал больше чем на 200 событий или курсор больше последнего id (другая база) — `event: resync` с новым курсором: клиент перечитывает всё видимое.
+- id выдаётся до коммита, поэтому 64 id ниже курсора перечитываются каждый тик: поздно
+  закоммиченная транзакция не теряется.
+- Пульс `: ping` — раз в 15 с без событий (держит nginx `proxy_read_timeout 60s` и
+  Cloudflare). Заголовок `X-Accel-Buffering: no` выключает буфер nginx без правки
+  конфига. Поток заканчивается, когда браузер отключился (`request.is_disconnected`).
+- Не больше 8 потоков на процесс (`stream_slot_free`), сверх — 503 с `Retry-After: 30`.
+  Без сессии — 401, как у всего `/console/api`.
+- Сессия перепроверяется перед каждым чтением журнала (`allowed` в `change_stream` —
+  `session.session_times` по куке запроса): истекла — поток закрывается.
+- **Выход — локальный, из вкладок.** «Выйти» — `signOut` (`static/js/signout.js`): сразу
+  закрывает поток этой вкладки (`stopLive`), затем `POST /console/logout` удаляет куку и шлёт
+  `signed-out` в `BroadcastChannel`; другие вкладки того же браузера (`watchSignOut`)
+  закрывают свой поток и перезагружаются на страницу входа. **Серверного отзыва конкретного
+  входа нет:** копия куки остаётся действительной до своего срока, а поток вкладки, до
+  которой сообщение не дошло, — до предела ниже. Серверный отзыв (sid в куке, таблица
+  отзывов) — отдельная задача `console-session-revoke-20261213`.
+- **Предел для оторванной вкладки.** Если вкладка недоступна (сон, обрыв сети) и сервер не
+  видит отключения, поток всё равно живёт не дольше `MAX_STREAM_S` = 10 мин: затем сервер
+  закрывает его, а браузер переподключается и проходит `require_console` заново.
+
+Клиент переподключается с задержкой 1 → 2 → 4 … 30 с (со случайным разбросом). После трёх
+неудач подряд или без `EventSource` в браузере — опрос раз в 10 с (сброс кэша `store.js` и
+перерисовка), а поток пробуется дальше; первое `hello` выключает опрос.
+
+Индикатор: любой элемент `[data-live-status]` получает `data-state` = `online` |
+`reconnecting` | `polling` и `title` «на связи» / «переподключение…» / «обновление раз в 10 с»
+(`paintStatus` — для элементов, добавленных позже; состояние также в
+`<html data-live="…">`). `static/css/live.css` рисует точку: зелёную — на связи, жёлтую —
+иначе. Пока нет панели задач, точка стоит в конце нижнего меню.
 
 ## Проверки
 
 `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
-`test_console_sites.py`, общий `console_kit.py`;
+`test_console_sites.py`, `test_console_cf_connect.py`, `test_console_areas.py` (правило
+области и фильтр `?area=`), `test_console_stream.py` (поток: 401, `change` после правки,
+догон по `Last-Event-ID`, `resync`, пульс, отключение, лимит 503, закрытие при истёкшей
+сессии и по сроку жизни, события вне очереди не видны), общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
-локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).
+локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`), включая
+колонки канбана, переключатель области с запоминанием, открытие карточки с доски и
+обновление экрана без перезагрузки с сохранением набранного ответа.
 
 ## TLS и выкладка
 

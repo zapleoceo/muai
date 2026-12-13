@@ -20,7 +20,7 @@ talking via DM + 2 groups + 1 channel = 4 entities.
 | Модуль | Что внутри |
 |---|---|
 | `dedup_detect.py` | `normalize_name`, `find_duplicates_by_name`, чистая группировка `group_alias_collisions` |
-| `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context` |
+| `dedup_read.py` | read-модели ревью: `get_entity_dossiers` / `get_entity_dossier`, `get_entity_context`. Поле `recent_30d_messages` — `vera_shared.links.activity.authored_messages_count` за `RECENT_WINDOW` (30 дней): счёт по индексу связей (роль автора) условием `build_where`, то есть ровно то, что вернул бы `recent_events(author_ids=…, kind="message")`. Скрытые события, связи вне области (`scope_ok=false`), письма и звонки не считаются. До 13.12.2026 счёт шёл по сырому `metadata.sender_id` и из-за префикса `user:` в алиасе был 0 у всех |
 | `dedup_merge.py` | `merge_entities` — оркестрация шагов слияния в одной транзакции |
 | `dedup_store.py` | SQL чтения: `load_entity_names`, `load_entity_handles`, `load_dossier_entities`, `load_sender_samples`, `load_sender_chats`, `load_sender_projects`, `load_review_context` |
 | `dedup_merge_store.py` | SQL слияния, каждый шаг на общей сессии: `load_attribute_pair`, `write_attributes`, `move_aliases`, `move_memberships`, `move_relationships`, `delete_entity_row` |

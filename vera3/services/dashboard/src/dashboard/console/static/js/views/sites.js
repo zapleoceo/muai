@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { liveView } from "../view.js";
+import { cloudflareSection } from "./cloudflare.js";
 
 const PERIODS = [1, 7, 30];
 const VITALS = [
@@ -38,7 +39,8 @@ export function sitesView(root) {
   let host = "zapleo.com";
   let days = 7;
   const view = liveView(root, () => api.sites(host, days), (data) => {
-    if (!data.available) return [h("div", { class: "page" }, h("p", { class: "muted" }, data.hint))];
+    const connection = () => cloudflareSection(() => view.refresh());
+    if (!data.available) return [h("div", { class: "page" }, h("p", { class: "muted" }, data.hint), connection())];
     const select = h("select", { "aria-label": "Сайт", onchange: () => { host = select.value; view.refresh(); } },
       ...[...new Set([host, ...data.hosts])].map((name) =>
         h("option", { value: name, selected: name === host }, name)));
@@ -55,7 +57,8 @@ export function sitesView(root) {
       top("Источники", data.referrers),
       top("Страны", data.countries),
       h("section", {}, h("h2", {}, "Скорость загрузки"), vitals(data)),
-      h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`))];
+      h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`),
+      connection())];
   });
   return view;
 }

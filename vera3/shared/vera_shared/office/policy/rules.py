@@ -79,3 +79,7 @@ def untrusted_source_effect(action: GuardAction) -> str | None:
     if trust in UNTRUSTED_CLASSES and action.kind in _EFFECTS:
         return f"{_label(action.kind)} по задаче из внешнего источника"
     return None
+
+
+def server_side_only(action: GuardAction) -> None:
+    """Ограничитель серверного прохода (сторож карточек): на действия исполнителя не срабатывает."""
