@@ -57,8 +57,9 @@ def _replay(claim: notices.Claim, chat_id: int) -> dict[str, Any]:
     """A repeated request_id never sends again; it reports what the first attempt did."""
     if not claim.same_payload:
         raise usage.Denied(409, "request_id_reused_with_other_message")
-    if claim.status in (notices.NOTICE, notices.SHOWN):
+    if claim.status in notices.DELIVERED_TO_CHAT:
         return {"status": "sent", "chat_id": chat_id, "message_id": claim.message_id,
+                "send_id": claim.id, "owner_notice": notices.owner_notice(claim.status),
                 "replayed": True}
     raise usage.Denied(409, "send_in_progress_or_unknown_check_history")
 
@@ -108,8 +109,10 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         await notices.mark_unknown(claim.id)
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
     recorded = await _after_telegram(audit_id, claim.id, title, message_id)
+    # Sent to the recipient is final here; the owner's notice is only queued until the bot
+    # shows it, which telegram_send_status(send_id) reports as owner_notice=delivered.
     return {"status": "sent", "chat_id": args.chat_id, "message_id": message_id,
-            "owner_notified": recorded}
+            "send_id": claim.id, "owner_notice": "queued" if recorded else "not_recorded"}
 
 
 def router(client: TelegramClient) -> APIRouter:

@@ -32,6 +32,22 @@ SHOWN = "direct_shown"
 UNKNOWN = "direct_unknown"
 
 
+DELIVERED_TO_CHAT = (NOTICE, SHOWING, SHOWN)
+_NOTICE_STATE = {NOTICE: "queued", SHOWING: "sending", SHOWN: "delivered"}
+
+
+def owner_notice(status: str) -> str:
+    """The owner's notice, apart from the send itself: queued, sending, delivered or none."""
+    return _NOTICE_STATE.get(status, "none")
+
+
+def send_view(status: str) -> str:
+    """What happened to the message for its recipient."""
+    if status in DELIVERED_TO_CHAT:
+        return "sent"
+    return "unknown" if status == UNKNOWN else "sending"
+
+
 @dataclass(frozen=True)
 class Claim:
     id: str
