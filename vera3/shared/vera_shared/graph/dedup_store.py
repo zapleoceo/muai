@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -14,9 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
-from vera_shared.timeutil import utc_naive_now
-
-RECENT_WINDOW = timedelta(days=30)
 
 
 def _as_dict(attrs: Any) -> dict:
@@ -28,14 +24,6 @@ def _as_dict(attrs: Any) -> dict:
         except ValueError:
             return {}
     return attrs or {}
-
-
-def telegram_sender_ids(aliases: list[Any]) -> list[str]:
-    """Алиас человека в Telegram хранится как `user:<tg id>`, событие же несёт голый
-    id в metadata.sender_id. Сравнение без снятия префикса не находило никого."""
-    ids = (a["identifier"].removeprefix("user:") for a in aliases
-           if a["source"] == "telegram")
-    return [i for i in ids if i.lstrip("-").isdigit()]
 
 
 async def load_entity_names() -> list[tuple[int, str]]:
@@ -97,8 +85,8 @@ async def load_sender_projects(s: AsyncSession, tgids: list[str]) -> list[Any]:
     """).bindparams(bindparam("t", expanding=True)), {"t": tgids})).all())
 
 
-async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any], int]:
-    """Сущность, её алиасы, членства и число сообщений за 30 дней — одной сессией."""
+async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]]:
+    """Сущность, её алиасы и членства — одной сессией."""
     async with get_session() as s:
         ent = (await s.execute(text(
             "SELECT name, type, attributes FROM entities WHERE id = :eid"
@@ -113,16 +101,4 @@ async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]
             "SELECT parent_entity_id, role, first_seen_at FROM memberships "
             "WHERE child_entity_id = :eid LIMIT 50"
         ), {"eid": entity_id})).mappings().all())
-
-        identifiers = telegram_sender_ids(aliases)
-        recent_count = 0
-        if identifiers:
-            r = await s.execute(text(
-                "SELECT COUNT(*) FROM events WHERE source='telegram' "
-                "AND metadata->>'sender_id' IN :ids "
-                "AND occurred_at > :since "
-                f"AND {NOT_HIDDEN_SQL}"
-            ).bindparams(bindparam("ids", expanding=True)),
-                {"ids": identifiers, "since": utc_naive_now() - RECENT_WINDOW})
-            recent_count = r.scalar() or 0
-    return ent, aliases, memberships, recent_count
+    return ent, aliases, memberships
