@@ -19,6 +19,7 @@ async def reset_schema(conn: AsyncConnection) -> None:
         models_graph,
         models_links,
         models_mcp,
+        models_office_access,
         models_office_dispatch,
         models_office_offers,
         models_office_registry,
