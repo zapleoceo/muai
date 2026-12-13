@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -13,6 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.timeutil import utc_naive_now
+
+RECENT_WINDOW = timedelta(days=30)
 
 
 def _as_dict(attrs: Any) -> dict:
@@ -115,9 +119,10 @@ async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]
         if identifiers:
             r = await s.execute(text(
                 "SELECT COUNT(*) FROM events WHERE source='telegram' "
-                "AND metadata->>'sender_id' = ANY(:ids) "
-                "AND occurred_at > NOW() - interval '30 day' "
+                "AND metadata->>'sender_id' IN :ids "
+                "AND occurred_at > :since "
                 f"AND {NOT_HIDDEN_SQL}"
-            ), {"ids": identifiers})
+            ).bindparams(bindparam("ids", expanding=True)),
+                {"ids": identifiers, "since": utc_naive_now() - RECENT_WINDOW})
             recent_count = r.scalar() or 0
     return ent, aliases, memberships, recent_count
