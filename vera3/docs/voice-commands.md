@@ -314,8 +314,11 @@ WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
 `read_capped` (413) → `accept_clip` (422, 409, запись). Общий предел тела шлюза
 — 2 МБ (`GATEWAY_MAX_BODY_BYTES`); `body_limit` в `gateway/app.py` поднимает
 его до 16 MiB только для PUT на этот путь (`AUDIO_UPLOAD_PATH`). nginx перед
-шлюзом тоже должен пропускать 16 MiB на `/v1/voice/command/*/audio`
-(`client_max_body_size`) — это настройка сервера, в репозитории её нет.
+шлюзом тоже должен пропускать 16 MiB на `/v1/voice/command/*/audio`: у хоста vera
+`client_max_body_size` не задан (1 MiB по умолчанию, клип длиннее ~30 с не прошёл бы).
+Для этого пути — `infra/nginx/vera3-voice-audio.location.conf` (17m, тот же upstream
+шлюза); подключается одной строкой `include` в `server {}` хоста vera рядом с MCP и
+`nginx -t && systemctl reload nginx` при выкате — деплой nginx не перезагружает.
 `ClipRejected(status, detail)` — отказ с HTTP-кодом; в лог — WARNING с кодом,
 без байтов.
 
