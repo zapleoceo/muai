@@ -2,7 +2,9 @@
 
 Флаг читается на каждом такте: пусто — ни регистрации, ни клиента брокера, ни вызовов;
 снятая запись — исполнитель останавливается (прогоны отменяются, задачи возвращаются
-с чекпоинтом, статус offline). Сбой одного исполнителя не валит остальных."""
+с чекпоинтом, статус offline). Сбой одного исполнителя не валит остальных. Проверка
+доступа к проекту (OFFICE_BROKER_PROJECT_ACCESS) выбирается один раз при создании цикла:
+неверное значение или отсутствующая реализация роняют старт, а не такт."""
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +12,7 @@ import logging
 from collections.abc import Callable
 
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
-from vera_shared.office.executors.broker_config import configured_workers
+from vera_shared.office.executors.broker_config import configured_access, configured_workers
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
 from vera_shared.office.registry.directory import ProjectAccess
@@ -24,7 +26,8 @@ class BrokerExecutors:
     def __init__(self, broker_factory: Callable[[], BrokerJobs], *,
                  access: ProjectAccess | None = None,
                  evidence: WorkspaceEvidenceSink | None = None) -> None:
-        self._factory, self._access, self._evidence = broker_factory, access, evidence
+        self._factory, self._evidence = broker_factory, evidence
+        self._access = access if access is not None else configured_access()
         self._broker: BrokerJobs | None = None
         self.executors: dict[str, BrokerExecutor] = {}
 

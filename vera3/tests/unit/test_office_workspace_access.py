@@ -65,11 +65,16 @@ async def test_a_probe_is_single_use_even_after_a_failed_answer(sqlite_db) -> No
     assert await _nothing(executor_id, probe.challenge.binding.epoch, now)
 
 
-async def test_an_expired_probe_is_unknown(sqlite_db) -> None:
-    _, handle, probe, now = await world()
-    with pytest.raises(AttestationRejected, match="unknown_nonce"):
-        await PgAccessProbes("main").answer("claude", handle, answer(probe),
-                                            now + timedelta(seconds=61))
+async def test_an_expired_probe_is_refused_as_expired_and_consumed(sqlite_db) -> None:
+    executor_id, handle, probe, now = await world()
+    access, late = PgAccessProbes("main"), now + timedelta(seconds=61)
+    with pytest.raises(AttestationRejected) as caught:
+        await access.answer("claude", handle, answer(probe), late)
+    assert caught.value.reason == "expired"
+    with pytest.raises(AttestationRejected) as again:
+        await access.answer("claude", handle, answer(probe), late)
+    assert again.value.reason == "unknown_nonce"
+    assert await _nothing(executor_id, probe.challenge.binding.epoch, late)
 
 
 @pytest.mark.parametrize(("reason", "build", "shift"), [

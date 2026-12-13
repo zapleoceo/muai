@@ -85,6 +85,42 @@ async def test_principal_must_be_a_separate_broker_principal() -> None:
     assert parse_workers("") == ()
 
 
+async def test_project_access_flag_defaults_to_no_verified_access(monkeypatch) -> None:
+    from vera_shared.office.executors import broker_config as cfg
+    from vera_shared.office.executors.broker_adapter import BrokerExecutor
+    from vera_shared.office.registry.directory import NoVerifiedAccess
+
+    assert [cfg.parse_access_mode(v) for v in (None, "", " none ", "Attested")] == [
+        "none", "none", "none", "attested"]
+    with pytest.raises(ValueError):
+        cfg.parse_access_mode("pg")
+    monkeypatch.delenv(cfg.ACCESS_ENV, raising=False)
+    assert isinstance(cfg.configured_access(), NoVerifiedAccess)
+    (worker,) = parse_workers(f"{PRINCIPAL}=claude@acc-main")
+    assert isinstance(BrokerExecutor(worker, FakeBroker())._access, NoVerifiedAccess)
+
+
+async def test_attested_access_is_loaded_lazily_or_refuses_to_start(monkeypatch) -> None:
+    import types
+
+    from vera_shared.office.executors import broker_config as cfg
+    from vera_shared.office.executors.broker_runner import BrokerExecutors
+
+    class Attested:
+        def __init__(self, room: str) -> None:
+            self.room = room
+
+    monkeypatch.setenv(cfg.ACCESS_ENV, "attested")
+    monkeypatch.setitem(sys.modules, cfg.ACCESS_MODULE, None)
+    with pytest.raises(RuntimeError, match=cfg.ACCESS_CLASS):
+        BrokerExecutors(FakeBroker)
+    module = types.ModuleType(cfg.ACCESS_MODULE)
+    module.PgProjectAccess = Attested  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, cfg.ACCESS_MODULE, module)
+    access = BrokerExecutors(FakeBroker)._access
+    assert isinstance(access, Attested) and access.room == cfg.ACCESS_ROOM
+
+
 async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> None:
     from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
@@ -146,6 +182,26 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason
     assert broker.submitted == []
 
 
+@pytest.mark.parametrize(("code", "reason"), [
+    ("disabled", "other"), ("not_allowed", "other"), ("quota", "quota"),
+    ("unavailable", "busy"),
+])
+async def test_capacity_refusal_keeps_its_meaning_in_the_decline(sqlite_db, env, code,
+                                                                 reason) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    broker.capacity_refusal = code
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
+    assert broker.submitted == [] and ex.runs == {}
+
+
 async def test_project_without_a_broker_workspace_is_released_after_accept(sqlite_db,
                                                                             env) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -195,6 +251,48 @@ async def test_events_become_fenced_progress_and_workspace_evidence(sqlite_db, e
     await ex.pump()
     assert broker.cancelled == [101] and ex.runs == {}
     assert "a.py" not in (await _row(sqlite_db, RoomTaskRow, ("main", "t1"))).last_progress_text
+
+
+async def _progress_count(db) -> int:
+    from vera_shared.db.models_room import RoomTaskEventRow
+
+    async with db() as s:
+        kinds = (await s.execute(select(RoomTaskEventRow.kind).where(
+            RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.agent == PRINCIPAL))).scalars()
+        return list(kinds).count("progress")
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env,
+                                                             taken_over) -> None:
+    from datetime import timedelta
+
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.timeutil import utc_naive_now
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    await ex.tick()
+    assert broker.cancelled == [] and ("main", "t1") in ex.runs
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).lease_until = (
+            utc_naive_now() - timedelta(seconds=1))
+        await s.commit()
+    if taken_over:
+        other = (await register_instance(principal="claude"))["instance"]
+        await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,
+                          instance=other)
+    progress = await _progress_count(sqlite_db)
+    await ex.tick()
+    assert broker.cancelled == [101] and ex.runs == {}
+    await ex.tick()
+    assert broker.cancelled == [101] and len(broker.submitted) == 1
+    assert await _progress_count(sqlite_db) == progress
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.lease_holder == ("claude" if taken_over else PRINCIPAL)
 
 
 @pytest.mark.parametrize(("kind", "payload", "status", "cancelled"), [

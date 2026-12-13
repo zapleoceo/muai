@@ -25,6 +25,24 @@
 исполнителя (`BrokerExecutor.stop`: прогоны отменяются, задачи возвращаются `open` с
 чекпоинтом, статус `offline`). `n` — `max_parallel`, не больше 4.
 
+## Проверка доступа к проекту: `OFFICE_BROKER_PROJECT_ACCESS`
+
+`broker_config.py`: `parse_access_mode` (`AccessMode`), `configured_access`. Значения:
+
+- `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
+  `not_allowed`, прогон не ставится. Так в проде.
+- `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`) из PR
+  проверяющего (`office-v2-workspace-verifier`, `docs/office-workspace-access.md` в той ветке).
+  Статического импорта нет: класс грузится лениво через `importlib`
+  (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
+  `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
+  `RuntimeError` — старт падает громко, а не уходит молча в `NoVerifiedAccess`.
+- Любое другое значение — `ValueError` при старте.
+
+Флаг читается один раз — при создании `BrokerExecutors` (и `BrokerExecutor` без явного
+`access`), а не на каждом такте: смена требует рестарта. Включение `attested` —
+отдельное решение владельца после влития проверяющего.
+
 ## Поток
 
 `BrokerExecutors` (`broker_runner.py`) — цикл: `reconcile` по флагу, затем `tick`
@@ -40,9 +58,16 @@
    не читается, а `capacity_decline` сверяет только свободный слот брокера:
    - профиль выключен — `office_decline other`;
    - свои прогоны заняли `max_parallel` или у брокера `free == 0` — `busy`, а если при
-     этом `waiting_quota > 0` — `quota`.
+     этом `waiting_quota > 0` — `quota`;
+   - сам запрос ёмкости отказан — `refusal_decline` по коду `BrokerRefused`: 503
+     (`disabled`) и 403 (`not_allowed`) — `other`, как выключенный профиль (кода
+     `disabled` в `office_decline` нет, а `busy` соврал бы, что профиль просто занят),
+     429 — `quota`, недоступность и прочее — `busy`.
+   Обе функции — `broker_decline.py`. Проба при отказе ёмкости остаётся без ответа и
+   истекает на сервере сама (`PROBE_TTL`): ready не выставляется.
    Иначе — тот же CAS `office_accept` (`access` — порт `ProjectAccess`; по умолчанию
-   `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится). Только после accept
+   `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится; `attested` — см.
+   `OFFICE_BROKER_PROJECT_ACCESS`). Только после accept
    задача читается `offered_task` (`broker_repo.py`, `OfferedTask`). Проекта нет в
    `projects` профиля — сразу fenced release в `open` с чекпоинтом.
 4. После accept — прогон брокера (`BrokerRunRequest`, промпт `task_prompt`,
@@ -60,6 +85,11 @@
    - `completed` — release `blocked` с итогом в чекпоинте: исполнитель профиля ничего не
      пушит, результат ждёт проверки; закрытие `done` — отдельное решение владельца.
    Потерянная аренда (`StaleLease`) — прогон брокера отменяется, в задачу ничего не пишется.
+   Тихий прогон без событий в задачу не пишет и `StaleLease` бы не увидел, поэтому
+   `pump_run` на каждом такте до чтения событий сверяет аренду `lease_held` — тем же
+   `held_row` (principal, instance, epoch, fencing, `lease_until`). Истекла аренда или
+   задачу взял другой держатель с бо́льшим fencing — прогон отменяется сразу (один
+   `cancel`, WARNING в журнал), снимается с учёта, в задачу ничего не пишется.
 
 ## Порт брокера
 
@@ -106,9 +136,12 @@
 
 `tests/unit/test_office_broker_executor.py` (SQLite, фейк `tests/office_broker_fake.py`):
 отдельный принципал и tier, проба → ready только при живом брокере, accept при ёмкости и
-один прогон, decline busy/quota/no_repo, `NoVerifiedAccess` не даёт прогона, события →
+один прогон, decline busy/quota/no_repo, отказ ёмкости 503 → decline `other`, а не `busy`, `NoVerifiedAccess` не даёт прогона, события →
 progress и свидетельство рабочего каталога, перехваченная аренда → отмена прогона без
-записи, сбой/квота/завершение → fenced release с чекпоинтом, отказ брокера → задача
-возвращается, пустой флаг — ничего, снятие флага — offline.
+записи, тихий прогон после истечения или перехвата аренды → одна отмена на следующем
+такте без записи и без второго прогона, сбой/квота/завершение → fenced release с чекпоинтом, отказ брокера → задача
+возвращается, пустой флаг — ничего, снятие флага — offline;
+`OFFICE_BROKER_PROJECT_ACCESS`: по умолчанию `NoVerifiedAccess`, разбор значений,
+`attested` грузит класс лениво, без модуля — `RuntimeError` при создании цикла.
 `tests/unit/test_office_broker_http.py` — HTTP-клиент на `httpx.MockTransport` и перевод
 событий.

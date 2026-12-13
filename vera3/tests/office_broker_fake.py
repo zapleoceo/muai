@@ -16,6 +16,7 @@ class FakeBroker:
         self.free, self.waiting_quota, self.projects, self.enabled = (
             free, waiting_quota, projects, enabled)
         self.down = False
+        self.capacity_refusal: str | None = None
         self.refuse_submit: str | None = None
         self.submitted: list[BrokerRunRequest] = []
         self.cancelled: list[int] = []
@@ -25,6 +26,8 @@ class FakeBroker:
     async def capacity(self, capability: str) -> BrokerCapacity:
         if self.down:
             raise BrokerRefused("unavailable")
+        if self.capacity_refusal:
+            raise BrokerRefused(self.capacity_refusal)  # type: ignore[arg-type]
         return BrokerCapacity(capability, self.enabled, 2, 2 - self.free, self.waiting_quota,
                               self.free, self.projects)
 
