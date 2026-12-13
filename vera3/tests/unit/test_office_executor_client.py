@@ -167,3 +167,22 @@ def test_errors_surface_only_as_safe_codes(tmp_path, monkeypatch, capsys) -> Non
     assert "tools_disabled" in err and "secret detail" not in err
     assert oec.error_code(ToolError("anything else")) == "tool_refused"
     assert oec.error_code(StateBusy()) == "already_running"
+
+
+def test_a_real_second_process_is_refused_while_the_first_holds_the_state(tmp_path) -> None:
+    """Отдельный процесс ОС (на Windows — msvcrt, на POSIX — flock), не второй дескриптор."""
+    import subprocess
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+             "from executor_state import StateBusy, StateFile\n"
+             "try:\n    StateFile(Path(sys.argv[2])).__enter__()\n"
+             "except StateBusy:\n    sys.exit(3)\n")
+    path = tmp_path / "office_executor.json"
+    with StateFile(path):
+        busy = subprocess.run([sys.executable, "-c", probe, str(scripts), str(path)],
+                              check=False, timeout=30)
+    assert busy.returncode == 3
+    free = subprocess.run([sys.executable, "-c", probe, str(scripts), str(path)],
+                          check=False, timeout=30)
+    assert free.returncode == 0

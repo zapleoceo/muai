@@ -139,6 +139,20 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   `opener`).
 - **Ошибки** наружу — только общий код (`error_code`: `tools_disabled`,
   `stale_instance`, `tool_refused`, `already_running`, `transport_error`), без текста
-  ответа сервера. Код выхода 2 — отказ или сбой сети. Автозапуск (хук сессии или
+  ответа сервера. Код выхода 2 — отказ или сбой сети.
+- **Признаки ошибок** («instance handle is stale», «call office_hello first», «not
+  enabled») — строковые, пока у сервера нет машинного кода; их связь с реальными ошибками
+  сервера держит `tests/unit/test_office_executor_client_contract.py`.
+
+Условия запуска на машине (Dot, room #8830):
+- Только после явного «ок» владельца и включения флага для этого токена. До того клиент
+  не устанавливается и не запускается.
+- **Блокировка второго процесса** проверяется настоящим вторым процессом ОС
+  (`test_a_real_second_process_is_refused_while_the_first_holds_the_state`) — на Windows
+  это `msvcrt`, на POSIX `flock`. Перед запуском на Windows прогнать этот тест там же.
+- **Права файла.** 0600 — проверка только для POSIX. На Windows приватность `~/.vera`
+  держится ACL профиля пользователя (наследуется от `%USERPROFILE%`). Перед запуском
+  убедиться, что у `%USERPROFILE%\.vera` нет записей доступа для других пользователей
+  (`icacls %USERPROFILE%\.vera`). Автозапуск (хук сессии или
 планировщик) — отдельное решение владельца машины. Тесты —
 `tests/unit/test_office_executor_client.py`.
