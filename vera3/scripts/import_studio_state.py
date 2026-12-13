@@ -7,7 +7,8 @@
 
 Переносятся только `policy` (ожидается 6) и `plan` (ожидается 3). Запись с тем же видом и id,
 уже лежащая в БД, не заменяется, если её rev не меньше архивного ("skipped: newer in DB"). Запуски, попытки и события
-остаются в архиве. Расписания всегда выключены (enabled=false, next=null): включает владелец.
+остаются в архиве. Расписания выключаются у записываемых процессов (enabled=false, next=null).
+Пропущенные процессы сохраняют настройки из БД.
 Исходный файл не меняется: он, -wal и -shm копируются во временный каталог, читается копия.
 
 В проде (образ дашборда, скрипт и архив — смонтированные тома, Студия r04 остановлена):
@@ -79,6 +80,10 @@ async def pin_seed_steps(found: dict[str, list[Row]]) -> None:
 
     agents = {a["agent_def_id"]: a for a in await builder.list_agent_defs("vera")}
     revs = {p["id"]: p["rev"] for p in found["policy"]}
+    # A staff member can receive handoffs without appearing in the starter plans.
+    missing = sorted(revs.keys() - agents.keys())
+    if missing:
+        raise SystemExit(f"нет профиля E9 {', '.join(missing)}: перенос отменён")
     for plan in found["plan"]:
         for step in plan["steps"]:
             if step["agent"] not in agents:
@@ -88,7 +93,7 @@ async def pin_seed_steps(found: dict[str, list[Row]]) -> None:
 
 async def merge(found: dict[str, list[Row]], *, write: bool) -> dict[str, list[str]]:
     """Insert new items; replace only when the archived rev is strictly newer than the DB one."""
-    outcome: dict[str, list[str]] = {"insert": [], "replace": [], "skip": []}
+    outcome: dict[str, list[str]] = {"insert": [], "replace": [], "skip": [], "enabled": []}
     async with st.atomic():
         for kind in KINDS:
             for body in found[kind]:
@@ -96,6 +101,8 @@ async def merge(found: dict[str, list[Row]], *, write: bool) -> dict[str, list[s
                 name = f"{kind}:{body['id']}"
                 if current is not None and current.get("rev", 0) >= body.get("rev", 0):
                     outcome["skip"].append(name)
+                    if kind == "plan" and current.get("enabled"):
+                        outcome["enabled"].append(name)
                     continue
                 outcome["replace" if current else "insert"].append(name)
                 if write:
@@ -109,12 +116,18 @@ def report(found: dict[str, list[Row]], skipped: int) -> None:
         note = "" if len(found[kind]) == EXPECTED[kind] else f" — ожидалось {EXPECTED[kind]}"
         print(f"{kind}: {len(found[kind])}{note} [{ids}]")
     print(f"пропущено записей других видов: {skipped}")
-    print("расписания: все выключены")
 
 
 def report_merge(outcome: dict[str, list[str]], *, write: bool) -> None:
     verb = "записано" if write else "будет записано"
     print(f"{verb}: новых {len(outcome['insert'])}, заменено более старых {len(outcome['replace'])}")
+    plans = [name for key in ("insert", "replace") for name in outcome[key]
+             if name.startswith("plan:")]
+    if plans:
+        state = "выключены" if write else "будут выключены"
+        print(f"Расписания {state} для {', '.join(plans)}")
+    for name in outcome["enabled"]:
+        print(f"{name} — расписание остаётся включённым в БД")
     for name in outcome["skip"]:
         print(f"skipped: newer in DB — {name}")
 

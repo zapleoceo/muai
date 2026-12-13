@@ -51,9 +51,12 @@ async def test_dry_run_then_apply_only_policies_and_plans(script, tmp_path, caps
     out = capsys.readouterr().out
     assert "policy: 6 [" in out and "plan: 3 [" in out and "других видов: 2" in out
     assert "будет записано: новых 9" in out and "ничего не записано" in out
+    assert "Расписания будут выключены для plan:plan-0" in out
     assert await st.rows("policy") == [] and await st.rows("plan") == []
     assert await script.run([str(path), "--apply"]) == 0
-    assert "записано: новых 9" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "записано: новых 9" in out
+    assert "Расписания выключены для plan:plan-0, plan:plan-1, plan:plan-2" in out
     assert len(await st.rows("policy")) == 6 and (await st.policy("staff-0"))["limit"] == 8
     plans = await st.rows("plan")
     assert len(plans) == 3 and not any(p["enabled"] or p["next"] for p in plans)
@@ -72,6 +75,30 @@ async def test_repeated_apply_keeps_newer_items(script, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "skipped: newer in DB — plan:plan-0" in out and "новых 0" in out
     assert (await st.require("plan", "plan-0"))["title"] == "Новее"
+
+
+async def test_newer_enabled_plan_keeps_its_schedule_and_is_reported(script, tmp_path, capsys):
+    path = _archive(tmp_path / "staff.db")
+    existing = await st.put("plan", "plan-0", {
+        "rev": 4, "enabled": True, "next": "2030-02-01T08:30:00+00:00"})
+    for flags, verb in (([], "будут выключены"), (["--apply"], "выключены")):
+        assert await script.run([str(path), *flags]) == 0
+        out = capsys.readouterr().out
+        assert f"Расписания {verb} для plan:plan-1, plan:plan-2" in out
+        assert "plan:plan-0 — расписание остаётся включённым в БД" in out
+        assert "все выключены" not in out
+        assert await st.require("plan", "plan-0") == existing
+
+
+async def test_seed_needs_profiles_even_outside_the_steps(script, tmp_path, monkeypatch):
+    from vera_shared.office.agents import builder
+
+    agents = [{"agent_def_id": p["id"], "version": 1}
+              for p in script.from_seed()["policy"] if p["id"] != "staff-luna"]
+    monkeypatch.setattr(builder, "list_agent_defs", AsyncMock(return_value=agents))
+    with pytest.raises(SystemExit, match="нет профиля E9 staff-luna"):
+        await script.run([str(tmp_path / "missing.db"), "--from-seed", "--apply"])
+    assert await st.rows("policy") == [] and await st.rows("plan") == []
 
 
 async def test_missing_file_and_seed_fallback(script, tmp_path, capsys):
