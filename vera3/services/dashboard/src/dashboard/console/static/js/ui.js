@@ -25,7 +25,7 @@ export const GROUPS = [
   ["me", "Ждёт тебя"],
   ["stuck", "Застряло"],
   ["work", "Идёт"],
-  ["done", "Сделано за сутки"],
+  ["done", "Сделано за 24 ч"],
 ];
 
 const NAMES = { claude: "Claude", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };

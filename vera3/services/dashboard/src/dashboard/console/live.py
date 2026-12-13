@@ -91,10 +91,10 @@ async def _first(after: int | None) -> tuple[_Cursor, str]:
 
 
 async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]],
-                        allowed: Callable[[], bool], *,
+                        allowed: Callable[[], Awaitable[bool]], *,
                         poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
                         max_s: float = MAX_STREAM_S) -> AsyncIterator[str]:
-    """allowed() перепроверяет сессию перед каждым чтением журнала: истекла — поток закрыт."""
+    """allowed() перепроверяет сессию перед каждым чтением журнала: истекла или отозвана — поток закрыт."""
     global _open_streams
     _open_streams += 1
     started = time.monotonic()
@@ -103,7 +103,7 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
         yield f"retry: {RETRY_MS}\n{hello}"
         quiet = 0.0
         while not await disconnected():
-            if not allowed() or time.monotonic() - started >= max_s:
+            if not await allowed() or time.monotonic() - started >= max_s:
                 break
             cursor, frame = await _tick(cursor)
             if frame is not None:
