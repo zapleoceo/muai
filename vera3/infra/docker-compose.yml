@@ -540,6 +540,7 @@ services:
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}
+      OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

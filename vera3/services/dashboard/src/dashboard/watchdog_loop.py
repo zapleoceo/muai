@@ -1,7 +1,8 @@
 """Фоновый цикл сторожа задач: раз в минуту, из lifespan дашборда.
 
 Сторож карточек (`office.janitor`) идёт в этом же цикле, но раз в JANITOR_EVERY:
-он спрашивает публичный GitHub, а у того без токена 60 запросов в час."""
+он спрашивает публичный GitHub, а у того без токена 60 запросов в час.
+Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало."""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +10,7 @@ import logging
 from contextlib import suppress
 
 from vera_shared.office.janitor.service import run_once as janitor_once
+from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.room.watchdog import run_once
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
             log.exception("watchdog pass crashed")
         if tick % janitor_every == 0:
             await janitor_pass()
+        await mail_intake_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -40,6 +43,16 @@ async def janitor_pass() -> None:
         raise
     except Exception:
         log.exception("janitor pass crashed")
+
+
+async def mail_intake_pass() -> None:
+    """Сбой приёма входящих не останавливает сторожа: курсор стоит, письмо разберётся позже."""
+    try:
+        await mail_intake_once()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("office mail intake pass crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:
