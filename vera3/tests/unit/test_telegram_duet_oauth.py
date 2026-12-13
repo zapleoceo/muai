@@ -25,7 +25,8 @@ from vera_shared.db.oauth_grants import grant_hash
 
 pytestmark = pytest.mark.asyncio
 DISCOVERY = "/.well-known/oauth-protected-resource/mcp/telegram"
-TOOLS = {"telegram_chats", "telegram_history", "telegram_search", "telegram_send"}
+TOOLS = {"telegram_chats", "telegram_history", "telegram_search", "telegram_send_prepare",
+         "telegram_send_confirm"}
 
 
 async def test_only_pinned_client_and_owner_selected_subject(monkeypatch, sqlite_db):
@@ -88,9 +89,8 @@ async def test_separate_scopes_and_explicit_send_consent(monkeypatch, sqlite_db)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
         read = await connect(client, client_id, send=False)
         assert set(read["scope"].split()) == {duet.READ, duet.SEARCH}
-        forbidden = await rpc(client, duet.PATH, read["access_token"], "tools/call", name="telegram_send",
-                              arguments={"chat_id": 22, "text": "synthetic", "request_id":
-                                         "11111111-1111-4111-8111-111111111111"})
+        forbidden = await rpc(client, duet.PATH, read["access_token"], "tools/call", name="telegram_send_prepare",
+                              arguments={"chat_id": 22, "text": "synthetic"})
         assert forbidden.json()["result"]["isError"]
         widened = await client.post("/token", data={"grant_type": "refresh_token",
                                     "client_id": client_id, "refresh_token": read["refresh_token"],

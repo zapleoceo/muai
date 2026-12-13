@@ -13,7 +13,7 @@ READ = "telegram:read"
 SEARCH = "telegram:search"
 SEND = "telegram:send"
 SCOPES = [READ, SEARCH, SEND]
-OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "send": SEND}
+OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "send": SEND}
 
 
 def pinned_client() -> str:

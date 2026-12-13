@@ -6,7 +6,6 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import uuid4
 
 import httpx
 import pytest
@@ -17,7 +16,7 @@ from sqlalchemy import select
 from telegram_duet_support import bearer, connect, register, revoke, rpc, synthetic_app
 from vera_mcp import telegram_tools
 from vera_shared import telegram_duet as duet
-from vera_shared.db import duet_usage
+from vera_shared.db import duet_confirm, duet_usage
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.office.policy.action import Decision
@@ -91,8 +90,15 @@ async def in_process_apps(monkeypatch):
                                   telegram=telegram, actions=actions)
 
 
-def send_args(request_id=None):
-    return {"chat_id": CHAT, "text": TEXT, "request_id": str(request_id or uuid4())}
+def send_args(confirm_id="never-prepared-confirm-id"):
+    return {"chat_id": CHAT, "text": TEXT, "confirm_id": confirm_id}
+
+
+async def prepared(apps, headers, chat_id=CHAT):
+    response = await apps.private.post("/duet/prepare", json={"chat_id": chat_id, "text": TEXT},
+                                       headers=headers)
+    assert response.status_code == 200, response.text
+    return send_args(response.json()["confirm_id"])
 
 
 async def invoke(apps, token, name, **args):
@@ -117,20 +123,32 @@ async def test_all_tools_over_original_bearer_and_metadata_only_audit(monkeypatc
         result = await invoke(apps, token, "search", query=QUERY, chat_id=CHAT)
         assert {m["chat_id"] for m in result["messages"]} == {CHAT}
 
-        arg = send_args()
-        assert await invoke(apps, token, "send", **arg) == {"chat_id": CHAT, "message_id": 42}
-        assert apps.telegram.sends == [(CHAT, TEXT, {"parse_mode": None, "link_preview": False})]
+        shown = await invoke(apps, token, "send_prepare", chat_id=CHAT, text=TEXT)
+        assert shown["preview"] == {"chat_id": CHAT, "chat_title": "Private title",
+                                    "reply_to": None, "text": TEXT}
+        assert not apps.telegram.sends and not apps.actions
+        sent = await invoke(apps, token, "send_confirm", confirm_id=shown["confirm_id"],
+                            chat_id=CHAT, text=TEXT)
+        assert sent == {"chat_id": CHAT, "message_id": 42}
+        assert apps.telegram.sends == [(CHAT, TEXT, {"reply_to": None, "parse_mode": None,
+                                                     "link_preview": False})]
         action, = apps.actions
         assert action.actor == duet.ACTOR and not action.as_owner
         assert action.facts.live_send and action.facts.trust_class == "agent"
         async with get_session() as db:
             records = (await db.scalars(select(McpAuditRow).where(
                 McpAuditRow.target_kind == duet_usage.KIND).order_by(McpAuditRow.id))).all()
-        assert [r.tool for r in records] == ["chats", "chats", "history", "history", "search", "search", "send"]
+        assert [r.tool for r in records] == ["chats", "chats", "history", "history", "search", "search",
+                                             "prepare", "send"]
+        hashed = duet_confirm.confirm_hash(shown["confirm_id"])
         for row in records:
-            assert row.client == duet.ACTOR and row.status == "done" and row.created_at
-            assert row.before is None
-            assert row.args == ({"request_id": arg["request_id"]} if row.tool == "send" else {})
+            assert row.client == duet.ACTOR and row.created_at and row.before is None
+            assert row.status == ("confirmed" if row.tool == "prepare" else "done")
+            assert TEXT not in json.dumps(row.args) and shown["confirm_id"] not in json.dumps(row.args)
+            if row.tool == "prepare":
+                assert set(row.args) == {"confirm", "expires", "mac"} and row.args["confirm"] == hashed
+            else:
+                assert row.args == ({"request_id": hashed} if row.tool == "send" else {})
             assert row.after == ({"message_id": 42} if row.tool == "send" else None)
 
 
@@ -153,18 +171,21 @@ async def test_existing_dialog_correct_owner_and_guard_required(monkeypatch, sql
     async with in_process_apps(monkeypatch) as apps:
         token = (await connect(apps.public, apps.client_id))["access_token"]
         headers = bearer(token)
-        for op, args in [("history", {}), ("search", {"query": QUERY}), ("send", send_args())]:
+        for op, args in [("history", {}), ("search", {"query": QUERY}), ("prepare", {"text": TEXT})]:
             response = await apps.private.post("/duet/" + op, json={**args, "chat_id": FOREIGN}, headers=headers)
             assert response.status_code == 404
         apps.telegram.owner = 12
-        assert (await apps.private.post("/duet/send", json=send_args(), headers=headers)).status_code == 403
+        response = await apps.private.post("/duet/prepare", json={"chat_id": CHAT, "text": TEXT},
+                                           headers=headers)
+        assert response.status_code == 403
         apps.telegram.owner = 123456
+        ready = await prepared(apps, headers)
 
         async def block(action):
             return Decision(allowed=False)
 
         monkeypatch.setattr(duet_dialogs, "check_action", block)
-        assert (await apps.private.post("/duet/send", json=send_args(), headers=headers)).status_code == 403
+        assert (await apps.private.post("/duet/send", json=ready, headers=headers)).status_code == 403
         assert not apps.telegram.sends
 
 
@@ -187,13 +208,14 @@ async def test_read_drops_results_when_revoked_in_flight(monkeypatch, sqlite_db)
 async def test_sender_rechecks_grant_after_guard(monkeypatch, sqlite_db):
     async with in_process_apps(monkeypatch) as apps:
         tokens = await connect(apps.public, apps.client_id)
+        ready = await prepared(apps, bearer(tokens["access_token"]))
 
         async def revoke_in_flight(action):
             assert (await revoke(apps.public, apps.client_id, tokens["refresh_token"])).status_code == 200
             return Decision(allowed=True)
 
         monkeypatch.setattr(duet_dialogs, "check_action", revoke_in_flight)
-        result = await apps.private.post("/duet/send", json=send_args(), headers=bearer(tokens["access_token"]))
+        result = await apps.private.post("/duet/send", json=ready, headers=bearer(tokens["access_token"]))
         assert result.status_code == 401
         assert not apps.telegram.sends
 
@@ -202,14 +224,16 @@ async def test_concurrent_retries_only_one_send_and_shared_rate_limits(monkeypat
     async with in_process_apps(monkeypatch) as apps:
         tokens = await connect(apps.public, apps.client_id)
         headers = bearer(tokens["access_token"])
-        arg = send_args()
+        arg = await prepared(apps, headers)
         monkeypatch.setattr(duet_usage, "SEND_PER_MINUTE", 1)
         responses = await asyncio.gather(*(apps.private.post("/duet/send", json=arg, headers=headers)
                                            for _ in range(2)))
         assert sorted(r.status_code for r in responses) == [200, 409]
         fresh = bearer((await connect(apps.public, apps.client_id))["access_token"])
-        assert (await apps.private.post("/duet/send", json=send_args(), headers=fresh)).status_code == 429
-        monkeypatch.setattr(duet_usage, "READ_PER_MINUTE", 1)
+        again = await prepared(apps, fresh)
+        assert (await apps.private.post("/duet/send", json=again, headers=fresh)).status_code == 429
+        # the two prepares above count as reads
+        monkeypatch.setattr(duet_usage, "READ_PER_MINUTE", 3)
         assert (await apps.private.post("/duet/chats", json={}, headers=headers)).status_code == 200
         assert (await apps.private.post("/duet/search", json={"query": QUERY}, headers=fresh)).status_code == 429
         assert len(apps.telegram.sends) == 1
@@ -219,12 +243,14 @@ async def test_indeterminate_send_does_not_retry_or_log_content(monkeypatch, sql
     async with in_process_apps(monkeypatch) as apps:
         token = (await connect(apps.public, apps.client_id))["access_token"]
         apps.telegram.fail_send = True
-        args = send_args()
+        args = await prepared(apps, bearer(token))
         failed = await apps.private.post("/duet/send", json=args, headers=bearer(token))
         assert failed.status_code == 502
         assert (await apps.private.post("/duet/send", json=args, headers=bearer(token))).status_code == 409
         assert len(apps.telegram.sends) == 1
         async with get_session() as db:
-            row = (await db.scalars(select(McpAuditRow).where(McpAuditRow.target_kind == duet_usage.KIND))).one()
-        assert row.args == {"request_id": args["request_id"]} and row.status == "unknown"
+            row = (await db.scalars(select(McpAuditRow).where(McpAuditRow.target_kind == duet_usage.KIND,
+                                                              McpAuditRow.tool == "send"))).one()
+        assert row.args == {"request_id": duet_confirm.confirm_hash(args["confirm_id"])}
+        assert row.status == "unknown"
         assert row.after is None and TEXT not in failed.text and TEXT not in caplog.text

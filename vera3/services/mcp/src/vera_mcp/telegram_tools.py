@@ -1,8 +1,7 @@
-"""Only the dedicated Telegram MCP server registers these four tools."""
+"""Only the dedicated Telegram MCP server registers these five tools."""
 from __future__ import annotations
 
 from typing import Annotated, Any
-from uuid import UUID
 
 import httpx
 from mcp.server.mcpserver import Context
@@ -17,6 +16,8 @@ Offset = Annotated[int, Field(ge=0, le=2_147_483_647)]
 Peer = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Text = Annotated[str, Field(min_length=1, max_length=4000)]
+MessageId = Annotated[int, Field(ge=1, le=2_147_483_647)]
+ConfirmId = Annotated[str, Field(min_length=16, max_length=128)]
 USERBOT = "http://ingestor-telegram:8000"
 DUET_SCOPES_KEY = "telegram_grant_scopes"
 
@@ -62,13 +63,22 @@ async def telegram_search(ctx: Context, query: Query, chat_id: Peer | None = Non
     return await _call(ctx, "search", query=query, chat_id=chat_id, limit=limit)
 
 
-async def telegram_send(ctx: Context, chat_id: Peer, text: Text, request_id: UUID) -> dict[str, Any]:
-    """Send plain text requested by the owner to an existing dialog. Reuse the same request UUID on retry."""
-    return await _call(ctx, "send", chat_id=chat_id, text=text, request_id=str(request_id))
+async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,
+                                reply_to: MessageId | None = None) -> dict[str, Any]:
+    """Step 1 of 2, sends nothing: returns a preview (recipient name and text) and a one-time confirm_id valid for 10 minutes. Show the preview to the owner word for word and wait for their explicit "yes" in this chat."""
+    return await _call(ctx, "prepare", chat_id=chat_id, text=text, reply_to=reply_to)
+
+
+async def telegram_send_confirm(ctx: Context, confirm_id: ConfirmId, chat_id: Peer, text: Text,
+                                reply_to: MessageId | None = None) -> dict[str, Any]:
+    """Step 2 of 2: call ONLY after the owner explicitly approved the exact preview in this chat. Pass the same chat_id, text and reply_to as in the preview; any change, a reused or expired confirm_id is refused. If the result is unknown, check telegram_history instead of retrying."""
+    return await _call(ctx, "send", confirm_id=confirm_id, chat_id=chat_id, text=text,
+                       reply_to=reply_to)
 
 
 def register_telegram_tools(server: Any) -> None:
     for tool in (telegram_chats, telegram_history, telegram_search):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True))(tool)
+    server.tool(annotations=ToolAnnotations(readOnlyHint=True))(telegram_send_prepare)
     server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
-                                            idempotentHint=True))(telegram_send)
+                                            idempotentHint=False))(telegram_send_confirm)

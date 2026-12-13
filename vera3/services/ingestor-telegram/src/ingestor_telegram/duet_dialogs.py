@@ -76,7 +76,13 @@ async def search(client: TelegramClient, query: str, chat_id: int | None,
     return {"messages": rows}
 
 
-async def send(client: TelegramClient, chat_id: int, text: str, token: str) -> dict[str, Any]:
+async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
+    dialog = await _dialog(client, chat_id)
+    return {"chat_id": chat_id, "chat_title": dialog.name}
+
+
+async def send(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
+               token: str) -> dict[str, Any]:
     dialog = await _dialog(client, chat_id)
     decision = await check_action(GuardAction(
         kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
@@ -84,5 +90,6 @@ async def send(client: TelegramClient, chat_id: int, text: str, token: str) -> d
         raise Denied(403, "send_blocked_by_policy")
     # Scanning Telegram dialogs / consulting policy can outlive a revoked grant.
     await check_scope(token, "send")
-    message = await client.send_message(dialog.input_entity, text, parse_mode=None, link_preview=False)
+    message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
+                                        parse_mode=None, link_preview=False)
     return {"chat_id": chat_id, "message_id": int(message.id)}
