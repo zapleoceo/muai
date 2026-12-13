@@ -88,8 +88,9 @@ aware-времени в `route()` не ослаблена.
 С 074 бот при `OFFICE_DISPATCH=shadow` запускает тень с `SolRouter`, собранным
 `shadow_router()` (`office/dispatch/wiring.py`), а не с `NoRouter`:
 `projects=None` (список проектов не фиксируется — допуск решает политика; задача без
-проекта — `unknown_project`), политика `GrantPolicy`, правила `PgRulesSource`, каталог
-`EmptyDirectory` до реестра SOL B.
+проекта — `unknown_project`), политика `GrantPolicy` над `PgExecutorIndex`, правила
+`PgRulesSource`, каталог `PgExecutorDirectory` — реестр SOL B
+([office-registry-adapter.md](./office-registry-adapter.md), миграция 075).
 
 - **Допуск проекта** — `office_project_grants` (`OfficeProjectGrantRow`): кому из
   принципалов (имя токена, как `client_of`) разрешены задачи проекта в комнате. Только
@@ -109,8 +110,8 @@ aware-времени в `route()` не ослаблена.
   имя — `unknown_project`.
 - **Принципал → исполнители.** Допуск выдаётся принципалу, а не экземпляру: экземпляр
   эфемерен. `GrantPolicy` переводит принципалов в `executor_id` через порт
-  `ExecutorIndex.executors_of` (реестр SOL B); до него `NoExecutors`, и ответ —
-  `none_authorized` даже при выданном допуске.
+  `ExecutorIndex.executors_of` (реестр SOL B, `PgExecutorIndex`); заглушка `NoExecutors`
+  отвечает «никому» — тогда `none_authorized` даже при выданном допуске.
 - **Версия политики в журнале.** `ExecutorPolicy.authorized` отдаёт `Authorization`
   (исполнители + версия допуска); `SolRouter` кладёт её в `RouteOutcome.policy_version`,
   тень пишет в `office_dispatch_shadow.policy_version` (074, nullable). Запись решения
@@ -126,9 +127,11 @@ aware-времени в `route()` не ослаблена.
   `python -m vera_shared.office.routing.grants_cli set --project Vera --principals
   claude,codex --by dima --reason "…"` и `… show --project Vera`.
 
-Что увидит тень до реестра: `unknown_project` / `none_authorized`; с допуском и
-реестром без правила — `no_rule`; с правилом без готовых — `none_eligible`; с готовыми —
-`ranked` и список «кому бы отдали».
+Что увидит тень: без допуска — `unknown_project` / `none_authorized`; с допуском, но без
+зарегистрированных исполнителей принципала — `none_authorized`; без правила — `no_rule`;
+с правилом, но без готовых исполнителей с подтверждённым доступом к проекту —
+`none_eligible` (пока нет доверенной проверки доступа, это всегда так); с ними — `ranked`
+и список «кому бы отдали».
 
 ### Условия перед боевой интеграцией (E3/E4, не в этом адаптере)
 

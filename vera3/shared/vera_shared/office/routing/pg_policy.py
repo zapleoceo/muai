@@ -9,6 +9,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.ports.routing_policy import Authorization, ExecutorIndex
+from vera_shared.office.registry.tiers import UNRANKED
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy import RoutingRule
 
@@ -34,8 +35,9 @@ class PgRulesSource:
 
 
 def rule_of(task_type: str, version: int, candidates: Any) -> RoutingRule:
-    """candidates — непустой список tier; иное — ошибка конфигурации, тень пишет router_error."""
+    """candidates — непустой список tier; иное — ошибка конфигурации, тень пишет router_error.
+    UNRANKED (принципал вне конфига tier) правило назвать не может."""
     if not isinstance(candidates, list) or not candidates or not all(
-            isinstance(tier, str) and tier for tier in candidates):
+            isinstance(tier, str) and tier and tier != UNRANKED for tier in candidates):
         raise ValueError(f"routing rule {task_type} v{version}: candidates must list tiers")
     return RoutingRule(task_type, version, tuple(candidates))

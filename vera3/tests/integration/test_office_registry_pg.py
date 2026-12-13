@@ -1,0 +1,131 @@
+"""Реестр исполнителей Офиса v2 (миграция 075) на живом Postgres.
+
+075 накатывается дважды и совместима с контрактной DDL; два одновременных ответа на одну
+пробу засчитываются один раз (строки под FOR UPDATE); тень с реестром пишет только
+office_dispatch_shadow — ни office_task_dispatch, ни аренд.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select
+from sqlalchemy import text as sa_text
+
+TEST_DB_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
+INFRA = Path(__file__).resolve().parents[2] / "infra"
+MIGRATION = INFRA / "migrations" / "075_office_executor_registry.sql"
+CONTRACT = INFRA / "sql" / "office_v2_e0_contract.sql"
+TABLES = ("office_probes", "office_executor_events", "office_executors")
+
+pytestmark = [
+    pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
+                       reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
+    pytest.mark.asyncio,
+]
+
+
+def _statements(path: Path) -> list[str]:
+    body = "\n".join(ln.split("--", 1)[0] for ln in path.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("\\"))
+    return [s.strip() for s in body.split(";")
+            if s.strip() and s.strip().upper() not in ("BEGIN", "COMMIT")]
+
+
+@pytest_asyncio.fixture
+async def pg_db(monkeypatch, pg_schema_reset):
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary")
+    import vera_shared.db.engine as engine_mod
+    from vera_shared.db.engine import close_engine, get_session, init_engine
+
+    if engine_mod._engine is not None:
+        await close_engine()
+    engine = await init_engine(TEST_DB_URL)
+    async with engine.begin() as conn:
+        await pg_schema_reset(conn)
+    yield get_session
+    await close_engine()
+
+
+async def test_migration_075_is_idempotent_and_matches_the_contract(pg_db):
+    from vera_shared.db.engine import get_engine
+    async with get_engine().begin() as conn:
+        await conn.execute(sa_text(f"DROP TABLE {', '.join(TABLES)}"))
+        await conn.execute(sa_text(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version text PRIMARY KEY, note text, applied_at timestamp DEFAULT now())"))
+        for _ in range(2):
+            for stmt in _statements(MIGRATION):
+                await conn.execute(sa_text(stmt))
+        for stmt in _statements(CONTRACT):
+            if any(f"EXISTS {t} " in stmt or f"ON {t} " in stmt for t in TABLES):
+                await conn.execute(sa_text(stmt))
+        columns = set((await conn.execute(sa_text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'office_executors'"))).scalars())
+        applied = (await conn.execute(sa_text(
+            "SELECT count(*) FROM schema_migrations "
+            "WHERE version = '075_office_executor_registry'"))).scalar_one()
+    assert {"executor_id", "status", "ready_until", "tier", "epoch"} <= columns
+    assert applied == 1
+
+
+async def test_two_concurrent_answers_count_the_probe_once(pg_db):
+    from vera_shared.db.models_office_registry import OfficeExecutorEventRow as E
+    from vera_shared.office.registry import enrollment, probing
+    from vera_shared.room.lease_instances import register_instance
+
+    issued = await register_instance(principal="claude")
+    handle = issued["instance"]
+    await enrollment.office_hello("claude", handle, enrollment.HelloClaim(
+        "claude-code", "acer", None, ("Vera",)))
+    probe = (await probing.office_wait("claude", handle))["probes"][0]
+    replies = await asyncio.gather(*(probing.office_probe_result(
+        "claude", handle, probe["probe_id"], probe["challenge"]) for _ in range(3)))
+    verdicts = [r.verdict for r in replies]
+    assert all(v.passed and v.status == "ready" for v in verdicts)
+    assert len({v.ready_until for v in verdicts}) == 1
+    async with pg_db() as s:
+        passed = (await s.execute(select(func.count()).where(
+            E.kind == "probe_passed"))).scalar_one()
+    assert passed == 1
+
+
+async def test_shadow_with_the_registry_writes_only_the_shadow_table(pg_db):
+    from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow as Shadow
+    from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow as Dispatch
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.office.dispatch.wiring import shadow_router
+    from vera_shared.office.registry import enrollment, probing
+    from vera_shared.office.routing.grants_service import set_project_grants
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.timeutil import utc_naive_now
+
+    issued = await register_instance(principal="claude")
+    await enrollment.office_hello("claude", issued["instance"], enrollment.HelloClaim(
+        "claude-code", "acer", None, ("Vera",)))
+    probe = (await probing.office_wait("claude", issued["instance"]))["probes"][0]
+    await probing.office_probe_result("claude", issued["instance"], probe["probe_id"],
+                                      probe["challenge"])
+    await set_project_grants(room="main", project="Vera", principals=["claude"],
+                             changed_by="dima", reason="тень")
+    async with pg_db() as s:
+        s.add(RoomTaskRow(room="main", task_id="t", created_by="dot", status="open",
+                          fencing_token=0, paths=[], project="Vera",
+                          created_at=utc_naive_now() - timedelta(seconds=1)))
+        await s.commit()
+    assert await shadow.shadow_pass(shadow_router()) == 1
+    async with pg_db() as s:
+        row = (await s.execute(select(Shadow.reason, Shadow.policy_version))).one()
+        dispatch_rows = (await s.execute(select(func.count()).select_from(Dispatch))).scalar_one()
+        leased = (await s.execute(select(func.count()).select_from(RoomTaskRow).where(
+            RoomTaskRow.lease_holder.is_not(None)))).scalar_one()
+    assert tuple(row) == ("no_rule", 1)
+    assert (dispatch_rows, leased) == (0, 0)
