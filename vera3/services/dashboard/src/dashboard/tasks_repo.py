@@ -1,7 +1,9 @@
 """SQL страницы `/tasks`: строки задач и журнал событий, только чтение."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
@@ -35,3 +37,17 @@ async def events_of_tasks(s: AsyncSession, keys: list[tuple[str, str]]) -> list[
          .order_by(RoomTaskEventRow.id).limit(GANTT_EVENTS_LIMIT))
     wanted = set(keys)
     return [e for e in (await s.execute(q)).scalars().all() if (e.room, e.task_id) in wanted]
+
+
+async def closed_times(s: AsyncSession, keys: list[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
+    """Когда задачу закрыли — по событию `done` в журнале: `updated_at` строки меняют
+    и поздние правки метаданных, а журнал только дополняется."""
+    if not keys:
+        return {}
+    event = RoomTaskEventRow
+    q = (select(event.room, event.task_id, func.max(event.at))
+         .where(event.kind == "done", event.task_id.in_({t for _, t in keys}))
+         .group_by(event.room, event.task_id))
+    wanted = set(keys)
+    return {(room, task): at for room, task, at in (await s.execute(q)).all()
+            if (room, task) in wanted}

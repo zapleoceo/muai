@@ -143,7 +143,7 @@ async def test_every_private_reply_is_no_store_and_no_referrer():
     for reply in replies:
         assert reply.headers["cache-control"] == "no-store", reply.url
         assert reply.headers["referrer-policy"] == "no-referrer", reply.url
-    assert public.headers.get("cache-control") != "no-store"
+    assert public.headers["cache-control"] == "no-cache"  # после деплоя не должен жить старый JS
 
 
 async def test_sso_rejects_a_non_hex_state():

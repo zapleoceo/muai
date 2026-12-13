@@ -1,0 +1,18 @@
+"""Сборка Router для теневого диспетчера: SolRouter над серверной политикой, правилами и
+реестром SOL B (каталог исполнителей и перевод принципалов в executor_id). Тест может
+подменить реестр заглушками."""
+from __future__ import annotations
+
+from vera_shared.office.dispatch.route_adapter import SolRouter
+from vera_shared.office.dispatch.shadow import ROOM
+from vera_shared.office.ports.executor_directory import ExecutorDirectory
+from vera_shared.office.ports.routing_policy import ExecutorIndex
+from vera_shared.office.registry.directory import PgExecutorDirectory, PgExecutorIndex
+from vera_shared.office.routing.pg_policy import GrantPolicy, PgRulesSource
+
+
+def shadow_router(*, executors: ExecutorIndex | None = None,
+                  directory: ExecutorDirectory | None = None) -> SolRouter:
+    return SolRouter(room=ROOM, projects=None,
+                     policy=GrantPolicy(executors or PgExecutorIndex()), rules=PgRulesSource(),
+                     directory=directory or PgExecutorDirectory())

@@ -78,7 +78,7 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 
 | Tool | Что делает |
 |---|---|
-| `search(query, limit, participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end)` | Гибридный поиск (смысл + полнотекст) через brain-search, как `/v1/search`; скрытые события не попадают. Фильтры по людям (через AND) сужают кандидатов ДО ранжирования: «где были ВСЕ эти люди», «где их упомянули», «где писали они», «где был владелец», `kind` = `call` / `message` / `email` |
+| `search(query, limit, participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end, context)` | Гибридный поиск (смысл + полнотекст) через brain-search, как `/v1/search`; скрытые события не попадают. Фильтры по людям (через AND) сужают кандидатов ДО ранжирования: «где были ВСЕ эти люди», «где их упомянули», «где писали они», «где был владелец», `kind` = `call` / `message` / `email`. `context` (0–5, по умолчанию 2): к первым 10 результатам из telegram и slack добавляются соседние сообщения того же чата/треда в пределах суток — поле `context` (`event_id`, `occurred_at`, `author`, `text` до 240 знаков), без повторов и скрытых событий. Соседи не шире выборки: тот же `account` (для Slack — workspace), те же фильтры запроса (`start`/`end`, люди, `kind`, `source`) и видимость — поэтому с фильтром по автору рядом будут только его сообщения. Период и проект, названные только словами в `query`, сужают попадания, но не соседей; чтобы ограничить и их, задайте `start`/`end`. Чтение БД в mcp (`events/neighbours.py`), ранжирование не меняется |
 | `recent_events(hours, source, account, project, limit, participant_ids, mentioned_ids, author_ids, with_owner, kind)` | Свежие события с фильтрами, новые первыми (до 200); фильтры по людям — как у `search` |
 | `get_event(event_id, max_chars)` | Событие целиком: текст, метаданные, триаж, `hidden`, связанные сущности (автор по алиасу и концы связей, выведенных из события) |
 | `list_sources()` | Число событий, последнее событие и последний приём по каждому источнику |
@@ -166,6 +166,26 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 DDL, GRANT, COPY, SELECT INTO, `FOR UPDATE/SHARE`, несколько операторов и
 функции `set_config`, `pg_read_file`, `lo_*`, `dblink`, `nextval`,
 advisory-локи, `query_to_xml` и родня (`SqlRejected`).
+
+Отказ `sql_query` клиент видит коротким кодом (`vera_mcp.sql_errors`), а не как
+«Error executing tool sql_query»: mcp 2.x показывает текст только у `ToolError`.
+Текст исключения базы наружу не идёт — в нём имена объектов и куски запроса;
+причина берётся из SQLSTATE:
+
+| Код | Когда |
+|---|---|
+| `rejected: …` | запрос не прошёл разбор (`SqlRejected`, текст наш) |
+| `syntax_error` | 42601 |
+| `undefined_table` / `undefined_column` / `undefined_function` | 42P01 / 42703 / 42883 |
+| `permission_denied` | 42501 — таблица или функция не выдана роли `vera_ro` |
+| `timeout` | 57014 — дольше `statement_timeout` |
+| `read_only` | 25006 |
+| `data_error` / `invalid_query` / `busy` | классы 22 / 42 / 53 |
+| `query_failed` | любой другой SQLSTATE или его отсутствие |
+| `unavailable` | нет безопасного подключения (`ReadOnlyUnavailable`) |
+
+К коду добавляется `(SQLSTATE xxxxx)`. Всё, что не `DBAPIError`, `SqlRejected`
+или `ReadOnlyUnavailable`, остаётся непрозрачным, как и раньше.
 
 Обёртка с потолком строк — `sql_guard.limited_sql`: запрос встаёт в
 `SELECT * FROM (\n<запрос>\n) AS _q LIMIT n+1` с переносами строк, иначе
@@ -293,6 +313,7 @@ bearer_token_env_var = "VERA_MCP_TOKEN"
 - `vera_mcp.ro_engine`: `get_ro_engine`, `forget_ro_engine`, `ReadOnlyUnavailable`.
 - `vera_mcp.sql_guard`: `validate_sql`, `strip_literals`, `run_readonly`,
   `SqlRejected`.
+- `vera_mcp.sql_errors`: `sql_error_text`, `explain_sql_error`, `sqlstate`.
 - `vera_shared.journal.audit`: `record`, `get_entry`, `list_entries`, `recent_rows`, `AuditNotFound`
   (переехал из `vera_mcp.audit` 2026-10-04: журнал общий с дашбордом, клиент `dashboard`).
 - `vera_shared.journal.undo`: `undo_entry`, `UndoRefused` (из `vera_mcp.undo`; новый вид

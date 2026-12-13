@@ -160,7 +160,7 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_task_attest", "room_task_attested_complete",
                      "room_task_cancel", "room_task_inventory", "room_task_image",
                      "room_inbox_wait", "room_closure_notice", "room_task_intake",
-                     "room_instance_hello"}
+                     "room_instance_hello", "office_guard_check"}
 
 
 @pytest.mark.asyncio
@@ -171,6 +171,20 @@ async def test_metadata_tool_registered_only_with_activation_flag(room_client, m
         office_names = await _tool_names(c, OWNER_TOKEN)
     assert "room_task_metadata_correct" in room_names
     assert "room_task_metadata_correct" not in office_names
+
+
+@pytest.mark.asyncio
+async def test_office_executor_tools_registered_only_with_activation_flag(room_client,
+                                                                          monkeypatch):
+    executor_tools = {"office_hello", "office_wait", "office_probe_result", "office_state"}
+    async with room_client() as c:
+        assert not executor_tools & await _tool_names(c, ROOM_CODEX)
+    monkeypatch.setenv("OFFICE_EXECUTOR_TOOLS", "claude")
+    async with room_client() as c:
+        room_names = await _tool_names(c, ROOM_CODEX)
+        owner_names = await _tool_names(c, OWNER_TOKEN)
+    assert executor_tools <= room_names
+    assert not executor_tools & owner_names
 
 
 @pytest.mark.asyncio

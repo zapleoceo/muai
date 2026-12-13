@@ -1,0 +1,205 @@
+# Реестр исполнителей Офиса v2 — адаптер SOL B для тени (E1, миграция 075)
+
+Чистые правила готовности SOL B (`office/registry/readiness.py`,
+[office-registry-sol-b.md](./office-registry-sol-b.md)) получают здесь хранение в
+Postgres, MCP-инструменты и выход в маршрутизацию: порты `ExecutorDirectory` и
+`ExecutorIndex` для `SolRouter` теневого диспетчера ([office-dispatch.md](./office-dispatch.md)).
+Только тень: инструменты задач не выдают, оферов и аренд нет, боевого accept нет.
+Решения по дизайну — Dot, room #8791.
+
+## Поток исполнителя
+
+1. `room_instance_hello` (E0, [office-lease-identity.md](./office-lease-identity.md)) —
+   handle экземпляра; исполнитель = экземпляр (`executor_id = instance_id`).
+2. `office_hello(instance, runtime, machine, account, projects_available, max_parallel)` —
+   строка `office_executors`, статус `enrolling`. Принципал — из токена, tier — из
+   серверного конфига. `projects_available` и прочее — заявка клиента (`HelloClaim`), в
+   снимок она не попадает. Повтор hello той же эпохи обновляет заявку и не трогает статус.
+   Hello после resume (эпоха экземпляра выросла) — `reconnect` SOL B: готовность
+   сброшена, событие `reconnect`.
+3. `office_wait(instance)` — без удержания соединения (в E1 оферов нет). Продлевает
+   живую готовность (`refresh_on_wait`, окно `READY_TTL_S` = 180 с; истёкшая —
+   `offline` и событие `ready_expired`). Исполнителю в `enrolling`/`offline` выдаёт пробу
+   `{probe_id, challenge, expires_at}` (`PROBE_TTL` 60 с).
+4. `office_probe_result(instance, probe_id, answer)` — ответ на пробу (challenge как есть).
+   Засчитанная проба текущей эпохи — единственный путь в `ready`.
+5. `office_state(instance, status, quota_state, quota_reset_at)` — самоотчёт
+   `busy`/`sleeping`/`quota`/`offline`; `ready` выставить нельзя (`NotAllowed`).
+
+Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP. Включаются
+поимённо: `OFFICE_EXECUTOR_TOOLS=claude` — список принципалов (`allowed_principals()`),
+остальным вызов отказывает (`PermissionError`); пусто — инструменты не регистрируются
+(`enabled()`). Канарейка: первым claude (сессии на Acer), затем codex.
+
+## Проба, повтор и утеря
+
+Проба доказывает живость экземпляра текущей эпохи и ничего больше. Сервер хранит
+дайджест challenge, не сам challenge, поэтому:
+
+- **Повтор того же ответа** на уже засчитанную пробу той же эпохи возвращает
+  `ProbeReply`: исторический исход пробы (`verdict` с `ready_until`, выданным при
+  засчитывании, — из журнала `probe_passed`, `probe_event`) и отдельно текущую готовность
+  (`current_status`, `current_ready_until`). Без записи и без продления окна. После
+  `office_wait` исход пробы прежний, а текущее окно — продлённое; после истечения окна
+  текущее — не ready (room #8796). В MCP — поля `ready_until` и `current_*`.
+- **Утерянный challenge** не переотправляется: следующий `office_wait` после паузы
+  `PROBE_RETRY_PAUSE` (10 с) атомарно заменяет открытую пробу новой (старая — `expired`,
+  событие `probe_replaced`); ответ на старую не засчитывается.
+- **Лимит** — `MAX_PROBES_PER_EPOCH` (5) проб на эпоху; дальше пробы не выдаются до
+  нового resume.
+
+## Снимок для маршрутизации
+
+`PgExecutorDirectory.snapshots(now)` (`office/registry/directory.py`) берёт через
+`current_executors` неотключённых исполнителей, чей статус выставлен при текущей эпохе
+экземпляра (после resume без нового hello исполнитель из снимка пропадает). Для каждого:
+статус и `ready_until`, живые аренды экземпляра (`live_leases` по
+`room_tasks.holder_instance`), квота, `max_parallel`, `paused_until`; tier — `tier_of`
+на момент снимка.
+
+**Проекты.** Доступ к проекту и рабочему дереву проба не подтверждает, и заявку клиента
+сервер не принимает за доказательство (room #8791). Проекты в снимке — только от порта
+`ProjectAccess.verified(executor_id, epoch, now)`, серверно контролируемой read-only
+проверки известного ресурса. Такой проверки пока нет: `NoVerifiedAccess` → проектов нет →
+`route()` отвечает `none_eligible`. Это честное «некому», не ошибка.
+
+Требования к будущей проверке (Dot, room #8796): GitHub API подтверждает лишь доступ
+серверно привязанного удостоверения к репозиторию, но не checkout. Checkout подтверждает
+только ответ доверенного workspace-адаптера, привязанный к принципалу, instance и epoch,
+каноническому ID проекта и репозитория, версии допуска, nonce и TTL. Echo пробы и
+клиентский remote проверкой не считаются.
+
+`PgExecutorIndex.executors_of(principals)` — текущие исполнители принципалов из допуска
+проекта; им `GrantPolicy` переводит допуск в `executor_id`.
+
+### Контракт доверенной проверки (черновик, синтетическая заглушка)
+
+`office/registry/access_contract.py`, `office/registry/attested_access.py` — проект
+контракта по Dot (room #8826, #8829). В тень не подключён: в проде остаётся
+`NoVerifiedAccess`, канарейки нет. Реальный проверяющий и его ключ не выбираются без
+подтверждённой инфраструктуры и согласия владельца.
+
+- **Кто подтверждает.** Только доверенный управляемый рабочий процесс
+  (`WorkspaceVerifier`). Он проверяет заранее заданный проект в своём рабочем каталоге и
+  подписывает короткоживущий результат (`AccessAttestation`). Зеркала, случайный blob,
+  монтирование `.git` и ключ машины сами по себе checkout не доказывают.
+- **Привязки** (`AccessBinding`): комната и проект (область та же, что у допусков #151),
+  репозиторий, принципал, рабочий каталог (`workspace_id`), экземпляр и эпоха, версия
+  допуска. `AttestedAccess` обслуживает одну комнату; чужая отвергается (`foreign_room`).
+- **Приём** (`AttestedAccess.accept`):
+  - nonce выдаёт сервер (`issue`, `AccessChallenge` с `issued_at`, TTL 60 с); он
+    расходуется при первой попытке, даже неудачной;
+  - привязка результата должна совпасть с выданной;
+  - время результата — aware UTC, не раньше выдачи nonce и не в будущем (`bad_time`);
+    срок текущий (`expired`) и не длиннее часа (`ttl_too_long`);
+  - проверяющий должен быть в списке доверенных (`untrusted_verifier`), а его серверная
+    область `verifier_scope` — покрывать room/project (`out_of_scope`);
+  - подпись верна (`signature_valid` поверх `attestation_payload`);
+  - серверная правда `CurrentBindings` совпадает (`stale_binding`): `repo_of`,
+    `grant_version` по комнате и проекту, `instance_owner` (принципал и текущая эпоха
+    экземпляра), `workspace_owner` (за кем закреплён workspace).
+  Отказ — `AttestationRejected` с причиной.
+- **Отзыв** (`verified`). Результат удаляется, если истёк или разошёлся с серверной
+  правдой: эпоха или владелец экземпляра, workspace перезакреплён или отозван, версия
+  допуска, репозиторий, проверяющий отозван или его область сужена.
+- **Объём.** Ожидающие nonce чистятся по сроку и ограничены `MAX_PENDING`, принятые
+  результаты вычищаются в `verified`. Хранение в памяти; персистентность — вместе с
+  реальным проверяющим. Тесты: `tests/unit/test_office_attested_access.py`
+  (синтетический HMAC-проверяющий только в тесте).
+
+## Tier
+
+`OFFICE_EXECUTOR_TIERS=claude:primary,codex:primary` (`parse_tiers`, `tier_of`, сервисы
+`mcp` и `bot-telegram`). Неизвестный принципал — `UNRANKED`: правило маршрутизации не может
+его назвать (`rule_of` отклоняет), и `route()` его не ранжирует. По умолчанию конфиг пуст
+— боевые tier не назначены (Dot, #8791).
+
+## Хранение (миграция 075)
+
+Блоки контракта e0-1 дословно: `office_executors` (`OfficeExecutorRow`),
+`office_executor_events` (`OfficeExecutorEventRow`: `hello`, `reconnect`, `probe_issued`,
+`probe_replaced`, `probe_passed`/`probe_failed`/`probe_expired`, `ready_expired`,
+`state`), `office_probes` (`OfficeProbeRow`). Расширение e0-3:
+`office_executors.epoch` — эпоха экземпляра, при которой выставлен статус.
+
+SQL — `registry_repo.py`: строка исполнителя и проба берутся под `FOR UPDATE`
+(`executor_for_update`, `probe_for_update`, `open_probe`), счёт проб эпохи —
+`probes_issued`, журнал — `add_event`. Переводы — `rows.py`: `readiness_of`,
+`store_readiness`, `record_of`; время в БД naive UTC (`naive`, `naive_at`), наружу и в SOL
+B — aware UTC.
+
+Выкатка: после 074; бэкап → `apply_migration.sh 075_office_executor_registry.sql` →
+мёрж → деплой (`OFFICE_EXECUTOR_TOOLS` пуст) → проверка тени → включение инструментов
+отдельным решением. Откат — redeploy прежнего кода; таблицы остаются.
+
+## Тесты
+
+`tests/unit/test_office_registry_adapter.py` — hello и tier, проба → ready, повтор
+ответа, замена утерянной пробы, лимит, resume, самоотчёт, снимок без проверки доступа и с
+ней, `shadow_router` до `ranked`. `tests/integration/test_office_registry_pg.py` — 075
+идемпотентна, гонка двух ответов на пробу, тень с реестром без эпох и аренд.
+`tests/unit/test_mcp_room_auth.py` — инструменты только с флагом и только room-токену;
+`tests/unit/test_office_executor_tools.py` — вызов только допущенным принципалом.
+
+## Клиент исполнителя (`scripts/office_executor_client.py`)
+
+Минимальный клиент для машины с сессиями Claude, только стандартная библиотека. Один
+процесс на машину регистрирует её исполнителем и держит живой: `room_instance_hello`
+(resume прежнего handle из `~/.vera/office_executor.json`; протухший — новый экземпляр) →
+`office_hello` (заявка `--projects`, `--max-parallel`, `--machine`) → цикл `office_wait` с
+ответом на пробы живости → `office_state offline` при остановке. Задач не берёт и сессии
+не трогает. Токен — `ROOM_MCP_TOKEN` из окружения или `~/.vera/room.env` (как у
+room-слушателя, [ROOM_LISTENER.md](../scripts/ROOM_LISTENER.md)); ни токен, ни handle не
+печатаются.
+
+```
+python vera3/scripts/office_executor_client.py once --projects Vera,SIM
+python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interval 60
+```
+
+`once` — один опрос (проверка), `run` — цикл с паузой `--interval`: в E1 `office_wait`
+соединение не держит, с E3 паузу заменит длинный `office_wait`.
+
+Защита (Dot, room #8825):
+- **Новый экземпляр** — только если сервер явно отверг handle («instance handle is
+  stale»). «call office_hello first» — повтор `office_hello` тем же экземпляром. Отказ
+  флага и прочие отказы инструментов — выход без нового экземпляра. Сетевой сбой в `run`
+  — пропуск такта.
+- **Состояние** — `executor_state.py` (`StateFile`): файл создаётся с правами 0600 сразу,
+  заменяется атомарно (временный файл → `os.replace`). Второй процесс на тот же файл
+  получает `StateBusy` (код выхода 3): блокировку на `.lock` снимает ОС, даже если первый
+  процесс упал. Битое содержимое — «handle нет».
+- **Токен** уходит только на разрешённый HTTPS-origin (`ALLOWED_ORIGINS`, `checked_url`),
+  переадресации отвергаются (`_NoRedirect`; `room_mcp_client.call_tool` принимает свой
+  `opener`).
+- **Ошибки** наружу — только общий код (`error_code`: `tools_disabled`,
+  `stale_instance`, `tool_refused`, `already_running`, `transport_error`), без текста
+  ответа сервера. Код выхода 2 — отказ или сбой сети.
+- **Явные отказы сервера** — три, фиксированным кодом и коротким текстом
+  (`vera_mcp/tool_errors.py`, `REFUSALS`; Dot, room #8862):
+  `stale_instance` (`StaleInstance`: handle устарел — новый экземпляр),
+  `hello_required` (`HelloRequired` из `office/registry/refusals.py` — повтор
+  `office_hello`), `tools_disabled` (`ToolsDisabled` — выход). Их отдаёт обёртка
+  `contract_refusals` (`refusal_text`) на `room_instance_hello` и инструментах исполнителя.
+  Текст исключения наружу не идёт. Всё остальное, включая `ValueError`, `LookupError`
+  и `PermissionError` из зависимостей, остаётся непрозрачным: mcp 2.x отдаёт
+  «Error executing tool X» без причины. Клиент на такой отказ отвечает выходом без
+  нового экземпляра (`tool_refused`). Без явных кодов клиент не узнавал устаревший handle
+  (первый запуск на Acer 13.12, room #8855). Сквозной контракт на синтетике — настоящий
+  `Client` против настоящего `MCPServer` поверх SQLite — держит
+  `tests/unit/test_office_executor_client_contract.py`: stale восстанавливается штатно,
+  disabled и неожиданный отказ не ведут к новой регистрации, внутренний текст не
+  попадает в ответ.
+
+Условия запуска на машине (Dot, room #8830):
+- Только после явного «ок» владельца и включения флага для этого токена. До того клиент
+  не устанавливается и не запускается.
+- **Блокировка второго процесса** проверяется настоящим вторым процессом ОС
+  (`test_a_real_second_process_is_refused_while_the_first_holds_the_state`) — на Windows
+  это `msvcrt`, на POSIX `flock`. Перед запуском на Windows прогнать этот тест там же.
+- **Права файла.** 0600 — проверка только для POSIX. На Windows приватность `~/.vera`
+  держится ACL профиля пользователя (наследуется от `%USERPROFILE%`). Перед запуском
+  убедиться, что у `%USERPROFILE%\.vera` нет записей доступа для других пользователей
+  (`icacls %USERPROFILE%\.vera`). Автозапуск (хук сессии или
+планировщик) — отдельное решение владельца машины. Тесты —
+`tests/unit/test_office_executor_client.py`.

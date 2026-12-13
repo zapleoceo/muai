@@ -126,6 +126,8 @@ services:
       ROOM_ATTEST_ENABLED: ${ROOM_ATTEST_ENABLED:-0}
       ROOM_ATTEST_ACTORS: ${ROOM_ATTEST_ACTORS:-dot}
       ROOM_METADATA_ENABLED: ${ROOM_METADATA_ENABLED:-0}
+      OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -298,6 +300,9 @@ services:
       GATEWAY_URL: http://gateway:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
+      # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
+      OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
@@ -509,6 +514,8 @@ services:
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
+      # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
+      CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}

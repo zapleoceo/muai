@@ -12,7 +12,7 @@ from vera_shared.office.ports.model_gateway import ModelGateway
 from vera_shared.office.ports.notifier import Notifier
 from vera_shared.office.ports.task_source import TaskSource
 
-CONTRACT_VERSION = "e0-1"
+CONTRACT_VERSION = "e0-2"
 
 __all__ = ["CONTRACT_VERSION", "AgentRunner", "Executor", "ModelGateway", "Notifier",
            "TaskSource"]

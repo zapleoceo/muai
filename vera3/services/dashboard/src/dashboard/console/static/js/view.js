@@ -34,12 +34,14 @@ export function liveView(root, load, draw) {
   return { refresh };
 }
 
-/** Действие с причиной: поле, кнопка и ошибка сервера рядом с ними. */
-export function reasonForm(label, placeholder, submit, { danger = false } = {}) {
-  const input = h("input", { placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
+/** Действие с причиной: подписанное поле, кнопка и ошибка сервера рядом с ними.
+ * Подпись над полем видна всегда: пустое поле без неё принимали за кнопку. */
+export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "" } = {}) {
+  const input = h("input", { placeholder: hint || placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
+  const field = h("label", { class: "field" }, h("span", { class: "faint" }, caption ?? placeholder), input);
   const button = h("button", { type: "submit", class: danger ? "danger" : "primary" }, label);
   const error = h("span", { class: "error", role: "alert" });
-  const form = h("form", { class: "form" }, input, button, error);
+  const form = h("form", { class: "form" }, field, button, error);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     button.disabled = true;

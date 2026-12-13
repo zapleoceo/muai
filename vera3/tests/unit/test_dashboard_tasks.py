@@ -57,8 +57,8 @@ def test_classification_by_attention():
     assert classify(item().attention) == "work"
     assert classify(item(status="open", lease_holder=None, lease_until=None).attention) == "work"
     assert classify(item(question=NOW).attention) == "me"
-    assert classify(item(lease_until=NOW - timedelta(hours=1)).attention) == "me"
-    assert classify(item(last_progress_at=NOW - timedelta(hours=5)).attention) == "me"
+    assert classify(item(lease_until=NOW - timedelta(hours=1)).attention) == "work"
+    assert classify(item(last_progress_at=NOW - timedelta(hours=5)).attention) == "work"
     assert classify(item(status="done").attention) == "done"
     assert classify(item(status="cancelled").attention) == "done"
 
@@ -169,3 +169,22 @@ def test_detail_shows_who_and_channel_of_owner_cancel():
 def test_detail_event_without_via_shows_agent_only():
     html = task_detail(item(), [event(data={"x": 1})], NOW)
     assert "<span class=\"muted\">claude</span>" in html
+
+
+def test_delivery_flag_is_work_for_a_day_from_the_close_event_then_done():
+    from dashboard.console.queue_view import _actions
+    from dashboard.office_voice_delivery import CHECK, SENDING, VOICE_STATUS_TEXT
+    from dashboard.tasks_service import DELIVERY_CHECK_WINDOW, _task_item
+    # правка метаданных после закрытия сдвигает updated_at, но не время закрытия
+    row = make_row(status="done", lease_holder=None, lease_until=None, updated_at=NOW)
+    edge = NOW - DELIVERY_CHECK_WINDOW
+    cases = ((NOW - timedelta(hours=1), "work"), (edge, "work"),
+             (edge - timedelta(seconds=1), "done"), (NOW - timedelta(days=60), "done"),
+             (None, "done"))
+    for phase in (CHECK, SENDING):
+        for closed_at, tab in cases:
+            it = _task_item(row, attention(row, NOW), phase, NOW, closed_at)
+            assert classify(it.attention) == tab, (phase, closed_at)
+            assert it.attention.label_ru == VOICE_STATUS_TEXT[phase]
+            assert it.attention.state != "needs_owner"
+            assert _actions(it, owner_paused=False) == []

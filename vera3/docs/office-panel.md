@@ -47,6 +47,7 @@
 
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
+Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
 
 Страницы `login_page` / `shell_page` отдаются с CSP `default-src 'self'`; текст задач
 рисуется только через `textContent` и проходит `redact_view` / `redact_tree`.
@@ -60,28 +61,133 @@
 | Метод и путь | Ответ / тело | Откуда данные |
 |---|---|---|
 | `GET /console/api/queue?tab=work\|me\|done` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item` |
+| `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
-| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange` | порт `GuardStore.view` |
+| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+| `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
+
+`QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
+проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
+«Главной». `state_since` — с какого момента задача в этом состоянии («нет движения 2 ч»).
+У готовых и отменённых задач действий нет.
+
+Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
+`last_seen`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
+
+- `flow` — сколько задач поставлено и закрыто по часам за сутки;
+- `executors` — кто держит аренду (`busy`), был активен за 15 минут (`online`) или дольше
+  (`offline`), что держит и сколько закрыл за неделю; служебные отправители журнала
+  (`NOT_EXECUTORS`, включая `e2e`, `smoke`, `watchdog`, а также имена на `SERVICE_PREFIXES` —
+  `e2e-`, `smoke-`, `watchdog-`, только с дефисом и без учёта регистра; проверка `is_executor`)
+  не исполнители. Похожие имена без дефиса (`smokey`) остаются исполнителями;
+- `sla_days` — доля задач, взятых за 15 с, по дням за две недели.
+
+## Экраны
+
+Правило одно: каждый элемент отвечает на «что мне сделать» или «что идёт не так».
+Заголовок — вывод, а не название; одна крупная цифра — одно число из одного источника;
+на экране не больше одного графика; без рамок-плиток, полос прогресса и декоративных
+иконок. Цвет выделяет только вопрос владельцу и проблемные статусы.
+
+| Экран | Что на нём |
+|---|---|
+| Главная (`home.js`) | Вывод («Тебя ждёт 1 вопрос» / «Ничего не ждёт тебя») и одна фраза о проблеме; вопросы с полем ответа; три цифры — застряли, в работе, закрыто за сутки; «Что идёт не так» — до трёх застрявших задач ссылками; график потока с выводом в заголовке; строка-факт: у кого задачи в аренде (или «Нет задач с активной арендой») и от кого нет событий больше 15 минут. Вопросы и формы ответа — только со статусом `open`: `answered` уже ждёт исполнителя |
+| Задачи (`tasks.js`, `task_row.js`) | Группы «Ждёт тебя», «Застряло», «Идёт», «Сделано за сутки»; строка — название, проект, исполнитель, последний шаг, статус словами; кнопка только когда есть решение («Ответить», «Вернуть в очередь») |
+| Задача (`task.js`) | Открытый вопрос с полем ответа, что сделано и что дальше, действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
+| Исполнители (`executors.js`) | «Работают N из M», кто что держит, один график — сколько каждый закрыл за неделю |
+| Ещё (`more.js`) | Скорость захвата (`sla.js`), Сайты, Настройки, Выйти |
+
+На столе «Главная» — сам рабочий стол без рамки; разделы открываются окнами поверх. В
+нижнем меню четыре пункта: Главная, Задачи, Исполнители, Ещё.
 
 ## Что настоящее, а что ждёт этапов
 
 | Экран | Сейчас | Ждёт |
 |---|---|---|
-| Очередь, карточка, действия | боевые `room_tasks` и события | — |
+| Главная, задачи, карточка, действия | боевые `room_tasks` и события | — |
 | Исполнители | живые аренды и экземпляры (`room_lease_instances`) | E1: `ExecutorRegistry.snapshot` → `ExecutorEntry` |
 | SLA | первый `claimed` на задачу; отменённые и проект Sandbox не считаются, незахваченная моложе 15 с не в выборке | E4: считать `office_accept` |
-| Настройки | «появятся с этапом E7» | E7: адаптер `GuardStore` к `office/policy` |
+| Настройки | ограничители E7 (`office_guards`): пять правил каталога, журнал «сработал бы», история с откатом | E7: «блокирует» — когда у правила появится доверенный адаптер |
 
-Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `PendingGuardStore`,
-`NotAvailable`, `GuardConflict`), подмена — `console/deps.py`
-(`executor_registry`, `guard_store`). Интерфейс по `available=false` пишет, какого этапа
-ждать, и ничего не выдумывает.
+Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `NotAvailable`,
+`GuardConflict`, `GuardNotFound`), подмена — `console/deps.py` (`executor_registry`,
+`guard_store`). Интерфейс по `available=false` пишет, какого этапа ждать, и ничего не
+выдумывает.
+
+Ограничители — `PolicyGuardStore` (`console/guards.py`) поверх
+`vera_shared.office.policy.settings` (см. [office-guards.md](office-guards.md)): свои правила
+пульт не хранит. Изменения пишутся от имени `owner`; устаревшая версия — 409, ключ вне
+каталога (auth, ACL) — 404, «блокирует» у правила без доверенного адаптера сервер отклоняет —
+422, а экран показывает этот режим недоступным и объясняет почему. `GuardsView.hits` —
+последние 50 строк журнала «сработал бы» (`GuardHit`: правило, кто, действие, задача,
+причина); история — до 20 версий на правило, откат — новая версия.
+
+## Сайты
+
+Окно показывает Cloudflare Web Analytics: визиты, просмотры, топ страниц, источников и
+стран, Core Web Vitals (p75) за 1/7/30 дней; первым открывается `zapleo.com`, остальные
+сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
+`SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
+
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без токена —
+`NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics` (кэш 10 минут в памяти
+процесса, `get_analytics`; адаптер пересоздаётся, когда меняется отпечаток токена).
+`CF_ANALYTICS_ACCOUNT` меняет аккаунт. Токен берётся `current_token`: сначала введённый в
+пульте, затем `CF_ANALYTICS_TOKEN` из `vera3/infra/.env`.
+
+**Подключение из пульта.** Секция «Cloudflare» в окнах «Сайты» и «Настройки»
+(`static/js/views/cloudflare.js`, `cloudflareSection`): поле токена `type=password`,
+кнопки «Подключить», «Заменить» (если токен задан на сервере) и «Отключить».
+`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца —
+`require_console`; тело читается вручную, чтобы ошибка валидации не вернула введённое
+значение). `POST` и `DELETE` дополнительно требуют `require_console_origin`: заголовок
+`Origin` обязан совпасть с `CONSOLE_BASE_URL` по схеме, хосту и порту (`_origin_key`).
+`Sec-Fetch-Site` этой проверки не заменяет и не разрешает противоречащий `Origin`; без
+`Origin` — 403. `cf_connect.connect` проверяет формат, наличие
+`TOKEN_SECRET`, затем `cloudflare_verify.verify`: токен активен (`/user/tokens/verify`,
+для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
+`traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
+`TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
+`cloudflare_analytics` (миграция `078_console_secrets.sql`, модель `ConsoleSecretRow`,
+SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу — только
+`CfConnection` (`connected`, `source` = `console`\|`server`, `verified_at`,
+`server_fallback`).
+
+**Гонка подключения.** Проверка у Cloudflare идёт до записи, поэтому у строки есть
+`generation` — версия намерения. `connect` запоминает поколение до проверки и пишет
+только при том же поколении (`write_if`, compare-and-set); `disconnect` (`clear`)
+оставляет строку с пустым значением и поднимает поколение. Старое «Подключить» после
+«Отключить» или после более позднего «Подключить» получает 409 «Пока токен проверялся,
+подключение изменили» и ничего не пишет. Отказы (`ConnectRefused`,
+`TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
+422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503,
+устаревшее намерение — 409.
+Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
+Ответ провайдера — не контракт: форма JSON проверяется (`_dig`, `parsed` в
+`cloudflare_rum.py`, объект и `result` в `cloudflare_verify`), и неожиданная форма даёт тот
+же нормализованный отказ (`REFUSED`, «токен не принят» или «не читает аналитику»), а не 500.
+`DELETE` убирает токен пульта. Если в `.env` есть свой токен (`server_fallback`), кнопка
+называется «Убрать токен пульта» с подписью, что снова заработает токен сервера;
+иначе — «Отключить».
+Токен из пульта в браузер не попадает никогда.
+Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
+фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
+(«Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
+ответ, ни в лог: в лог на WARNING пишутся только HTTP-код и категория отказа.
+
+Запросы — `console/cloudflare_rum.py` (`CloudflareRum.account`, `traffic_query`,
+`vitals_query`, `parse_traffic`, `parse_vitals`, `counts`, ошибки — `AnalyticsError`);
+боты исключены, отказ по Web Vitals не прячет посещаемость.
+
+**Не проверено на живом API:** официальная документация не описывает RUM-датасеты. Имена
+полей и то, что времена приходят в микросекундах, нужно сверить интроспекцией после
+появления токена.
 
 Окна Брокер, SIM, Вера и проекты пока не заведены: новое окно — файл в
 `static/js/views/` и запись в `static/js/apps.js`.
@@ -89,13 +195,16 @@
 ## Адаптив
 
 От 1024 px — окна (`shell/windows.js`): перетаскивание, размер, положение в
-`localStorage`. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
+`localStorage`. «Главная» — фон стола; первое окно без сохранённого места занимает
+правые 70%, остальные открываются у правого края лесенкой; окно разворачивается кнопкой
+или двойным щелчком по заголовку. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
 Экраны и действия общие. Видимые экраны обновляются раз в 15 с и не затирают
 набранный текст.
 
 ## Проверки
 
-`tests/unit/test_console_auth.py`, `test_console_api.py`, общий `console_kit.py`;
+`tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
+`test_console_sites.py`, `test_console_cf_connect.py`, общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
 локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).
 

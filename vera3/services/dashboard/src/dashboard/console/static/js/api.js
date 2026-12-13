@@ -29,7 +29,12 @@ export const api = {
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
+  overview: () => request("api/overview"),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
+  sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
+  cloudflare: () => request("api/sites/cloudflare"),
+  cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
+  cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
   guards: () => request("api/guards"),
   setGuard: (key, mode, reason, version) =>
     post(`api/guards/${enc(key)}`, { mode, reason, expected_version: version }),
