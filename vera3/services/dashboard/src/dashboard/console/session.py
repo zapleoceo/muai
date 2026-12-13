@@ -8,11 +8,13 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import secrets
 import time
 
 from fastapi import HTTPException, Request, Response
 
 from dashboard.auth import OWNER_ID, read_signed, sign
+from dashboard.console import session_repo
 
 CONSOLE_COOKIE = "vera3_console"
 NONCE_COOKIE = "vera3_console_nonce"
@@ -25,7 +27,9 @@ ROTATE_AFTER_S = 3600
 CLOCK_SKEW_S = 5
 _STATE = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10})")
-_SESSION = re.compile(r"console:([0-9]{1,20}):([0-9]{10}):([0-9]{10})")
+# sid — у каждого входа свой: по нему выход отзывает именно этот вход. Старые куки без sid
+# ещё действуют до своего срока и при первом запросе переоформляются с sid.
+_SESSION = re.compile(r"console:([0-9]{1,20}):(?:([0-9a-f]{32}):)?([0-9]{10}):([0-9]{10})")
 
 
 def console_base_url() -> str:
@@ -56,30 +60,54 @@ def code_matches(code: str, nonce: str) -> bool:
     return claims[2] == state_of(nonce) and -CLOCK_SKEW_S <= age <= CODE_TTL_S
 
 
-def set_session(response: Response, login_at: int | None = None) -> None:
+def set_session(response: Response, login_at: int | None = None, sid: str | None = None) -> None:
     now = int(time.time())
-    token = sign(f"console:{OWNER_ID}:{login_at or now}:{now}")
+    token = sign(f"console:{OWNER_ID}:{sid or secrets.token_hex(16)}:{login_at or now}:{now}")
     response.set_cookie(CONSOLE_COOKIE, token, max_age=IDLE_TTL_S, httponly=True,
                         secure=True, samesite="lax", path="/")
 
 
-def session_times(token: str | None) -> tuple[int, int] | None:
-    """(время входа, время выдачи) действующей сессии или None."""
+def _claims(token: str | None) -> tuple[str | None, int, int] | None:
+    """(sid, время входа, время выдачи) по подписи и срокам, без отзыва."""
     claims = _SESSION.fullmatch(read_signed(token) or "")
     if claims is None or claims[1] != str(OWNER_ID):
         return None
-    login_at, issued = int(claims[2]), int(claims[3])
+    sid, login_at, issued = claims[2], int(claims[3]), int(claims[4])
     now = time.time()
     if not login_at <= issued <= now + CLOCK_SKEW_S:
         return None
     if now - issued > IDLE_TTL_S or now - login_at > MAX_TTL_S:
         return None
-    return login_at, issued
+    return sid, login_at, issued
 
 
-def require_console(request: Request, response: Response) -> None:
-    times = session_times(request.cookies.get(CONSOLE_COOKIE))
-    if times is None:
+def session_times(token: str | None) -> tuple[int, int] | None:
+    """(время входа, время выдачи) по подписи и срокам; отзыв проверяет `active_session`."""
+    claims = _claims(token)
+    return None if claims is None else (claims[1], claims[2])
+
+
+async def active_session(token: str | None) -> tuple[str | None, int, int] | None:
+    """Действующая и не отозванная сессия: (sid, время входа, время выдачи) или None."""
+    claims = _claims(token)
+    if claims is None or (claims[0] is not None and await session_repo.is_revoked(claims[0])):
+        return None
+    return claims
+
+
+async def revoke(token: str | None) -> bool:
+    """Выход: отозвать этот вход в БД. Старую куку без sid отозвать нечем — только удалить."""
+    claims = _claims(token)
+    if claims is None or claims[0] is None:
+        return False
+    await session_repo.revoke(claims[0], keep_s=MAX_TTL_S)
+    return True
+
+
+async def require_console(request: Request, response: Response) -> None:
+    claims = await active_session(request.cookies.get(CONSOLE_COOKIE))
+    if claims is None:
         raise HTTPException(401, "unauthorized")
-    if time.time() - times[1] > ROTATE_AFTER_S:
-        set_session(response, login_at=times[0])
+    sid, login_at, issued = claims
+    if sid is None or time.time() - issued > ROTATE_AFTER_S:
+        set_session(response, login_at=login_at, sid=sid)

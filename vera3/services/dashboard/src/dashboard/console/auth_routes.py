@@ -81,6 +81,7 @@ async def console_callback(
 async def console_logout(request: Request) -> Response:
     if (denied := same_origin_or_403(request)) is not None:
         return denied
+    await session.revoke(request.cookies.get(session.CONSOLE_COOKIE))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(session.CONSOLE_COOKIE, path="/")
     return resp
