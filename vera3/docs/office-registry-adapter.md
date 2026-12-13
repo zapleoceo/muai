@@ -199,6 +199,26 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   disabled и неожиданный отказ не ведут к новой регистрации, внутренний текст не
   попадает в ответ.
 
+Канарейка A — оферы на машине с живой сессией (E4; Dot, room #8903; схема утверждена
+владельцем 13.12):
+- **Маяк сессии.** Сессия Claude держит фоновую команду
+  `scripts/office_session_wait.py --session <id> --workspace <путь> --projects Office`.
+  Пока команда жива, её маяк `~/.vera/office_sessions/<id>.json` (`executor_sessions.py`:
+  `Beacon`, `write_beacon`) обновляется раз в 10 с.
+- **Условие accept.** Офер непрозрачен (#8939), поэтому accept — только при свежем маяке
+  хотя бы одной живой сессии (`fresh_sessions`: не старше 30 с, процесс жив, `workspace` —
+  корень рабочего дерева git, ещё нет переданной задачи). Иначе — `office_decline busy`
+  без accept. Проект приходит в ответе accept: нет живой сессии с этим проектом
+  (`fresh_session_for`) — сразу fenced release в `open`.
+- **После accept** (`executor_offers.OfferHandler`) задача передаётся сессии
+  (`hand_over` → `<id>.task.json`). Команда сессии печатает её и выходит, сессия
+  просыпается и забирает аренду своим экземпляром: `room_instance_hello`, затем
+  `room_task_claim(task_id, instance=<свой>, takeover=true)`.
+- **ACK подхвата** — событие `rebind` с экземпляра клиента, видное на сервере
+  (`room_task_history`). Нет его за 60 с — передача снимается (`take_task`), задача
+  возвращается fenced release в `open`.
+- **Секреты.** В файлах маяка и передачи нет ни токена, ни handle экземпляра клиента.
+
 Условия запуска на машине (Dot, room #8830):
 - Только после явного «ок» владельца и включения флага для этого токена. До того клиент
   не устанавливается и не запускается.

@@ -1,9 +1,9 @@
-"""Минимальный клиент исполнителя Офиса v2 для машины с сессиями Claude (E1, тень).
+"""Минимальный клиент исполнителя Офиса v2 для машины с сессиями Claude (E1, канарейка A).
 
 Регистрирует машину исполнителем и держит её живой: room_instance_hello → office_hello →
-цикл office_wait (ответы на пробы живости) → office_state offline при выходе. Задач не
-берёт и сессии не трогает: в E1 office_wait несёт только пробы. Только стандартная
-библиотека Python 3.12; токен — ROOM_MCP_TOKEN из окружения или ~/.vera/room.env, handle
+цикл office_wait (ответы на пробы живости; оферы канарейки — executor_offers: accept только
+при свежем маяке живой сессии, затем передача ей задачи) → office_state offline при выходе.
+Только стандартная библиотека Python 3.12; токен — ROOM_MCP_TOKEN из окружения или ~/.vera/room.env, handle
 экземпляра — в ~/.vera/office_executor.json (оба вне репозитория, не печатаются).
 
     python vera3/scripts/office_executor_client.py once --projects Vera,SIM
@@ -22,6 +22,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from executor_offers import OfferHandler
 from executor_state import STATE_FILE, StateBusy, StateFile
 from room_env import load_env, require
 from room_mcp_client import ToolError, call_tool
@@ -53,8 +54,9 @@ def error_code(exc: BaseException) -> str:
 
 class Client:
     def __init__(self, call: Call, *, projects: list[str], machine: str,
-                 max_parallel: int, state: StateFile) -> None:
-        self._call, self._state = call, state
+                 max_parallel: int, state: StateFile,
+                 offers: OfferHandler | None = None) -> None:
+        self._call, self._state, self._offers = call, state, offers
         self._claim = {"runtime": RUNTIME, "machine": machine,
                        "projects_available": projects, "max_parallel": max_parallel}
         self.instance: str | None = None
@@ -98,6 +100,9 @@ class Client:
                 "answer": probe["challenge"]})
             waited = {**waited, "status": reply.get("current_status", reply.get("status")),
                       "ready_until": reply.get("current_ready_until")}
+        if self._offers is not None:
+            waited["handled"] = [self._offers.handle(self.instance, offer)
+                                 for offer in waited.get("offers", [])]
         return waited
 
     def leave(self) -> None:
@@ -125,14 +130,17 @@ def _client(args: argparse.Namespace, state: StateFile) -> Client:
     url = checked_url(os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL))
     opener = urllib.request.build_opener(_NoRedirect).open
     projects = [p.strip() for p in args.projects.split(",") if p.strip()]
-    return Client(lambda name, arguments: call_tool(url, token, name, arguments,
-                                                    opener=opener),
-                  projects=projects, machine=args.machine, max_parallel=args.max_parallel,
-                  state=state)
+    def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return call_tool(url, token, name, arguments, opener=opener)
+
+    return Client(call, projects=projects, machine=args.machine,
+                  max_parallel=args.max_parallel, state=state, offers=OfferHandler(call))
 
 
 def _line(state: dict[str, Any]) -> str:
-    return f"status={state.get('status')} ready_until={state.get('ready_until')}"
+    handled = " ".join(state.get("handled", []))
+    return (f"status={state.get('status')} ready_until={state.get('ready_until')}"
+            + (f" offers={handled}" if handled else ""))
 
 
 def run(client: Client, interval: float, sleep: Callable[[float], None] = time.sleep,
