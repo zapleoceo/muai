@@ -48,7 +48,9 @@ def _approval_ok(header: str | None) -> bool:
 
 
 async def _rule_live(rule_id: int) -> bool:
-    return any(r.id == rule_id and r.action == "draft" for r in await react_rules.enabled_rules())
+    """Still enabled, still a draft rule, and still allowed to use the model's text."""
+    return any(r.id == rule_id and r.action == "draft" and r.allow_llm
+               for r in await react_rules.enabled_rules())
 
 
 async def write_draft(client: TelegramClient, args: ReactDraft) -> str:

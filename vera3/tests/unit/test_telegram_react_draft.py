@@ -46,7 +46,7 @@ class TelethonDouble:
         return SimpleNamespace(id=OWNER)
 
     async def iter_dialogs(self):
-        for peer, name in [(11, "First"), (CHAT, "Private title")]:
+        for peer, name in [(11, "First"), (-11, "Basic group"), (CHAT, "Private title")]:
             text = self.owner_draft if peer == CHAT else ""
             yield SimpleNamespace(id=peer, name=name, input_entity=peer,
                                   draft=SimpleNamespace(text=text, is_empty=not text))
@@ -199,3 +199,83 @@ async def test_journal_holds_no_text(monkeypatch, sqlite_db):
         outcome = await run(s)
         assert await react_log.record(s.incoming.event_id, s.rule.id, "draft", outcome)
         assert DRAFT not in outcome and INCOMING not in outcome
+
+
+@pytest.mark.parametrize("limit", [1, 20])
+async def test_limit_counts_only_drafts_the_model_made(monkeypatch, sqlite_db, limit):
+    async with stage(monkeypatch) as s:
+        monkeypatch.setenv("TELEGRAM_REACT_DRAFT_PER_HOUR", str(limit))
+        for n in range(limit - 1):
+            assert await react_log.record(1000 + n, s.rule.id, "draft", "draft_saved")
+        for n, outcome in enumerate(["rate_limited", "notified_no_llm", "rule_inactive"]):
+            assert await react_log.record(2000 + n, s.rule.id, "draft", outcome)
+        # The loop's own claim on this very event is written before handle() runs.
+        assert await react_log.record(s.incoming.event_id, s.rule.id, "draft", "claimed")
+        assert await run(s) == "draft_saved"
+        assert await react_log.record(3000, s.rule.id, "draft", "draft_saved")
+        assert await run(s) == "rate_limited"
+
+
+async def _switch_llm_off(rule):
+    values = rule.view()
+    values.pop("id")
+    await react_rules.set_rule(rule.id, **{**values, "allow_llm": False})
+
+
+async def test_allow_llm_off_after_the_snapshot_keeps_the_chat_from_the_model(
+        monkeypatch, sqlite_db):
+    async with stage(monkeypatch) as s:
+        read = react_draft.react_context.chat_lines
+
+        async def read_then_switch_off(*args):
+            lines = await read(*args)
+            await _switch_llm_off(s.rule)
+            return lines
+
+        monkeypatch.setattr(react_draft.react_context, "chat_lines", read_then_switch_off)
+        assert await run(s) == "rule_inactive"
+        assert not s.calls and not s.telegram.drafts and not s.bot.sent
+
+
+async def test_allow_llm_off_while_the_model_writes_saves_nothing(monkeypatch, sqlite_db):
+    async with stage(monkeypatch) as s:
+        async def model(messages, **options):
+            await _switch_llm_off(s.rule)
+            return DRAFT, {}
+
+        monkeypatch.setattr(react_prompt, "chat_async", model)
+        assert await run(s) == "rule_inactive" and not s.telegram.drafts
+
+
+async def test_basic_group_minus_11_never_lands_in_private_chat_11(monkeypatch, sqlite_db):
+    async with stage(monkeypatch) as s:
+        async with get_session() as db:
+            row = EventRow(source="telegram", source_event_id="tg:11:5",
+                           content_text="Author: @g [counterparty]\n---\nhello group",
+                           occurred_at=datetime(2026, 12, 13, 11),
+                           metadata_={"direction": "received", "chat_id": 11, "chat_type": "chat",
+                                      "chat_kind": "group", "chat_title": "Basic group",
+                                      "msg_id": 5, "author_label": "@g"})
+            db.add(row)
+        group = incoming_from_event(row)
+        assert group.chat_id == -11
+        assert await react_draft.handle(s.bot, OWNER, group, s.rule) == "draft_saved"
+        assert [d.peer for d in s.telegram.drafts] == [-11]
+
+
+async def test_owner_hears_when_a_rule_starts_feeding_chats_to_the_model(monkeypatch, sqlite_db):
+    from bot_telegram import react_llm_notice
+
+    async with stage(monkeypatch, allow_llm=False) as s:
+        await react_llm_notice.announce(s.bot, OWNER)
+        assert not s.bot.sent
+        values = s.rule.view()
+        values.pop("id")
+        await react_rules.set_rule(s.rule.id, **{**values, "allow_llm": True,
+                                                 "chat_kinds": ["group"]})
+        await react_llm_notice.announce(s.bot, OWNER)
+        [(chat, html, _)] = s.bot.sent
+        assert chat == OWNER and f"Правило {s.rule.id}" in html and "модели" in html
+        assert "типы group" in html and "allow_llm" in html
+        await react_llm_notice.announce(s.bot, OWNER)
+        assert len(s.bot.sent) == 1
