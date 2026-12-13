@@ -1696,3 +1696,11 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
 блокируется; накат: `scripts/apply_migration.sh infra/migrations/073_events_poll_queue_indexes.sql`
 после бэкапа. Код не меняется — планировщик возьмёт индексы сам. Проверка: `EXPLAIN`
 запроса `_claim_batch` media-worker показывает `Index Scan using ix_events_media_pending`.
+
+Стенд: `tests/integration/test_poll_indexes_migration_pg.py` на CI Postgres. На 200 тыс. строк он
+снимает `EXPLAIN ANALYZE` трёх опросов до и после миграции. Миграция катится настоящим
+`apply_migration.sh`, сначала с прерыванием: открытая запись в events держит `CONCURRENTLY`,
+пока его не оборвёт `lock_timeout`. Тест проверяет порядок восстановления после такого обрыва:
+1. Повторный накат находит INVALID-индекс и не пишет миграцию в учёт.
+2. Индекс удаляется (`DROP INDEX CONCURRENTLY`).
+3. Третий накат проходит: оба индекса valid, миграция записана в учёт.
