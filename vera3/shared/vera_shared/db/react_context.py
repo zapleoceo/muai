@@ -1,0 +1,48 @@
+"""The last few stored messages of one Telegram chat, for drafting a reply."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+
+# A bounded window keeps the query on the occurred_at index instead of the whole table.
+WINDOW = timedelta(days=7)
+
+
+@dataclass(frozen=True)
+class ChatLine:
+    own: bool
+    author: str
+    text: str
+
+
+def _body(content: str) -> str:
+    head, sep, body = content.partition("\n---\n")
+    return body if sep else content
+
+
+async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10) -> list[ChatLine]:
+    """Oldest first, ending with the message being answered."""
+    async with get_session() as db:
+        anchor = await db.get(EventRow, up_to_event_id)
+        if anchor is None:
+            return []
+        rows = (await db.scalars(select(EventRow).where(
+            EventRow.source == "telegram", EventRow.id <= up_to_event_id,
+            EventRow.occurred_at >= anchor.occurred_at - WINDOW,
+            EventRow.metadata_["chat_id"].as_integer() == chat_id).order_by(
+            EventRow.occurred_at.desc(), EventRow.id.desc()).limit(limit))).all()
+    return [ChatLine((r.metadata_ or {}).get("direction") == "sent",
+                     str((r.metadata_ or {}).get("author_label") or ""),
+                     _body(r.content_text or "")) for r in reversed(rows)]
+
+
+async def source_message_id(event_id: int) -> int | None:
+    async with get_session() as db:
+        row = await db.get(EventRow, event_id)
+    msg_id = (row.metadata_ or {}).get("msg_id") if row else None
+    return msg_id if isinstance(msg_id, int) else None
