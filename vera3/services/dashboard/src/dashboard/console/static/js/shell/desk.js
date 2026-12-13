@@ -120,6 +120,10 @@ export function desktop({ render, mount, onChange }) {
       w.side.append(item);
     }
     w.side.append(span("", "space"), box("side-foot", icon("lock", 14), span("Пульт владельца")));
+    // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
+    w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
+      ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
+    w.side.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
     stage.append(w.el);
@@ -174,6 +178,7 @@ export function desktop({ render, mount, onChange }) {
     if (!w) return;
     const version = ++w.version;
     const section = w.section;
+    w.sections.value = section;
     w.side.querySelectorAll("button").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === section));
     if (!quiet) w.side.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const view = sectionOf(id, section)[3];

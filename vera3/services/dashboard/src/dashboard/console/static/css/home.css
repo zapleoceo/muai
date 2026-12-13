@@ -10,3 +10,20 @@
 .bigfig:hover span { color: var(--text); text-decoration: underline; }
 /* поля уже даёт раздел окна (.ov) */
 .ov > .home { padding: 4px 0 16px; }
+
+.ov .home { gap: clamp(20px, 3cqw, 30px); }
+.ov .figures3 .bigfig {
+  border: 1px solid var(--line); border-radius: 14px; background: var(--pane);
+  align-items: flex-start; gap: 6px; padding: clamp(9px, 2cqw, 20px);
+}
+.ov .figures3 .bigfig:hover { border-color: var(--accent); background: var(--tint); }
+.ov .figures3 .bigfig b { font-size: clamp(29px, 5cqw, 44px); }
+.ov .figures3 .bigfig span { font-size: clamp(13px, 2cqw, 15px); }
+.ov .segmented button, .ov button, .ov .kbar select { min-height: 40px; }
+.ov .faint, .ov .kmeta .age, .ov .kcol-head .count { color: var(--text-2); }
+@container (max-width: 360px) {
+  .ov .figures3 { gap: 5px; }
+  .ov .figures3 .bigfig { padding: 9px 6px; }
+  .ov .segmented button { padding-inline: 7px; }
+}
+.ov .figures3 .bigfig span { text-wrap: balance; }

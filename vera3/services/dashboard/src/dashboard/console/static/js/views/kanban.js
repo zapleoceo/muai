@@ -49,7 +49,7 @@ function card(item, open) {
   return h("li", {}, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
     "data-task": item.task_id, "data-area": item.area, onclick: go,
-    onkeydown: (e) => { if (e.key === "Enter") go(); },
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
 }
 
@@ -73,6 +73,40 @@ function projectFilter(items, prefs, change) {
     ...names.map((name) => h("option", { value: name }, name === NO_PROJECT ? "без проекта" : name)));
   select.value = prefs.project;
   return select;
+}
+
+/** Свайп и кнопки листают одни и те же колонки, статус карточек не меняется. */
+function navigation(board) {
+  const cols = [...board.children];
+  const jump = (index) => {
+    const target = cols[index];
+    if (target) board.scrollLeft = index * (board.scrollWidth - board.clientWidth) / (cols.length - 1);
+    sync();
+  };
+  const select = h("select", { "aria-label": "Колонка доски", onchange: () => jump(select.selectedIndex) },
+    ...COLUMNS.map(([id, name], i) => h("option", { value: id },
+      name + " · " + cols[i].querySelector(".count").textContent)));
+  const prev = h("button", { type: "button", "aria-label": "Предыдущая колонка",
+    onclick: () => jump(select.selectedIndex - 1) }, "‹");
+  const next = h("button", { type: "button", "aria-label": "Следующая колонка",
+    onclick: () => jump(select.selectedIndex + 1) }, "›");
+  const nav = h("div", { class: "kjump" }, prev, select, next);
+  function sync() {
+    const range = board.scrollWidth - board.clientWidth;
+    nav.hidden = range < 2;
+    const index = nav.hidden ? 0 : Math.round((cols.length - 1) * board.scrollLeft / range);
+    select.selectedIndex = index;
+    cols.forEach((col, i) => col.classList.toggle("current", !nav.hidden && i === index));
+    prev.disabled = index === 0;
+    next.disabled = index === cols.length - 1;
+  }
+  board.addEventListener("scroll", sync, { passive: true });
+  const observer = new ResizeObserver(() => {
+    if (!board.isConnected) observer.disconnect();
+    else sync();
+  });
+  observer.observe(board);
+  return nav;
 }
 
 /** Состояние доски живёт между перерисовками liveView: выбор, прокрутка колонок. */
@@ -119,7 +153,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-      board)];
+      navigation(board), board)];
   }
 
   /** Открыть доску на колонке (ссылка «и ещё N» со сводки): прокрутка — при следующей перерисовке. */
