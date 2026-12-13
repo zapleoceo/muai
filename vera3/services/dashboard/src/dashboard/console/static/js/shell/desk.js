@@ -120,8 +120,8 @@ export function desktop({ render, mount, onChange }) {
       w.side.append(item);
     }
     w.side.append(span("", "space"), box("side-foot", icon("lock", 14), span("Пульт владельца")));
-    // закрытая карточка возвращает в адрес раздел окна
-    w.panel.addEventListener("close", onChange);
+    // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
+    new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
     stage.append(w.el);
     wins.set(id, w);
     drag(w, title, false);
