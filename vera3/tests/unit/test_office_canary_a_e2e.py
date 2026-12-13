@@ -21,7 +21,12 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from office_e4_synthetic import SyntheticAccess, offered, open_task, set_policy  # noqa: E402
+from office_e4_synthetic import (  # noqa: E402
+    SyntheticAccess,
+    offered,
+    open_task,
+    set_policy,
+)
 from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
     models_office_dispatch,
     models_office_offers,
