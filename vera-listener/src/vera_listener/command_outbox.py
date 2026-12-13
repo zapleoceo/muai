@@ -100,6 +100,13 @@ class CommandOutbox:
         return len(left)
 
     def _send_one(self, path: Path, now: float) -> None:
+        if self.audio.marker(path.stem).exists():
+            # Процесс успел подтвердить POST на диске, но не удалить JSON.
+            # Догружаем только WAV, даже если сервер временно недоступен.
+            path.unlink(missing_ok=True)
+            self._retry.pop(path.stem, None)
+            self._queued.pop(path.stem, None)
+            return
         try:
             with path.open(encoding="utf-8") as fh:
                 command = json.load(fh)

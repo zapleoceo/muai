@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -148,6 +149,38 @@ def test_delivered_command_still_uploads_its_clip_after_restart(tmp_path):
     assert again.flush() == 0
     assert again_server.posted == [] and again_server.uploaded == [("vc-1", WAV)]
     assert list(again.ready_dir.iterdir()) == []
+
+
+def test_restart_between_audio_marker_and_json_unlink_does_not_resend_command(tmp_path):
+    server = _Server()
+    box = _box(tmp_path, server)
+    box.put(CMD, WAV)
+    box.audio.delivered("vc-1")
+    restarted = _box(tmp_path, server)
+    restarted.flush()
+    assert server.posted == []
+    assert server.uploaded == [("vc-1", WAV)] and not list(restarted.ready_dir.iterdir())
+
+
+def test_temporarily_locked_clip_keeps_marker_until_retry_after_restart(tmp_path, monkeypatch):
+    server = _Server()
+    box = _box(tmp_path, server)
+    box.put(CMD, WAV)
+    wav = box.audio.wav("vc-1")
+    read = Path.read_bytes
+
+    def locked(path):
+        if path == wav:
+            raise PermissionError("temporary lock")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        box.flush()
+        assert box.backoff_s > 0 and box.audio.marker("vc-1").exists()
+    _box(tmp_path, server).flush()
+    assert len(server.posted) == 1 and server.uploaded == [("vc-1", WAV)]
+    assert not list(box.ready_dir.iterdir())
 
 
 def test_undelivered_command_and_clip_both_survive_restart(tmp_path):

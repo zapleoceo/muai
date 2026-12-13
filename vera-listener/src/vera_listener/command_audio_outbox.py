@@ -106,11 +106,16 @@ class AudioUploads:
     def _upload_one(self, command_id: str, now: float) -> None:
         try:
             body = self.wav(command_id).read_bytes()
-        except OSError as e:
+        except FileNotFoundError as e:
             log.warning("клип поручения %s пропал с диска (%s) — догружать нечего",
                         command_id, type(e).__name__)
             self.marker(command_id).unlink(missing_ok=True)
             self._retry.pop(command_id, None)
+            return
+        except OSError as e:
+            # Временная блокировка файла не означает, что клипа уже нет.
+            # Без метки recover() удалит ещё не доставленный WAV при перезапуске.
+            self._retry_later(command_id, now, type(e).__name__)
             return
         if self.upload is None:
             return
@@ -125,6 +130,9 @@ class AudioUploads:
         if _code(kind) in POISON_CODES:
             self.park(command_id, kind)
             return
+        self._retry_later(command_id, now, kind)
+
+    def _retry_later(self, command_id: str, now: float, kind: str) -> None:
         _, delay = self._retry.get(command_id, (0.0, 0.0))
         delay = min(max(self.first_s, delay * 2), self.max_s)
         self._retry[command_id] = (now + delay, delay)
