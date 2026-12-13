@@ -8,12 +8,18 @@
 <link rel="stylesheet" href="static/css/base.css">
 <link rel="stylesheet" href="static/css/shell.css">
 <link rel="stylesheet" href="static/css/views.css">
+<link rel="stylesheet" href="static/css/kanban.css">
 <link rel="stylesheet" href="static/css/charts.css">
 <link rel="stylesheet" href="static/css/home.css">
+<link rel="stylesheet" href="static/css/live.css">
 <script type="module" src="static/js/main.js"></script>
 </head>
 <body>
 <main id="stage"></main>
-<nav id="dock" aria-label="Разделы"></nav>
+<nav id="taskbar" aria-label="Панель задач">
+<div id="taskbar-start"></div>
+<div id="taskbar-apps"></div>
+<div class="tray"><span data-live-status></span><time id="clock"></time></div>
+</nav>
 </body>
 </html>
