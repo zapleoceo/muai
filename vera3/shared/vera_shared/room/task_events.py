@@ -8,20 +8,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import EVENT_KINDS, RoomTaskEventRow
 from vera_shared.room.event_outbox import enqueue_task_event
+from vera_shared.room.source_kind import check_source_kind, current_source_kind
 
 
 async def record_event(
     db: AsyncSession, *, room: str, task_id: str, kind: str, agent: str | None = None,
     session: str | None = None, account: str | None = None,
     fencing_token: int | None = None, text: str | None = None,
-    data: dict[str, Any] | None = None,
+    data: dict[str, Any] | None = None, source_kind: str | None = None,
 ) -> RoomTaskEventRow:
     """Пишет в транзакции вызывающего: событие фиксируется вместе с правкой задачи."""
     if kind not in EVENT_KINDS:
         raise ValueError(f"unknown task event kind {kind!r}")
+    written_by = source_kind or current_source_kind()
     row = RoomTaskEventRow(room=room, task_id=task_id, kind=kind, agent=agent,
                            session=session, account=account,
-                           fencing_token=fencing_token, text=text, data=data)
+                           fencing_token=fencing_token, text=text, data=data,
+                           source_kind=written_by and check_source_kind(written_by))
     db.add(row)
     await db.flush()
     await enqueue_task_event(db, row)
@@ -31,7 +34,8 @@ async def record_event(
 def event_dict(r: RoomTaskEventRow) -> dict[str, Any]:
     return {"id": r.id, "room": r.room, "task_id": r.task_id, "at": r.at.isoformat(),
             "kind": r.kind, "agent": r.agent, "session": r.session, "account": r.account,
-            "fencing_token": r.fencing_token, "text": r.text, "data": r.data}
+            "fencing_token": r.fencing_token, "text": r.text, "data": r.data,
+            "source_kind": r.source_kind}
 
 
 async def list_events(db: AsyncSession, *, room: str, task_id: str,

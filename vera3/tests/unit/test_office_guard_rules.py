@@ -14,6 +14,7 @@ from vera_shared.office.policy.action import (
     InvalidAction,
 )
 from vera_shared.office.policy.catalog import (
+    ACTION_GUARD_KEYS,
     CATALOG,
     GUARD_KEYS,
     UnknownGuard,
@@ -54,8 +55,17 @@ QUIET = {
 
 
 def test_every_catalog_guard_has_fire_and_quiet_cases():
-    assert set(FIRES) == set(QUIET) == set(GUARD_KEYS)
+    assert set(FIRES) == set(QUIET) == set(ACTION_GUARD_KEYS)
     assert len(GUARD_KEYS) == len(set(GUARD_KEYS)) == len(CATALOG)
+
+
+def test_server_side_guard_never_judges_an_executor_action():
+    server = [spec for spec in CATALOG if spec.server_side]
+    assert [spec.key for spec in server] == ["task_janitor"]
+    every = [a for acts in FIRES.values() for a in acts]
+    modes = {spec.key: "enforce" for spec in CATALOG}
+    assert all(spec.check(a) is None for spec in server for a in every)
+    assert all("task_janitor" not in evaluate(a, modes).blocked_by for a in every)
 
 
 @pytest.mark.parametrize(("key", "action"),
@@ -109,8 +119,10 @@ def test_catalog_has_no_auth_acl_or_owner_message_guards():
     assert not [k for k in GUARD_KEYS if any(b in k for b in banned)]
 
 
-def test_no_guard_is_enforceable_without_a_trusted_adapter():
-    assert not [g.key for g in CATALOG if g.enforceable]
+def test_no_action_guard_is_enforceable_without_a_trusted_adapter():
+    """enforce есть только у серверного прохода: его «действие» совершает сам сервер."""
+    assert [g.key for g in CATALOG if g.enforceable] == ["task_janitor"]
+    assert all(g.server_side for g in CATALOG if g.enforceable)
 
 
 def test_new_guard_without_mode_row_is_observe():

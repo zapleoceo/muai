@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
@@ -15,6 +17,7 @@ from dashboard.console.contracts import (
     AnswerView,
     EventView,
     Holder,
+    JanitorNote,
     QuestionView,
     QueueItem,
     QueueView,
@@ -34,7 +37,8 @@ def _age(since: datetime | None, now: datetime) -> int | None:
     return None if since is None else max(int((now - since).total_seconds()), 0)
 
 
-def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None) -> QueueItem:
+def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
+               janitor: dict[str, Any] | None = None) -> QueueItem:
     row = item.row
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
@@ -47,7 +51,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None) ->
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
-        holder=holder, next_step=_text(row.next_action))
+        holder=holder, next_step=_text(row.next_action),
+        janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
+        if janitor else None)
 
 
 async def queue_view(tab: str, now: datetime | None = None,
@@ -60,8 +66,10 @@ async def queue_view(tab: str, now: datetime | None = None,
     if area is not None:
         tabs = {k: [i for i in v if area_of(i.row, rules) == area] for k, v in tabs.items()}
     items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
+    notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
-                     items=[queue_item(i, now, rules) for i in items])
+                     items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
+                            for i in items])
 
 
 def _event(event: RoomTaskEventRow) -> EventView:
@@ -97,8 +105,9 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     row = item.row
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
+    notes = await janitor_notes([(room, task_id)], now)
     return TaskCard(
-        item=queue_item(item, now), note=_text(row.note), responsible=row.responsible,
+        item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note), responsible=row.responsible,
         owner=row.owner, created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),
         actions=_actions(item, owner_paused), events=[_event(e) for e in events],

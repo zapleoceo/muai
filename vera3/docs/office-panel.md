@@ -70,11 +70,16 @@
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+| `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 `QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
 «Главной». `state_since` — с какого момента задача в этом состоянии («нет движения 2 ч»).
 У готовых и отменённых задач действий нет.
+`QueueItem.janitor` (`JanitorNote`) — последний вердикт сторожа карточек за 7 дней
+(`janitor_notes`, [office-janitor.md](./office-janitor.md)): `verdict`, `verdict_label`,
+`reason`, `applied` (false — только «сделал бы»). Карточка канбана показывает его строкой
+«Сторож сделал бы: …»; карточка — в `item.janitor`.
 
 ### Работа и личное (`QueueItem.area`)
 
@@ -107,14 +112,22 @@
 списке **и в `counts`** только эту область; другое значение — 422, без параметра — все.
 
 Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
-`last_seen`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
+`last_seen`, `writer_kinds`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
 
 - `flow` — сколько задач поставлено и закрыто по часам за сутки;
 - `executors` — кто держит аренду (`busy`), был активен за 15 минут (`online`) или дольше
-  (`offline`), что держит и сколько закрыл за неделю; служебные отправители журнала
-  (`NOT_EXECUTORS`, включая `e2e`, `smoke`, `watchdog`, а также имена на `SERVICE_PREFIXES` —
-  `e2e-`, `smoke-`, `watchdog-`, только с дефисом и без учёта регистра; проверка `is_executor`)
-  не исполнители. Похожие имена без дефиса (`smokey`) остаются исполнителями;
+  (`offline`), что держит и сколько закрыл за неделю. Кто исполнитель, решает
+  `console/writer_kind.py` (`is_executor`) по роду автора из журнала (миграция 079,
+  [agent-room.md](agent-room.md#род-автора-события-source_kind-миграция-079)):
+  `writer_kinds` собирает все явные `source_kind` имени за 7 дней. Имя — НЕ исполнитель,
+  только если каждый его явный род в окне `service` или `test`; хоть одно событие `agent`
+  или `human` — исполнитель (один принципал может и обслуживать, и работать). Это правило
+  и для сводки, и для держателей аренды на экране «Исполнители». Род — только подпись для
+  отображения, прав не даёт.
+  Зарезервированные имена системы (`NOT_EXECUTORS`: owner, office_dashboard, veranda_bot,
+  system) не исполнители при любом роде. **Запасной путь** — только для имён без явного
+  рода (строки до 079): `e2e`, `smoke`, `watchdog` и префиксы `e2e-`, `smoke-`, `watchdog-`
+  (`LEGACY_SERVICE_PREFIXES`, без учёта регистра; `smokey` остаётся исполнителем);
 - `sla_days` — доля задач, взятых за 15 с, по дням за две недели.
 
 ## Экраны
@@ -177,10 +190,47 @@
 сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
 `SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
 
-Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без
-`CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
-(кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
-Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без токена —
+`NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics` (кэш 10 минут в памяти
+процесса, `get_analytics`; адаптер пересоздаётся, когда меняется отпечаток токена).
+`CF_ANALYTICS_ACCOUNT` меняет аккаунт. Токен берётся `current_token`: сначала введённый в
+пульте, затем `CF_ANALYTICS_TOKEN` из `vera3/infra/.env`.
+
+**Подключение из пульта.** Секция «Cloudflare» в окнах «Сайты» и «Настройки»
+(`static/js/views/cloudflare.js`, `cloudflareSection`): поле токена `type=password`,
+кнопки «Подключить», «Заменить» (если токен задан на сервере) и «Отключить».
+`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца —
+`require_console`; тело читается вручную, чтобы ошибка валидации не вернула введённое
+значение). `POST` и `DELETE` дополнительно требуют `require_console_origin`: заголовок
+`Origin` обязан совпасть с `CONSOLE_BASE_URL` по схеме, хосту и порту (`_origin_key`).
+`Sec-Fetch-Site` этой проверки не заменяет и не разрешает противоречащий `Origin`; без
+`Origin` — 403. `cf_connect.connect` проверяет формат, наличие
+`TOKEN_SECRET`, затем `cloudflare_verify.verify`: токен активен (`/user/tokens/verify`,
+для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
+`traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
+`TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
+`cloudflare_analytics` (миграция `078_console_secrets.sql`, модель `ConsoleSecretRow`,
+SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу — только
+`CfConnection` (`connected`, `source` = `console`\|`server`, `verified_at`,
+`server_fallback`).
+
+**Гонка подключения.** Проверка у Cloudflare идёт до записи, поэтому у строки есть
+`generation` — версия намерения. `connect` запоминает поколение до проверки и пишет
+только при том же поколении (`write_if`, compare-and-set); `disconnect` (`clear`)
+оставляет строку с пустым значением и поднимает поколение. Старое «Подключить» после
+«Отключить» или после более позднего «Подключить» получает 409 «Пока токен проверялся,
+подключение изменили» и ничего не пишет. Отказы (`ConnectRefused`,
+`TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
+422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503,
+устаревшее намерение — 409.
+Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
+Ответ провайдера — не контракт: форма JSON проверяется (`_dig`, `parsed` в
+`cloudflare_rum.py`, объект и `result` в `cloudflare_verify`), и неожиданная форма даёт тот
+же нормализованный отказ (`REFUSED`, «токен не принят» или «не читает аналитику»), а не 500.
+`DELETE` убирает токен пульта. Если в `.env` есть свой токен (`server_fallback`), кнопка
+называется «Убрать токен пульта» с подписью, что снова заработает токен сервера;
+иначе — «Отключить».
+Токен из пульта в браузер не попадает никогда.
 Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
 фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
 («Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
@@ -209,8 +259,8 @@
 ## Проверки
 
 `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
-`test_console_sites.py`, `test_console_areas.py` (правило области и фильтр `?area=`),
-общий `console_kit.py`;
+`test_console_sites.py`, `test_console_cf_connect.py`, `test_console_areas.py` (правило
+области и фильтр `?area=`), общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280, включая колонки канбана, переключатель
 области с запоминанием и открытие карточки с доски (job `console-e2e`,
 локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).

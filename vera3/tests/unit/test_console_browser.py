@@ -23,7 +23,7 @@ WIDTHS = {375: 740, 768: 1000, 1280: 800}
 
 
 @pytest_asyncio.fixture
-async def served(sqlite_db) -> AsyncIterator[str]:
+async def served(sqlite_db, monkeypatch) -> AsyncIterator[str]:
     await seed_tasks()
     await seed_guard_hit()
     server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
@@ -34,6 +34,8 @@ async def served(sqlite_db) -> AsyncIterator[str]:
             running.result()
         await asyncio.sleep(0.02)
     port = server.servers[0].sockets[0].getsockname()[1]
+    # секрет меняется только с точного адреса пульта — здесь это адрес тестового сервера
+    monkeypatch.setenv("CONSOLE_BASE_URL", f"http://127.0.0.1:{port}")
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     await running
@@ -132,7 +134,16 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await shot(page, f"{width}-sla")
 
     await from_more(page, width, "Сайты")
-    await page.get_by_text("Не подключено").wait_for()
+    await page.get_by_text("Cloudflare не подключён").wait_for()
+    connect = page.locator("[data-window='sites'] form[data-cloudflare='connect']")
+    field = connect.get_by_label("Токен Cloudflare")
+    assert await field.get_attribute("type") == "password"
+    await field.fill("not a token!")
+    await connect.get_by_role("button", name="Подключить").click()
+    await connect.get_by_text("не похоже на токен").wait_for()
+    assert await field.input_value() == ""
+    # отказ 422 здесь ожидаемый: браузер сам пишет его в консоль
+    problems[:] = [p for p in problems if "status of 422" not in p]
     await shot(page, f"{width}-sites")
 
     await from_more(page, width, "Настройки")

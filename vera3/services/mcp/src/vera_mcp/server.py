@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 from vera_shared.auth import internal_secret_ok
+from vera_shared.room.source_kind import AGENT
 
 from vera_mcp.auth import (
     OFFICE_REALM,
@@ -127,8 +128,12 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
                 body = None
             if not isinstance(body, dict):
                 return JSONResponse({"error": "invalid_request"}, status_code=400)
-            url = await oauth.approve_pending(str(body.get("ticket", "")),
-                                              str(body.get("actor", "")))
+            try:
+                url = await oauth.approve_pending(str(body.get("ticket", "")),
+                                                  str(body.get("actor", "")),
+                                                  str(body.get("source_kind") or AGENT))
+            except ValueError:
+                return JSONResponse({"error": "invalid_source_kind"}, status_code=400)
             return JSONResponse({"redirect_uri": url} if url else {"error": "expired"},
                                 status_code=200 if url else 404)
     return mcp

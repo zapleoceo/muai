@@ -1,7 +1,7 @@
 /** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
 import { h } from "../dom.js";
 import { duration } from "../format.js";
-import { agentName, statusOf } from "../ui.js";
+import { agentName, firstSentence, statusOf } from "../ui.js";
 
 const COLUMNS = [
   ["me", "Ждёт тебя"],
@@ -34,6 +34,14 @@ function loadPrefs() {
 
 const projectOf = (item) => item.project || NO_PROJECT;
 
+/** Вердикт сторожа карточек: «сделал бы» в observe, «сделал» в enforce. */
+function janitorLine(item) {
+  const j = item.janitor;
+  if (!j) return null;
+  const word = j.applied ? "Сторож сделал" : "Сторож сделал бы";
+  return h("p", { class: "kmeta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
+}
+
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
   const facts = [
@@ -45,7 +53,7 @@ function card(item, open) {
     class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter") go(); },
-  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts)));
+  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
 }
 
 function column([id, title], items, open) {

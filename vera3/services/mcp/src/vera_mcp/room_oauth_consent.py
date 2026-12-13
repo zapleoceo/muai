@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from mcp.server.auth.provider import AuthorizationParams, OAuthClientInformationFull
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
+from vera_shared.room.source_kind import AGENT, SOURCE_KINDS, check_source_kind
 
 from vera_mcp.oauth_models import RoomOAuthClient, RoomOAuthGrant
 from vera_mcp.oauth_realms import actors_for, realm_of_resource
@@ -36,10 +37,13 @@ class RoomOAuthConsentMixin:
             return {"client_id": row.client_id, "client_name": info.client_name,
                     "redirect_uri": str(params.redirect_uri),
                     "scopes": params.scopes or SCOPES, "realm": realm,
-                    "actors": sorted(actors_for(realm)) if realm else []}
+                    "actors": sorted(actors_for(realm)) if realm else [],
+                    "source_kinds": list(SOURCE_KINDS)}
 
-    async def approve_pending(self, ticket: str, actor: str) -> str | None:
+    async def approve_pending(self, ticket: str, actor: str,
+                              source_kind: str = AGENT) -> str | None:
         """Internal dashboard call only; consumes a ticket once and returns redirect."""
+        check_source_kind(source_kind)
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(ticket), with_for_update=True)
             if not grant_alive(row) or row.kind != "pending":
@@ -60,11 +64,11 @@ class RoomOAuthConsentMixin:
             }
             db.add(RoomOAuthGrant(token_hash=grant_hash(code), kind="code",
                                   client_id=row.client_id, actor=actor,
-                                  data_json=json.dumps(code_data),
+                                  source_kind=source_kind, data_json=json.dumps(code_data),
                                   expires_at=expiry_after(CODE_SECONDS)))
             await db.delete(row)
-            log.info("OAuth consent approved: realm=%s client=%r actor=%r",
-                     realm, row.client_id, actor)
+            log.info("OAuth consent approved: realm=%s client=%r actor=%r source_kind=%s",
+                     realm, row.client_id, actor, source_kind)
         query = {"code": code}
         if params.state:
             query["state"] = params.state
