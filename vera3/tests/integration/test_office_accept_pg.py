@@ -48,6 +48,8 @@ def _statements(path: Path) -> list[str]:
 
 @pytest_asyncio.fixture
 async def pg_db(monkeypatch, pg_schema_reset):
+    # под нагрузкой CI решение роутера дольше боевых 0,5 с; таймаут здесь не проверяется
+    monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")

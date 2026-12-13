@@ -172,10 +172,27 @@ aware-времени в `route()` не ослаблена.
   (`OfficeOfferRow`). Его получает лучший `ranked` исполнитель, которому в этой эпохе ещё
   не предлагали; срок — конец окна. Вместе с офером пишется событие `offer_sent`;
 - строку `office_task_dispatch` (эпоха 1) заводит только этот проход
-  (`offers_repo.dispatch_epoch`).
+  (`offers_repo.dispatch_row`, `offers_repo.dispatch_epoch`).
 
-SQL — `office/dispatch/offers_repo.py`: `dispatch_epoch`, `task_offers`,
-`offer_address`, `offer_for_update`, `withdraw_open`.
+**Возврат в open — новая эпоха** (находка интеграционного дерева #175). Если в текущей
+эпохе уже есть принятый офер, а задача снова `open` без живой аренды (исполнитель отпустил
+её release-ом в `open`), проход под блокировкой строки задачи сдвигает эпоху
+(`offers_repo.advance_epoch`): `offer_epoch + 1`, `updated_at` = момент возврата. С этой
+эпохой раунды 0/5/10/15 с отсчитываются от `updated_at`, а не от `created_at`; старый офер
+даёт `offer_lost` (эпоха не совпала), его `Accepted` больше не повторяется (аренда уже
+другая). Сдвиг — только при реальном переходе в `open`: `done`, `blocked` и просроченная
+аренда в `in_progress` эпоху не трогают (последнее — работа сторожа). Параллельные проходы
+сериализуются на строке задачи, поэтому эпоха растёт ровно на один. Такие задачи проход
+находит и вне окна `WINDOW` по `created_at` — `offers_repo.reopened`: свободные `open`
+с принятым офером текущей эпохи или с эпохой, начатой внутри окна. Задача, взятая ручным
+claim и отпущенная в `open`, принятого офера не имеет и новой эпохи не получает.
+Экземпляр, который уже принимал задачу и вернул её в `open`, в новой эпохе её не получает
+(`offers_repo.earlier_acceptors`), даже если он единственный кандидат: иначе тот же отказ
+(канарейка A без сессии на проект, брокер без workspace) повторялся бы каждый проход.
+Тогда задача ждёт другого исполнителя, ручного claim или сторожа.
+
+SQL — `office/dispatch/offers_repo.py`: `dispatch_row`, `dispatch_epoch`, `advance_epoch`,
+`reopened`, `earlier_acceptors`, `task_offers`, `offer_address`, `offer_for_update`, `withdraw_open`.
 
 **Выдача.** `office_wait` отдаёт оферы (`deliverable_offers`, `office/dispatch/delivery.py`)
 только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке. Офер
