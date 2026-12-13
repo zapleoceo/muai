@@ -1,4 +1,4 @@
-/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; на телефоне — колонка на экран со свайпом. */
+/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; в узком окне — колонка на ширину окна со свайпом. */
 .kanban { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .kbar { justify-content: space-between; gap: 10px; }
 .kbar select { min-width: 170px; max-width: 100%; }
@@ -26,9 +26,22 @@
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kmeta .age { color: var(--text-3); margin-left: auto; font-variant-numeric: tabular-nums; }
 
-@media (max-width: 1023px) {
+@container (max-width: 760px) {
   .board { grid-auto-columns: 100%; gap: 16px; scroll-snap-type: x mandatory; }
   .kcol { scroll-snap-align: start; }
   .kbar { flex-direction: column; align-items: stretch; }
   .segmented button { flex: 1; }
 }
+
+.board { scroll-padding-inline: 2px; }
+.kjump { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
+.kjump[hidden] { display: none; }
+.ov .kjump select { flex: 1; min-width: 0; min-height: 40px; }
+.ov .kjump button { width: 40px; height: 40px; padding: 0; font-size: 21px; }
+@container (max-width: 760px) {
+  .board { grid-auto-columns: calc(100% - 22px); gap: 10px; }
+  .kcol { min-height: 135px; }
+  .kempty { border: 1px dashed var(--line-strong); border-radius: 12px; opacity: 1; }
+  .kanban { gap: 10px; }
+}
+.kcol.current .kcol-head { color: var(--accent); border-color: var(--accent); }

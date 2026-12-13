@@ -72,7 +72,7 @@ function story(events) {
   const shown = [...events].reverse().filter((e) => STORY.has(e.kind)).slice(0, 30);
   return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
     h("div", { class: "when" }, `${when(e.at)} · ${KIND[e.kind] ?? e.kind} · ${e.agent ? agentName(e.agent) : "система"}`),
-    e.text ? h("div", { class: "text" }, plain(e.text)) : null)));
+    e.text ? h("div", { class: "story-text" }, plain(e.text)) : null)));
 }
 
 function service(card) {
@@ -96,7 +96,7 @@ export function taskView(root, { params }) {
         h("h1", {}, item.title),
         h("p", { class: "meta" }, statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
         item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
-      open.length ? h("ul", { class: "plain asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       facts(card),
       actions(card, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),

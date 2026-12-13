@@ -1,40 +1,82 @@
-/** Реестр приложений. Новое приложение (Брокер, SIM, Вера, проекты) — файл в views/ и одна запись здесь:
- * без `hidden` оно само становится значком на столе, пунктом «Пуска» и значком домашнего экрана телефона.
- * `hidden` — окно открывается только из другого приложения (карточка задачи). */
+/** Реестр приложений Vera OS: кнопка в доке, окно и его разделы в боковой панели.
+ * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
+ * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
+ * рисуются заново модулями Vera Studio (`static/studio/`). Ключ раздела уникален на всё
+ * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
+import { brokerView } from "../studio/broker.js";
+import { teamView } from "../studio/staff.js";
+import { veraView } from "../studio/vera.js";
+import { cloudflareView } from "./views/cloudflare.js";
 import { executorsView } from "./views/executors.js";
 import { homeView } from "./views/home.js";
-import { settingsView } from "./views/settings.js";
+import { guardLogView, settingsView } from "./views/settings.js";
 import { sitesView } from "./views/sites.js";
 import { slaView } from "./views/sla.js";
-import { taskView } from "./views/task.js";
 import { tasksView } from "./views/tasks.js";
 
 export const APPS = {
-  summary: { title: "Сводка", icon: "pulse", render: homeView, size: [880, 760] },
-  tasks: { title: "Задачи", icon: "list", render: tasksView, size: [760, 700] },
-  executors: { title: "Исполнители", icon: "users", render: executorsView, size: [720, 640] },
-  sla: { title: "Скорость захвата", icon: "gauge", render: slaView, size: [680, 520] },
-  sites: { title: "Сайты", icon: "globe", render: sitesView, size: [640, 600] },
-  settings: { title: "Настройки", icon: "sliders", render: settingsView, size: [600, 520] },
-  task: { title: "Задача", icon: "list", render: taskView, size: [680, 720], hidden: true },
+  office: {
+    title: "Офис",
+    symbol: "tasks",
+    sections: [
+      ["tasks", "Задачи", "tasks", tasksView],
+      ["summary", "Сводка", "overview", homeView],
+      ["executors", "Исполнители", "exec", executorsView],
+      ["sla", "Скорость захвата", "gauge", slaView],
+      // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
+      ["settings", "Правила", "settings", settingsView],
+      ["events", "Журнал правил", "jobs", guardLogView],
+      ["sites", "Сайты", "globe", sitesView],
+      ["cloudflare", "Настройки", "cloud", cloudflareView],
+    ],
+  },
+  team: {
+    title: "Агенты",
+    symbol: "team",
+    render: async (ctx, section) => teamView(ctx, section, await ctx.teamData()),
+    sections: [
+      ["people", "Штат", "team"], ["org", "Структура", "zones"], ["flows", "Процессы", "links"],
+      ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
+      ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
+    ],
+  },
+  broker: {
+    title: "Брокер",
+    symbol: "broker",
+    render: brokerView,
+    sections: [
+      ["usage", "Расходы", "broker"], ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
+      ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
+    ],
+  },
+  vera: {
+    title: "Вера",
+    symbol: "vera",
+    render: veraView,
+    sections: [
+      ["sources", "Источники", "links"], ["processing", "Обработка", "settings"], ["hub", "Хаб MCP", "zones"],
+      ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
+    ],
+  },
 };
 
-/** Открывается сам при первом заходе: вопросы владельцу важнее пустого стола. */
-export const DEFAULT_APP = "summary";
+/** Без адреса в `#hash` открывается сводка: вопросы владельцу важнее всего остального. */
+export const DEFAULT_APP = "office";
+export const DEFAULT_SECTION = "summary";
 
-export const LAUNCHABLE = Object.keys(APPS).filter((id) => !APPS[id].hidden);
+export const appOf = (section) => Object.keys(APPS).find((id) => APPS[id].sections.some(([key]) => key === section));
 
-export const windowKey = (id, params) => (id === "task" ? `task:${params.room}:${params.taskId}` : id);
+export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section);
 
-export const titleOf = (id, params) => (id === "task" ? `${APPS.task.title} ${params.taskId}` : APPS[id].title);
-
-/** Обратное к windowKey: `#tasks`, `#task:main:T-1`; старый `#home` ведёт в сводку. */
-export function parseKey(key) {
-  if (key === "home") return { id: DEFAULT_APP, params: {} };
+/** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старый `home` — сводка. */
+export function parseRoute(key) {
+  if (key === "home") return { app: DEFAULT_APP, section: DEFAULT_SECTION };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");
-    return room && taskId ? { id: "task", params: { room, taskId } } : null;
+    return room && taskId ? { app: "office", task: { room, taskId } } : null;
   }
-  return Object.hasOwn(APPS, key) && !APPS[key].hidden ? { id: key, params: {} } : null;
+  if (Object.hasOwn(APPS, key)) return { app: key, section: null };
+  const app = appOf(key);
+  return app ? { app, section: key } : null;
 }

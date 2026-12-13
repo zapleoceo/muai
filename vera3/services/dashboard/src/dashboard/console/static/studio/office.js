@@ -1,0 +1,16 @@
+/** «Новая задача» в общей очереди Офиса (`POST api/studio/tasks`); после создания — наша карточка задачи. */
+import {h,box,sub,modal,api,form,label,input,select} from "./ui.js";
+
+export function newTask(ctx,draft={}){
+  const titleField=input("Что нужно сделать?",{required:true,maxLength:300,value:draft.title||""});
+  const goal=h("textarea",{placeholder:"Как понять, что задача выполнена?",required:true,maxLength:1800,rows:5,value:(draft.text||"").slice(0,1800)});
+  const project=select([["Office","Офис"],["Vera","Вера"],["AIbroker","Брокер"]],"Office");
+  const priority=select([[3,"Низкий"],[2,"Обычный"],[1,"Высокий"],[0,"Срочно"]],2);
+  const client_id=crypto.randomUUID().replaceAll("-","");
+  modal("Новая задача",form("Добавить в очередь",async close=>{
+    const result=await api("studio/tasks",{title:titleField.value.trim(),goal:goal.value.trim(),project:project.value,priority:Number(priority.value),client_id});
+    if(!close())return;ctx.open("office","tasks");ctx.reload();ctx.task(result.room,result.task_id);
+  },label("Название",titleField),box("cols",label("Проект",project),label("Приоритет",priority)),
+    label("Ожидаемый результат",goal),draft.text?.length>1800&&sub("Вставлены первые 1 800 знаков ответа. Проверьте текст перед отправкой."),sub("Задача появится в общей очереди Офиса. Автоматический запуск выключен.")));
+  titleField.focus();
+}
