@@ -89,7 +89,7 @@ async def test_separate_scopes_and_explicit_send_consent(monkeypatch, sqlite_db)
         client_id = await register(client)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
         read = await connect(client, client_id, send=False)
-        assert set(read["scope"].split()) == {duet.READ, duet.SEARCH, duet.RULES}
+        assert set(read["scope"].split()) == {duet.READ, duet.SEARCH}
         forbidden = await rpc(client, duet.PATH, read["access_token"], "tools/call", name="telegram_send_prepare",
                               arguments={"chat_id": 22, "text": "synthetic"})
         assert forbidden.json()["result"]["isError"]
@@ -102,8 +102,9 @@ async def test_separate_scopes_and_explicit_send_consent(monkeypatch, sqlite_db)
         assert (await rpc(client, duet.PATH, limited["access_token"], "tools/call",
                           name="telegram_history", arguments={"chat_id": 22})).json()["result"]["isError"]
         assert set((await connect(client, client_id))["scope"].split()) == {
-            duet.READ, duet.SEARCH, duet.SEND, duet.RULES}
-        everything = await connect(client, client_id, direct=True)
+            duet.READ, duet.SEARCH, duet.SEND}
+        assert duet.RULES not in (await connect(client, client_id, direct=True))["scope"].split()
+        everything = await connect(client, client_id, direct=True, rules=True)
         assert set(everything["scope"].split()) == set(duet.SCOPES)
 
 

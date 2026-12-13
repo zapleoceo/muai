@@ -40,7 +40,7 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
             assert "type='checkbox' name='allow_telegram_send'" in page.text and "checked" not in page.text
             assert "Writes as" not in page.text and "name='source_kind'" not in page.text
             assert "type='checkbox' name='allow_telegram_direct'" in page.text
-            assert "manage Vera's reaction rules" in page.text
+            assert "type='checkbox' name='allow_telegram_rules'" in page.text
             form = {"actor": duet.ACTOR, "ticket": ticket}
             if allow_send:
                 form["allow_telegram_send"] = "yes"
@@ -52,7 +52,7 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
         code = (query(result.headers["location"])["code"])[0]
         grant = await provider.load_authorization_code(registered, code)
         assert grant.subject == duet.ACTOR and grant.resource == duet.RESOURCE
-        base = {duet.READ, duet.SEARCH, duet.RULES}
+        base = {duet.READ, duet.SEARCH}
         assert set(grant.scopes) == (base | {duet.SEND} if allow_send else base)
 
 

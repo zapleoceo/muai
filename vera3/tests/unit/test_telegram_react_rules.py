@@ -110,11 +110,11 @@ async def test_rules_tools_need_the_rules_scope_and_audit_without_words(monkeypa
     async with synthetic_app(monkeypatch) as client:
         client_id = await register(client)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
-        plain = (await connect(client, client_id, scopes=[duet.READ]))["access_token"]
+        plain = (await connect(client, client_id))["access_token"]
         refused = (await rpc(client, duet.PATH, plain, "tools/call", name="telegram_rules_list",
                              arguments={})).json()["result"]
         assert refused["isError"] and "telegram:rules" in json.dumps(refused)
-        token = (await connect(client, client_id))["access_token"]
+        token = (await connect(client, client_id, rules=True))["access_token"]
 
         async def call(tool, **arguments):
             result = (await rpc(client, duet.PATH, token, "tools/call", name=tool,
