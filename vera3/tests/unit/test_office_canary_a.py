@@ -17,8 +17,7 @@ import office_session_wait  # noqa: E402
 from executor_offers import OfferHandler  # noqa: E402
 from room_mcp_client import ToolError  # noqa: E402
 
-OFFER = {"offer_id": "of_1", "offer_epoch": 1, "task_id": "t1", "round": 1,
-         "title": "задача", "project": "Office"}
+OFFER = {"offer_id": "of_1", "offer_epoch": 1, "expires_at": "2026-12-13T12:00:05"}
 
 
 @pytest.fixture
@@ -79,7 +78,9 @@ def test_session_wait_wakes_on_a_handed_task_and_cleans_its_beacon(tmp_path, rep
 
 
 class Server:
-    def __init__(self, *, rebind_after: int | None = 1, accept_error: str | None = None):
+    def __init__(self, *, rebind_after: int | None = 1, accept_error: str | None = None,
+                 project: str = "Office"):
+        self.project = project
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.history_calls = 0
         self.rebind_after, self.accept_error = rebind_after, accept_error
@@ -89,7 +90,8 @@ class Server:
         if name == "office_accept":
             if self.accept_error:
                 raise ToolError(f"Error executing tool office_accept: {self.accept_error}")
-            return {"task_id": "t1", "fencing_token": 5, "instance_id": "li_c", "epoch": 1}
+            return {"task_id": "t1", "fencing_token": 5, "instance_id": "li_c", "epoch": 1,
+                    "project": self.project, "title": "задача"}
         if name == "room_task_history":
             self.history_calls += 1
             done = self.rebind_after is not None and self.history_calls > self.rebind_after
@@ -139,4 +141,15 @@ def test_refused_accept_hands_nothing_over(tmp_path, repo, monkeypatch, error, c
     _beacon(tmp_path, repo)
     server = Server(accept_error=error or "Error executing tool office_accept")
     assert _handler(server, tmp_path).handle("li_c~s", OFFER) == code
+    assert sessions.take_task("s1", tmp_path) is None
+
+
+def test_accepted_task_of_a_project_without_a_live_session_goes_back(tmp_path, repo,
+                                                                     monkeypatch):
+    monkeypatch.setattr(sessions.time, "time", lambda: 1000.0)
+    _beacon(tmp_path, repo, projects=("SIM",))
+    server = Server(project="Office")
+    assert _handler(server, tmp_path).handle("li_c~s", OFFER) == "released_no_session"
+    assert server.calls[-1][0] == "room_task_release"
+    assert server.calls[-1][1]["fencing_token"] == 5
     assert sessions.take_task("s1", tmp_path) is None

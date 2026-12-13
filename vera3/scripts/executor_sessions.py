@@ -2,8 +2,9 @@
 
 Сессия держит фоновую команду `office_session_wait.py`; пока она жива, её маяк
 `~/.vera/office_sessions/<session>.json` обновляется каждые BEACON_EVERY_S. Свежий маяк
-(не старше BEACON_TTL_S, процесс жив) с рабочим деревом git по проекту офера — единственное
-основание для accept. После accept клиент кладёт `<session>.task.json`; команда сессии
+(не старше BEACON_TTL_S, процесс жив) с рабочим деревом git — условие accept; офер
+непрозрачен, поэтому проект сверяется после accept (нет сессии с ним — fenced release).
+Затем клиент кладёт `<session>.task.json`; команда сессии
 печатает задачу и выходит — сессия просыпается и забирает аренду своим экземпляром
 (takeover → событие rebind: это и есть ACK подхвата, его видит сервер). Только stdlib;
 секретов в файлах нет (ни токена, ни handle экземпляра клиента)."""
@@ -80,13 +81,13 @@ def _same_dir(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def fresh_session_for(project: str | None, root: Path = SESSIONS_DIR,
-                      now: float | None = None) -> Beacon | None:
-    """Свежий маяк живой сессии, заявившей этот проект, с рабочим деревом git в workspace."""
-    if not project or not root.is_dir():
-        return None
+def fresh_sessions(root: Path = SESSIONS_DIR, now: float | None = None) -> list[Beacon]:
+    """Свежие маяки живых сессий (не старше BEACON_TTL_S, процесс жив, без переданной
+    задачи), чей workspace — корень рабочего дерева git."""
+    if not root.is_dir():
+        return []
     at = time.time() if now is None else now
-    key = project.strip().casefold()
+    found: list[Beacon] = []
     for path in sorted(root.glob("*.json")):
         if path.name.endswith(".task.json"):
             continue
@@ -97,13 +98,22 @@ def fresh_session_for(project: str | None, root: Path = SESSIONS_DIR,
                             float(raw["updated_at"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if (key in {p.strip().casefold() for p in beacon.projects}
-                and 0 <= at - beacon.updated_at <= BEACON_TTL_S and _pid_alive(beacon.pid)
+        if (0 <= at - beacon.updated_at <= BEACON_TTL_S and _pid_alive(beacon.pid)
                 and not task_path(beacon.session, root).exists()):
             top = git_toplevel(beacon.workspace)
             if top is not None and _same_dir(top, beacon.workspace):
-                return beacon
-    return None
+                found.append(beacon)
+    return found
+
+
+def fresh_session_for(project: str | None, root: Path = SESSIONS_DIR,
+                      now: float | None = None) -> Beacon | None:
+    """Свежий маяк живой сессии, заявившей этот проект."""
+    if not project:
+        return None
+    key = project.strip().casefold()
+    return next((b for b in fresh_sessions(root, now)
+                 if key in {p.strip().casefold() for p in b.projects}), None)
 
 
 def hand_over(session: str, task: dict[str, Any], root: Path = SESSIONS_DIR) -> None:

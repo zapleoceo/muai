@@ -202,9 +202,11 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   `scripts/office_session_wait.py --session <id> --workspace <путь> --projects Office`.
   Пока команда жива, её маяк `~/.vera/office_sessions/<id>.json` (`executor_sessions.py`:
   `Beacon`, `write_beacon`) обновляется раз в 10 с.
-- **Условие accept.** Только свежий маяк (`fresh_session_for`: не старше 30 с, процесс жив,
-  проект офера заявлен, `workspace` — корень рабочего дерева git, ещё нет переданной задачи).
-  Иначе — `office_decline busy` без accept.
+- **Условие accept.** Офер непрозрачен (#8939), поэтому accept — только при свежем маяке
+  хотя бы одной живой сессии (`fresh_sessions`: не старше 30 с, процесс жив, `workspace` —
+  корень рабочего дерева git, ещё нет переданной задачи). Иначе — `office_decline busy`
+  без accept. Проект приходит в ответе accept: нет живой сессии с этим проектом
+  (`fresh_session_for`) — сразу fenced release в `open`.
 - **После accept** (`executor_offers.OfferHandler`) задача передаётся сессии
   (`hand_over` → `<id>.task.json`). Команда сессии печатает её и выходит, сессия
   просыпается и забирает аренду своим экземпляром: `room_instance_hello`, затем
