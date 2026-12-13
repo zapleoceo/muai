@@ -12,6 +12,7 @@ import secrets
 import time
 
 from fastapi import HTTPException, Request, Response
+from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import OWNER_ID, read_signed, sign
 from dashboard.console import session_repo
@@ -27,9 +28,9 @@ ROTATE_AFTER_S = 3600
 CLOCK_SKEW_S = 5
 _STATE = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10})")
-# sid — у каждого входа свой: по нему выход отзывает именно этот вход. Старые куки без sid
-# ещё действуют до своего срока и при первом запросе переоформляются с sid.
-_SESSION = re.compile(r"console:([0-9]{1,20}):(?:([0-9a-f]{32}):)?([0-9]{10}):([0-9]{10})")
+# sid — у каждого входа свой: по нему выход отзывает именно этот вход. Куки без sid (до 081)
+# не принимаются: после выката все старые входы завершаются, вход один раз заново.
+_SESSION = re.compile(r"console:([0-9]{1,20}):([0-9a-f]{32}):([0-9]{10}):([0-9]{10})")
 
 
 def console_base_url() -> str:
@@ -67,7 +68,11 @@ def set_session(response: Response, login_at: int | None = None, sid: str | None
                         secure=True, samesite="lax", path="/")
 
 
-def _claims(token: str | None) -> tuple[str | None, int, int] | None:
+class SessionCheckUnavailable(RuntimeError):
+    """Таблица отзывов недоступна: действителен ли вход — неизвестно, данных не отдаём."""
+
+
+def _claims(token: str | None) -> tuple[str, int, int] | None:
     """(sid, время входа, время выдачи) по подписи и срокам, без отзыва."""
     claims = _SESSION.fullmatch(read_signed(token) or "")
     if claims is None or claims[1] != str(OWNER_ID):
@@ -87,27 +92,36 @@ def session_times(token: str | None) -> tuple[int, int] | None:
     return None if claims is None else (claims[1], claims[2])
 
 
-async def active_session(token: str | None) -> tuple[str | None, int, int] | None:
-    """Действующая и не отозванная сессия: (sid, время входа, время выдачи) или None."""
+async def active_session(token: str | None) -> tuple[str, int, int] | None:
+    """Действующая и не отозванная сессия или None; сбой проверки — SessionCheckUnavailable."""
     claims = _claims(token)
-    if claims is None or (claims[0] is not None and await session_repo.is_revoked(claims[0])):
+    if claims is None:
         return None
-    return claims
+    try:
+        revoked = await session_repo.is_revoked(claims[0])
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
+    return None if revoked else claims
 
 
-async def revoke(token: str | None) -> bool:
-    """Выход: отозвать этот вход в БД. Старую куку без sid отозвать нечем — только удалить."""
+async def revoke(token: str | None) -> None:
+    """Выход: отозвать этот вход в БД; повтор и параллельный выход — без ошибки."""
     claims = _claims(token)
-    if claims is None or claims[0] is None:
-        return False
-    await session_repo.revoke(claims[0], keep_s=MAX_TTL_S)
-    return True
+    if claims is None:
+        return
+    try:
+        await session_repo.revoke(claims[0], keep_s=MAX_TTL_S)
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
 
 
 async def require_console(request: Request, response: Response) -> None:
-    claims = await active_session(request.cookies.get(CONSOLE_COOKIE))
+    try:
+        claims = await active_session(request.cookies.get(CONSOLE_COOKIE))
+    except SessionCheckUnavailable as error:
+        raise HTTPException(503, "проверка входа недоступна") from error
     if claims is None:
         raise HTTPException(401, "unauthorized")
     sid, login_at, issued = claims
-    if sid is None or time.time() - issued > ROTATE_AFTER_S:
+    if time.time() - issued > ROTATE_AFTER_S:
         set_session(response, login_at=login_at, sid=sid)
