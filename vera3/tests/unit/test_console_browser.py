@@ -15,7 +15,7 @@ import pytest_asyncio
 import uvicorn
 from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
-from vera_shared.room import tasks
+from vera_shared.room import questions, tasks
 
 playwright = pytest.importorskip("playwright.async_api")
 pytestmark = pytest.mark.asyncio
@@ -27,7 +27,8 @@ async def served(sqlite_db, monkeypatch) -> AsyncIterator[str]:
     await seed_tasks()
     await seed_guard_hit()
     server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
-                                           port=0, log_level="warning", lifespan="off"))
+                                           port=0, log_level="warning", lifespan="off",
+                                           timeout_graceful_shutdown=5))
     running = asyncio.create_task(server.serve())
     while not server.started:
         if running.done():
@@ -55,7 +56,9 @@ async def chromium() -> AsyncIterator:
 
 
 async def open_console(browser, base: str, width: int):
-    context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]})
+    # без анимации открытия: места и размеры окон меряются сразу, а не посреди scale(.985)
+    context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]},
+                                        reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(),
                                 "url": base}])
     page = await context.new_page()
@@ -229,10 +232,24 @@ async def test_window_drags_and_keeps_its_place_and_logout_returns_to_login(serv
     assert problems == []
 
 
+async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    other = await page.context.new_page()
+    await other.goto(f"{served}/console/")
+    for tab in (page, other):
+        await tab.wait_for_function("document.documentElement.dataset.live === 'online'")
+    await from_more(page, 1280, "Выйти")
+    # другая вкладка узнаёт о выходе сама, без действий пользователя
+    for tab in (page, other):
+        await tab.get_by_text("Войти через Telegram").wait_for()
+    assert problems == []
+
+
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
     code = session.issue_code(session.state_of("nonce-1"))
     requested: list[str] = []
-    context = await chromium.new_context(viewport={"width": 375, "height": 740})
+    context = await chromium.new_context(viewport={"width": 375, "height": 740},
+                                         reduced_motion="reduce")
     await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "nonce-1", "url": served}])
     page = await context.new_page()
     page.on("request", lambda r: requested.append(r.url))
@@ -246,3 +263,29 @@ async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chr
     await page.goto(f"{served}/console/auth/callback#code={code}")
     await page.get_by_text("Вход не подтверждён или устарел.").wait_for()
     assert code.split(".")[0] not in page.url
+
+
+async def test_screens_update_live_without_reload_and_keep_typed_answer(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    home = page.locator("[data-window='home']")
+    await page.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await page.locator("[data-live-status][data-state='online']").wait_for()
+    assert await page.locator("[data-live-status]").get_attribute("title") == "на связи"
+    await page.evaluate("window.__marker = 1")
+    await home.get_by_label("Ответ").fill("my.zap")
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
+    window = page.locator("[data-window='tasks']")
+    await window.locator("[data-task='T-free']").wait_for()
+
+    await tasks.claim(room="main", task_id="T-live", agent="codex", lease_seconds=900,
+                      title="Живая задача")
+    await window.locator("[data-task='T-live']").wait_for(timeout=15000)
+    assert await home.get_by_label("Ответ").input_value() == "my.zap"
+
+    await home.get_by_label("Ответ").fill("")
+    await window.get_by_role("button", name="Закрыть").click()
+    asked = [q for q in await questions.questions_of("main", "T-held") if q["status"] == "open"]
+    await questions.answer(room="main", task_id="T-held", qid=asked[0]["qid"], text="с сервера")
+    await home.get_by_role("heading", name="Ничего не ждёт тебя").wait_for(timeout=15000)
+    assert await page.evaluate("window.__marker") == 1
+    assert problems == []
