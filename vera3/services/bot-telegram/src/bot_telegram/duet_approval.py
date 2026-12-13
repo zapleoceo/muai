@@ -14,8 +14,14 @@ from html import escape
 
 import httpx
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramNetworkError,
+    TelegramServerError,
+)
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 
 log = logging.getLogger(__name__)
@@ -39,6 +45,15 @@ def preview_html(item: pending.Pending) -> str:
             f"Текст:\n<pre>{escape(item.text or '')}</pre>\nКнопки действуют до {until}.")
 
 
+def direct_notice_html(item: pending.Pending) -> str:
+    when = item.created_at.strftime("%Y-%m-%d %H:%M UTC") if item.created_at else "—"
+    reply = f"\nВ ответ на сообщение {item.reply_to}" if item.reply_to else ""
+    return (f"<b>Claude Duet отправил от твоего имени без подтверждения</b>\n"
+            f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\nКогда: {when}\n"
+            f"Начало текста:\n<pre>{escape(item.text or '')}</pre>\n"
+            "Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
+
+
 def buttons(pending_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Отправить", callback_data=f"{PREFIX}s:{pending_id}"),
@@ -56,6 +71,30 @@ async def _close(bot: Bot, owner_id: int, message_id: int | None, note: str) -> 
         log.info("duet approval: preview %s already gone", message_id)
 
 
+async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
+    """At most once: a notice is claimed before sending and never resent after it went out."""
+    if not await direct.take_notice(item.id):
+        return
+    try:
+        sent = await bot.send_message(owner_id, direct_notice_html(item))
+    except (TelegramNetworkError, TelegramServerError):
+        # No answer, or a 5xx: Telegram may have shown it, so a resend could double it.
+        log.warning("duet direct notice %s: outcome unknown, not resent", item.id)
+        await direct.notice_unknown(item.id)
+        return
+    except TelegramAPIError:
+        # A clear 4xx refusal (BadRequest, Forbidden, RetryAfter): nothing was shown, retry later.
+        await direct.untake_notice(item.id)
+        raise
+    except Exception:
+        await direct.notice_unknown(item.id)
+        raise
+    try:
+        await direct.shown(item.id, sent.message_id)
+    except Exception:
+        log.exception("duet direct notice %s shown but not recorded", item.id)
+
+
 async def sync(bot: Bot, owner_id: int) -> None:
     if owner_id == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
@@ -64,6 +103,8 @@ async def sync(bot: Bot, owner_id: int) -> None:
     for item in await pending.unannounced():
         sent = await bot.send_message(owner_id, preview_html(item), reply_markup=buttons(item.id))
         await pending.announced(item.id, sent.message_id)
+    for item in await direct.unshown():
+        await _show_direct(bot, owner_id, item)
 
 
 async def call_userbot(pending_id: str) -> str:

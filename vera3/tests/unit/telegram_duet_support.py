@@ -43,14 +43,15 @@ async def authorize(client, client_id, *, resource=duet.RESOURCE, scopes=duet.SC
     return query(response.headers["location"])
 
 
-async def approve(client, ticket, actor=duet.ACTOR, send=False):
+async def approve(client, ticket, actor=duet.ACTOR, send=False, direct=False):
     return await client.post("/oauth/internal/consent", headers={"X-Internal-Secret": SECRET},
-                             json={"ticket": ticket, "actor": actor, "allow_telegram_send": send})
+                             json={"ticket": ticket, "actor": actor, "allow_telegram_send": send,
+                                   "allow_telegram_direct": direct})
 
 
-async def connect(client, client_id, scopes=duet.SCOPES, send=True):
+async def connect(client, client_id, scopes=duet.SCOPES, send=True, direct=False):
     start = await authorize(client, client_id, scopes=scopes)
-    response = await approve(client, start["ticket"][0], send=send)
+    response = await approve(client, start["ticket"][0], send=send, direct=direct)
     assert response.status_code == 200, response.text
     code = query(response.json()["redirect_uri"])["code"][0]
     result = await client.post("/token", data={

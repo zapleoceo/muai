@@ -133,7 +133,8 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
                 url = await oauth.approve_pending(
                     str(body.get("ticket", "")), str(body.get("actor", "")),
                     str(body.get("source_kind") or AGENT),
-                    allow_telegram_send=body.get("allow_telegram_send") is True)
+                    allow_telegram_send=body.get("allow_telegram_send") is True,
+                    allow_telegram_direct=body.get("allow_telegram_direct") is True)
             except ValueError:
                 return JSONResponse({"error": "invalid_source_kind"}, status_code=400)
             return JSONResponse({"redirect_uri": url} if url else {"error": "expired"},

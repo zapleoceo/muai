@@ -26,7 +26,7 @@ from vera_shared.db.oauth_grants import grant_hash
 pytestmark = pytest.mark.asyncio
 DISCOVERY = "/.well-known/oauth-protected-resource/mcp/telegram"
 TOOLS = {"telegram_chats", "telegram_history", "telegram_search", "telegram_send_prepare",
-         "telegram_send_status"}
+         "telegram_send_status", "telegram_send"}
 
 
 async def test_only_pinned_client_and_owner_selected_subject(monkeypatch, sqlite_db):
@@ -100,7 +100,8 @@ async def test_separate_scopes_and_explicit_send_consent(monkeypatch, sqlite_db)
         assert limited["scope"] == duet.SEARCH
         assert (await rpc(client, duet.PATH, limited["access_token"], "tools/call",
                           name="telegram_history", arguments={"chat_id": 22})).json()["result"]["isError"]
-        assert set((await connect(client, client_id))["scope"].split()) == set(duet.SCOPES)
+        assert set((await connect(client, client_id))["scope"].split()) == {duet.READ, duet.SEARCH, duet.SEND}
+        assert set((await connect(client, client_id, direct=True))["scope"].split()) == set(duet.SCOPES)
 
 
 @pytest.mark.parametrize("credential", ["access_token", "refresh_token"])
