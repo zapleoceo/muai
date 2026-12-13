@@ -197,6 +197,48 @@ async def test_events_become_fenced_progress_and_workspace_evidence(sqlite_db, e
     assert "a.py" not in (await _row(sqlite_db, RoomTaskRow, ("main", "t1"))).last_progress_text
 
 
+async def _progress_count(db) -> int:
+    from vera_shared.db.models_room import RoomTaskEventRow
+
+    async with db() as s:
+        kinds = (await s.execute(select(RoomTaskEventRow.kind).where(
+            RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.agent == PRINCIPAL))).scalars()
+        return list(kinds).count("progress")
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env,
+                                                             taken_over) -> None:
+    from datetime import timedelta
+
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.timeutil import utc_naive_now
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    await ex.tick()
+    assert broker.cancelled == [] and ("main", "t1") in ex.runs
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).lease_until = (
+            utc_naive_now() - timedelta(seconds=1))
+        await s.commit()
+    if taken_over:
+        other = (await register_instance(principal="claude"))["instance"]
+        await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,
+                          instance=other)
+    progress = await _progress_count(sqlite_db)
+    await ex.tick()
+    assert broker.cancelled == [101] and ex.runs == {}
+    await ex.tick()
+    assert broker.cancelled == [101] and len(broker.submitted) == 1
+    assert await _progress_count(sqlite_db) == progress
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.lease_holder == ("claude" if taken_over else PRINCIPAL)
+
+
 @pytest.mark.parametrize(("kind", "payload", "status", "cancelled"), [
     ("run.failed", {"error_class": "adapter_error", "message": "boom"}, "open", []),
     ("run.waiting_quota", {"not_before": "2026-12-13T10:00:00", "attempt": 1}, "open", [101]),

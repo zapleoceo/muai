@@ -2,7 +2,9 @@
 продление аренды, завершение fenced release с чекпоинтом.
 
 Все записи в задачу идут через held_row (principal, instance, epoch, fencing): потерянная
-аренда даёт StaleLease, и тогда прогон брокера отменяется, а в задачу ничего не пишется."""
+аренда даёт StaleLease, и тогда прогон брокера отменяется, а в задачу ничего не пишется.
+Тихий прогон без событий ничего не пишет, поэтому аренда сверяется тем же held_row на
+каждом шаге до чтения событий: иначе он работал бы рядом с новым держателем."""
 from __future__ import annotations
 
 import logging
@@ -10,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from vera_shared.db.engine import get_session
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_progress import (
@@ -19,7 +22,8 @@ from vera_shared.office.executors.broker_progress import (
     progress_text,
 )
 from vera_shared.room import task_lifecycle, task_progress
-from vera_shared.room.task_errors import StaleLease
+from vera_shared.room.task_errors import StaleLease, TaskNotFound
+from vera_shared.room.task_lease import held_row
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +63,15 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str) 
                                  instance=who.instance)
 
 
+async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
+    try:
+        async with get_session() as s:
+            await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+    except (StaleLease, TaskNotFound):
+        return False
+    return True
+
+
 async def _cancel_quietly(broker: BrokerJobs, run_id: int) -> None:
     try:
         await broker.cancel(run_id)
@@ -77,6 +90,11 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
 async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                    evidence: WorkspaceEvidenceSink) -> bool:
     """Один шаг прогона; True — прогон для Офиса закончен (аренда отпущена или потеряна)."""
+    if not await lease_held(who, run):
+        log.warning("lease of %s/%s no longer held; cancelling broker run %s",
+                    run.room, run.task_id, run.run_id)
+        await _cancel_quietly(broker, run.run_id)
+        return True
     batch = await broker.events(run.run_id, run.after_seq)
     now = datetime.now(UTC)
     for event in batch.events:
