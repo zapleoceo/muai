@@ -70,7 +70,7 @@ async def test_observe_then_enforce_on_postgres(pg_db, github):
     later = late + timedelta(hours=1)
     async with pg_db() as s:  # новый отпечаток: держатель снова взял и снова пропал
         row = await s.get(RoomTaskRow, ("main", "gone"))
-        row.lease_until = late - timedelta(hours=1)
+        row.lease_until = later - timedelta(hours=7)
     applied = await service.run_once(later)
     assert [(v["task_id"], v["applied"]) for v in applied["verdicts"]] == [("gone", True)]
     async with pg_db() as s:
