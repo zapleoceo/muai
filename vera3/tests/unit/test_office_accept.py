@@ -68,8 +68,10 @@ async def test_offer_reaches_wait_and_is_accepted_with_one_lease(sqlite_db, cana
     waited = await probing.office_wait("claude", handle)
     (delivered,) = waited["offers"]
     offer = await offered(sqlite_db, "t1", send=False)
-    assert delivered["offer_id"] == offer.offer_id and delivered["task_id"] == "t1"
+    assert delivered["offer_id"] == offer.offer_id
+    assert set(delivered) == {"offer_id", "offer_epoch", "expires_at"}  # непрозрачен (#8939)
     first = await accept_offer(handle, offer)
+    assert (first.task_id, first.project) == ("t1", "Office")
     assert [await accept_offer(handle, offer) for _ in range(2)] == [first, first]
     async with sqlite_db() as s:
         task = await s.get(RoomTaskRow, ("main", "t1"))
@@ -247,19 +249,22 @@ async def test_replay_needs_the_same_epoch_a_live_lease_and_the_current_fencing(
         await accept_offer(handle, offer_b)
 
 
-async def test_offer_is_opaque_until_the_current_grant_names_the_principal(
-        sqlite_db, canary) -> None:
+async def test_offer_stays_opaque_and_only_accept_reveals_the_task(sqlite_db,
+                                                                    canary) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.office.registry import probing
-    from vera_shared.office.routing.grants_service import set_project_grants
 
     handle = await _ready(sqlite_db)
     await open_task(sqlite_db, "t1")
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).title = "секретный заголовок"
+        await s.commit()
     offer = await offered(sqlite_db, "t1")
-    await set_project_grants(room="main", project="Office", principals=["dot"],
-                             changed_by="test", reason="допуск снят")
     (seen,) = (await probing.office_wait("claude", handle))["offers"]
     assert set(seen) == {"offer_id", "offer_epoch", "expires_at"}
-    assert seen["offer_id"] == offer.offer_id
+    assert "секретный" not in str(seen) and "Office" not in str(seen)
+    got = await accept_offer(handle, offer)
+    assert (got.project, got.title) == ("Office", "секретный заголовок")
 
 
 async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_db,

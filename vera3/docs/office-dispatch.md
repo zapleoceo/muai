@@ -178,10 +178,10 @@ SQL — `office/dispatch/offers_repo.py`: `dispatch_epoch`, `task_offers`,
 `offer_address`, `offer_for_update`, `withdraw_open`.
 
 **Выдача.** `office_wait` отдаёт оферы (`deliverable_offers`, `office/dispatch/delivery.py`)
-только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке. Заголовок,
-`task_id`, раунд и `project` раскрываются, только если текущая версия допуска проекта
-называет принципала исполнителя. Иначе офер непрозрачен: `offer_id`, `offer_epoch`,
-`expires_at` (#8918). Проект нужен клиенту канарейки A, чтобы сверить его с маяком сессии.
+только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке. Офер
+всегда непрозрачен: `offer_id`, `offer_epoch`, `expires_at` (#8918, #8939). Задача, проект и
+заголовок приходят только в ответе подтверждённого `office_accept` (`Accepted.project`,
+`Accepted.title`).
 
 **CAS `office_accept`** (`office/dispatch/accept.py`). Одна транзакция и одна сериализация
 с ручным claim. Блокировки берутся по порядку: строка задачи FOR UPDATE, затем офер, затем
