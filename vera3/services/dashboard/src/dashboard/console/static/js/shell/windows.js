@@ -21,7 +21,12 @@ export function desktop(stage, bar, { onChange }) {
   function save() {
     for (const [key, w] of open) {
       const f = w.frame;
-      if (!w.min && !w.max) memory.rects[rectKey(key)] = [f.offsetLeft, f.offsetTop, f.offsetWidth, f.offsetHeight];
+      // style хранит дробные пиксели перетаскивания; offset* округлил бы их, и окно сдвинулось бы после перезагрузки
+      const px = (value, fallback) => Number.parseFloat(value) || fallback;
+      if (!w.min && !w.max) {
+        memory.rects[rectKey(key)] = [px(f.style.left, f.offsetLeft), px(f.style.top, f.offsetTop),
+          f.offsetWidth, f.offsetHeight];
+      }
     }
     memory.open = [...open.values()].sort((a, b) => a.z - b.z)
       .map((w) => ({ id: w.id, params: w.params, min: w.min, max: w.max }));

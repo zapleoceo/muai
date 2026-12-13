@@ -92,3 +92,5 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
   #clock { display: none; }
   button, .button, input, select { min-height: 44px; }
 }
+
+@media (prefers-reduced-motion: reduce) { .window, .panel { animation: none; } }
