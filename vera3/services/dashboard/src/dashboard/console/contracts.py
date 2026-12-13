@@ -39,6 +39,8 @@ class QueueItem(BaseModel):
     state: str
     state_label: str
     state_since: datetime | None
+    # закрыта за последние сутки по часам сервера — одно правило для сводки и доски
+    done_today: bool = False
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
     age_s: int | None

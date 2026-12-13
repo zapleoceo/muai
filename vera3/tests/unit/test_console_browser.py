@@ -239,6 +239,27 @@ async def test_summary_area_switch_is_shared_with_the_board(served, chromium, wi
     assert problems == []
 
 
+async def test_closed_today_matches_between_summary_and_board(served, chromium):
+    for task_id, paths in (("C-1", None), ("C-2", None), ("C-W", ["D:/Projects/SintOS/api"])):
+        await tasks.claim(room="main", task_id=task_id, agent="codex", lease_seconds=60,
+                          title=task_id, paths=paths)
+        await tasks.release(room="main", task_id=task_id, agent="codex", fencing_token=1,
+                            status="done")
+    page, problems = await open_console(chromium, served, 1280)
+    summary = page.locator("[data-window='summary']")
+    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await open_app(page, 1280, "tasks")
+    board = page.locator("[data-window='tasks'] .board")
+    for area, closed in (("all", "3"), ("work", "1"), ("personal", "2")):
+        # окно «Задачи» может лежать поверх сводки: щелчок событием, без мыши
+        await summary.locator(f"[role='group'] [data-area='{area}']").dispatch_event("click")
+        await board.locator("[data-column='done'] .count").filter(has_text=closed).wait_for()
+        figure = summary.locator("[data-figure='закрыто за сутки'] b")
+        assert await figure.inner_text() == closed
+    await summary.locator("[role='group'] [data-area='all']").dispatch_event("click")
+    assert problems == []
+
+
 async def test_answer_in_the_summary_clears_the_question(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     summary = page.locator("[data-window='summary']")

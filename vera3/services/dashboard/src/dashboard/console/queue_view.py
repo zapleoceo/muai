@@ -50,6 +50,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=item.attention.state,
         state_label=item.attention.label_ru, state_since=item.attention.since,
+        done_today=is_done_today(item, now),
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
@@ -75,12 +76,16 @@ async def queue_view(tab: str, now: datetime | None = None,
                             for i in items])
 
 
+def is_done_today(item: TaskItem, now: datetime) -> bool:
+    at = item.attention.since
+    return item.attention.state == DONE and at is not None and now - at <= DONE_DAY
+
+
 def done_day(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict[str, int]:
     """Закрыто за сутки по областям — по всей вкладке, до обрезки списка по DONE_LIMIT."""
     out = {"all": 0, "work": 0, "personal": 0}
     for item in done:
-        at = item.attention.since
-        if item.attention.state != DONE or at is None or now - at > DONE_DAY:
+        if not is_done_today(item, now):
             continue
         out["all"] += 1
         out[area_of(item.row, rules)] += 1

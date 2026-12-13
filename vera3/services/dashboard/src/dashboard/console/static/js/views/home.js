@@ -103,8 +103,8 @@ export function homeView(root, ctx) {
   }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
     const go = (group) => () => ctx.open("tasks", { group });
     const s = groups.stuck.length;
-    // поток по часам считается по журналу всех задач; в области — счёт сервера по всей вкладке done
-    const closed = area === "all" ? total(overview.flow, "done") : (doneDay?.[area] ?? 0);
+    // тот же счёт, что колонка «Готово (сегодня)» на доске: сервер, вся вкладка done, до обрезки
+    const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),

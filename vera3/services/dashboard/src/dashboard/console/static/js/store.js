@@ -1,23 +1,17 @@
 /** Общие данные сводки и задач: один набор запросов на цикл обновления для всех экранов. */
 import { api } from "./api.js";
-import { GROUPS, since, statusOf } from "./ui.js";
+import { GROUPS, statusOf } from "./ui.js";
 
 const FRESH_MS = 5000;
 let cached = null;
 let pending = null;
 
-const DAY_S = 24 * 3600;
-
-function withinDay(item) {
-  const age = since(item.state_since);
-  return age !== null && age <= DAY_S;
-}
-
 function groups(items) {
   const out = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of items) {
     const group = statusOf(item).group;
-    if (group !== "done" || (item.state === "done" && withinDay(item))) out[group].push(item);
+    // «сегодня» решает сервер (done_today): у сводки и доски одно окно и одни часы
+    if (group !== "done" || item.done_today) out[group].push(item);
   }
   return out;
 }

@@ -1,6 +1,8 @@
 """Работа или личное: правило по проекту, ссылкам и путям, env-переопределение и фильтр API."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -144,4 +146,23 @@ async def test_closed_today_is_counted_per_area_before_the_done_list_is_cut(sqli
         work = (await c.get("/console/api/queue?tab=done&area=work")).json()
     assert len(done["items"]) == 2 and done["counts"]["done"] == 5
     assert done["done_day"] == {"all": 5, "work": 2, "personal": 3}
+    assert all(item["done_today"] for item in done["items"])
     assert work["done_day"]["work"] == 2
+
+
+
+def test_done_today_needs_state_done_within_the_day():
+    from dashboard.console import queue_view
+    from vera_shared.room.attention import CANCELLED, DONE
+
+    now = datetime(2026, 12, 13, 12, 0)
+
+    def item(state: str, hours: float | None) -> Any:
+        since = None if hours is None else now - timedelta(hours=hours)
+        return SimpleNamespace(attention=SimpleNamespace(state=state, since=since))
+
+    assert queue_view.is_done_today(item(DONE, 1), now)
+    assert queue_view.is_done_today(item(DONE, 24), now)
+    assert not queue_view.is_done_today(item(DONE, 24.1), now)
+    assert not queue_view.is_done_today(item(CANCELLED, 1), now)
+    assert not queue_view.is_done_today(item(DONE, None), now)
