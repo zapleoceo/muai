@@ -22,9 +22,11 @@ HOURS = 24
 SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
 # служебные отправители журнала: не исполнители
-NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system"})
-# проверки и сторожа пишут в журнал под своими именами: e2e-script, smoke-…, watchdog
-SERVICE_PREFIXES = ("e2e", "smoke", "watchdog")
+NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system",
+                           "e2e", "smoke", "watchdog"})
+# проверки и сторожа пишут в журнал под своими именами: e2e-script, smoke-console, watchdog-office;
+# префикс только с разделителем, чтобы «smokey» или «e2eagent» остались исполнителями
+SERVICE_PREFIXES = ("e2e-", "smoke-", "watchdog-")
 
 
 def is_executor(agent: str) -> bool:
