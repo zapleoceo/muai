@@ -1,0 +1,88 @@
+"""Operations on dialogs of the connected Telegram account."""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from telethon import TelegramClient
+from vera_shared import telegram_duet as duet
+from vera_shared.db.duet_usage import Denied, check_scope
+from vera_shared.office.policy.action import GuardAction, GuardFacts
+from vera_shared.office.policy.service import check_action
+
+
+async def check_account(client: TelegramClient) -> None:
+    expected = os.getenv("OWNER_TELEGRAM_ID", "")
+    if not expected.isdecimal() or int(expected) <= 0:
+        raise Denied(503, "owner_account_unconfigured")
+    me = await client.get_me()
+    if me is None or me.id != int(expected):
+        raise Denied(403, "wrong_telegram_account")
+
+
+async def dialogs(client: TelegramClient, limit: int, after: int | None,
+                  query: str | None) -> dict[str, Any]:
+    rows = []
+    for_query = (query or "").casefold()
+    async for dialog in client.iter_dialogs():
+        if after is not None:
+            if dialog.id == after:
+                after = None
+            continue
+        if for_query not in (dialog.name or "").casefold():
+            continue
+        if len(rows) == limit:
+            return {"dialogs": rows, "next_chat_id": rows[-1]["chat_id"]}
+        rows.append({"chat_id": dialog.id, "title": dialog.name})
+    return {"dialogs": rows, "next_chat_id": None}
+
+
+async def _dialog(client: TelegramClient, chat_id: int) -> Any:
+    # Resolvable usernames and public channels are not necessarily the owner's dialogs.
+    async for dialog in client.iter_dialogs():
+        if dialog.id == chat_id:
+            return dialog
+    raise Denied(404, "dialog_not_found")
+
+
+def _message(message: Any) -> dict[str, Any]:
+    return {"id": message.id, "chat_id": message.chat_id, "sender_id": message.sender_id,
+            "from_self": bool(message.out), "text": message.raw_text or "",
+            "has_media": bool(message.media), "date": message.date.isoformat()}
+
+
+async def history(client: TelegramClient, chat_id: int, limit: int, before: int) -> dict[str, Any]:
+    dialog = await _dialog(client, chat_id)
+    rows = [_message(m) async for m in client.iter_messages(
+        dialog.input_entity, limit=limit + 1, offset_id=before)]
+    return {"messages": rows[:limit],
+            "next_before_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+async def search(client: TelegramClient, query: str, chat_id: int | None,
+                 limit: int) -> dict[str, Any]:
+    if chat_id is not None:
+        dialog = await _dialog(client, chat_id)
+        return {"messages": [_message(m) async for m in client.iter_messages(
+            dialog.input_entity, search=query, limit=limit)]}
+    own = {d.id async for d in client.iter_dialogs()}
+    rows = []
+    # Public results can precede matches from the owner's dialogs.
+    async for message in client.iter_messages(None, search=query, limit=None):
+        if message.chat_id in own:
+            rows.append(_message(message))
+        if len(rows) == limit:
+            break
+    return {"messages": rows}
+
+
+async def send(client: TelegramClient, chat_id: int, text: str, token: str) -> dict[str, Any]:
+    dialog = await _dialog(client, chat_id)
+    decision = await check_action(GuardAction(
+        kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
+    if not decision.allowed:
+        raise Denied(403, "send_blocked_by_policy")
+    # Scanning Telegram dialogs / consulting policy can outlive a revoked grant.
+    await check_scope(token, "send")
+    message = await client.send_message(dialog.input_entity, text, parse_mode=None, link_preview=False)
+    return {"chat_id": chat_id, "message_id": int(message.id)}

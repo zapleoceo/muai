@@ -132,6 +132,7 @@ services:
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       # Callback-хосты, которым можно регистрироваться публичным клиентом (claude.ai так делает).
       OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
@@ -352,6 +353,9 @@ services:
       # «Веранда и Баня» для ежемесячного отчёта (scripts/banya_monthly_report.sh).
       TG_SEND_SECRET: ${TG_SEND_SECRET:-}
       TG_SEND_ALLOWED_CHATS: ${TG_SEND_ALLOWED_CHATS:-}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
+      ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
+      OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
     volumes:
       - vera3_tg_sessions:/sessions
     expose:
