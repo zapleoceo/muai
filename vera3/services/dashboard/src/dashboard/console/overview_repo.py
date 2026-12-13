@@ -24,3 +24,15 @@ async def last_seen(s: AsyncSession, since: datetime) -> dict[str, datetime]:
          .where(RoomTaskEventRow.at >= since, RoomTaskEventRow.agent.is_not(None))
          .group_by(RoomTaskEventRow.agent))
     return dict((await s.execute(q)).all())
+
+
+async def writer_kinds(s: AsyncSession, since: datetime) -> dict[str, frozenset[str]]:
+    """Все явные роды автора у каждого имени за окно; имена только со строками до 079 — не здесь."""
+    ev = RoomTaskEventRow
+    q = (select(ev.agent, ev.source_kind)
+         .where(ev.at >= since, ev.agent.is_not(None), ev.source_kind.is_not(None))
+         .distinct())
+    kinds: dict[str, set[str]] = {}
+    for agent, kind in (await s.execute(q)).all():
+        kinds.setdefault(agent, set()).add(kind)
+    return {agent: frozenset(found) for agent, found in kinds.items()}

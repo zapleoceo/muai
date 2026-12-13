@@ -1,6 +1,7 @@
 """Read-модели для ревью дублей: пакетные досье и контекст одной сущности."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
@@ -13,6 +14,10 @@ from vera_shared.graph.dedup_store import (
     load_sender_samples,
 )
 from vera_shared.ingest.envelope import message_body
+from vera_shared.links.activity import authored_messages_count
+from vera_shared.timeutil import utc_naive_now
+
+RECENT_WINDOW = timedelta(days=30)
 
 
 def _msg_snippet(content_text: str | None) -> str:
@@ -35,10 +40,6 @@ async def get_entity_dossiers(entity_ids: list[int]) -> dict[int, dict]:
     `metadata->>'sender_id'` (indexed, migration 015). Per-entity fanout
     (a session each) exhausts the connection pool on a page with ~200
     candidates — this fetches samples/chats/projects set-based instead.
-
-    NB: the old `get_entity_context.recent_30d_messages` matched alias
-    identifiers (a `user:` prefix, never `.isdigit()`) — it silently returned
-    0. tg_id is the correct signal.
     """
     if not entity_ids:
         return {}
@@ -91,7 +92,8 @@ async def get_entity_dossier(entity_id: int) -> dict:
 
 async def get_entity_context(entity_id: int) -> dict:
     """Pull aliases, membership chats, and recent message count for review UI."""
-    ent, aliases, memberships, recent_count = await load_review_context(entity_id)
+    ent, aliases, memberships = await load_review_context(entity_id)
+    recent_count = await authored_messages_count(entity_id, utc_naive_now() - RECENT_WINDOW)
     attrs = _as_dict(ent["attributes"]) if ent else {}
     return {
         "entity_id": entity_id,

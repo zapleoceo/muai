@@ -6,9 +6,9 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import pytest
-from sqlalchemy import select
 from console_kit import client, console_app
 from dashboard.console import live, routes, session
+from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room import questions, tasks

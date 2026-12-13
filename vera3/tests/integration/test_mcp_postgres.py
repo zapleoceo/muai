@@ -147,6 +147,43 @@ async def test_database_refuses_even_when_the_parser_is_bypassed(pg_db, monkeypa
     assert content == "quarterly budget"
 
 
+REFUSALS = [
+    ("SELECT FROM WHERE", "syntax_error", "42601"),
+    ("SELECT * FROM no_such_table", "undefined_table", "42P01"),
+    ("SELECT no_such_column FROM events", "undefined_column", "42703"),
+    ("SELECT * FROM telegram_sessions", "permission_denied", "42501"),
+    ("SELECT 'x'::int", "data_error", "22P02"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sql", "code", "state"), REFUSALS)
+async def test_sql_query_tool_names_the_reason_without_database_text(pg_db, sql, code, state):
+    """Настоящий драйвер и настоящая роль: клиент получает код и SQLSTATE, не текст базы."""
+    from mcp.server.mcpserver.exceptions import ToolError
+    from vera_mcp.read_tools import sql_query
+
+    await _seed()
+    with pytest.raises(ToolError) as caught:
+        await sql_query(sql)
+    text_seen = str(caught.value)
+    assert text_seen.startswith(f"{code}: ")
+    assert text_seen.endswith(f"(SQLSTATE {state})")
+    for internal in ("no_such", "telegram_sessions", "vera_ro", "LINE", "relation"):
+        assert internal not in text_seen
+
+
+@pytest.mark.asyncio
+async def test_sql_query_tool_reports_a_timeout(pg_db, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from vera_mcp import sql_guard
+    from vera_mcp.read_tools import sql_query
+
+    monkeypatch.setattr(sql_guard, "STATEMENT_TIMEOUT_MS", 200)
+    with pytest.raises(ToolError, match=r"^timeout: .*\(SQLSTATE 57014\)$"):
+        await sql_query("SELECT pg_sleep(5)")
+
+
 @pytest.mark.asyncio
 async def test_other_sessions_queries_are_hidden(pg_db):
     from vera_mcp.sql_guard import run_readonly
