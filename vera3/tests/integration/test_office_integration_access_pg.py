@@ -178,7 +178,7 @@ async def test_disabled_profile_declines_the_offer_before_any_lease(pg_db):
     await runner.tick()
     task, offers, events = await _snapshot(pg_db, "t1")
     assert (task.status, task.lease_holder, task.fencing_token) == ("open", None, 0)
-    assert [(o.state, o.reason) for o in offers] == [("declined", "busy")]
+    assert [(o.state, o.reason) for o in offers] == [("declined", "other")]
     assert [k for k, _ in events] == ["offer_sent", "offer_declined"]
     assert not any(path == "/v1/agent/runs" for _, path, _ in broker.calls)
     assert broker.started == []

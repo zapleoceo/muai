@@ -142,9 +142,12 @@ async def test_expired_nonce_leaves_no_access_and_accept_is_not_allowed(pg_db):
     late = probe.challenge.issued_at + CHALLENGE_TTL + timedelta(seconds=1)
     with pytest.raises(AttestationRejected) as rejected:
         await probes.answer("claude", handle, answer(probe), late)
-    assert rejected.value.reason == "unknown_nonce"
+    assert rejected.value.reason == "expired"
     async with pg_db() as s:
-        assert (await s.execute(select(OfficeAccessProbeRow.used_at))).scalars().all() == [None]
+        assert None not in (await s.execute(select(OfficeAccessProbeRow.used_at))).scalars().all()
+    with pytest.raises(AttestationRejected) as again:
+        await probes.answer("claude", handle, answer(probe), late)
+    assert again.value.reason == "unknown_nonce"
     assert await _results(pg_db) == 0
     assert await access.verified(binding.instance_id, binding.epoch,
                                  datetime.now(UTC)) == frozenset()

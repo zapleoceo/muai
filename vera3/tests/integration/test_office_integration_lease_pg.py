@@ -110,10 +110,6 @@ async def test_stale_holder_is_fenced_off_and_no_second_run_starts(pg_db):
     assert len(broker.submitted) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "finding: pump_run checks the lease only when it writes (progress, terminal, extension "
-    "every 300 s); a quiet broker run #1 keeps running next to the new holder until it "
-    "emits a reportable event"))
 async def test_quiet_run_is_cancelled_once_the_lease_is_lost(pg_db):
     ex, broker, run, _ = await _taken_over(pg_db)
     await ex.tick()
