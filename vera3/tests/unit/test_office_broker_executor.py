@@ -85,6 +85,42 @@ async def test_principal_must_be_a_separate_broker_principal() -> None:
     assert parse_workers("") == ()
 
 
+async def test_project_access_flag_defaults_to_no_verified_access(monkeypatch) -> None:
+    from vera_shared.office.executors import broker_config as cfg
+    from vera_shared.office.executors.broker_adapter import BrokerExecutor
+    from vera_shared.office.registry.directory import NoVerifiedAccess
+
+    assert [cfg.parse_access_mode(v) for v in (None, "", " none ", "Attested")] == [
+        "none", "none", "none", "attested"]
+    with pytest.raises(ValueError):
+        cfg.parse_access_mode("pg")
+    monkeypatch.delenv(cfg.ACCESS_ENV, raising=False)
+    assert isinstance(cfg.configured_access(), NoVerifiedAccess)
+    (worker,) = parse_workers(f"{PRINCIPAL}=claude@acc-main")
+    assert isinstance(BrokerExecutor(worker, FakeBroker())._access, NoVerifiedAccess)
+
+
+async def test_attested_access_is_loaded_lazily_or_refuses_to_start(monkeypatch) -> None:
+    import types
+
+    from vera_shared.office.executors import broker_config as cfg
+    from vera_shared.office.executors.broker_runner import BrokerExecutors
+
+    class Attested:
+        def __init__(self, room: str) -> None:
+            self.room = room
+
+    monkeypatch.setenv(cfg.ACCESS_ENV, "attested")
+    monkeypatch.setitem(sys.modules, cfg.ACCESS_MODULE, None)
+    with pytest.raises(RuntimeError, match=cfg.ACCESS_CLASS):
+        BrokerExecutors(FakeBroker)
+    module = types.ModuleType(cfg.ACCESS_MODULE)
+    module.PgProjectAccess = Attested  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, cfg.ACCESS_MODULE, module)
+    access = BrokerExecutors(FakeBroker)._access
+    assert isinstance(access, Attested) and access.room == cfg.ACCESS_ROOM
+
+
 async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> None:
     from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
