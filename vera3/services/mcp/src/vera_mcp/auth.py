@@ -27,6 +27,7 @@ from vera_shared.office.acl import (
     parse_registry,
     resolve,
 )
+from vera_shared.room.source_kind import AGENT, SERVICE, writing_as
 from vera_shared.token_lists import (
     MIN_TOKEN_LEN,
     is_strong_token,
@@ -35,6 +36,7 @@ from vera_shared.token_lists import (
 )
 
 from vera_mcp.hub_delegate import delegated_client
+from vera_mcp.room_source_kind import static_source_kind
 
 log = logging.getLogger(__name__)
 
@@ -195,7 +197,8 @@ class BearerAuthMiddleware:
                 return
             scope[OFFICE_PRINCIPAL_KEY] = principal
             scope[CLIENT_SCOPE_KEY], scope[REALM_SCOPE_KEY] = principal.name, OFFICE_REALM
-            await self.app(scope, receive, send)
+            with writing_as(SERVICE):
+                await self.app(scope, receive, send)
             return
         if self.room_oauth is not None and (path in {
                 "/.well-known/oauth-authorization-server",
@@ -217,10 +220,12 @@ class BearerAuthMiddleware:
         provided = bearer_of(scope.get("headers", []))
         client = match_token(provided, load_tokens())
         room_client = match_token(provided, load_room_tokens())
+        kind = static_source_kind(room_client or client or DEFAULT_CLIENT)
         if room_client is None and self.room_oauth is not None and provided:
             grant = await self.room_oauth.load_access_token(provided)
             if grant is not None:
                 room_client = grant.subject
+                kind = getattr(grant, "source_kind", AGENT)
         if client is None and room_client is None:
             challenge = 'Bearer'
             if self.room_oauth is not None:
@@ -239,7 +244,9 @@ class BearerAuthMiddleware:
         else:
             scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)
             scope[REALM_SCOPE_KEY] = VERA_REALM
-        await self.app(scope, receive, send)
+        # Род автора — свойство токена, не имени: его читает record_event (room/source_kind).
+        with writing_as(kind):
+            await self.app(scope, receive, send)
 
     async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
         """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.

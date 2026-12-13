@@ -17,21 +17,11 @@ from dashboard.console.overview_contracts import (
     SlaDay,
 )
 from dashboard.console.sla import TARGET_S
+from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
 HOURS = 24
 SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
-# служебные отправители журнала: не исполнители
-NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system",
-                           "e2e", "smoke", "watchdog"})
-# проверки и сторожа пишут в журнал под своими именами: e2e-script, smoke-console, watchdog-office;
-# префикс только с разделителем, чтобы «smokey» или «e2eagent» остались исполнителями
-SERVICE_PREFIXES = ("e2e-", "smoke-", "watchdog-")
-
-
-def is_executor(agent: str) -> bool:
-    name = agent.lower()
-    return name not in NOT_EXECUTORS and not name.startswith(SERVICE_PREFIXES)
 
 
 def _hour(at: datetime) -> datetime:
@@ -62,13 +52,15 @@ def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> li
 
 
 def executors(leases: list[tuple[str, ActiveTask]], done: list[tuple[str | None, datetime]],
-              seen: dict[str, datetime], now: datetime) -> list[Executor]:
+              seen: dict[str, datetime], now: datetime,
+              kinds: dict[str, frozenset[str]] | None = None) -> list[Executor]:
+    kinds = kinds or {}
     held: dict[str, list[ActiveTask]] = {}
     for agent, task in leases:
         held.setdefault(agent, []).append(task)
     week = now - timedelta(days=7)
     done_7d = Counter(agent for agent, at in done if agent and at >= week)
-    agents = {a for a in set(held) | set(done_7d) | set(seen) if is_executor(a)}
+    agents = {a for a in set(held) | set(done_7d) | set(seen) if is_executor(a, kinds.get(a))}
     result = []
     for agent in agents:
         last = seen.get(agent)
@@ -87,11 +79,12 @@ async def overview() -> Overview:
         created = await overview_repo.created_since(s, day)
         done = await overview_repo.done_since(s, now - timedelta(days=7))
         seen = await overview_repo.last_seen(s, now - timedelta(days=7))
+        kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
         leases = [(r.lease_holder, ActiveTask(room=r.room, task_id=r.task_id,
                                               title=redact_view(r.title or r.task_id)))
                   for r in await repo.live_leases(s, now)]
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=SLA_DAYS))
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
-        executors=executors(leases, done, seen, now),
+        executors=executors(leases, done, seen, now, kinds),
         sla_days=sla_days(pairs, now))
