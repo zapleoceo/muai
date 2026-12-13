@@ -18,7 +18,13 @@ from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.voice_help.result_state import log_delivery_mode
 
-from bot_telegram import dispatcher, office_notice_worker, stall_worker, voice_worker
+from bot_telegram import (
+    dispatcher,
+    duet_approval,
+    office_notice_worker,
+    stall_worker,
+    voice_worker,
+)
 from bot_telegram.brain import BrainError, ask_brain, save_event
 from bot_telegram.formatting import format_error, format_reply, plain_fallback
 
@@ -181,6 +187,15 @@ async def on_stall_board(callback: CallbackQuery):
     await callback.answer(toast)
 
 
+@dp.callback_query(F.data.startswith(duet_approval.PREFIX))
+async def on_duet_approval(callback: CallbackQuery):
+    message_id = callback.message.message_id if isinstance(callback.message, Message) else None
+    toast = await duet_approval.press(bot, OWNER_ID, callback.data or "",
+                                      callback.from_user.id if callback.from_user else None,
+                                      message_id)
+    await callback.answer(toast)
+
+
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info("Vera 3.0 bot starting, owner=%s", OWNER_ID)
@@ -203,6 +218,9 @@ async def main():
     if stall_worker.enabled():
         workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
                                            name="stall-board"))
+    if duet_approval.enabled():
+        workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
+                                           name="duet-approval"))
     try:
         await dp.start_polling(bot)
     finally:
