@@ -19,7 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import office_access_probe as oap  # noqa: E402
-from office_access_kit import enrolled, git_repo, grant, ls_remote_via, workspace  # noqa: E402
+from office_access_kit import (  # noqa: E402
+    enrolled,
+    git_repo,
+    grant,
+    ls_remote_via,
+    workspace,
+)
 from workspace_checks import CheckResult, check_workspace  # noqa: E402
 
 pytestmark = pytest.mark.asyncio

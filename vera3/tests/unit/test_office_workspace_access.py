@@ -17,7 +17,15 @@ from vera_shared.room.lease_instances import StaleInstance, register_instance
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_access_kit import PATH, REPO, answer, enrolled, grant, workspace, world  # noqa: E402
+from office_access_kit import (  # noqa: E402
+    PATH,
+    REPO,
+    answer,
+    enrolled,
+    grant,
+    workspace,
+    world,
+)
 
 pytestmark = pytest.mark.asyncio
 
