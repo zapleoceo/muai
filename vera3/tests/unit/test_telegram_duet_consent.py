@@ -40,6 +40,7 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
             assert "type='checkbox' name='allow_telegram_send'" in page.text and "checked" not in page.text
             assert "Writes as" not in page.text and "name='source_kind'" not in page.text
             assert "type='checkbox' name='allow_telegram_direct'" in page.text
+            assert "type='checkbox' name='allow_telegram_rules'" in page.text
             form = {"actor": duet.ACTOR, "ticket": ticket}
             if allow_send:
                 form["allow_telegram_send"] = "yes"

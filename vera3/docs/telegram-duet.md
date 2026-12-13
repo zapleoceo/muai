@@ -8,6 +8,7 @@
 | `telegram:search` | `telegram_search` ищет сообщения в одном диалоге или во всех собственных диалогах |
 | `telegram:send` | `telegram_send_prepare` просит владельца отправить сообщение от его имени, `telegram_send_status` показывает решение |
 | `telegram:send.direct` (`DIRECT`) | `telegram_send` отправляет сразу, без кнопки владельца; см. «Прямая отправка» |
+| `telegram:rules` (`RULES`) | Правила реакции Веры на новые входящие: `telegram_rules_list`, `telegram_rule_set`, `telegram_rule_delete`; см. [telegram-react.md](telegram-react.md) |
 
 ## Привязка и отзыв
 

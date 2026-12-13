@@ -56,7 +56,8 @@ def _ready() -> bool:
 
 async def _internal(method: str, *, ticket: str, actor: str | None = None,
                     source_kind: str | None = None, allow_telegram_send: bool = False,
-                    allow_telegram_direct: bool = False) -> httpx.Response:
+                    allow_telegram_direct: bool = False,
+                    allow_telegram_rules: bool = False) -> httpx.Response:
     async with httpx.AsyncClient(
             base_url=os.environ.get("ROOM_OAUTH_INTERNAL_URL", "http://mcp:8000"),
             timeout=8) as client:
@@ -68,7 +69,8 @@ async def _internal(method: str, *, ticket: str, actor: str | None = None,
                                  json={"ticket": ticket, "actor": actor,
                                        "source_kind": source_kind,
                                        "allow_telegram_send": allow_telegram_send,
-                                       "allow_telegram_direct": allow_telegram_direct},
+                                       "allow_telegram_direct": allow_telegram_direct,
+                                       "allow_telegram_rules": allow_telegram_rules},
                                  headers=headers)
 
 
@@ -128,6 +130,10 @@ async def room_oauth_consent(request: Request) -> Response:
             send_box += ("<label><input type='checkbox' name='allow_telegram_direct' value='yes'> "
                          "Also allow sending directly, without my confirmation in Vera's bot "
                          "(rate-limited; each send is reported to the bot)</label>")
+        if duet.RULES in scopes:
+            send_box += ("<label><input type='checkbox' name='allow_telegram_rules' value='yes'> "
+                         "Also allow managing Vera's reaction rules for new incoming messages"
+                         "</label>")
     return HTMLResponse(
         f"<h1>{title}</h1>"
         f"<p>Client: {html.escape(data['client_name'] or '(unnamed)')} "
@@ -149,7 +155,8 @@ async def room_oauth_approve(request: Request) -> Response:
     if request.headers.get("origin") != ORIGIN:
         return HTMLResponse("Invalid origin", status_code=403, headers=HEADERS)
     form = await request.form()
-    send = {key: True for key in ("allow_telegram_send", "allow_telegram_direct")
+    send = {key: True for key in ("allow_telegram_send", "allow_telegram_direct",
+                                  "allow_telegram_rules")
             if form.get(key) == "yes"}
     response = await _internal("POST", ticket=str(form.get("ticket", "")),
                                actor=str(form.get("actor", "")),
