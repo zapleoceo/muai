@@ -14,10 +14,12 @@ class DuetPendingSend(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     client_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    # OAuth grant family that prepared it: revoke deletes the family and voids the send.
+    grant_family: Mapped[str] = mapped_column(String(64), nullable=False)
     chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     chat_title: Mapped[str] = mapped_column(String(256), nullable=False, default="")
     reply_to: Mapped[int | None] = mapped_column(Integer)
-    # Only until the owner decides or the TTL passes; every final state clears it.
+    # Ciphertext (DUET_APPROVAL_SECRET), only until the decision or TTL; final states clear it.
     text: Mapped[str | None] = mapped_column(Text)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")

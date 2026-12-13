@@ -101,7 +101,7 @@ async def prepared(apps, headers, chat_id=CHAT):
 
 async def owner_approves(pending_id, notice=777):
     await duet_pending.announced(pending_id, notice)
-    assert await duet_pending.decide(pending_id, notice, approve=True)
+    assert await duet_pending.decide(pending_id, notice, approve=True) == "approved"
 
 
 async def execute(apps, pending_id, secret=SECRET):

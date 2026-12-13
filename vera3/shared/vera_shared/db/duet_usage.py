@@ -6,7 +6,7 @@ from datetime import timedelta
 from sqlalchemy import func, select, update
 
 from vera_shared import telegram_duet as duet
-from vera_shared.db.duet_grants import current_grant
+from vera_shared.db.duet_grants import DuetGrant, current_grant
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_room_oauth import RoomOAuthClient
@@ -24,13 +24,14 @@ class Denied(Exception):
         self.reason = reason
 
 
-async def check_scope(token: str, operation: str) -> None:
+async def check_scope(token: str, operation: str) -> DuetGrant:
     async with get_session() as db:
         grant = await current_grant(db, token)
         if grant is None:
             raise Denied(401, "invalid_grant")
         if duet.OPERATIONS[operation] not in grant.scopes:
             raise Denied(403, "insufficient_scope")
+        return grant
 
 
 async def reserve(token: str, operation: str, chat_id: int | None) -> int:

@@ -92,9 +92,15 @@ async def press(bot: Bot, owner_id: int, data: str, from_id: int | None,
     kind, _, pending_id = data.removeprefix(PREFIX).partition(":")
     if kind not in ("s", "c") or not pending_id:
         return ""
-    if not await pending.decide(pending_id, message_id, approve=kind == "s"):
+    outcome = await pending.decide(pending_id, message_id, approve=kind == "s")
+    if outcome == "stale":
         return "Уже решено или время вышло."
-    note = await execute(pending_id) if kind == "s" else "Отменено, ничего не отправлено."
+    if outcome == "revoked":
+        note = "Не отправлено: доступ Claude Duet к Telegram отозван."
+    elif outcome == "cancelled":
+        note = "Отменено, ничего не отправлено."
+    else:
+        note = await execute(pending_id)
     await _close(bot, owner_id, message_id, note)
     return note
 

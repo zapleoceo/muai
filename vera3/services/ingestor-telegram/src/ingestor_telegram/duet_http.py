@@ -95,9 +95,12 @@ async def _status(pending_id: str) -> dict[str, Any]:
     return _view(item)
 
 
-async def _queued(args: _Prepare, preview: dict[str, Any]) -> dict[str, Any]:
-    item = await pending.create(duet.pinned_client(), args.chat_id, preview["chat_title"],
-                                args.reply_to, args.text)
+async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
+    try:
+        item = await pending.create(duet.pinned_client(), family, args.chat_id,
+                                    preview["chat_title"], args.reply_to, args.text)
+    except pending.SecretMissing:
+        raise usage.Denied(503, "owner_approval_unconfigured") from None
     return {**_view(item), "preview": {**preview, "reply_to": args.reply_to, "text": args.text},
             "next": "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."}
 
@@ -111,8 +114,12 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
     """Send one owner-approved row; every outcome clears its text."""
     item = await pending.take_approved(pending_id)
     if item is None:
-        raise usage.Denied(409, "not_approved")
-    if item.client_id != duet.pinned_client() or not pending.intact(item):
+        raise usage.Denied(409, "not_approved_or_revoked")
+    try:
+        unbound = item.client_id != duet.pinned_client() or not pending.intact(item)
+    except pending.SecretMissing:
+        unbound = True
+    if unbound:
         await pending.settle(item.id, "rejected")
         await usage.record_owner_send(item.chat_id, item.id, "rejected", None)
         raise usage.Denied(409, "pending_tampered_or_unbound")
@@ -166,7 +173,7 @@ def router(client: TelegramClient) -> APIRouter:
             try:
                 async with asyncio.timeout(25):
                     result = await _execute(client, args, token)
-                    await usage.check_scope(token, operation)
+                    grant = await usage.check_scope(token, operation)
             except usage.Denied:
                 await usage.finish(audit_id, "denied")
                 raise
@@ -175,7 +182,7 @@ def router(client: TelegramClient) -> APIRouter:
                 await usage.finish(audit_id, "failed")
                 raise usage.Denied(502, "telegram_unavailable") from None
             if isinstance(args, _Prepare):
-                result = await _queued(args, result)
+                result = await _queued(args, result, grant.family_id)
             await usage.finish(audit_id, "done")
             return result
         except usage.Denied as exc:

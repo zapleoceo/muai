@@ -18,6 +18,7 @@ class DuetGrant:
     client_id: str
     scopes: tuple[str, ...]
     expires: datetime
+    family_id: str
 
 
 async def current_grant(db: AsyncSession, token: str) -> DuetGrant | None:
@@ -26,7 +27,27 @@ async def current_grant(db: AsyncSession, token: str) -> DuetGrant | None:
     row = await db.scalar(select(RoomOAuthGrant).join(
         RoomOAuthClient, RoomOAuthClient.client_id == RoomOAuthGrant.client_id
     ).where(RoomOAuthGrant.token_hash == grant_hash(token)))
-    if (not grant_alive(row) or row.kind != "access" or row.actor != duet.ACTOR
+    if row is None or row.kind != "access":
+        return None
+    return _valid(row)
+
+
+async def family_may_send(db: AsyncSession, family_id: str) -> bool:
+    """Revocation deletes the whole family, so a pending send dies with its grant."""
+    if not family_id or not duet.pinned_client():
+        return False
+    rows = (await db.scalars(select(RoomOAuthGrant).join(
+        RoomOAuthClient, RoomOAuthClient.client_id == RoomOAuthGrant.client_id
+    ).where(RoomOAuthGrant.family_id == family_id))).all()
+    for row in rows:
+        grant = _valid(row)
+        if grant is not None and duet.SEND in grant.scopes:
+            return True
+    return False
+
+
+def _valid(row: RoomOAuthGrant) -> DuetGrant | None:
+    if (not grant_alive(row) or row.actor != duet.ACTOR or not row.family_id
             or not duet.client_for_realm(duet.TELEGRAM, row.client_id)):
         return None
     try:
@@ -39,4 +60,5 @@ async def current_grant(db: AsyncSession, token: str) -> DuetGrant | None:
     if (data.get("resource") != duet.RESOURCE or not isinstance(scopes, list)
             or not scopes or any(scope not in duet.SCOPES for scope in scopes)):
         return None
-    return DuetGrant(row.client_id, tuple(scopes), row.expires_at.replace(tzinfo=UTC))
+    return DuetGrant(row.client_id, tuple(scopes), row.expires_at.replace(tzinfo=UTC),
+                     row.family_id)

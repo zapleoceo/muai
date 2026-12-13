@@ -1,13 +1,15 @@
 """Only the owner's button on the bot preview sends, once; every refusal leaves Telegram alone."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from bot_telegram import duet_approval
-from sqlalchemy import update
-from telegram_duet_support import bearer, connect
+from sqlalchemy import select, update
+from telegram_duet_support import bearer, connect, revoke
 from test_telegram_duet_userbot import (
     CHAT,
     TEXT,
@@ -16,6 +18,7 @@ from test_telegram_duet_userbot import (
     owner_approves,
     prepared,
 )
+from vera_shared import crypto
 from vera_shared.db import duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
@@ -101,7 +104,7 @@ async def test_expired_preview_is_struck_and_cannot_be_approved(monkeypatch, sql
         await duet_approval.sync(bot, OWNER)
         item = await duet_pending.get(pending_id)
         assert item.status == "expired" and item.text is None and notice in bot.closed
-        assert not await duet_pending.decide(pending_id, notice, approve=True)
+        assert await duet_pending.decide(pending_id, notice, approve=True) == "stale"
         assert (await execute(apps, pending_id)).status_code == 409
         assert not apps.telegram.sends
 
@@ -124,7 +127,8 @@ async def test_changed_or_unbound_pending_is_rejected(monkeypatch, sqlite_db, ta
     async with in_process_apps(monkeypatch) as apps:
         pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
         await owner_approves(pending_id)
-        values = {"text": {"text": TEXT + "!"}, "chat": {"chat_id": CHAT - 1},
+        forged = crypto.encrypt(TEXT + "!", secret=duet_pending._key())
+        values = {"text": {"text": forged}, "chat": {"chat_id": CHAT - 1},
                   "client": {"client_id": "another-client"}}[tamper]
         async with get_session() as db:
             await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == pending_id).values(**values))
@@ -132,3 +136,62 @@ async def test_changed_or_unbound_pending_is_rejected(monkeypatch, sqlite_db, ta
         item = await duet_pending.get(pending_id)
         assert item.status == "rejected" and item.text is None
         assert not apps.telegram.sends
+
+
+async def test_revoke_between_prepare_and_press_voids_the_send(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        tokens = await connect(apps.public, apps.client_id)
+        pending_id = await prepared(apps, bearer(tokens["access_token"]))
+        await duet_approval.sync(bot, OWNER)
+        assert (await revoke(apps.public, apps.client_id, tokens["refresh_token"])).status_code == 200
+
+        async def never(_pending_id):
+            raise AssertionError("must not execute")
+
+        toast = await duet_approval.press(bot, OWNER, f"td:s:{pending_id}", OWNER, bot.next_id, never)
+        assert toast == "Не отправлено: доступ Claude Duet к Telegram отозван."
+        item = await duet_pending.get(pending_id)
+        assert item.status == "revoked" and item.text is None
+        assert not apps.telegram.sends
+
+
+async def test_revoke_between_press_and_execute_voids_the_send(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        tokens = await connect(apps.public, apps.client_id)
+        pending_id = await prepared(apps, bearer(tokens["access_token"]))
+        await owner_approves(pending_id)
+        assert (await revoke(apps.public, apps.client_id, tokens["refresh_token"])).status_code == 200
+        assert (await execute(apps, pending_id)).status_code == 409
+        item = await duet_pending.get(pending_id)
+        assert item.status == "revoked" and item.text is None
+        assert not apps.telegram.sends
+
+
+async def test_text_is_stored_encrypted_and_never_plain(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        pending_id = await prepared(apps, bearer((await connect(apps.public, apps.client_id))["access_token"]))
+        async with get_session() as db:
+            raw = await db.scalar(select(DuetPendingSend.text).where(DuetPendingSend.id == pending_id))
+        assert raw.startswith(crypto.ENCRYPTED_PREFIX) and TEXT not in raw
+        assert (await duet_pending.get(pending_id)).text == TEXT
+        monkeypatch.setenv("DUET_APPROVAL_SECRET", "another-secret")
+        assert (await duet_pending.get(pending_id)).text is None
+
+
+async def test_prepare_refuses_without_approval_secret(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id))["access_token"])
+        monkeypatch.setenv("DUET_APPROVAL_SECRET", "")
+        response = await apps.private.post("/duet/prepare", json={"chat_id": CHAT, "text": TEXT},
+                                           headers=headers)
+        assert response.status_code == 503
+        async with get_session() as db:
+            assert (await db.scalar(select(DuetPendingSend.id))) is None
+
+
+def test_migration_keeps_the_table_from_the_read_only_role():
+    sql = (Path(__file__).resolve().parents[2] / "infra" / "migrations"
+           / "080_telegram_duet_pending.sql").read_text(encoding="utf-8")
+    assert "REVOKE ALL ON telegram_duet_pending FROM vera_ro" in sql
+    assert not re.search(r"^\s*GRANT\s", sql, flags=re.IGNORECASE | re.MULTILINE)
