@@ -15,9 +15,9 @@ Page = Annotated[int, Field(ge=1, le=50)]
 Offset = Annotated[int, Field(ge=0, le=2_147_483_647)]
 Peer = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
-Text = Annotated[str, Field(min_length=1, max_length=4000)]
+Text = Annotated[str, Field(min_length=1, max_length=3500)]
 MessageId = Annotated[int, Field(ge=1, le=2_147_483_647)]
-ConfirmId = Annotated[str, Field(min_length=16, max_length=128)]
+PendingId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 USERBOT = "http://ingestor-telegram:8000"
 DUET_SCOPES_KEY = "telegram_grant_scopes"
 
@@ -65,20 +65,17 @@ async def telegram_search(ctx: Context, query: Query, chat_id: Peer | None = Non
 
 async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,
                                 reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Step 1 of 2, sends nothing: returns a preview (recipient name and text) and a one-time confirm_id valid for 10 minutes. Show the preview to the owner word for word and wait for their explicit "yes" in this chat."""
+    """Ask the owner to send a message as him. Sends nothing by itself: Vera's Telegram bot shows the owner the recipient and text with Send / Cancel buttons, and the server sends only after he presses Send (within 10 minutes). Returns pending_id; check telegram_send_status."""
     return await _call(ctx, "prepare", chat_id=chat_id, text=text, reply_to=reply_to)
 
 
-async def telegram_send_confirm(ctx: Context, confirm_id: ConfirmId, chat_id: Peer, text: Text,
-                                reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Step 2 of 2: call ONLY after the owner explicitly approved the exact preview in this chat. Pass the same chat_id, text and reply_to as in the preview; any change, a reused or expired confirm_id is refused. If the result is unknown, check telegram_history instead of retrying."""
-    return await _call(ctx, "send", confirm_id=confirm_id, chat_id=chat_id, text=text,
-                       reply_to=reply_to)
+async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str, Any]:
+    """Status of a prepared send: pending, approved, sending, sent (with message_id), cancelled, expired, failed, rejected, or unknown (check telegram_history before preparing again)."""
+    return await _call(ctx, "status", pending_id=pending_id)
 
 
 def register_telegram_tools(server: Any) -> None:
-    for tool in (telegram_chats, telegram_history, telegram_search):
+    for tool in (telegram_chats, telegram_history, telegram_search, telegram_send_status):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True))(tool)
-    server.tool(annotations=ToolAnnotations(readOnlyHint=True))(telegram_send_prepare)
-    server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
-                                            idempotentHint=False))(telegram_send_confirm)
+    server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                            idempotentHint=False))(telegram_send_prepare)

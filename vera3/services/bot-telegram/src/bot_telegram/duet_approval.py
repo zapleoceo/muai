@@ -1,0 +1,110 @@
+"""Owner approval of Claude Duet's Telegram sends: preview with Send / Cancel in Vera's bot.
+
+The agent cannot approve itself: only a button press whose from.id is OWNER_TELEGRAM_ID,
+on the very preview message, moves a pending send to approved — once. The bot then asks
+the userbot to send it over a secret only these two services hold.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Awaitable, Callable
+from html import escape
+
+import httpx
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from vera_shared.db import duet_pending as pending
+
+log = logging.getLogger(__name__)
+PREFIX = "td:"
+# The bot has no inbound HTTP and the agent waits on the owner's phone, so a short poll
+# of a tiny indexed table is the cheapest way to show a preview within seconds.
+INTERVAL_S = 3.0
+USERBOT = "http://ingestor-telegram:8000"
+Execute = Callable[[str], Awaitable[str]]
+
+
+def enabled() -> bool:
+    return bool(os.environ.get("DUET_APPROVAL_SECRET", ""))
+
+
+def preview_html(item: pending.Pending) -> str:
+    reply = f"\nВ ответ на сообщение {item.reply_to}" if item.reply_to else ""
+    until = item.expires_at.strftime("%H:%M UTC")
+    return (f"<b>Claude Duet просит отправить от твоего имени</b>\n"
+            f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\n"
+            f"Текст:\n<pre>{escape(item.text or '')}</pre>\nКнопки действуют до {until}.")
+
+
+def buttons(pending_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Отправить", callback_data=f"{PREFIX}s:{pending_id}"),
+        InlineKeyboardButton(text="Отмена", callback_data=f"{PREFIX}c:{pending_id}")]])
+
+
+async def _close(bot: Bot, owner_id: int, message_id: int | None, note: str) -> None:
+    if not message_id:
+        return
+    try:
+        await bot.edit_message_reply_markup(chat_id=owner_id, message_id=message_id,
+                                            reply_markup=None)
+        await bot.send_message(owner_id, note, reply_to_message_id=message_id)
+    except TelegramBadRequest:
+        log.info("duet approval: preview %s already gone", message_id)
+
+
+async def sync(bot: Bot, owner_id: int) -> None:
+    if owner_id == 0:
+        raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
+    for item in await pending.expire_overdue():
+        await _close(bot, owner_id, item.notice_message_id, "Не отправлено: время вышло.")
+    for item in await pending.unannounced():
+        sent = await bot.send_message(owner_id, preview_html(item), reply_markup=buttons(item.id))
+        await pending.announced(item.id, sent.message_id)
+
+
+async def call_userbot(pending_id: str) -> str:
+    secret = os.environ.get("DUET_APPROVAL_SECRET", "")
+    if not secret:
+        return "Не отправлено: в боте не настроен DUET_APPROVAL_SECRET."
+    try:
+        async with httpx.AsyncClient(base_url=USERBOT, timeout=40, trust_env=False) as client:
+            response = await client.post("/duet/execute", json={"pending_id": pending_id},
+                                         headers={"X-Duet-Approval": secret})
+    except httpx.HTTPError:
+        log.warning("duet approval: userbot unreachable for %s", pending_id)
+        return "Результат неизвестен: проверь чат, прежде чем просить снова."
+    if response.status_code == 200:
+        return "Отправлено."
+    if response.status_code == 502:
+        return "Результат неизвестен: проверь чат, прежде чем просить снова."
+    return f"Не отправлено (HTTP {response.status_code})."
+
+
+async def press(bot: Bot, owner_id: int, data: str, from_id: int | None,
+                message_id: int | None, execute: Execute = call_userbot) -> str:
+    """Toast for the pressed button; anything but the owner on the preview changes nothing."""
+    if owner_id == 0 or from_id != owner_id or message_id is None:
+        return ""
+    kind, _, pending_id = data.removeprefix(PREFIX).partition(":")
+    if kind not in ("s", "c") or not pending_id:
+        return ""
+    if not await pending.decide(pending_id, message_id, approve=kind == "s"):
+        return "Уже решено или время вышло."
+    note = await execute(pending_id) if kind == "s" else "Отменено, ничего не отправлено."
+    await _close(bot, owner_id, message_id, note)
+    return note
+
+
+async def run_forever(bot: Bot, owner_id: int, interval_s: float = INTERVAL_S) -> None:
+    while True:
+        try:
+            await sync(bot, owner_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("duet approval pass failed")
+        await asyncio.sleep(interval_s)

@@ -6,7 +6,7 @@ from typing import Any
 
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
-from vera_shared.db.duet_usage import Denied, check_scope
+from vera_shared.db.duet_usage import Denied
 from vera_shared.office.policy.action import GuardAction, GuardFacts
 from vera_shared.office.policy.service import check_action
 
@@ -81,15 +81,14 @@ async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
     return {"chat_id": chat_id, "chat_title": dialog.name}
 
 
-async def send(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
-               token: str) -> dict[str, Any]:
+async def send_approved(client: TelegramClient, chat_id: int, text: str,
+                        reply_to: int | None) -> int:
+    """Send what the owner approved with the bot button; returns the new message id."""
     dialog = await _dialog(client, chat_id)
     decision = await check_action(GuardAction(
         kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
     if not decision.allowed:
         raise Denied(403, "send_blocked_by_policy")
-    # Scanning Telegram dialogs / consulting policy can outlive a revoked grant.
-    await check_scope(token, "send")
     message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
                                         parse_mode=None, link_preview=False)
-    return {"chat_id": chat_id, "message_id": int(message.id)}
+    return int(message.id)

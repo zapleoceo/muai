@@ -26,7 +26,7 @@ from vera_shared.db.oauth_grants import grant_hash
 pytestmark = pytest.mark.asyncio
 DISCOVERY = "/.well-known/oauth-protected-resource/mcp/telegram"
 TOOLS = {"telegram_chats", "telegram_history", "telegram_search", "telegram_send_prepare",
-         "telegram_send_confirm"}
+         "telegram_send_status"}
 
 
 async def test_only_pinned_client_and_owner_selected_subject(monkeypatch, sqlite_db):

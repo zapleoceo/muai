@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import os
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
-from vera_shared.db import duet_confirm as confirm
+from vera_shared import telegram_duet as duet
+from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 
 from ingestor_telegram import duet_dialogs as telegram
@@ -17,7 +20,7 @@ log = logging.getLogger(__name__)
 Peer = Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
-Operation = Literal["chats", "history", "search", "prepare", "send"]
+Operation = Literal["chats", "history", "search", "prepare", "status"]
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
@@ -45,7 +48,8 @@ class _Search(_Arguments):
 
 class _Prepare(_Arguments):
     chat_id: Peer
-    text: Annotated[str, Field(min_length=1, max_length=4000)]
+    # The bot's preview adds a header and must fit Telegram's 4096-character message.
+    text: Annotated[str, Field(min_length=1, max_length=3500)]
     reply_to: MessageId | None = None
 
     @field_validator("text")
@@ -56,12 +60,12 @@ class _Prepare(_Arguments):
         return value
 
 
-class _Send(_Prepare):
-    confirm_id: Annotated[str, Field(min_length=16, max_length=128)]
+class _Status(_Arguments):
+    pending_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 _MODELS = {"chats": _Chats, "history": _History, "search": _Search, "prepare": _Prepare,
-           "send": _Send}
+           "status": _Status}
 
 
 async def _execute(client: TelegramClient, args: _Arguments, token: str) -> dict[str, Any]:
@@ -72,21 +76,80 @@ async def _execute(client: TelegramClient, args: _Arguments, token: str) -> dict
         return await telegram.history(client, args.chat_id, args.limit, args.before_id)
     if isinstance(args, _Search):
         return await telegram.search(client, args.query, args.chat_id, args.limit)
-    if isinstance(args, _Send):
-        return await telegram.send(client, args.chat_id, args.text, args.reply_to, token)
     if isinstance(args, _Prepare):
         return await telegram.preview(client, args.chat_id)
+    if isinstance(args, _Status):
+        return await _status(args.pending_id)
     raise ValueError("unknown operation")
 
 
-async def _armed(audit_id: int, args: _Prepare, preview: dict[str, Any]) -> dict[str, Any]:
-    confirm_id, expires = await confirm.arm(audit_id, args.chat_id, args.reply_to, args.text)
-    return {"confirm_id": confirm_id, "expires_at": expires.isoformat() + "Z",
-            "preview": {**preview, "reply_to": args.reply_to, "text": args.text}}
+def _view(item: pending.Pending) -> dict[str, Any]:
+    return {"pending_id": item.id, "status": item.status,
+            "expires_at": item.expires_at.isoformat() + "Z", "message_id": item.message_id}
+
+
+async def _status(pending_id: str) -> dict[str, Any]:
+    item = await pending.get(pending_id)
+    if item is None or item.client_id != duet.pinned_client():
+        raise usage.Denied(404, "pending_not_found")
+    return _view(item)
+
+
+async def _queued(args: _Prepare, preview: dict[str, Any]) -> dict[str, Any]:
+    item = await pending.create(duet.pinned_client(), args.chat_id, preview["chat_title"],
+                                args.reply_to, args.text)
+    return {**_view(item), "preview": {**preview, "reply_to": args.reply_to, "text": args.text},
+            "next": "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."}
+
+
+def _approval_ok(header: str | None) -> bool:
+    secret = os.environ.get("DUET_APPROVAL_SECRET", "")
+    return bool(secret) and hmac.compare_digest(header or "", secret)
+
+
+async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str, Any]:
+    """Send one owner-approved row; every outcome clears its text."""
+    item = await pending.take_approved(pending_id)
+    if item is None:
+        raise usage.Denied(409, "not_approved")
+    if item.client_id != duet.pinned_client() or not pending.intact(item):
+        await pending.settle(item.id, "rejected")
+        await usage.record_owner_send(item.chat_id, item.id, "rejected", None)
+        raise usage.Denied(409, "pending_tampered_or_unbound")
+    try:
+        await telegram.check_account(client)
+        message_id = await telegram.send_approved(client, item.chat_id, item.text or "",
+                                                  item.reply_to)
+    except usage.Denied as exc:
+        await pending.settle(item.id, "failed")
+        await usage.record_owner_send(item.chat_id, item.id, "failed", None)
+        raise exc from None
+    except Exception:
+        await pending.settle(item.id, "unknown")
+        await usage.record_owner_send(item.chat_id, item.id, "unknown", None)
+        raise usage.Denied(502, "telegram_unavailable_check_history") from None
+    await pending.settle(item.id, "sent", message_id)
+    await usage.record_owner_send(item.chat_id, item.id, "sent", message_id)
+    return {"pending_id": item.id, "status": "sent", "message_id": message_id}
 
 
 def router(client: TelegramClient) -> APIRouter:
     routes = APIRouter()
+
+    # Registered before /duet/{operation}, which would otherwise claim the path.
+    @routes.post("/duet/execute", include_in_schema=False)
+    async def execute(request: Request) -> dict[str, Any]:
+        if not _approval_ok(request.headers.get("x-duet-approval")):
+            raise HTTPException(401, "approval_secret_required")
+        try:
+            args = _Status.model_validate(await request.json())
+        except ValueError:
+            raise HTTPException(422, "invalid_arguments") from None
+        try:
+            return await execute_approved(client, args.pending_id)
+        except usage.Denied as exc:
+            log.info("telegram_duet execute: %s", exc.reason)
+            raise HTTPException(exc.status, exc.reason) from None
 
     @routes.post("/duet/{operation}", include_in_schema=False)
     async def perform(operation: Operation, request: Request) -> dict[str, Any]:
@@ -99,33 +162,21 @@ def router(client: TelegramClient) -> APIRouter:
                 args = _MODELS[operation].model_validate(await request.json())
             except ValueError:
                 raise usage.Denied(422, "invalid_arguments") from None
-            sending = isinstance(args, _Send)
-            audit_id = await usage.reserve(token, operation, getattr(args, "chat_id", None),
-                                           confirm.confirm_hash(args.confirm_id) if sending else None)
-            if sending:
-                try:
-                    await confirm.consume(args.confirm_id, args.chat_id, args.reply_to, args.text)
-                except usage.Denied:
-                    await usage.finish(audit_id, "denied")
-                    raise
+            audit_id = await usage.reserve(token, operation, getattr(args, "chat_id", None))
             try:
                 async with asyncio.timeout(25):
                     result = await _execute(client, args, token)
-                    if not sending:
-                        await usage.check_scope(token, operation)
+                    await usage.check_scope(token, operation)
             except usage.Denied:
                 await usage.finish(audit_id, "denied")
                 raise
             except Exception:
                 # Telegram's exception or HTTP validation payload may contain the message.
-                if sending:
-                    await usage.finish(audit_id, "unknown")
-                    raise usage.Denied(502, "telegram_unavailable_check_history") from None
                 await usage.finish(audit_id, "failed")
                 raise usage.Denied(502, "telegram_unavailable") from None
-            if isinstance(args, _Prepare) and not sending:
-                return await _armed(audit_id, args, result)
-            await usage.finish(audit_id, "done", result.get("message_id"))
+            if isinstance(args, _Prepare):
+                result = await _queued(args, result)
+            await usage.finish(audit_id, "done")
             return result
         except usage.Denied as exc:
             log.info("telegram_duet %s: %s", operation, exc.reason)
