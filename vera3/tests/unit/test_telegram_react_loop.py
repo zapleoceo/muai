@@ -40,13 +40,14 @@ def on(monkeypatch):
 
 
 async def stored(text=TEXT, direction="received", source="telegram", chat_id=-5, kind="private",
-                 age=timedelta(0), title="Synthetic chat"):
+                 age=timedelta(0), title="Synthetic chat", chat_type=None):
     async with get_session() as db:
         row = EventRow(source=source, source_event_id=f"s:{chat_id}:{utc_naive_now().timestamp()}:{text[:20]}",
                        content_text=f"Author: @x [counterparty]\nChat: {title}\n---\n{text}",
                        occurred_at=utc_naive_now() - age,
                        metadata_={"direction": direction, "chat_id": chat_id, "chat_kind": kind,
-                                  "chat_title": title, "sender_id": 9, "author_label": "@sender"})
+                                  "chat_title": title, "sender_id": 9, "author_label": "@sender",
+                                  **({"chat_type": chat_type} if chat_type else {})})
         db.add(row)
         await db.flush()
         return row.id
@@ -245,6 +246,22 @@ async def test_digest_waits_for_its_window_then_sends_one_summary(sqlite_db, on)
     assert {outcome for _, _, outcome in await journal()} == {"digested"}
     await react_loop.tick(bot, OWNER)
     assert len(bot.sent) == 1 and rule.digest_minutes == 15
+
+
+async def test_raw_and_marked_ids_of_one_channel_are_one_chat_for_rules_and_digest(sqlite_db, on):
+    bot = BotDouble()
+    await a_rule(action="digest", digest_minutes=15, chat_ids=[-1000000000777])
+    await started(bot)
+    await stored("live row", chat_id=777, kind="channel", chat_type="channel", title="News")
+    await stored("backfilled row", chat_id=-1000000000777, kind="channel", title="News")
+    await stored("another channel", chat_id=778, kind="channel", chat_type="channel")
+    assert await react_loop.tick(bot, OWNER) == ["queued", "queued"]
+    async with get_session() as db:
+        await db.execute(update(TelegramReactLog).values(
+            created_at=utc_naive_now() - timedelta(minutes=16)))
+    await react_loop.tick(bot, OWNER)
+    (_, html), = bot.sent
+    assert "сообщений — 2, чатов — 1" in html and "News — 2: live row" in html
 
 
 async def test_backlog_of_a_switched_off_digest_rule_is_dropped(sqlite_db, on):
