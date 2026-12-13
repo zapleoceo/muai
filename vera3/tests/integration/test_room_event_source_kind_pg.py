@@ -67,8 +67,12 @@ async def test_migration_is_idempotent_and_keeps_old_rows(db):
     assert await c.fetchval("SELECT source_kind FROM room_oauth_grants") == "agent"
     assert await c.fetchval("SELECT count(*) FROM schema_migrations "
                             "WHERE version = '079_room_event_source_kind'") == 1
-    valid = await c.fetch("SELECT conname, convalidated FROM pg_constraint "
-                          "WHERE conname LIKE 'ck_%_source_kind' ORDER BY 1")
+    # по conrelid, как в самой 079: имя ограничения не уникально между схемами, а без
+    # DISTINCT дубль в нужной схеме виден как лишняя строка
+    valid = await c.fetch(
+        "SELECT conname, convalidated FROM pg_constraint "
+        "WHERE conname LIKE 'ck_%_source_kind' AND conrelid IN "
+        "('room_task_events'::regclass, 'room_oauth_grants'::regclass) ORDER BY 1")
     assert [(r["conname"], r["convalidated"]) for r in valid] == [
         ("ck_room_oauth_grants_source_kind", True), ("ck_room_task_events_source_kind", True)]
 
