@@ -171,6 +171,19 @@ async def take_approved(pending_id: str) -> Pending | None:
         return _snapshot(row) if await _move(db, row, "approved", "sending") else None
 
 
+async def final_check(pending_id: str) -> str | None:
+    """Last gate right before Telegram: None if still sendable, else "revoked" or "expired"."""
+    async with get_session() as db:
+        row = await db.get(DuetPendingSend, pending_id)
+        if row is None or row.status != "sending":
+            return "revoked"
+        if row.expires_at <= utc_naive_now():
+            return "expired"
+        if not await family_may_send(db, row.grant_family):
+            return "revoked"
+        return None
+
+
 async def settle(pending_id: str, status: str, message_id: int | None = None) -> None:
     if status not in FINAL:
         raise ValueError(f"not a final status: {status}")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from telethon import TelegramClient
@@ -81,14 +82,16 @@ async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
     return {"chat_id": chat_id, "chat_title": dialog.name}
 
 
-async def send_approved(client: TelegramClient, chat_id: int, text: str,
-                        reply_to: int | None) -> int:
+async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
+                        last_check: Callable[[], Awaitable[None]]) -> int:
     """Send what the owner approved with the bot button; returns the new message id."""
     dialog = await _dialog(client, chat_id)
     decision = await check_action(GuardAction(
         kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
     if not decision.allowed:
         raise Denied(403, "send_blocked_by_policy")
+    # Dialog lookup and policy can outlive a revoke or the TTL: re-check with nothing in between.
+    await last_check()
     message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
                                         parse_mode=None, link_preview=False)
     return int(message.id)

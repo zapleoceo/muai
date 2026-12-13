@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from bot_telegram import duet_approval
+from ingestor_telegram import duet_dialogs
 from sqlalchemy import select, update
 from telegram_duet_support import bearer, connect, revoke
 from test_telegram_duet_userbot import (
@@ -22,6 +23,7 @@ from vera_shared import crypto
 from vera_shared.db import duet_pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
+from vera_shared.office.policy.action import Decision
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -195,3 +197,27 @@ def test_migration_keeps_the_table_from_the_read_only_role():
            / "080_telegram_duet_pending.sql").read_text(encoding="utf-8")
     assert "REVOKE ALL ON telegram_duet_pending FROM vera_ro" in sql
     assert not re.search(r"^\s*GRANT\s", sql, flags=re.IGNORECASE | re.MULTILINE)
+
+
+@pytest.mark.parametrize("void", ["revoked", "expired"])
+async def test_last_gate_right_before_telegram(monkeypatch, sqlite_db, void):
+    async with in_process_apps(monkeypatch) as apps:
+        tokens = await connect(apps.public, apps.client_id)
+        pending_id = await prepared(apps, bearer(tokens["access_token"]))
+        await owner_approves(pending_id)
+
+        async def void_during_policy(action):
+            if void == "revoked":
+                assert (await revoke(apps.public, apps.client_id, tokens["refresh_token"])).status_code == 200
+            else:
+                async with get_session() as db:
+                    await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == pending_id)
+                                     .values(expires_at=utc_naive_now() - timedelta(seconds=1)))
+            return Decision(allowed=True)
+
+        monkeypatch.setattr(duet_dialogs, "check_action", void_during_policy)
+        response = await execute(apps, pending_id)
+        assert response.status_code == 409 and response.json()["detail"] == f"{void}_before_send"
+        item = await duet_pending.get(pending_id)
+        assert item.status == void and item.text is None
+        assert not apps.telegram.sends

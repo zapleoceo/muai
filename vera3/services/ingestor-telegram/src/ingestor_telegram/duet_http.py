@@ -105,6 +105,12 @@ async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[
             "next": "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."}
 
 
+class _Voided(usage.Denied):
+    def __init__(self, status_name: str) -> None:
+        super().__init__(409, f"{status_name}_before_send")
+        self.status_name = status_name
+
+
 def _approval_ok(header: str | None) -> bool:
     secret = os.environ.get("DUET_APPROVAL_SECRET", "")
     return bool(secret) and hmac.compare_digest(header or "", secret)
@@ -123,13 +129,19 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         await pending.settle(item.id, "rejected")
         await usage.record_owner_send(item.chat_id, item.id, "rejected", None)
         raise usage.Denied(409, "pending_tampered_or_unbound")
+    async def last_check() -> None:
+        voided = await pending.final_check(item.id)
+        if voided is not None:
+            raise _Voided(voided)
+
     try:
         await telegram.check_account(client)
         message_id = await telegram.send_approved(client, item.chat_id, item.text or "",
-                                                  item.reply_to)
+                                                  item.reply_to, last_check)
     except usage.Denied as exc:
-        await pending.settle(item.id, "failed")
-        await usage.record_owner_send(item.chat_id, item.id, "failed", None)
+        status = exc.status_name if isinstance(exc, _Voided) else "failed"
+        await pending.settle(item.id, status)
+        await usage.record_owner_send(item.chat_id, item.id, status, None)
         raise exc from None
     except Exception:
         await pending.settle(item.id, "unknown")
