@@ -1,0 +1,138 @@
+"""Боевой проход диспетчера (E4) — только для проектов канарейки (OFFICE_DISPATCH_CANARY).
+
+Раунды те же, что в тени (0/5/10/15 с): в наступившем раунде лучший исполнитель из ответа
+Router, которому в этой эпохе ещё не предлагали, получает офер со сроком до следующего
+раунда. Офер ничего не выдаёт: задачу даёт только CAS office_accept. Запись офера идёт под
+той же блокировкой строки задачи, что ручной claim и accept (room #8903), поэтому задача,
+взятая иначе, офера не получает. Тень для этих задач пишется своим проходом, как прежде."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from datetime import datetime, timedelta
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch import offers_repo, shadow_repo
+from vera_shared.office.dispatch.canary import canary_projects, is_canary
+from vera_shared.office.dispatch.schedule import LAST_ROUND, due_at
+from vera_shared.office.dispatch.shadow import (
+    DISPATCHER_AGENT,
+    PASS_INTERVAL_S,
+    ROOM,
+    WINDOW,
+    decide_bounded,
+    shadow_pass,
+)
+from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
+from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_store import _locked
+from vera_shared.timeutil import utc_naive_now
+
+log = logging.getLogger(__name__)
+
+BATCH = 50
+#: срок офера последнего раунда: дальше задачу ведёт сторож (E6)
+LAST_OFFER_TTL = timedelta(seconds=5)
+
+
+def _expires(created_at: datetime, round_no: int) -> datetime:
+    if round_no < LAST_ROUND:
+        return due_at(created_at, round_no + 1)
+    return due_at(created_at, round_no) + LAST_OFFER_TTL
+
+
+def _waiting(row: RoomTaskRow | None, now: datetime) -> bool:
+    return bool(row is not None and row.status == "open"
+                and not (row.lease_until and row.lease_until > now))
+
+
+async def live_pass(router: Router, *, room: str = ROOM) -> int:
+    """Число выданных оферов за проход; без канарейки — 0 без чтения очереди."""
+    projects = canary_projects()
+    if not projects:
+        return 0
+    now = utc_naive_now()
+    async with get_session() as s:
+        waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
+                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
+    sent = 0
+    for task in waiting:
+        if task.legacy_holder is None and project_key_or_none(task.project) in projects:
+            sent += await offer_due(router, task.room, task.task_id)
+    return sent
+
+
+async def offer_due(router: Router, room: str, task_id: str) -> int:
+    async with get_session() as s:
+        row = await _locked(s, room, task_id)
+        now = utc_naive_now()
+        if not _waiting(row, now) or not is_canary(row.project):
+            return 0
+        epoch = await offers_repo.dispatch_epoch(s, room, task_id, create=True)
+        offers = await offers_repo.task_offers(s, room, task_id, epoch)
+        if any(o.state == "accepted" for o in offers):
+            return 0
+        for o in offers:
+            if o.state == "sent" and o.expires_at <= now:
+                o.state, o.answered_at = "expired", now
+                await record_event(s, room=room, task_id=task_id, kind="offer_expired",
+                                   data=_data(o))
+        if any(o.state == "sent" for o in offers) or len(offers) >= LAST_ROUND:
+            await s.commit()
+            return 0
+        round_no = len(offers) + 1
+        if due_at(row.created_at, round_no) > now:
+            await s.commit()
+            return 0
+        created_at, project = row.created_at, row.project
+        await s.commit()  # Router читает своими сессиями: лок строки на время решения не держим
+    outcome = await decide_bounded(router, RouteContext(room, task_id, project, DEFAULT_TASK_TYPE,
+                                                 epoch), now)
+    if outcome.reason != "ranked":
+        return 0
+    return await _send(room, task_id, epoch, round_no, created_at, outcome.executor_ids)
+
+
+async def _send(room: str, task_id: str, epoch: int, round_no: int, created_at: datetime,
+                ranked: tuple[str, ...]) -> int:
+    async with get_session() as s:
+        row = await _locked(s, room, task_id)
+        now = utc_naive_now()
+        offers = await offers_repo.task_offers(s, room, task_id, epoch)
+        if (not _waiting(row, now) or not is_canary(row.project)
+                or await offers_repo.dispatch_epoch(s, room, task_id, create=False) != epoch
+                or len(offers) + 1 != round_no):
+            return 0  # пока решали, задачу взяли, канарейку сняли или раунд уже выдан
+        tried = {o.executor_id for o in offers}
+        target = next((e for e in ranked if e not in tried), ranked[0])
+        offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=room,
+                               task_id=task_id, executor_id=target, round=round_no,
+                               offer_epoch=epoch, state="sent", sent_at=now,
+                               expires_at=_expires(created_at, round_no))
+        s.add(offer)
+        await record_event(s, room=room, task_id=task_id, kind="offer_sent", data=_data(offer))
+        await s.commit()
+    return 1
+
+
+def _data(o: OfficeOfferRow) -> dict[str, object]:
+    return {"offer_id": o.offer_id, "offer_epoch": o.offer_epoch,
+            "executor_id": o.executor_id, "round": o.round}
+
+
+async def run_forever(router: Router) -> None:
+    """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы —
+    только при непустой канарейке. Сбой одного прохода не валит другой."""
+    while True:
+        for name, one_pass in (("shadow", shadow_pass), ("live", live_pass)):
+            try:
+                await one_pass(router)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("office dispatcher: %s pass failed", name)
+        await asyncio.sleep(PASS_INTERVAL_S)

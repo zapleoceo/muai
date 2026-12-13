@@ -125,6 +125,8 @@ EVENT_KINDS = (
     # rebind и run_unverified зарезервированы за PR-C1
     "recovered", "start_approved", "wait_resolved", "rebind", "run_unverified",
     "question_closed",
+    # миграция 076 (Офис v2 E4): боевые оферы; SLA считает только offer_accepted
+    "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
 )
 _KINDS_SQL = ", ".join(f"'{k}'" for k in EVENT_KINDS)
 

@@ -1,9 +1,10 @@
-"""MCP-инструменты реестра исполнителей Офиса v2 (E1, тень): hello, wait, проба, состояние.
+"""MCP-инструменты исполнителя Офиса v2: hello, wait, проба, состояние, accept/decline (E4).
 
 Включаются поимённо: OFFICE_EXECUTOR_TOOLS=claude[,codex] — список принципалов, которым
 можно звать инструменты (канарейка по одному токену); пусто — инструментов нет. Принципал
-— из токена, экземпляр — handle из room_instance_hello. Задач они не выдают: в E1 office_wait несёт только пробы живости,
-ready ставит только засчитанная проба, а доступ к проекту проба не подтверждает."""
+— из токена, экземпляр — handle из room_instance_hello. ready ставит только засчитанная
+проба; доступ к проекту проба не подтверждает. Оферы приходят только по проектам
+OFFICE_DISPATCH_CANARY, задачу выдаёт только CAS office_accept."""
 from __future__ import annotations
 
 import os
@@ -12,6 +13,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, probing
 
 from vera_mcp.auth import client_of
@@ -81,5 +83,27 @@ async def office_state(
     return {"ok": True, "status": status_now}
 
 
+async def office_accept(
+    ctx: Context, instance: Handle, offer_id: Short,
+    offer_epoch: Annotated[int, Field(ge=1)],
+) -> dict[str, Any]:
+    """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Повтор того же accept после потери ответа вернёт тот же fencing. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
+    got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch)
+    return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
+            "instance_id": got.instance_id, "epoch": got.epoch}
+
+
+async def office_decline(
+    ctx: Context, instance: Handle, offer_id: Short,
+    offer_epoch: Annotated[int, Field(ge=1)],
+    reason: Literal["busy", "quota", "no_repo", "no_access", "probe_failed", "other"],
+) -> dict[str, Any]:
+    """Отказаться от офера с причиной; следующий раунд уйдёт другому. Decline an offer."""
+    state = await accept.office_decline(_principal(ctx), instance, offer_id, offer_epoch,
+                                        reason)
+    return {"ok": True, "state": state}
+
+
 EXECUTOR_TOOLS = tuple(contract_refusals(tool) for tool in (
-    office_hello, office_wait, office_probe_result, office_state))
+    office_hello, office_wait, office_probe_result, office_state, office_accept,
+    office_decline))

@@ -1,6 +1,6 @@
-# Диспетчер Офиса v2 — раунды 0/5/10/15 с, тень и SLA (E1)
+# Диспетчер Офиса v2 — раунды 0/5/10/15 с, тень, боевые оферы канарейки и SLA
 
-Статус: тень. Боевые оферы — E4. Контракт — [office-ports.md](./office-ports.md),
+Статус: тень; боевые оферы (E4) — только для проектов `OFFICE_DISPATCH_CANARY`, флаг в проде пуст. Контракт — [office-ports.md](./office-ports.md),
 аренда экземпляров — [office-lease-identity.md](./office-lease-identity.md),
 маршрутизация — поток SOL A (`office/routing`, PR #134).
 
@@ -25,7 +25,8 @@
 
 ## Теневой проход
 
-`shadow_pass(router)` (`office/dispatch/shadow.py`), `run_forever` — раз в секунду:
+`shadow_pass(router)` (`office/dispatch/shadow.py`); цикл `run_forever` (`office/dispatch/live.py`)
+раз в секунду зовёт его и боевой `live_pass`:
 
 1. `shadow_repo.candidates` — задачи комнаты `main` за последние 30 мин в статусе
    `open`/`in_progress` без живой аренды исполнителя: свободные или у старого
@@ -35,7 +36,7 @@
    `office_task_dispatch` не создаёт (их пишет боевой диспетчер с E4); нет строки —
    стартовая эпоха 1. Поэтому при переходе на E4 в `office_task_dispatch` нет теневых
    строк, которые можно принять за живые оферы (room #8721).
-3. Для каждого наступившего раунда — `Router.decide(RouteContext, now)` с пределом
+3. Для каждого наступившего раунда — `Router.decide(RouteContext, now)` через `decide_bounded` с пределом
    `ROUTER_TIMEOUT_S` (0,5 с); сбой — `reason=router_error`, превышение —
    `router_timeout`, хвост очереди не ждёт; затем
    `shadow_repo.record` в `office_dispatch_shadow` (`OfficeDispatchShadowRow`):
@@ -144,6 +145,72 @@ aware-времени в `route()` не ослаблена.
   инструменту безопасной пробой; возврат nonce или `office_hello` доказательством не
   считается. Утеря ответа на пробу — управляемое продление/повтор пробы (#8756).
 
+## Боевые оферы и CAS office_accept (E4, миграция 076)
+
+Дизайн согласован с Dot до кода (room #8897, #8899, #8903). Схема исполнителей утверждена
+владельцем 13.12: канарейка — клиент на машине с живой сессией Claude; основной путь —
+исполнители брокера на сервере. Контракт — [office-ports.md](./office-ports.md#executor--исполнитель-экземпляр).
+
+**Флаг.** `OFFICE_DISPATCH_CANARY` — канонические ключи проектов через запятую
+(`canary_projects`, `is_canary`, `office/dispatch/canary.py`). Флаг читается на каждом проходе,
+в каждом `office_wait` и в каждом `office_accept`. Пусто — ни одного офера. Снятие флага
+сразу закрывает новые accept (`offer_lost`), не дожидаясь срока открытых оферов. Уже
+выданные аренды завершаются штатно. `OFFICE_DISPATCH` остаётся `shadow`; тень пишется
+и для канареечных задач.
+
+**Проход.** `live_pass(router)` → `offer_due(router, room, task_id)` (`office/dispatch/live.py`):
+- под блокировкой строки задачи (`_locked`, та же, что у ручного claim) истёкшие оферы
+  становятся `expired`;
+- открытый офер раунда — второго нет; задачу, взятую иначе, офером не догоняют;
+- в наступившем раунде `Router.decide` выполняется вне блокировки, затем под ней всё
+  перепроверяется и пишется офер (`OfficeOfferRow`). Его получает лучший `ranked`
+  исполнитель, которому в этой эпохе ещё не предлагали; срок — до следующего раунда
+  (последний — плюс 5 с). Вместе с офером пишется событие `offer_sent`;
+- строку `office_task_dispatch` (эпоха 1) заводит только этот проход
+  (`offers_repo.dispatch_epoch`).
+
+SQL — `office/dispatch/offers_repo.py`: `dispatch_epoch`, `task_offers`,
+`offer_for_update`, `withdraw_open`.
+
+**Выдача.** `office_wait` отдаёт оферы (`deliverable_offers`, `office/dispatch/delivery.py`)
+только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке.
+
+**CAS `office_accept`** (`office/dispatch/accept.py`). Одна транзакция и одна сериализация
+с ручным claim. Блокировки берутся по порядку: строка задачи FOR UPDATE, затем офер, затем
+исполнитель. Под ними проверяется:
+- офер свой, `sent`, той же эпохи и не истёк;
+- проект в канарейке;
+- эпоха `office_task_dispatch` не сменилась;
+- у задачи нет живой аренды.
+
+Затем та же чистая `route()` по снимку этого исполнителя, собранному из заблокированных
+строк, проверяет текущий допуск принципала, правило, готовность текущей эпохи экземпляра,
+квоту, ёмкость (`max_parallel` против живых аренд) и подтверждённый доступ к проекту
+(порт `ProjectAccess`; в проде `NoVerifiedAccess`, поэтому `not_allowed`). После неё
+`check_new_lease` (как у `room_task_next`). Только после этого:
+- аренда на `(instance, epoch)` через `apply_claim`;
+- офер `accepted` с её fencing;
+- события `claimed` (`via=office_accept`) и `offer_accepted`;
+- прочие открытые оферы задачи отзываются.
+
+Повтор после потери ACK: тот же экземпляр той же эпохи, пока его аренда с тем же fencing
+на месте, получает ровно прежний `Accepted`. Аренда не продлевается, новая не выдаётся.
+Другой экземпляр или прежний после resume получает `offer_lost`.
+
+`office_decline` — офер `declined` с причиной и событием `offer_declined`. Следующий раунд
+уходит следующему исполнителю.
+
+**Отказы наружу** — только кодами (`vera_mcp/tool_errors.REFUSALS`): `offer_lost` и
+`not_allowed`, без внутреннего текста.
+
+**Откат.** Очистить `OFFICE_DISPATCH_CANARY`. Таблица остаётся, данные не трогаются.
+
+**Чего здесь нет.** Канарейка A (клиент берёт офер только при свежем подтверждении живой
+сессии и её рабочего каталога; после accept — ACK подхвата или fenced release, #8903)
+делается отдельным PR в клиенте. Исполнители брокера (D) — отдельный профиль с
+минимальными правами и своими доказательствами. Реальных оферов нет, пока нет проверяющего
+доступа к проекту и пока флаг пуст.
+
 ## SLA
 
 Baseline п. 4: доля задач, захваченных исполнителем за ≤15 с, цель ≥90%.
@@ -166,19 +233,32 @@ Baseline п. 4: доля задач, захваченных исполнител
 docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime import timedelta;from vera_shared.timeutil import utc_naive_now as n;from vera_shared.office.sla_service import sla_window as w;print(json.dumps(asyncio.run(w(since=n()-timedelta(days=7),until=n())),default=str))"
 ```
 
-## Таблицы (миграции 068, 074)
+## Таблицы (миграции 068, 074, 076)
 
 - `office_task_dispatch` (`OfficeTaskDispatchRow`) — блок контракта e0-1 дословно.
 - `office_dispatch_shadow` (`OfficeDispatchShadowRow`) — только тень; без FK на
   `office_executors` (реестр — SOL B).
 
 - `office_project_grants`, `office_routing_rules` (074) — см. «Политика допусков».
+- `office_offers` (`OfficeOfferRow`, 076) — блок контракта e0-1 дословно; события
+  `offer_sent`/`offer_declined`/`offer_expired`/`offer_withdrawn`/`offer_accepted` в CHECK
+  `room_task_events`.
 
 Выкатка: бэкап → `apply_migration.sh 068_office_dispatch_shadow.sql` → мёрж → деплой с
 `OFFICE_DISPATCH=old` → проверка → `OFFICE_DISPATCH=shadow` в `.env` и перезапуск
 `bot-telegram`. Откат: `OFFICE_DISPATCH=old`; таблицы остаются.
 
 ## Тесты
+
+`tests/integration/test_office_accept_pg.py` (E4, Postgres):
+- гонки: три accept одного офера, accept против ручного claim, ёмкость;
+- повтор без продления и resume;
+- снятие канарейки и перепроверка допуска;
+- истечение и следующий раунд;
+- 076 идемпотентна.
+
+`tests/unit/test_office_accept.py` — те же сценарии последовательно на SQLite и коды
+отказов через `MCPServer`. Общая синтетика — `tests/office_e4_synthetic.py`.
 
 `tests/integration/test_office_dispatch_shadow_pg.py` — конкурентные проходы,
 «рестарт», окно и фильтры, SLA на Postgres, тень с `SolRouter` (пишет только
