@@ -26,6 +26,7 @@ REFUSALS: dict[str, tuple[int, str]] = {
                           "Account Analytics: Read для аккаунта zapleo."),
     "unavailable": (502, "Cloudflare сейчас не отвечает — попробуй ещё раз через минуту."),
     "no_key": (503, "На сервере не задан ключ шифрования TOKEN_SECRET — токен не сохранён."),
+    "conflict": (409, "Пока токен проверялся, подключение изменили — обнови окно и повтори."),
 }
 
 
@@ -61,10 +62,11 @@ async def current_token() -> str:
 
 
 async def status() -> CfConnection:
-    stored = await _stored()
+    stored, env = await _stored(), bool(_env_token())
     if stored:
-        return CfConnection(connected=True, source="console", verified_at=stored[1])
-    return CfConnection(connected=bool(_env_token()), source="server" if _env_token() else None)
+        return CfConnection(connected=True, source="console", verified_at=stored[1],
+                            server_fallback=env)
+    return CfConnection(connected=env, source="server" if env else None, server_fallback=env)
 
 
 async def connect(raw: Any, transport: Any = None) -> CfConnection:
@@ -73,16 +75,19 @@ async def connect(raw: Any, transport: Any = None) -> CfConnection:
         raise ConnectRefused("format")
     if not crypto.token_secret():
         raise ConnectRefused("no_key")
+    # поколение до внешней проверки: если за это время подключили или отключили — не пишем
+    seen = await secrets_repo.generation(SECRET)
     try:
         await cloudflare_verify.verify(token, account(), transport=transport)
     except cloudflare_verify.TokenRejected as error:
         raise ConnectRefused(error.code) from None
-    await secrets_repo.write(SECRET, crypto.encrypt(token), utc_naive_now())
+    if not await secrets_repo.write_if(SECRET, crypto.encrypt(token), utc_naive_now(), seen):
+        raise ConnectRefused("conflict")
     _log.info("cloudflare analytics token connected from the console")
     return await status()
 
 
 async def disconnect() -> CfConnection:
-    if await secrets_repo.remove(SECRET):
+    if await secrets_repo.clear(SECRET):
         _log.info("cloudflare analytics token disconnected from the console")
     return await status()

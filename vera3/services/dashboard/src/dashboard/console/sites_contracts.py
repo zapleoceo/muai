@@ -44,3 +44,5 @@ class CfConnection(BaseModel):
     connected: bool
     source: Literal["console", "server"] | None = None
     verified_at: datetime | None = None
+    # после «Отключить» анализ продолжится на токене из .env сервера
+    server_fallback: bool = False

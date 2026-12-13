@@ -1,6 +1,7 @@
 """Подключение Cloudflare из пульта: только владелец, проверка у Cloudflare, токен не утекает."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -53,7 +54,8 @@ def through(monkeypatch, transport: httpx.MockTransport) -> None:
 
 async def stored() -> list[ConsoleSecretRow]:
     async with get_session() as s:
-        return list((await s.execute(select(ConsoleSecretRow))).scalars().all())
+        return [r for r in (await s.execute(select(ConsoleSecretRow))).scalars().all()
+                if r.value_enc is not None]
 
 
 async def test_only_the_owner_from_the_console_page(sqlite_db, monkeypatch):
@@ -107,7 +109,8 @@ async def test_the_console_token_beats_the_server_one_until_disconnected(sqlite_
         await c.post(PATH, json={"token": TOKEN})
         assert await cf_connect.current_token() == TOKEN
         after = (await c.delete(PATH)).json()
-    assert after == {"connected": True, "source": "server", "verified_at": None}
+    assert after == {"connected": True, "source": "server", "verified_at": None,
+                     "server_fallback": True}
     assert await cf_connect.current_token() == "server_token_0123456789"
     assert await stored() == []
 
@@ -153,3 +156,60 @@ async def test_odd_bodies_are_refused_without_echoing_them(sqlite_db, body):
     async with client(console_app()) as c:
         refused = await c.post(PATH, json=body)
     assert refused.status_code == 422 and refused.json() == {"detail": cf_connect.REFUSALS["format"][1]}
+
+
+
+def held(monkeypatch) -> list[asyncio.Event]:
+    """Каждая проверка у Cloudflare «висит», пока тест не отпустит её событие."""
+    gates: list[asyncio.Event] = []
+
+    async def slow(token, account, transport=None):
+        gate = asyncio.Event()
+        gates.append(gate)
+        await gate.wait()
+
+    monkeypatch.setattr(cloudflare_verify, "verify", slow)
+    return gates
+
+
+async def started(gates: list[asyncio.Event], n: int) -> None:
+    while len(gates) < n:
+        await asyncio.sleep(0.01)
+
+
+async def test_a_disconnect_during_the_check_beats_the_old_connect(sqlite_db, monkeypatch):
+    gates = held(monkeypatch)
+    old = asyncio.create_task(cf_connect.connect(TOKEN))
+    await started(gates, 1)
+    await cf_connect.disconnect()
+    gates[0].set()
+    with pytest.raises(cf_connect.ConnectRefused) as refused:
+        await old
+    assert refused.value.status == 409
+    assert await stored() == [] and await cf_connect.current_token() == ""
+
+
+async def test_the_later_of_two_concurrent_connects_cannot_be_overwritten(sqlite_db, monkeypatch):
+    gates = held(monkeypatch)
+    first = asyncio.create_task(cf_connect.connect(TOKEN))
+    await started(gates, 1)
+    second = asyncio.create_task(cf_connect.connect(f"{TOKEN}second"))
+    await started(gates, 2)
+    gates[1].set()
+    assert (await second).source == "console"
+    gates[0].set()
+    with pytest.raises(cf_connect.ConnectRefused):
+        await first
+    assert await cf_connect.current_token() == f"{TOKEN}second"
+
+
+async def test_the_conflict_reaches_the_owner_as_409(sqlite_db, monkeypatch):
+    gates = held(monkeypatch)
+    async with client(console_app()) as c:
+        pending = asyncio.create_task(c.post(PATH, json={"token": TOKEN}))
+        await started(gates, 1)
+        assert (await c.delete(PATH)).json()["connected"] is False
+        gates[0].set()
+        late = await pending
+    assert late.status_code == 409 and late.json() == {"detail": cf_connect.REFUSALS["conflict"][1]}
+    assert TOKEN not in late.text

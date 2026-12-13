@@ -36,8 +36,12 @@ function body(state, render, onChange) {
     const off = h("button", { type: "button", class: "danger", onclick: async () => {
       off.disabled = true;
       changed(await api.cloudflareDisconnect());
-    } }, "Отключить");
-    return [h("p", {}, `Cloudflare подключён, токен проверен ${when(state.verified_at)}.`), off];
+    } }, state.server_fallback ? "Убрать токен пульта" : "Отключить");
+    return [h("p", {}, `Cloudflare подключён, токен проверен ${when(state.verified_at)}.`),
+      state.server_fallback
+        ? h("p", { class: "faint" }, "Если убрать токен пульта, снова заработает токен из настроек сервера.")
+        : null,
+      off];
   }
   if (state.source === "server") {
     return [h("p", {}, "Cloudflare подключён токеном из настроек сервера."),

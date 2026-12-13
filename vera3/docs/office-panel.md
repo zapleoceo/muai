@@ -152,12 +152,23 @@
 `traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
 `TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
 `cloudflare_analytics` (миграция `078_console_secrets.sql`, модель `ConsoleSecretRow`,
-SQL — `secrets_repo`: `read`, `write`, `remove`). Наружу — только `CfConnection`
-(`connected`, `source` = `console`\|`server`, `verified_at`). Отказы (`ConnectRefused`,
+SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу — только
+`CfConnection` (`connected`, `source` = `console`\|`server`, `verified_at`,
+`server_fallback`).
+
+**Гонка подключения.** Проверка у Cloudflare идёт до записи, поэтому у строки есть
+`generation` — версия намерения. `connect` запоминает поколение до проверки и пишет
+только при том же поколении (`write_if`, compare-and-set); `disconnect` (`clear`)
+оставляет строку с пустым значением и поднимает поколение. Старое «Подключить» после
+«Отключить» или после более позднего «Подключить» получает 409 «Пока токен проверялся,
+подключение изменили» и ничего не пишет. Отказы (`ConnectRefused`,
 `TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
-422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503.
+422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503,
+устаревшее намерение — 409.
 Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
-`DELETE` удаляет сохранённый токен; если в `.env` есть свой, окно возвращается к нему.
+`DELETE` убирает токен пульта. Если в `.env` есть свой токен (`server_fallback`), кнопка
+называется «Убрать токен пульта» с подписью, что снова заработает токен сервера;
+иначе — «Отключить».
 Токен из пульта в браузер не попадает никогда.
 Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
 фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
