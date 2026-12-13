@@ -30,6 +30,8 @@ from vera_mcp.auth import (
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
+from vera_mcp.office_access_tools import ACCESS_TOOLS
+from vera_mcp.office_access_tools import enabled as access_tools_enabled
 from vera_mcp.office_executor_tools import EXECUTOR_TOOLS
 from vera_mcp.office_executor_tools import enabled as executor_tools_enabled
 from vera_mcp.office_guard_tool import GUARD_TOOLS
@@ -107,6 +109,9 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     mcp.tool()(room_closure_notice)
     if executor_tools_enabled():
         for tool in EXECUTOR_TOOLS:
+            mcp.tool()(tool)
+    if access_tools_enabled():
+        for tool in ACCESS_TOOLS:
             mcp.tool()(tool)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":
         mcp.tool()(room_task_metadata_correct)
