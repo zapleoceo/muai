@@ -180,7 +180,7 @@ async def test_expired_offer_is_lost_and_the_next_round_follows(sqlite_db, canar
         rounds = (await s.execute(select(OfficeOfferRow.round, OfficeOfferRow.state)
                                   .order_by(OfficeOfferRow.round))).all()
         kinds = (await s.execute(select(RoomTaskEventRow.kind))).scalars().all()
-    assert [tuple(r) for r in rounds] == [(1, "expired"), (2, "sent")]
+    assert [tuple(r) for r in rounds] == [(1, "expired"), (3, "sent")]
     assert kinds.count("offer_expired") == 1
 
 
@@ -219,3 +219,90 @@ async def test_accept_refusals_cross_the_tool_boundary_as_codes(sqlite_db, canar
             await server.call_tool("office_accept", {"instance": handle, **arguments})
         assert not isinstance(refused.value, UnexpectedToolError)
         assert code in str(refused.value) and "none_eligible" not in str(refused.value)
+
+
+async def test_replay_needs_the_same_epoch_a_live_lease_and_the_current_fencing(
+        sqlite_db, canary) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.room.lease_instances import register_instance
+
+    handle = await _ready(sqlite_db, max_parallel=2)
+    await open_task(sqlite_db, "a")
+    await open_task(sqlite_db, "b")
+    offer_a, offer_b = await offered(sqlite_db, "a"), await offered(sqlite_db, "b")
+    await accept_offer(handle, offer_a)
+    with pytest.raises(OfferLost, match="already accepted"):
+        await accept_offer(handle, offer_a, epoch=offer_a.offer_epoch + 1)
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "a"))).lease_until -= timedelta(hours=1)
+        await s.commit()
+    with pytest.raises(OfferLost, match="already accepted"):
+        await accept_offer(handle, offer_a)
+    await accept_offer(handle, offer_b)
+    other = (await register_instance(principal="claude"))["instance"]
+    await tasks.claim(room="main", task_id="b", agent="claude", lease_seconds=600,
+                      instance=other, takeover=True)
+    with pytest.raises(OfferLost, match="already accepted"):
+        await accept_offer(handle, offer_b)
+
+
+async def test_offer_is_opaque_until_the_current_grant_names_the_principal(
+        sqlite_db, canary) -> None:
+    from vera_shared.office.registry import probing
+    from vera_shared.office.routing.grants_service import set_project_grants
+
+    handle = await _ready(sqlite_db)
+    await open_task(sqlite_db, "t1")
+    offer = await offered(sqlite_db, "t1")
+    await set_project_grants(room="main", project="Office", principals=["dot"],
+                             changed_by="test", reason="допуск снят")
+    (seen,) = (await probing.office_wait("claude", handle))["offers"]
+    assert set(seen) == {"offer_id", "offer_epoch", "expires_at"}
+    assert seen["offer_id"] == offer.offer_id
+
+
+async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_db,
+                                                                        canary) -> None:
+    from datetime import datetime
+
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import live
+    from vera_shared.timeutil import utc_naive_now
+
+    start = datetime(2026, 12, 13, 12, 0, 0)
+    windows = [(0, 1), (4.9, 1), (5, 2), (12, 3), (15, 4), (19.9, 4), (20, None), (300, None)]
+    for second, expected in windows:
+        assert live.current_round(start, start + timedelta(seconds=second)) == expected
+    await _ready(sqlite_db)
+    for task_id, age in (("skipped", 7), ("late", 40)):
+        await open_task(sqlite_db, task_id)
+        async with sqlite_db() as s:
+            (await s.get(RoomTaskRow, ("main", task_id))).created_at -= timedelta(seconds=age)
+            await s.commit()
+    assert await live.offer_due(router(), "main", "skipped") == 1
+    assert await live.offer_due(router(), "main", "late") == 0
+    async with sqlite_db() as s:
+        rows = (await s.execute(select(OfficeOfferRow))).scalars().all()
+    assert [(r.task_id, r.round) for r in rows] == [("skipped", 2)]
+    assert all(r.expires_at > utc_naive_now() for r in rows)
+
+
+async def test_rule_writes_are_versioned_with_author_and_reason(sqlite_db) -> None:
+    from vera_shared.office.routing import grants_cli
+    from vera_shared.office.routing.rules_service import set_routing_rule
+
+    assert await set_routing_rule(task_type="default", candidates=["primary"],
+                                  changed_by="dima", reason="старт") == 1
+    assert await set_routing_rule(task_type="default", candidates=["primary", "backup"],
+                                  changed_by="dima", reason="запас") == 2
+    for bad in ([], ["primary", "primary"], ["unranked"], ["Bad Tier"]):
+        with pytest.raises(ValueError):
+            await set_routing_rule(task_type="default", candidates=bad, changed_by="dima",
+                                   reason="x")
+    with pytest.raises(ValueError):
+        await set_routing_rule(task_type="default", candidates=["primary"], changed_by=" ",
+                               reason="x")
+    await grants_cli._run(grants_cli._parser().parse_args(
+        ["rule", "--candidates", "primary", "--by", "dima", "--reason", "cli"]))
