@@ -15,7 +15,12 @@ from vera_shared.db import react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_mcp import McpAuditRow
-from vera_shared.telegram_react.match import incoming_from_event, match
+from vera_shared.telegram_react.match import (
+    incoming_from_event,
+    marked_chat_id,
+    match,
+    stored_chat_ids,
+)
 
 MIGRATION = Path(__file__).parents[2] / "infra" / "migrations" / "082_telegram_react.sql"
 SECRET_WORDS = "synthetic private instruction"
@@ -135,3 +140,28 @@ def test_migration_keeps_tables_from_the_read_only_role():
     sql = MIGRATION.read_text(encoding="utf-8")
     assert "REVOKE ALL ON telegram_react_rules, telegram_react_log, telegram_react_cursor" in sql
     assert not re.search(r"^\s*GRANT\b", sql, re.MULTILINE)
+
+
+@pytest.mark.parametrize(("meta", "marked"), [
+    ({"chat_id": 12345678, "chat_type": "user"}, 12345678),
+    ({"chat_id": 12345678, "chat_type": "chat"}, -12345678),
+    ({"chat_id": 12345678, "chat_type": "channel"}, -1000012345678),
+    ({"chat_id": -1000012345678, "chat_kind": "group"}, -1000012345678),
+    ({"chat_id": 12345678, "chat_kind": "private"}, 12345678),
+    ({"chat_id": 12345678, "chat_kind": "group"}, None),
+    ({"chat_id": True, "chat_type": "user"}, None),
+])
+def test_one_marked_id_per_chat_whatever_path_stored_it(meta, marked):
+    assert marked_chat_id(meta) == marked
+
+
+def test_raw_channel_id_never_lands_on_a_user_with_the_same_number():
+    live = incoming_from_event(event(chat_id=12345678, kind="group"))
+    assert live is None
+    item = event(chat_id=12345678, kind="group")
+    item.metadata_["chat_type"] = "channel"
+    assert incoming_from_event(item).chat_id == -1000012345678
+    assert match([rule(chat_ids=[12345678])], incoming_from_event(item)) is None
+    assert stored_chat_ids(-1000012345678) == ("-1000012345678", "12345678")
+    assert stored_chat_ids(-12345678) == ("-12345678", "12345678")
+    assert stored_chat_ids(12345678) == ("12345678",)
