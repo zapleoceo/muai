@@ -9,6 +9,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import overview_repo, repo
+from dashboard.console.hidden import hidden_projects, is_hidden
 from dashboard.console.overview_contracts import (
     ActiveTask,
     Executor,
@@ -80,9 +81,11 @@ async def overview() -> Overview:
         done = await overview_repo.done_since(s, now - timedelta(days=7))
         seen = await overview_repo.last_seen(s, now - timedelta(days=7))
         kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
+        hidden = hidden_projects()
         leases = [(r.lease_holder, ActiveTask(room=r.room, task_id=r.task_id,
                                               title=redact_view(r.title or r.task_id)))
-                  for r in await repo.live_leases(s, now)]
+                  for r in await repo.live_leases(s, now)
+                  if not is_hidden(r.project, r.task_id, hidden)]
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=SLA_DAYS))
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),

@@ -34,6 +34,11 @@ def _key(name: str) -> str:
     return re.sub(r"[\s_\-.]+", "", name.casefold())
 
 
+def normalize(name: str) -> str:
+    """Имя проекта для сравнения: без регистра, пробелов, «-», «_» и точек."""
+    return _key(name)
+
+
 def _env_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():

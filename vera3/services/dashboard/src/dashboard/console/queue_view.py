@@ -23,6 +23,7 @@ from dashboard.console.contracts import (
     QueueView,
     TaskCard,
 )
+from dashboard.console.hidden import hidden_projects, is_hidden
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import TABS, TaskItem, load_detail, load_tabs
 
@@ -65,7 +66,9 @@ async def queue_view(tab: str, now: datetime | None = None,
     now = now or utc_naive_now()
     tab = tab if tab in TABS else "work"
     rules = load_rules()
-    tabs = await load_tabs(now)
+    hidden = hidden_projects()
+    tabs = {k: [i for i in v if not is_hidden(i.row.project, i.row.task_id, hidden)]
+            for k, v in (await load_tabs(now)).items()}
     if area is not None:
         tabs = {k: [i for i in v if area_of(i.row, rules) == area] for k, v in tabs.items()}
     items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
