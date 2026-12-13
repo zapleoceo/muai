@@ -97,6 +97,7 @@ class AttestedAccess:
 
     async def verified(self, executor_id: str, epoch: int, now: datetime, *,
                        session: object = None) -> frozenset[str]:
+        del session  # синтетика в памяти, без транзакции
         projects: set[str] = set()
         for key, att in list(self._accepted.items()):
             if att.expires_at <= now or not await self._still_bound(att):
