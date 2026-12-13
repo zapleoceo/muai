@@ -40,7 +40,13 @@
    не читается, а `capacity_decline` сверяет только свободный слот брокера:
    - профиль выключен — `office_decline other`;
    - свои прогоны заняли `max_parallel` или у брокера `free == 0` — `busy`, а если при
-     этом `waiting_quota > 0` — `quota`.
+     этом `waiting_quota > 0` — `quota`;
+   - сам запрос ёмкости отказан — `refusal_decline` по коду `BrokerRefused`: 503
+     (`disabled`) и 403 (`not_allowed`) — `other`, как выключенный профиль (кода
+     `disabled` в `office_decline` нет, а `busy` соврал бы, что профиль просто занят),
+     429 — `quota`, недоступность и прочее — `busy`.
+   Обе функции — `broker_decline.py`. Проба при отказе ёмкости остаётся без ответа и
+   истекает на сервере сама (`PROBE_TTL`): ready не выставляется.
    Иначе — тот же CAS `office_accept` (`access` — порт `ProjectAccess`; по умолчанию
    `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится). Только после accept
    задача читается `offered_task` (`broker_repo.py`, `OfferedTask`). Проекта нет в
@@ -111,7 +117,7 @@
 
 `tests/unit/test_office_broker_executor.py` (SQLite, фейк `tests/office_broker_fake.py`):
 отдельный принципал и tier, проба → ready только при живом брокере, accept при ёмкости и
-один прогон, decline busy/quota/no_repo, `NoVerifiedAccess` не даёт прогона, события →
+один прогон, decline busy/quota/no_repo, отказ ёмкости 503 → decline `other`, а не `busy`, `NoVerifiedAccess` не даёт прогона, события →
 progress и свидетельство рабочего каталога, перехваченная аренда → отмена прогона без
 записи, тихий прогон после истечения или перехвата аренды → одна отмена на следующем
 такте без записи и без второго прогона, сбой/квота/завершение → fenced release с чекпоинтом, отказ брокера → задача

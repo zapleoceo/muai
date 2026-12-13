@@ -14,9 +14,9 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.executors.broker_config import BrokerWorker
+from vera_shared.office.executors.broker_decline import capacity_decline, refusal_decline
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import (
-    BrokerCapacity,
     BrokerJobs,
     BrokerRefused,
     BrokerRunRequest,
@@ -29,7 +29,7 @@ from vera_shared.office.executors.broker_runs import (
     release_run,
     report,
 )
-from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
+from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
@@ -40,19 +40,6 @@ from vera_shared.room.task_errors import StaleLease
 log = logging.getLogger(__name__)
 
 MACHINE = "server"
-
-
-def capacity_decline(cap: BrokerCapacity, active: int,
-                     max_parallel: int) -> DeclineReason | None:
-    """До accept офер непрозрачен (#8939): решаем только по свободному слоту брокера;
-    проект сверяется после accept (no_workspace → fenced release)."""
-    if not cap.enabled:
-        return "other"
-    if active >= max_parallel:
-        return "busy"
-    if cap.free <= 0:
-        return "quota" if cap.waiting_quota > 0 else "busy"
-    return None
 
 
 def task_prompt(task: OfferedTask) -> str:
@@ -119,7 +106,7 @@ class BrokerExecutor:
         try:
             await self._broker.capacity(self.worker.capability)
         except BrokerRefused as exc:
-            log.warning("%s: broker unreachable (%s), probe left unanswered",
+            log.warning("%s: broker capacity refused (%s), probe left to expire",
                         self.worker.principal, exc.code)
             return
         await probing.office_probe_result(self.worker.principal, self._held().instance,
@@ -128,15 +115,16 @@ class BrokerExecutor:
     async def consider(self, offer: dict[str, Any]) -> str:
         w, h = self.worker, self._held()
         offer_id, epoch = offer["offer_id"], offer["offer_epoch"]
-        cap: BrokerCapacity | None = None
         try:
             cap = await self._broker.capacity(w.capability)
             reason = capacity_decline(cap, len(self.runs), w.max_parallel)
-        except BrokerRefused:
-            reason = "busy"
-        if reason is not None or cap is None:
-            await office_decline(w.principal, h.instance, offer_id, epoch, reason or "busy")
-            return reason or "busy"
+        except BrokerRefused as exc:
+            log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
+                        exc.code, offer_id)
+            reason = refusal_decline(exc.code)
+        if reason is not None:
+            await office_decline(w.principal, h.instance, offer_id, epoch, reason)
+            return reason
         try:
             acc = await office_accept(w.principal, h.instance, offer_id, epoch,
                                       access=self._access)

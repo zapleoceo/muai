@@ -67,6 +67,15 @@ async def test_refusal_is_a_code_without_the_key_or_response_text() -> None:
         "not_allowed", "no_repo", "quota", "disabled", "unavailable"]
 
 
+async def test_capacity_503_is_disabled_and_declines_as_other_not_busy() -> None:
+    from vera_shared.office.executors.broker_decline import refusal_decline
+
+    c = _client(lambda req: httpx.Response(503, text="profile disabled"))
+    with pytest.raises(BrokerRefused) as caught:
+        await c.capacity("agent:claude")
+    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "other"
+
+
 async def test_plain_http_or_missing_key_is_refused(monkeypatch) -> None:
     monkeypatch.delenv("OFFICE_BROKER_EXECUTOR_KEY", raising=False)
     with pytest.raises(ValueError):

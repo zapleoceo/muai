@@ -146,6 +146,26 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason
     assert broker.submitted == []
 
 
+@pytest.mark.parametrize(("code", "reason"), [
+    ("disabled", "other"), ("not_allowed", "other"), ("quota", "quota"),
+    ("unavailable", "busy"),
+])
+async def test_capacity_refusal_keeps_its_meaning_in_the_decline(sqlite_db, env, code,
+                                                                 reason) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    broker.capacity_refusal = code
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
+    assert broker.submitted == [] and ex.runs == {}
+
+
 async def test_project_without_a_broker_workspace_is_released_after_accept(sqlite_db,
                                                                             env) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
