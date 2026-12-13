@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from vera_shared import telegram_duet as duet
 
 from dashboard.auth import COOKIE_NAME, require_owner
 
@@ -53,7 +54,9 @@ def _ready() -> bool:
         os.environ.get("INTERNAL_SECRET"))
 
 
-async def _internal(method: str, *, ticket: str, actor: str | None = None) -> httpx.Response:
+async def _internal(method: str, *, ticket: str, actor: str | None = None,
+                    source_kind: str | None = None,
+                    allow_telegram_send: bool = False) -> httpx.Response:
     async with httpx.AsyncClient(
             base_url=os.environ.get("ROOM_OAUTH_INTERNAL_URL", "http://mcp:8000"),
             timeout=8) as client:
@@ -62,7 +65,9 @@ async def _internal(method: str, *, ticket: str, actor: str | None = None) -> ht
             return await client.get("/oauth/internal/consent", params={"ticket": ticket},
                                     headers=headers)
         return await client.post("/oauth/internal/consent",
-                                 json={"ticket": ticket, "actor": actor}, headers=headers)
+                                 json={"ticket": ticket, "actor": actor,
+                                       "source_kind": source_kind,
+                                       "allow_telegram_send": allow_telegram_send}, headers=headers)
 
 
 @router.get("/room/oauth/consent")
@@ -92,6 +97,9 @@ async def room_oauth_consent(request: Request) -> Response:
         return HTMLResponse("Unsupported redirect URI", status_code=400, headers=HEADERS)
     actors = "".join(f"<option value='{html.escape(a)}'>{html.escape(a)}</option>"
                      for a in data["actors"])
+    # Род автора событий (079): сервисы и проверки не попадают в исполнители пульта.
+    kinds = "".join(f"<option value='{html.escape(k)}'{' selected' if k == 'agent' else ''}>"
+                    f"{html.escape(k)}</option>" for k in data.get("source_kinds", ["agent"]))
     memory = data.get("realm") == "memory"
     title, scope_note, button = (
         ("Allow access to Vera personal memory?",
@@ -101,6 +109,19 @@ async def room_oauth_consent(request: Request) -> Response:
         ("Allow access to Vera room?",
          "Permissions: room read and write only. No personal memory.",
          "Allow room access"))
+    send_box = ""
+    kinds_box = f"<label>Writes as <select name='source_kind'>{kinds}</select></label>"
+    if data.get("realm") == duet.TELEGRAM:
+        kinds_box = ""
+        title, button = "Connect Claude Duet to Telegram?", "Authorize Telegram access"
+        scopes = set(data["scopes"])
+        permissions = [label for scope, label in ((duet.READ, "list dialogs and read history"),
+                                                   (duet.SEARCH, "search messages"))
+                       if scope in scopes]
+        scope_note = "Telegram permissions: " + (", ".join(permissions) or "sending only") + "."
+        if duet.SEND in scopes:
+            send_box = ("<label><input type='checkbox' name='allow_telegram_send' value='yes'> "
+                        "Also allow sending messages from my Telegram account</label>")
     return HTMLResponse(
         f"<h1>{title}</h1>"
         f"<p>Client: {html.escape(data['client_name'] or '(unnamed)')} "
@@ -110,7 +131,7 @@ async def room_oauth_consent(request: Request) -> Response:
         "<form method='post'>"
         f"<input type='hidden' name='ticket' value='{html.escape(ticket)}'>"
         f"<label>Agent identity <select name='actor'>{actors}</select></label>"
-        f"<button type='submit'>{button}</button></form>",
+        f"{kinds_box}{send_box}<button type='submit'>{button}</button></form>",
         headers=_consent_headers(callback_origin))
 
 
@@ -122,8 +143,10 @@ async def room_oauth_approve(request: Request) -> Response:
     if request.headers.get("origin") != ORIGIN:
         return HTMLResponse("Invalid origin", status_code=403, headers=HEADERS)
     form = await request.form()
+    send = {"allow_telegram_send": True} if form.get("allow_telegram_send") == "yes" else {}
     response = await _internal("POST", ticket=str(form.get("ticket", "")),
-                               actor=str(form.get("actor", "")))
+                               actor=str(form.get("actor", "")),
+                               source_kind=str(form.get("source_kind") or "agent"), **send)
     if response.status_code != 200:
         return HTMLResponse("Authorization request expired", status_code=400,
                             headers=HEADERS)

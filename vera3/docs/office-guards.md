@@ -43,6 +43,13 @@ check, enforceable)`; `guard_spec(key)` находит запись или бр�
 | `sim_live_call_deploy` | `sim_live_call_deploy` | `deploy` проекта SIM при `live_call` или `live_send` (признак S2 из SIM) |
 | `money_and_secrets` | `money_and_secrets` | `payment`, `secret_read`, `credential_change` |
 | `untrusted_source_effect` | `untrusted_source_effect` | любой внешний эффект при `trust_class=external` |
+| `task_janitor` | `server_side_only` | никогда на действия исполнителя: это режим серверного прохода «сторож карточек» ([office-janitor.md](./office-janitor.md)) |
+
+`GuardSpec.server_side = True` есть только у `task_janitor`; `evaluate` такие записи
+пропускает, а `ACTION_GUARD_KEYS` — ключи без них (их сидит миграция 070; `task_janitor`
+появляется через `ensure_guards` при первом чтении). Он же — единственный `enforceable`:
+его «действие» совершает сам сервер, и даже в enforce он только ставит ожидание, возвращает
+в пул и пишет предложение закрыть — ничего не закрывает.
 
 Причина срабатывания показывается Диме в пульте, поэтому она короткая и по-русски
 («платёж — только руками владельца», «force-push в master», «бэкапу 25 ч — старше суток»). Без `backup_age_s` — «бэкап не подтверждён» (неизвестность

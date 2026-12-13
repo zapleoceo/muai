@@ -12,6 +12,7 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.room.source_kind import HUMAN, writing_as
 from vera_shared.room.stall_rules import SNOOZE
 from vera_shared.room.task_cancel import apply_cancel
 from vera_shared.room.task_events import record_event
@@ -45,8 +46,9 @@ async def cancel_by_owner(*, room: str, task_id: str, reason: str,
             raise TaskBusy(f"task {task_id!r} is already done")
         if await attestation_for(s, room, task_id):
             raise TaskBusy("attested task is cancelled through dot, not by the owner button")
-        await apply_cancel(s, row, agent=OWNER_AGENT, fencing_token=row.fencing_token,
-                           reason=reason, extra=_who(actor, via))
+        with writing_as(HUMAN):
+            await apply_cancel(s, row, agent=OWNER_AGENT, fencing_token=row.fencing_token,
+                               reason=reason, extra=_who(actor, via))
         await s.refresh(row)
         return {**task_dict(row), "changed": True}
 
@@ -70,7 +72,8 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
         if paused:
             await record_event(s, room=room, task_id=task_id, kind="resumed", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
-                               data={**_who(actor, via), "reason": reason})
+                               data={**_who(actor, via), "reason": reason},
+                               source_kind=HUMAN)
         if reopen:
             prior = row.status
             row.status, row.auto_pickup = "open", True
@@ -78,7 +81,8 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
             await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
                                data={**_who(actor, via), "reason": reason,
-                                     "prior_status": prior, "auto_pickup": True})
+                                     "prior_status": prior, "auto_pickup": True},
+                               source_kind=HUMAN)
         if paused or reopen:
             row.updated_at = now
             await s.flush()  # refresh ниже перечитывает строку: без flush правка пропала бы
@@ -102,6 +106,7 @@ async def snooze_by_owner(*, room: str, task_id: str, reason: str,
         await record_event(s, room=room, task_id=task_id, kind="watchdog_action",
                            agent=OWNER_AGENT, fencing_token=row.fencing_token, text=reason,
                            data={**_who(actor, via), "action": SNOOZE_ACTION,
-                                 "until": until.isoformat(), "reason": reason})
+                                 "until": until.isoformat(), "reason": reason},
+                           source_kind=HUMAN)
         await s.refresh(row)
         return {**task_dict(row), "changed": True, "snoozed_until": until.isoformat()}

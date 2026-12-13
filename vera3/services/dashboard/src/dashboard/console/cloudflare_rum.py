@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -16,6 +17,7 @@ TOP = 10
 UNAVAILABLE = "Cloudflare недоступен"
 REFUSED = "Cloudflare отклонил запрос"
 _log = logging.getLogger(__name__)
+T = TypeVar("T")
 HOSTS_LIMIT = 50
 _BREAKDOWNS = {"pages": "requestPath", "referrers": "refererHost", "countries": "countryName"}
 _VITALS = {
@@ -101,11 +103,31 @@ class CloudflareRum:
         except (httpx.HTTPError, ValueError) as error:
             _log.warning("cloudflare rum unavailable: %s", type(error).__name__)
             raise AnalyticsError(UNAVAILABLE) from error
-        if body.get("errors"):
-            _log.warning("cloudflare rum refused: HTTP %s, graphql errors", response.status_code)
+        if not isinstance(body, dict) or body.get("errors"):
+            _log.warning("cloudflare rum refused: HTTP %s, errors or odd shape", response.status_code)
             raise AnalyticsError(REFUSED)
-        accounts = ((body.get("data") or {}).get("viewer") or {}).get("accounts")
-        if response.status_code != 200 or not accounts:
+        accounts = _dig(body, "data", "viewer", "accounts")
+        if response.status_code != 200 or not isinstance(accounts, list) or not accounts \
+                or not isinstance(accounts[0], dict):
             _log.warning("cloudflare rum empty answer: HTTP %s", response.status_code)
             raise AnalyticsError(REFUSED)
         return accounts[0]
+
+
+def parsed(parse: Callable[[dict[str, Any]], T], account: dict[str, Any]) -> T:
+    """Разбор ответа; неожиданная форма полей — тот же нормализованный отказ, не 500."""
+    try:
+        return parse(account)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+        _log.warning("cloudflare rum odd answer shape: %s", type(error).__name__)
+        raise AnalyticsError(REFUSED) from error
+
+
+def _dig(body: dict[str, Any], *keys: str) -> Any:
+    """Вложенное поле или None, если по пути попался не объект: ответ провайдера — не контракт."""
+    node: Any = body
+    for key in keys:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node

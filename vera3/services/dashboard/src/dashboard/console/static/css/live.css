@@ -1,0 +1,6 @@
+/* Индикатор живых обновлений: `[data-live-status]` где угодно, состояние — в data-state (live.js). */
+[data-live-status] {
+  display: inline-block; flex: none; align-self: center; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--warning); transition: background-color .2s var(--ease);
+}
+[data-live-status][data-state="online"] { background: var(--good); }

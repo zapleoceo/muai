@@ -19,6 +19,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
 from vera_shared.room.messages import add_message
 from vera_shared.room.single_executor import single_executor_mode
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.watchdog_rules import Action, decide
@@ -54,7 +55,8 @@ async def _context(s: AsyncSession, room: str, task_id: str,
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
     await record_event(s, room=row.room, task_id=row.task_id, kind=a.kind,
-                       fencing_token=row.fencing_token, text=a.text, data=a.data)
+                       fencing_token=row.fencing_token, text=a.text, data=a.data,
+                       source_kind=SERVICE)
     if a.reopen:
         row.status = "open"
         row.lease_holder, row.lease_until = None, None
