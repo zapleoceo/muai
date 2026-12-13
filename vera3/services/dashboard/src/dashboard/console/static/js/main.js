@@ -1,53 +1,65 @@
-/** Выбор оболочки по ширине, нижняя панель, адрес экрана в #hash и автообновление. */
-import { APPS } from "./apps.js";
-import { h } from "./dom.js";
-import { icon } from "./icons.js";
+/** Выбор оболочки по ширине (стол с окнами или телефон), адрес приложения в #hash, часы и автообновление. */
+import { DEFAULT_APP, parseKey } from "./apps.js";
+import { firstVisit } from "./shell/layout.js";
+import { setBadge } from "./shell/launcher.js";
 import { panels } from "./shell/panels.js";
 import { desktop } from "./shell/windows.js";
 import { invalidate, snapshot } from "./store.js";
 
 const REFRESH_MS = 15000;
+const CLOCK_MS = 10000;
 const wide = matchMedia("(min-width: 1024px)");
 const stage = document.getElementById("stage");
-const dock = document.getElementById("dock");
+const bar = document.getElementById("taskbar");
+const clock = document.getElementById("clock");
 let shell;
 
-function mark(active) {
-  for (const button of dock.querySelectorAll("[data-app]")) {
-    button.setAttribute("aria-current", String(button.dataset.app === active));
-  }
-  if (active && APPS[active]) history.replaceState(null, "", `#${active}`);
+function mark(key) {
+  history.replaceState(null, "", key ? `#${key}` : location.pathname + location.search);
 }
 
-/** Сколько вопросов ждут владельца — видно с любого экрана. */
+/** `#tasks`, `#settings`, `#task:main:T-1` — открыть это приложение поверх остального. */
+function route(hash) {
+  let key;
+  try {
+    key = decodeURIComponent(hash.slice(1));
+  } catch {
+    return false;
+  }
+  const target = parseKey(key);
+  if (target) shell.show(target.id, target.params);
+  return Boolean(target);
+}
+
+/** Сколько вопросов ждут владельца — на значке и кнопке сводки. */
 async function badge() {
   const { groups } = await snapshot().catch(() => ({ groups: null }));
-  const slot = dock.querySelector("[data-app=home] .badge-count");
-  if (!groups || !slot) return;
-  const asks = groups.me.filter((item) => item.asks_owner).length;
-  slot.textContent = String(asks);
-  slot.hidden = asks === 0;
+  if (groups) setBadge(DEFAULT_APP, groups.me.filter((item) => item.asks_owner).length);
+}
+
+function tick() {
+  const now = new Date();
+  clock.textContent = now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  clock.dateTime = now.toISOString();
 }
 
 function start() {
+  const wanted = location.hash;
   shell?.destroy();
-  shell = (wide.matches ? desktop : panels)(stage, { onChange: mark });
-  const wanted = location.hash.slice(1);
-  shell.show("home");
-  if (APPS[wanted] && !["home", "task"].includes(wanted)) shell.show(wanted);
+  shell = (wide.matches ? desktop : panels)(stage, bar, { onChange: mark });
+  const first = firstVisit();
+  if (!route(wanted) && first) shell.show(DEFAULT_APP);
 }
 
-dock.append(
-  ...Object.entries(APPS).filter(([, app]) => app.menu).map(([id, app]) => h("button", {
-    type: "button", "data-app": id, onclick: () => shell.show(id),
-  }, icon(app.icon), h("span", {}, app.title), id === "home" ? h("span", { class: "badge-count", hidden: true }) : null)),
-);
 wide.addEventListener("change", start);
+addEventListener("hashchange", () => route(location.hash));
 setInterval(() => {
   if (document.hidden) return;
   invalidate();
   shell.refresh();
   badge();
 }, REFRESH_MS);
+setInterval(tick, CLOCK_MS);
+tick();
 start();
 badge();

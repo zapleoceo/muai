@@ -1,119 +1,160 @@
-/** Рабочий стол: перетаскиваемые окна; положение помнит только этот браузер. */
-import { APPS, windowKey } from "../apps.js";
+/** Рабочий стол: значки приложений на фоне, окна поверх, панель задач внизу.
+ * Окно можно двигать за заголовок, тянуть за угол, свернуть в панель, развернуть и закрыть. */
+import { APPS, titleOf, windowKey } from "../apps.js";
 import { h } from "../dom.js";
 import { icon } from "../icons.js";
+import { clamp, drag, loadDesk, saveDesk } from "./layout.js";
+import { launcher } from "./launcher.js";
+import { taskbar } from "./taskbar.js";
 
-const STORE = "console.windows.v2";
-const clamp = (value, max) => Math.min(Math.max(value, 0), Math.max(max, 0));
+// у карточек задач одно место на всех: их много и они короткоживущие
+const rectKey = (key) => (key.startsWith("task:") ? "task" : key);
 
-function savedLayout() {
-  try {
-    return JSON.parse(localStorage.getItem(STORE)) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-function drag(frame, handle, stage, done) {
-  handle.addEventListener("pointerdown", (start) => {
-    if (start.target.closest("button")) return;
-    const dx = start.clientX - frame.offsetLeft;
-    const dy = start.clientY - frame.offsetTop;
-    const move = (event) => {
-      frame.style.left = `${clamp(event.clientX - dx, stage.clientWidth - 80)}px`;
-      frame.style.top = `${clamp(event.clientY - dy, stage.clientHeight - 40)}px`;
-    };
-    const up = () => {
-      removeEventListener("pointermove", move);
-      removeEventListener("pointerup", up);
-      done();
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-  });
-}
-
-export function desktop(stage, { onChange }) {
+export function desktop(stage, bar, { onChange }) {
+  const memory = loadDesk();
   const open = new Map();
-  const wallpaper = h("div", { class: "wallpaper", "data-window": "home" });
-  stage.append(wallpaper);
-  let home = null;
-  const layout = savedLayout();
   let top = 1;
+  let active = null;
+  const panel = taskbar(bar, { launch: (id) => show(id), toggle });
+  stage.append(launcher({ open: (id) => show(id), className: "desktop" }));
 
   function save() {
     for (const [key, w] of open) {
       const f = w.frame;
-      layout[key.startsWith("task:") ? "task" : key] = [f.offsetLeft, f.offsetTop, f.offsetWidth, f.offsetHeight];
+      if (!w.min && !w.max) memory.rects[rectKey(key)] = [f.offsetLeft, f.offsetTop, f.offsetWidth, f.offsetHeight];
     }
-    localStorage.setItem(STORE, JSON.stringify(layout));
+    memory.open = [...open.values()].sort((a, b) => a.z - b.z)
+      .map((w) => ({ id: w.id, params: w.params, min: w.min, max: w.max }));
+    saveDesk(memory);
+  }
+
+  function sync() {
+    for (const [key, w] of open) {
+      w.frame.hidden = w.min;
+      w.frame.classList.toggle("focused", key === active);
+    }
+    panel.sync([...open].map(([key, w]) => ({ key, id: w.id, title: w.title, min: w.min, active: key === active })));
+    onChange(active);
+    save();
+  }
+
+  function topmost() {
+    const shown = [...open].filter(([, w]) => !w.min).sort(([, a], [, b]) => b.z - a.z);
+    return shown.length ? shown[0][0] : null;
   }
 
   function focus(key) {
-    for (const [other, w] of open) w.frame.classList.toggle("focused", other === key);
-    open.get(key).frame.style.zIndex = String(++top);
-    onChange(key);
+    const w = open.get(key);
+    if (active === key && !w.min && w.z === top) return;
+    w.min = false;
+    w.z = ++top;
+    w.frame.style.zIndex = String(w.z);
+    active = key;
+    sync();
+  }
+
+  function minimize(key) {
+    open.get(key).min = true;
+    if (active === key) active = topmost();
+    sync();
+  }
+
+  /** Кнопка в панели: свёрнутое — показать, активное — свернуть, закрытое другими — поднять. */
+  function toggle(key) {
+    if (!open.get(key).min && active === key) return minimize(key);
+    raise(key);
+  }
+
+  function raise(key) {
+    const w = open.get(key);
+    const wasHidden = w.min;
+    focus(key);
+    if (wasHidden) w.view.refresh({ keepInput: true });
+  }
+
+  function paintMax(w) {
+    w.frame.classList.toggle("maximized", w.max);
+    w.maxButton.setAttribute("aria-label", w.max ? "Восстановить" : "Развернуть");
+    w.maxButton.replaceChildren(icon(w.max ? "restore" : "max"));
+  }
+
+  function maximize(key) {
+    const w = open.get(key);
+    if (!w.max) save();
+    w.max = !w.max;
+    paintMax(w);
+    focus(key);
+    save();
   }
 
   function close(key) {
     save();
-    open.get(key)?.frame.remove();
+    open.get(key).frame.remove();
     open.delete(key);
-    onChange(null);
+    if (active === key) active = topmost();
+    sync();
   }
 
-  /** Без сохранённого места: первое окно и сводка — во весь стол, остальные — у правого края лесенкой. */
-  function initial(id, size) {
+  /** Без сохранённого места: первое окно — правые 70% стола, остальные — у правого края лесенкой. */
+  function initial([w, hh]) {
     const offset = open.size * 28;
     if (open.size === 0) return [stage.clientWidth * 0.3, 16, stage.clientWidth * 0.7 - 16, stage.clientHeight - 32];
-    const [w, hh] = size;
     return [stage.clientWidth - w - 16 - offset, 16 + offset, w, Math.max(hh, stage.clientHeight * 0.6)];
   }
 
-  function place(frame, id, size) {
-    const [x, y, w, hh] = layout[id] && !(id === "task" && open.size > 1)
-      ? layout[id] : initial(id, size);
-    const width = Math.min(w, stage.clientWidth - 16);
-    const height = Math.min(hh, stage.clientHeight - 16);
-    frame.style.width = `${width}px`;
-    frame.style.height = `${height}px`;
+  function place(frame, key, id) {
+    const twin = id === "task" && [...open.keys()].some((k) => k.startsWith("task:"));
+    const [x, y, w, hh] = memory.rects[rectKey(key)] && !twin ? memory.rects[rectKey(key)] : initial(APPS[id].size);
+    frame.style.width = `${Math.min(w, stage.clientWidth - 16)}px`;
+    frame.style.height = `${Math.min(hh, stage.clientHeight - 16)}px`;
     frame.style.left = `${clamp(x, stage.clientWidth - 80)}px`;
     frame.style.top = `${clamp(y, stage.clientHeight - 40)}px`;
   }
 
-  function showHome() {
-    for (const key of [...open.keys()]) close(key);
-    home ??= APPS.home.render(wallpaper, { params: {}, open: show });
-    onChange("home");
-  }
-
-  function show(id, params = {}) {
-    if (APPS[id].desktop) return showHome();
+  function show(id, params = {}, restore = null) {
     const key = windowKey(id, params);
-    if (open.has(key)) return focus(key);
+    if (open.has(key)) return raise(key);
+    const title = titleOf(id, params);
     const body = h("div", { class: "body" });
-    const frame = h("section", { class: "window", "data-window": key, "aria-label": APPS[id].title });
-    const toggle = () => frame.classList.toggle("maximized");
-    const bar = h("header", { class: "titlebar", ondblclick: toggle }, h("h2", {}, APPS[id].title),
-      h("button", { type: "button", "aria-label": "Развернуть", onclick: toggle }, icon("max")),
+    const frame = h("section", { class: "window", "data-window": key, "aria-label": title });
+    const maxButton = h("button", { type: "button", onclick: () => maximize(key) });
+    const head = h("header", { class: "titlebar", ondblclick: (e) => { if (!e.target.closest("button")) maximize(key); } },
+      h("h2", {}, title),
+      h("button", { type: "button", "aria-label": "Свернуть", onclick: () => minimize(key) }, icon("min")),
+      maxButton,
       h("button", { type: "button", "aria-label": "Закрыть", onclick: () => close(key) }, icon("close")));
-    frame.append(bar, body);
-    place(frame, id, APPS[id].size);
+    frame.append(head, body);
+    place(frame, key, id);
+    const w = { id, params, title, frame, maxButton, min: Boolean(restore?.min), max: Boolean(restore?.max), z: 0, view: null };
+    paintMax(w);
+    open.set(key, w);
     stage.append(frame);
-    const view = APPS[id].render(body, { params, open: show });
-    open.set(key, { frame, view });
+    w.view = APPS[id].render(body, { params, open: show });
     frame.addEventListener("pointerdown", () => focus(key));
     frame.addEventListener("pointerup", save);
-    drag(frame, bar, stage, save);
-    focus(key);
+    drag(frame, head, stage, { done: save, locked: () => w.max });
+    if (!w.min) return focus(key);
+    w.z = ++top;
+    w.frame.style.zIndex = String(w.z);
+    sync();
   }
+
+  for (const saved of [...memory.open]) {
+    const known = Object.hasOwn(APPS, saved?.id ?? "");
+    const ok = saved?.id === "task" ? saved.params?.room && saved.params?.taskId : known && !APPS[saved.id].hidden;
+    if (ok) show(saved.id, saved.params ?? {}, saved);
+  }
+  addEventListener("pagehide", save);
 
   return {
     show,
-    refresh: () => {
-      home?.refresh({ keepInput: true });
-      open.forEach((w) => w.view.refresh({ keepInput: true }));
+    refresh: () => open.forEach((w) => { if (!w.min) w.view.refresh({ keepInput: true }); }),
+    destroy: () => {
+      save();
+      removeEventListener("pagehide", save);
+      panel.destroy();
+      open.clear();
+      stage.replaceChildren();
     },
-    destroy: () => { save(); open.clear(); stage.replaceChildren(); },
   };
 }
