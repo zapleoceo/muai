@@ -4,10 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import Text, cast, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.telegram_react.match import marked_chat_id, stored_chat_ids
 
 # A bounded window keeps the query on the occurred_at index instead of the whole table.
 WINDOW = timedelta(days=7)
@@ -31,11 +32,15 @@ async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10) -> list
         anchor = await db.get(EventRow, up_to_event_id)
         if anchor is None:
             return []
-        rows = (await db.scalars(select(EventRow).where(
+        # Text, like the (metadata->>'chat_id') indexes (046): supergroup ids overflow INTEGER.
+        # Both spellings of the chat id are looked up, then only rows of this very chat kept:
+        # a raw channel id can equal a user's id.
+        found = (await db.scalars(select(EventRow).where(
             EventRow.source == "telegram", EventRow.id <= up_to_event_id,
             EventRow.occurred_at >= anchor.occurred_at - WINDOW,
-            EventRow.metadata_["chat_id"].as_integer() == chat_id).order_by(
-            EventRow.occurred_at.desc(), EventRow.id.desc()).limit(limit))).all()
+            cast(EventRow.metadata_["chat_id"].as_string(), Text).in_(stored_chat_ids(chat_id)))
+            .order_by(EventRow.occurred_at.desc(), EventRow.id.desc()).limit(limit * 3))).all()
+    rows = [r for r in found if marked_chat_id(r.metadata_ or {}) == chat_id][:limit]
     return [ChatLine((r.metadata_ or {}).get("direction") == "sent",
                      str((r.metadata_ or {}).get("author_label") or ""),
                      _body(r.content_text or "")) for r in reversed(rows)]

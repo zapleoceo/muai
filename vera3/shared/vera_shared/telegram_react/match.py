@@ -8,7 +8,10 @@ from zoneinfo import ZoneInfo
 
 from vera_shared.db.react_rules import ACTIONS, Rule
 
-__all__ = ["ACTIONS", "Incoming", "incoming_from_event", "match"]
+__all__ = ["ACTIONS", "Incoming", "incoming_from_event", "marked_chat_id", "match",
+           "stored_chat_ids"]
+# Telethon's marked peer ids: user id as is, basic group -id, channel/supergroup -(10**12 + id).
+_CHANNEL_SHIFT = 10**12
 
 
 @dataclass(frozen=True)
@@ -30,13 +33,39 @@ def _body(content: str) -> str:
     return body if sep else content
 
 
+def marked_chat_id(meta: dict[str, Any]) -> int | None:
+    """One id per chat, as dialog.id: live rows store the raw entity id, backfill the marked one."""
+    raw = meta.get("chat_id")
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return None
+    if raw < 0:
+        return raw
+    chat_type = meta.get("chat_type") or ""
+    if chat_type in ("chat", "chatfull"):
+        return -raw
+    if chat_type.startswith("channel"):
+        return -(_CHANNEL_SHIFT + raw)
+    if chat_type == "user" or meta.get("chat_kind") == "private":
+        return raw
+    return None
+
+
+def stored_chat_ids(marked: int) -> tuple[str, ...]:
+    """Both spellings a chat may have in events.metadata (marked, and raw from the live path)."""
+    if marked <= -_CHANNEL_SHIFT:
+        return (str(marked), str(-marked - _CHANNEL_SHIFT))
+    if marked < 0:
+        return (str(marked), str(-marked))
+    return (str(marked),)
+
+
 def incoming_from_event(event: Any) -> Incoming | None:
     """Only received Telegram messages; everything else (own, other sources) is None."""
     meta = event.metadata_ or {}
     if event.source != "telegram" or meta.get("direction") != "received":
         return None
-    chat_id = meta.get("chat_id")
-    if not isinstance(chat_id, int):
+    chat_id = marked_chat_id(meta)
+    if chat_id is None:
         return None
     return Incoming(event_id=event.id, chat_id=chat_id, chat_kind=meta.get("chat_kind") or "",
                     chat_title=meta.get("chat_title") or "", sender_id=meta.get("sender_id"),
