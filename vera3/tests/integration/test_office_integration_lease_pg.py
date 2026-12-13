@@ -75,7 +75,7 @@ async def _taken_over(db):
         await s.commit()
     with pytest.raises(StaleLease):
         await report(ex.holder, run, "broker: после потери аренды")
-    # офер этой эпохи уже accepted: диспетчер E4 задачу заново не предлагает
+    # аренда истекла в in_progress — это не возврат в open: эпоха не сдвигается (сторож E6)
     assert await live.offer_due(router(), "main", "t1") == 0
     claude = (await register_instance(principal="claude"))["instance"]
     await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,

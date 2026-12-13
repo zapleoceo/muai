@@ -166,9 +166,14 @@ async def test_broker_refusal_ends_in_a_fenced_release_without_a_run(pg_db, bind
     assert events[-1][1] == f"checkpoint: {note}"
     assert [(o.state, o.accepted_fencing) for o in offers] == [("accepted", 1)]
     assert broker.started == [] and runner.executors[BROKER].runs == {}
-    # Текущее поведение: принятый офер остаётся в эпохе 1, и боевой проход эту задачу
-    # больше не предлагает (эпоха после release не сдвигается) — см. отчёт ревьюеру.
+    # Возврат в open сдвигает эпоху (#160), но брокер, вернувший задачу, её снова не
+    # получает: другого исполнителя нет — офера нет, задача ждёт claim или сторожа.
     assert await live.offer_due(_router(access), "main", "t1") == 0
+    assert await live.offer_due(_router(access), "main", "t1") == 0
+    from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
+
+    async with pg_db() as s:
+        assert (await s.get(OfficeTaskDispatchRow, ("main", "t1"))).offer_epoch == 2
 
 
 async def test_disabled_profile_declines_the_offer_before_any_lease(pg_db):
