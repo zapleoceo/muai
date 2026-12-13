@@ -118,7 +118,8 @@ async def room_oauth_consent(request: Request) -> Response:
         title, button = "Connect Claude Duet to Telegram?", "Authorize Telegram access"
         scopes = set(data["scopes"])
         permissions = [label for scope, label in ((duet.READ, "list dialogs and read history"),
-                                                   (duet.SEARCH, "search messages"))
+                                                   (duet.SEARCH, "search messages"),
+                                                   (duet.RULES, "manage Vera's reaction rules"))
                        if scope in scopes]
         scope_note = "Telegram permissions: " + (", ".join(permissions) or "sending only") + "."
         if duet.SEND in scopes:

@@ -1711,3 +1711,7 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
 ## Миграция 080: ожидания отправки Claude Duet (2026-12-13)
 
 `infra/migrations/080_telegram_duet_pending.sql` создаёт новую пустую таблицу `telegram_duet_pending`: отправки в Telegram, которые ждут кнопки владельца в боте Веры (см. `telegram-duet.md`). Накатить до выкладки кода: `scripts/apply_migration.sh infra/migrations/080_telegram_duet_pending.sql`. В `.env` нужен `DUET_APPROVAL_SECRET`: случайная строка, создаётся на сервере, выводить её нельзя. Её получают только bot-telegram и ingestor-telegram. Пока секрета нет, бот превью не показывает, а ингестор отказывает в отправке.
+
+## Миграция 082: правила реакции на новые сообщения Telegram (2026-12-13)
+
+`082_telegram_react.sql` создаёт три пустые таблицы: `telegram_react_rules`, `telegram_react_log` и `telegram_react_cursor`. Роли `vera_ro` они не выданы и явно отозваны, включая последовательности. Применять через `scripts/apply_migration.sh` до выкладки кода. Проверка: `has_table_privilege('vera_ro','telegram_react_rules','SELECT') = false`. Код из PR-A ничего не запускает: цикл реакции появится в PR-B и включается только флагом `TELEGRAM_REACT_ENABLED=1`. Описание — в [telegram-react.md](telegram-react.md).

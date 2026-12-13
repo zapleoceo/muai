@@ -25,6 +25,7 @@ async def reset_schema(conn: AsyncConnection) -> None:
         models_office_registry,
         models_office_routing,
         models_pair_roles,
+        models_react,
         models_room,
         models_room_lease,
         models_sources,
