@@ -7,7 +7,7 @@ kept, encrypted like a pending send, and only until the bot shows the notice; th
 journal never holds text.
 
 Statuses: CLAIMED (claimed, may be in Telegram right now) → NOTICE (sent, notice due) →
-SHOWN (notice shown, text cleared); UNKNOWN when Telegram's answer was lost. A claim
+SHOWING (the bot is sending it) → SHOWN (notice shown, text cleared); UNKNOWN when Telegram's answer was lost. A claim
 refused before Telegram is released so the same request_id can be tried again.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from vera_shared.timeutil import utc_naive_now
 PREVIEW_CHARS = 80
 CLAIMED = "direct_claimed"
 NOTICE = "direct_notice"
+SHOWING = "direct_showing"
 SHOWN = "direct_shown"
 UNKNOWN = "direct_unknown"
 
@@ -106,8 +107,23 @@ async def unshown() -> list[pending.Pending]:
         return [pending._snapshot(r) for r in rows]
 
 
-async def shown(notice_id: str, notice_message_id: int) -> None:
+async def _move(notice_id: str, frm: str, to: str, **values: object) -> bool:
     async with get_session() as db:
-        await db.execute(update(DuetPendingSend).where(
-            DuetPendingSend.id == notice_id, DuetPendingSend.status == NOTICE).values(
-            status=SHOWN, text=None, notice_message_id=notice_message_id))
+        done = await db.execute(update(DuetPendingSend).where(
+            DuetPendingSend.id == notice_id, DuetPendingSend.status == frm).values(
+            status=to, **values))
+        return done.rowcount == 1
+
+
+async def take_notice(notice_id: str) -> bool:
+    """Claim the notice before the bot sends it, so a failed write after sending never repeats it."""
+    return await _move(notice_id, NOTICE, SHOWING)
+
+
+async def untake_notice(notice_id: str) -> None:
+    """The bot could not send it: leave it due for the next pass."""
+    await _move(notice_id, SHOWING, NOTICE)
+
+
+async def shown(notice_id: str, notice_message_id: int) -> None:
+    await _move(notice_id, SHOWING, SHOWN, text=None, notice_message_id=notice_message_id)
