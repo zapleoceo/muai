@@ -31,8 +31,17 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         .with_for_update())).scalars().all()
 
 
+async def offer_address(s: AsyncSession, offer_id: str) -> tuple[str, str, str] | None:
+    """(room, task_id, executor_id) без загрузки объекта: сам офер читается под блокировкой."""
+    row = (await s.execute(select(OfficeOfferRow.room, OfficeOfferRow.task_id,
+                                  OfficeOfferRow.executor_id)
+                           .where(OfficeOfferRow.offer_id == offer_id))).one_or_none()
+    return (row[0], row[1], row[2]) if row is not None else None
+
+
 async def offer_for_update(s: AsyncSession, offer_id: str) -> OfficeOfferRow | None:
-    return await s.get(OfficeOfferRow, offer_id, with_for_update=True)
+    return await s.get(OfficeOfferRow, offer_id, with_for_update=True,
+                       populate_existing=True)
 
 
 async def withdraw_open(s: AsyncSession, room: str, task_id: str, now: datetime,

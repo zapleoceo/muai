@@ -1,5 +1,7 @@
 """Оферы для office_wait: только живому ready и только по проектам, ещё стоящим в канарейке
-(снятие флага прекращает выдачу сразу, room #8903)."""
+(снятие флага прекращает выдачу при следующем вызове). Офер всегда непрозрачен — id,
+эпоха и срок: название и проект задачи исполнитель узнаёт только из подтверждённого
+office_accept (Dot room #8918, #8939)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,13 +19,13 @@ MAX_OFFERS = 8
 
 async def deliverable_offers(s: AsyncSession, executor_id: str,
                              now: datetime) -> list[dict[str, Any]]:
-    rows = (await s.execute(select(OfficeOfferRow, RoomTaskRow.project, RoomTaskRow.title)
+    rows = (await s.execute(select(OfficeOfferRow, RoomTaskRow.project)
                             .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
                                   & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
                             .where(OfficeOfferRow.executor_id == executor_id,
                                    OfficeOfferRow.state == "sent",
                                    OfficeOfferRow.expires_at > now)
                             .order_by(OfficeOfferRow.sent_at).limit(MAX_OFFERS))).all()
-    return [{"offer_id": o.offer_id, "offer_epoch": o.offer_epoch, "task_id": o.task_id,
-             "round": o.round, "expires_at": o.expires_at.isoformat(), "title": title}
-            for o, project, title in rows if is_canary(project)]
+    return [{"offer_id": o.offer_id, "offer_epoch": o.offer_epoch,
+             "expires_at": o.expires_at.isoformat()}
+            for o, project in rows if is_canary(project)]

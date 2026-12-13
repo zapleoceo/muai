@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 
 @runtime_checkable
 class ExecutorDirectory(Protocol):
@@ -19,3 +21,13 @@ class EmptyDirectory:
 
     async def snapshots(self, now: datetime) -> tuple[Any, ...]:
         return ()
+
+
+@runtime_checkable
+class ProjectAccess(Protocol):
+    """Подтверждённые доверенной проверкой проекты экземпляра текущей эпохи. session —
+    транзакция office_accept: реализация читает в ней, а отзыв берёт исключительную
+    блокировку политики (office/routing/policy_lock), поэтому проверка атомарна (#8917)."""
+
+    async def verified(self, executor_id: str, epoch: int, now: datetime, *,
+                       session: AsyncSession | None = None) -> frozenset[str]: ...
