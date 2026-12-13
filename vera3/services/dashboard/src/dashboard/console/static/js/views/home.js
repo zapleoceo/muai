@@ -7,7 +7,8 @@ import { invalidate, snapshot } from "../store.js";
 import { agentName, plural, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
-const ANSWERABLE = ["open", "answered"];
+// answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
+const ANSWERABLE = ["open"];
 const WRONG_LIMIT = 3;
 
 function hourLabel(iso) {
@@ -84,8 +85,8 @@ function people(overview) {
   const busy = overview.executors.filter((e) => e.state === "busy")
     .map((e) => `${agentName(e.agent)} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
   const away = overview.executors.filter((e) => e.state === "offline").map((e) => agentName(e.agent));
-  const parts = [busy.length ? `Работают: ${busy.join(", ")}` : "Сейчас никто не работает"];
-  if (away.length) parts.push(`не на связи: ${away.join(", ")}`);
+  const parts = [busy.length ? `Задачи в аренде: ${busy.join(", ")}` : "Нет задач с активной арендой"];
+  if (away.length) parts.push(`без событий больше 15 минут: ${away.join(", ")}`);
   return h("p", { class: "muted" }, `${parts.join("; ")}.`);
 }
 

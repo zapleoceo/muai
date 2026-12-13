@@ -36,7 +36,8 @@ async def test_card_shows_events_questions_and_actions(sqlite_db):
         card = (await c.get(CARD)).json()
         missing = await c.get("/console/api/tasks/main/nope")
     assert missing.status_code == 404
-    assert card["questions"][0]["question"] == "Какой домен?"
+    assert [(q["question"], q["status"]) for q in card["questions"]] == [
+        ("Какой порт?", "answered"), ("Какой домен?", "open")]
     assert {"claimed", "progress", "question"} <= {e["kind"] for e in card["events"]}
     assert card["actions"] == ["continue", "snooze", "pause", "cancel"]
     assert "abcdef123456" not in str(card)

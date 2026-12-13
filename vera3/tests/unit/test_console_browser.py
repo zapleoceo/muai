@@ -85,7 +85,11 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await page.get_by_text("Какой домен?").wait_for()
     assert await page.locator(".window").count() == 0
     assert await page.locator("b:text('задача')").count() == 0
-    await page.locator("[data-window='home']").get_by_text("Работают:").wait_for()
+    home = page.locator("[data-window='home']")
+    await home.get_by_text("Задачи в аренде:").wait_for()
+    # на карточке вопрос open и вопрос answered: ответить можно только на первый
+    assert await home.get_by_role("button", name="Ответить").count() == 1
+    assert await home.get_by_text("Какой порт?").count() == 0
     await shot(page, f"{width}-home")
 
     dock = page.locator("#dock")
@@ -93,6 +97,7 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await page.locator("[data-task='T-held']").click()
     card = page.locator("[data-window='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
+    assert await card.get_by_role("button", name="Ответить").count() == 1
     await card.locator("[data-action='pause']").click()
     await card.get_by_label("Причина").fill("проверка пульта")
     await card.get_by_label("Причина").press("Enter")

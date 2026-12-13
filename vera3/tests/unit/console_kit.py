@@ -43,6 +43,9 @@ async def seed_tasks(now: datetime | None = None) -> int:
                                  fencing_token=token, result="собран API, token=abcdef123456")
     await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=token,
                        next_action="прогнать браузер")
+    earlier = await questions.ask(room="main", task_id="T-held", agent="claude",
+                                  fencing_token=token, question="Какой порт?")
+    await questions.answer(room="main", task_id="T-held", qid=earlier["qid"], text="8080")
     asked = await questions.ask(room="main", task_id="T-held", agent="claude",
                                 fencing_token=token, question="Какой домен?")
     await tasks.claim(room="main", task_id="T-free", agent="codex", lease_seconds=60,

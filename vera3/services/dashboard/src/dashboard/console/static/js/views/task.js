@@ -10,7 +10,8 @@ const ACTIONS = {
   continue: "Вернуть в очередь", snooze: "Отложить", pause: "Пауза",
   resume: "Снять паузу", wait_resolve: "Ожидание снято", cancel: "Отменить задачу",
 };
-const ANSWERABLE = ["open", "answered"];
+// answered уже ждёт исполнителя: форма ответа — только у open
+const ANSWERABLE = ["open"];
 // в ходе работы показываем то, что двигает задачу; продления аренды и служебные отметки — нет
 const STORY = new Set(["created", "claimed", "progress", "question", "answered", "blocked", "unblocked",
   "handoff_offer", "handoff_accept", "paused", "resumed", "done", "cancelled", "released", "waiting"]);
