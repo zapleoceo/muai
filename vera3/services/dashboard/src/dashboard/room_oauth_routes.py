@@ -53,7 +53,8 @@ def _ready() -> bool:
         os.environ.get("INTERNAL_SECRET"))
 
 
-async def _internal(method: str, *, ticket: str, actor: str | None = None) -> httpx.Response:
+async def _internal(method: str, *, ticket: str, actor: str | None = None,
+                    source_kind: str | None = None) -> httpx.Response:
     async with httpx.AsyncClient(
             base_url=os.environ.get("ROOM_OAUTH_INTERNAL_URL", "http://mcp:8000"),
             timeout=8) as client:
@@ -62,7 +63,8 @@ async def _internal(method: str, *, ticket: str, actor: str | None = None) -> ht
             return await client.get("/oauth/internal/consent", params={"ticket": ticket},
                                     headers=headers)
         return await client.post("/oauth/internal/consent",
-                                 json={"ticket": ticket, "actor": actor}, headers=headers)
+                                 json={"ticket": ticket, "actor": actor,
+                                       "source_kind": source_kind}, headers=headers)
 
 
 @router.get("/room/oauth/consent")
@@ -92,6 +94,9 @@ async def room_oauth_consent(request: Request) -> Response:
         return HTMLResponse("Unsupported redirect URI", status_code=400, headers=HEADERS)
     actors = "".join(f"<option value='{html.escape(a)}'>{html.escape(a)}</option>"
                      for a in data["actors"])
+    # Род автора событий (076): сервисы и проверки не попадают в исполнители пульта.
+    kinds = "".join(f"<option value='{html.escape(k)}'{' selected' if k == 'agent' else ''}>"
+                    f"{html.escape(k)}</option>" for k in data.get("source_kinds", ["agent"]))
     memory = data.get("realm") == "memory"
     title, scope_note, button = (
         ("Allow access to Vera personal memory?",
@@ -110,6 +115,7 @@ async def room_oauth_consent(request: Request) -> Response:
         "<form method='post'>"
         f"<input type='hidden' name='ticket' value='{html.escape(ticket)}'>"
         f"<label>Agent identity <select name='actor'>{actors}</select></label>"
+        f"<label>Writes as <select name='source_kind'>{kinds}</select></label>"
         f"<button type='submit'>{button}</button></form>",
         headers=_consent_headers(callback_origin))
 
@@ -123,7 +129,8 @@ async def room_oauth_approve(request: Request) -> Response:
         return HTMLResponse("Invalid origin", status_code=403, headers=HEADERS)
     form = await request.form()
     response = await _internal("POST", ticket=str(form.get("ticket", "")),
-                               actor=str(form.get("actor", "")))
+                               actor=str(form.get("actor", "")),
+                               source_kind=str(form.get("source_kind") or "agent"))
     if response.status_code != 200:
         return HTMLResponse("Authorization request expired", status_code=400,
                             headers=HEADERS)

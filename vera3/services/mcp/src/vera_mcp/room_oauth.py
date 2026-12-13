@@ -67,7 +67,13 @@ from vera_mcp.room_oauth_config import (
     validate_config,
 )
 from vera_mcp.room_oauth_consent import RoomOAuthConsentMixin
-from vera_mcp.room_oauth_grant import expiry_after, grant_alive, grant_hash
+from vera_mcp.room_oauth_grant import (
+    RoomAccessToken,
+    expiry_after,
+    grant_alive,
+    grant_hash,
+)
+from vera_mcp.room_source_kind import static_source_kind
 
 __all__ = [
     "ACCESS_SECONDS", "CODE_SECONDS", "INTERNAL_AGENTS", "MAX_CLIENT_METADATA_BYTES",
@@ -149,7 +155,7 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             await db.delete(row)
             await db.flush()
             return await self._issue(db, client.client_id, row.actor, authorization_code.scopes,
-                                     authorization_code.resource)
+                                     authorization_code.resource, row.source_kind)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull,
                                  refresh_token: str) -> RefreshToken | None:
@@ -181,21 +187,22 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                 RoomOAuthGrant.family_id == row.family_id))
             await db.flush()
             return await self._issue(db, client.client_id, row.actor, requested,
-                                     stored.get("resource", RESOURCE))
+                                     stored.get("resource", RESOURCE), row.source_kind)
 
-    async def load_access_token(self, token: str) -> AccessToken | None:
+    async def load_access_token(self, token: str) -> RoomAccessToken | None:
         """Токен комнаты. Его зовёт SDK перед комнатой, поэтому грант памяти здесь — None."""
         # Existing room-only keys remain valid while clients migrate.
         legacy_actor = match_token(token, load_room_tokens())
         if legacy_actor:
-            return AccessToken(token=token, client_id="legacy-room", scopes=SCOPES,
-                               resource=RESOURCE, subject=legacy_actor)
+            return RoomAccessToken(token=token, client_id="legacy-room", scopes=SCOPES,
+                                   resource=RESOURCE, subject=legacy_actor,
+                                   source_kind=static_source_kind(legacy_actor))
         return await self.load_realm_token(token, ROOM)
 
-    async def load_memory_token(self, token: str) -> AccessToken | None:
+    async def load_memory_token(self, token: str) -> RoomAccessToken | None:
         return await self.load_realm_token(token, MEMORY)
 
-    async def load_realm_token(self, token: str, realm: str) -> AccessToken | None:
+    async def load_realm_token(self, token: str, realm: str) -> RoomAccessToken | None:
         async with get_session() as db:
             row = await db.get(RoomOAuthGrant, grant_hash(token))
             if not grant_alive(row) or row.kind != "access":
@@ -204,9 +211,10 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             resource = data.get("resource", RESOURCE)
             if realm_of_resource(resource) != realm or row.actor not in actors_for(realm):
                 return None
-            return AccessToken(token=token, client_id=row.client_id, scopes=data["scopes"],
-                               expires_at=int(row.expires_at.replace(tzinfo=UTC).timestamp()),
-                               resource=resource, subject=row.actor)
+            return RoomAccessToken(
+                token=token, client_id=row.client_id, scopes=data["scopes"],
+                expires_at=int(row.expires_at.replace(tzinfo=UTC).timestamp()),
+                resource=resource, subject=row.actor, source_kind=row.source_kind)
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         async with get_session() as db:
@@ -218,7 +226,7 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                          row.client_id, row.actor)
 
     async def _issue(self, db, client_id: str, actor: str, scopes: list[str],
-                     resource: str | None) -> OAuthToken:
+                     resource: str | None, source_kind: str) -> OAuthToken:
         realm = realm_of_resource(resource)
         if realm is None or actor not in actors_for(realm):
             raise TokenError("invalid_grant")
@@ -232,7 +240,8 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                                   client_id=client_id, actor=actor,
                                   data_json=json.dumps({"scopes": scopes,
                                                         "resource": RESOURCES[realm]}),
-                                  expires_at=expiry_after(ttl), family_id=family))
+                                  expires_at=expiry_after(ttl), family_id=family,
+                                  source_kind=source_kind))
         log.info("OAuth grant issued: realm=%s client=%r actor=%r scopes=%s",
                  realm, client_id, actor, " ".join(scopes))
         return OAuthToken(access_token=access, expires_in=ACCESS_SECONDS,

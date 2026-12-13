@@ -24,3 +24,16 @@ async def last_seen(s: AsyncSession, since: datetime) -> dict[str, datetime]:
          .where(RoomTaskEventRow.at >= since, RoomTaskEventRow.agent.is_not(None))
          .group_by(RoomTaskEventRow.agent))
     return dict((await s.execute(q)).all())
+
+
+async def writer_kinds(s: AsyncSession, since: datetime) -> dict[str, str]:
+    """Последний явный род автора у каждого имени; имена только со строками до 076 — не здесь."""
+    ev = RoomTaskEventRow
+    q = (select(ev.agent, ev.source_kind, func.max(ev.id))
+         .where(ev.at >= since, ev.agent.is_not(None), ev.source_kind.is_not(None))
+         .group_by(ev.agent, ev.source_kind))
+    latest: dict[str, tuple[int, str]] = {}
+    for agent, kind, last_id in (await s.execute(q)).all():
+        if agent not in latest or last_id > latest[agent][0]:
+            latest[agent] = (last_id, kind)
+    return {agent: kind for agent, (_, kind) in latest.items()}

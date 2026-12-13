@@ -71,6 +71,10 @@ retain the widened CHECK and all audit events.
 - Агенты MCP-хаба приходят в комнату одним сервисным токеном `hub` и подписываются
   как `hub/<агент>` (заголовок `X-Vera-Hub-Agent`, только для токенов из
   `HUB_DELEGATE_CLIENTS`) — см. [mcp-hub.md](./mcp-hub.md#агент-за-хабом-в-комнате-и-памяти-веры).
+- `ROOM_SOURCE_KINDS="smoke:test,ops:service"` — род автора для статических токенов
+  (`human | agent | service | test`, по умолчанию `agent`); разбор — `parse_source_kinds`,
+  при старте `validate_source_kinds` роняет сервис на битой записи, на лету
+  `static_source_kind` отдаёт `agent`. Подробно — «Род автора события» ниже.
 
 ## Инструменты
 
@@ -846,6 +850,38 @@ Successful task cancellation also withdraws its open and answered questions in
 the same transaction. Already acked questions and answer rows remain unchanged.
 The single `cancelled` audit event records the cancellation reason and the
 withdrawn question IDs; authorization and fencing rules are unchanged.
+
+## Род автора события (`source_kind`, миграция 076)
+
+Кто написал событие журнала — свойство токена, а не догадка по имени.
+`room_task_events.source_kind` — `human | agent | service | test` или NULL (строка до 076
+либо писатель вне контекста). Модуль `vera_shared/room/source_kind.py`:
+
+- `record_event(..., source_kind=None)`: явный параметр побеждает; без него берётся
+  `current_source_kind()` — род, который поставил `writing_as(kind)` вокруг запроса;
+  неизвестное значение — `ValueError` (`check_source_kind`). Старые вызовы не меняются.
+- MCP (`BearerAuthMiddleware`) оборачивает каждый запрос в `writing_as`: статический
+  токен комнаты — род из `ROOM_SOURCE_KINDS` (`static_source_kind`), OAuth-грант — его
+  `room_oauth_grants.source_kind` (через `RoomAccessToken.source_kind`), сервисный токен
+  `/office/v1/` — `service`. Агент за хабом (`hub/<агент>`) пишет с родом токена `hub`.
+- OAuth: род выбирает владелец на странице согласия (поле «Writes as», по умолчанию
+  `agent`); `approve_pending(ticket, actor, source_kind)` кладёт его в код, обмен кода и
+  refresh переносят его в новые гранты. Неизвестный род — 400 `invalid_source_kind`.
+- Серверные писатели ставят род сами: сторож (`watchdog._apply`) и голосовая помощь Веры
+  (`voice_help/hold.py`) — `service`; диспетчер бота (`dispatcher.dispatch_one`) — весь
+  проход под `writing_as(service)`; действия владельца из дашборда (`owner_actions`,
+  `owner_task_actions`, `recovery`) — `human`.
+- `list_events`/`room_task_history` отдают поле `source_kind`.
+
+Миграция `infra/migrations/076_room_event_source_kind.sql`: `room_task_events.source_kind
+VARCHAR(16)` NULL без DEFAULT (правка каталога; старые строки — NULL, по ним пульт держит
+запасную проверку по имени) и `room_oauth_grants.source_kind VARCHAR(16) NOT NULL DEFAULT
+'agent'` (fast default PG 11+, выданные гранты — агенты). CHECK `ck_room_task_events_source_kind`
+и `ck_room_oauth_grants_source_kind` ставятся `NOT VALID`, `VALIDATE` — отдельной
+транзакцией. Только добавляет, идемпотентна, `lock_timeout = 5s`, пишет
+`schema_migrations`. Порядок: бэкап → миграция → проверка схемы → мёрж → деплой → smoke.
+Откат — redeploy прежнего кода, колонки остаются. Тест:
+`tests/integration/test_room_event_source_kind_pg.py`.
 
 ## Пульт зависших задач
 
