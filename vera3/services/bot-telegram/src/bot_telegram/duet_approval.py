@@ -18,6 +18,7 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramNetworkError,
+    TelegramServerError,
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
@@ -78,13 +79,13 @@ async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
         return
     try:
         sent = await bot.send_message(owner_id, direct_notice_html(item))
-    except TelegramNetworkError:
-        # No answer: Telegram may have shown it, so a resend could double it.
+    except (TelegramNetworkError, TelegramServerError):
+        # No answer, or a 5xx: Telegram may have shown it, so a resend could double it.
         log.warning("duet direct notice %s: outcome unknown, not resent", item.id)
         await direct.notice_unknown(item.id)
         return
     except TelegramAPIError:
-        # Telegram answered with a refusal: nothing was shown, the next pass tries again.
+        # A clear 4xx refusal (BadRequest, Forbidden, RetryAfter): nothing was shown, retry later.
         await direct.untake_notice(item.id)
         raise
     except Exception:
