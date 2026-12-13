@@ -9,7 +9,7 @@ const COLUMNS = [
   ["new", "Новые"],
   ["work", "В работе"],
   ["stuck", "Застряло"],
-  ["done", "Готово (сегодня)"],
+  ["done", "Готово за 24 ч"],
 ];
 const ALL_PROJECTS = "";
 const NO_PROJECT = "__none__";
@@ -53,9 +53,13 @@ function card(item, open) {
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
 }
 
-function column([id, title], items, open) {
+/** total — полный счёт сервера, если список колонки обрезан (готово: DONE_LIMIT). */
+function column([id, title], items, open, total = items.length) {
+  const cut = total > items.length
+    ? h("p", { class: "kmeta", "data-shown": "" }, `показано ${items.length} из ${total}`) : null;
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, String(items.length))),
+    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, String(total))),
+    cut,
     items.length
       ? h("ul", { class: "kcards" }, ...items.map((item) => card(item, open)))
       : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
@@ -88,7 +92,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     reload();
   }
 
-  function draw(groups, open, reload) {
+  function draw(groups, open, reload, doneDay = null) {
     // область общая со сводкой: перечитывается на каждой перерисовке
     prefs = { area: loadArea(), project: loadProject() };
     const every = Object.values(groups).flat();
@@ -96,7 +100,13 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
     const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
-      ...COLUMNS.map((col) => column(col, shown.filter((item) => columnOf(item) === col[0]), open)));
+      ...COLUMNS.map((col) => {
+        const items = shown.filter((item) => columnOf(item) === col[0]);
+        // полный счёт сервера знает только область; с фильтром проекта — то, что видно
+        const total = col[0] === "done" && prefs.project === ALL_PROJECTS && doneDay
+          ? Math.max(doneDay[prefs.area] ?? items.length, items.length) : items.length;
+        return column(col, items, open, total);
+      }));
     queueMicrotask(() => {
       if (firstColumn && !scrolled) {
         scrolled = true;

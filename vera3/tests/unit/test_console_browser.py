@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -236,6 +237,61 @@ async def test_summary_area_switch_is_shared_with_the_board(served, chromium, wi
     await summary_again.get_by_role("group", name="Область").get_by_role("button", name="Все").click()
     await summary_again.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     assert await summary_again.locator("[data-area-note]").count() == 0
+    assert problems == []
+
+
+async def test_closed_today_matches_between_summary_and_board(served, chromium):
+    for task_id, paths in (("C-1", None), ("C-2", None), ("C-W", ["D:/Projects/SintOS/api"])):
+        await tasks.claim(room="main", task_id=task_id, agent="codex", lease_seconds=60,
+                          title=task_id, paths=paths)
+        await tasks.release(room="main", task_id=task_id, agent="codex", fencing_token=1,
+                            status="done")
+    page, problems = await open_console(chromium, served, 1280)
+    summary = page.locator("[data-window='summary']")
+    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await open_app(page, 1280, "tasks")
+    board = page.locator("[data-window='tasks'] .board")
+    for area, closed in (("all", "3"), ("work", "1"), ("personal", "2")):
+        # окно «Задачи» может лежать поверх сводки: щелчок событием, без мыши
+        await summary.locator(f"[role='group'] [data-area='{area}']").dispatch_event("click")
+        await board.locator("[data-column='done'] .count").filter(has_text=closed).wait_for()
+        # сводка и доска перерисовываются независимо: ждём обе
+        await summary.locator("[data-figure='закрыто за 24 ч'] b").filter(
+            has_text=re.compile(f"^{closed}$")).wait_for()
+    await summary.locator("[role='group'] [data-area='all']").dispatch_event("click")
+    assert problems == []
+
+
+async def test_done_column_shows_the_full_count_and_how_many_are_listed(served, chromium,
+                                                                        monkeypatch):
+    from dashboard.console import queue_view
+
+    monkeypatch.setattr(queue_view, "DONE_LIMIT", 2)
+    for n in range(3):
+        await tasks.claim(room="main", task_id=f"P-{n}", agent="codex", lease_seconds=60, title=f"P-{n}")
+        await tasks.release(room="main", task_id=f"P-{n}", agent="codex", fencing_token=1, status="done")
+    for n in range(2):
+        await tasks.claim(room="main", task_id=f"W-{n}", agent="codex", lease_seconds=60,
+                          title=f"W-{n}", paths=["D:/Projects/SintOS/api"])
+        await tasks.release(room="main", task_id=f"W-{n}", agent="codex", fencing_token=1, status="done")
+    page, problems = await open_console(chromium, served, 1280)
+    summary = page.locator("[data-window='summary']")
+    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await open_app(page, 1280, "tasks")
+    done = page.locator("[data-window='tasks'] [data-column='done']")
+    for area, total in (("all", 5), ("work", 2), ("personal", 3)):
+        await summary.locator(f"[role='group'] [data-area='{area}']").dispatch_event("click")
+        await done.locator(".count").filter(has_text=str(total)).wait_for()
+        await summary.locator("[data-figure='закрыто за 24 ч'] b").filter(
+            has_text=re.compile(f"^{total}$")).wait_for()
+        listed = await done.locator("[data-task]").count()
+        note = done.locator("[data-shown]")
+        if listed < total:
+            assert await note.inner_text() == f"показано {listed} из {total}"
+        else:
+            assert await note.count() == 0
+    assert "Готово за 24 ч" in await done.locator("h2").inner_text()
+    await summary.locator("[role='group'] [data-area='all']").dispatch_event("click")
     assert problems == []
 
 
