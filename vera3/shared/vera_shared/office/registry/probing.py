@@ -93,7 +93,7 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         probe = await _next_probe(s, row, ident.epoch, now) if row.status in _PROBED_STATES else None
         row.last_seen_at = naive_at(now)
         await s.flush()
-        offers = (await deliverable_offers(s, row.executor_id, naive_at(now))
+        offers = (await deliverable_offers(s, row.executor_id, row.principal, naive_at(now))
                   if row.status == "ready" else [])
         out = {"offers": offers, "probes": [probe] if probe else [], "cursor": str(ident.epoch),
                "status": row.status,

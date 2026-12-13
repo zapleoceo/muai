@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared.db.engine import get_session
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.rows import naive_at
@@ -19,13 +21,18 @@ from vera_shared.office.routing.policy import ExecutorSnapshot
 
 @runtime_checkable
 class ProjectAccess(Protocol):
-    async def verified(self, executor_id: str, epoch: int, now: datetime) -> frozenset[str]: ...
+    """session — транзакция office_accept: реализация читает в ней (и отзыв берёт
+    исключительную блокировку политики, policy_lock), чтобы проверка была атомарной."""
+
+    async def verified(self, executor_id: str, epoch: int, now: datetime, *,
+                       session: AsyncSession | None = None) -> frozenset[str]: ...
 
 
 class NoVerifiedAccess:
     """Нет доверенной проверки доступа к проекту — возможность неизвестна, проект не в снимке."""
 
-    async def verified(self, executor_id: str, epoch: int, now: datetime) -> frozenset[str]:
+    async def verified(self, executor_id: str, epoch: int, now: datetime, *,
+                       session: AsyncSession | None = None) -> frozenset[str]:
         return frozenset()
 
 

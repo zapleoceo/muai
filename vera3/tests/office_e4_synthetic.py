@@ -11,7 +11,8 @@ from sqlalchemy import select
 class SyntheticAccess:
     """Заглушка доверенной проверки: доступ к office подтверждён всем."""
 
-    async def verified(self, executor_id: str, epoch: int, now: datetime) -> frozenset[str]:
+    async def verified(self, executor_id: str, epoch: int, now: datetime, *,
+                       session: object = None) -> frozenset[str]:
         return frozenset({"office"})
 
 

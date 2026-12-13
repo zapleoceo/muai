@@ -8,9 +8,13 @@
 текущей эпохи экземпляра, квоту, ёмкость и подтверждённый доступ к проекту. Только
 затем — аренда на (instance, epoch) и офер accepted с её fencing.
 
-Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) получает
-ровно прежний Accepted, если его аренда с тем же fencing ещё на нём; аренда не
-продлевается и новая не выдаётся. Любой другой — OfferLost."""
+Перепроверка сериализована с отзывом допуска, правила и доступа: разделяемая блокировка
+политики (policy_lock) держится до commit, а их запись берёт её исключительной (#8917).
+Офер читается только после блокировки задачи (до неё — лишь его адрес, без объекта).
+
+Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) с той же
+эпохой офера получает ровно прежний Accepted, если аренда жива и её текущий fencing —
+выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -32,6 +36,7 @@ from vera_shared.office.registry.tiers import tier_of
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.pg_policy import rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
+from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
@@ -49,19 +54,20 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
             raise ValueError("office_accept needs the instance handle from room_instance_hello")
-        peek = await s.get(OfficeOfferRow, offer_id)
-        if peek is None or peek.executor_id != ident.instance_id:
+        where = await offers_repo.offer_address(s, offer_id)
+        if where is None or where[2] != ident.instance_id:
             raise OfferLost("unknown offer")
-        task = await _locked(s, peek.room, peek.task_id)
+        task = await _locked(s, where[0], where[1])
+        await hold_policy(s, exclusive=False)
         offer = await offers_repo.offer_for_update(s, offer_id)
         executor = await registry_repo.executor_for_update(s, ident.instance_id)
         now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
-        if task is None or offer is None:
+        if task is None or offer is None or offer.executor_id != ident.instance_id:
             raise OfferLost("unknown offer")
         if executor is None:
             raise HelloRequired
         if offer.state == "accepted":
-            return _replay(offer, task, ident)
+            return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,
                               access or NoVerifiedAccess())
@@ -84,9 +90,12 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch)
 
 
-def _replay(offer: OfficeOfferRow, task: RoomTaskRow, ident: LeaseIdentity) -> Accepted:
-    if (offer.executor_id == ident.instance_id and task.holder_instance == ident.instance_id
+def _replay(offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow, ident: LeaseIdentity,
+            now: datetime) -> Accepted:
+    if (offer.offer_epoch == offer_epoch and offer.executor_id == ident.instance_id
+            and task.holder_instance == ident.instance_id
             and task.holder_epoch == ident.epoch
+            and task.lease_until is not None and task.lease_until > now
             and task.fencing_token == offer.accepted_fencing):
         return Accepted(task.task_id, offer.accepted_fencing, ident.instance_id, ident.epoch)
     raise OfferLost("already accepted")
@@ -128,7 +137,7 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
         quota_state=executor.quota_state,  # type: ignore[arg-type]
         ready_until=_aware(executor.ready_until), paused_until=_aware(executor.paused_until),
         projects_available=frozenset(filter(None, map(project_key_or_none, await access.verified(
-            executor.executor_id, executor.epoch, at)))),
+            executor.executor_id, executor.epoch, at, session=s)))),
         active_leases=leases.get(executor.executor_id, 0), max_parallel=executor.max_parallel)
     authorized = (frozenset({executor.executor_id})
                   if principal in policy_repo.principals_of(grant) else frozenset())
@@ -148,12 +157,13 @@ async def office_decline(principal: str, instance: str, offer_id: str, offer_epo
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
             raise ValueError("office_decline needs the instance handle from room_instance_hello")
-        peek = await s.get(OfficeOfferRow, offer_id)
-        if peek is None or peek.executor_id != ident.instance_id:
+        where = await offers_repo.offer_address(s, offer_id)
+        if where is None or where[2] != ident.instance_id:
             raise OfferLost("unknown offer")
-        await _locked(s, peek.room, peek.task_id)
+        await _locked(s, where[0], where[1])
         offer = await offers_repo.offer_for_update(s, offer_id)
-        if offer is None or offer.state != "sent" or offer.offer_epoch != offer_epoch:
+        if (offer is None or offer.executor_id != ident.instance_id or offer.state != "sent"
+                or offer.offer_epoch != offer_epoch):
             raise OfferLost(offer.state if offer else "unknown offer")
         now = utc_naive_now()
         offer.state, offer.reason, offer.answered_at = "declined", reason, now

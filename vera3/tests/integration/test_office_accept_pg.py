@@ -214,4 +214,79 @@ async def test_expired_offer_is_lost_and_the_next_round_follows(pg_db):
         states = (await s.execute(select(OfficeOfferRow.round, OfficeOfferRow.state)
                                   .order_by(OfficeOfferRow.round))).all()
         offers = (await s.execute(select(func.count()).select_from(OfficeOfferRow))).scalar_one()
-    assert [tuple(r) for r in states] == [(1, "expired"), (2, "sent")] and offers == 2
+    assert [tuple(r) for r in states] == [(1, "expired"), (3, "sent")] and offers == 2
+
+
+async def test_grant_and_rule_writes_wait_for_an_accept_in_flight(pg_db):
+    from vera_shared.office.routing.grants_service import set_project_grants
+    from vera_shared.office.routing.policy_lock import hold_policy
+    from vera_shared.office.routing.rules_service import set_routing_rule
+
+    writes = (
+        lambda: set_project_grants(room="main", project="Office", principals=["dot"],
+                                   changed_by="test", reason="отзыв"),
+        lambda: set_routing_rule(task_type="default", candidates=["primary"],
+                                 changed_by="test", reason="смена"),
+    )
+    for write in writes:
+        async with pg_db() as s:
+            await hold_policy(s, exclusive=False)  # как office_accept до commit
+            pending = asyncio.create_task(write())
+            await asyncio.sleep(0.5)
+            assert not pending.done()
+            await s.commit()
+        assert await asyncio.wait_for(pending, 5) >= 1
+
+
+async def test_decline_and_accept_race_leaves_one_consistent_outcome(pg_db):
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch.accept import office_decline
+
+    handle = await ready_executor()
+    await set_policy(pg_db, ["claude"])
+    for n in range(5):
+        await open_task(pg_db, f"t{n}")
+        offer = await offered(pg_db, f"t{n}")
+        got = await asyncio.gather(
+            outcome(accept_offer(handle, offer)),
+            outcome(office_decline("claude", handle, offer.offer_id, offer.offer_epoch,
+                                   "busy")))
+        async with pg_db() as s:
+            row = await s.get(OfficeOfferRow, offer.offer_id)
+            task = await s.get(RoomTaskRow, ("main", f"t{n}"))
+        accepted = not isinstance(got[0], Exception)
+        assert accepted != (got[1] == "declined")
+        assert row.state == ("accepted" if accepted else "declined")
+        assert (task.lease_holder == "claude") == accepted
+        if accepted:
+            await tasks_release(f"t{n}", handle, got[0].fencing_token)
+
+
+async def tasks_release(task_id: str, handle: str, fencing: int) -> None:
+    from vera_shared.room import tasks
+
+    await tasks.release(room="main", task_id=task_id, agent="claude", fencing_token=fencing,
+                        status="done", instance=handle)
+
+
+async def test_replay_checks_epoch_lease_and_current_fencing(pg_db):
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.ports.executor import OfferLost
+    from vera_shared.room import tasks
+    from vera_shared.room.lease_instances import register_instance
+
+    handle = await ready_executor(max_parallel=2)
+    await set_policy(pg_db, ["claude"])
+    await open_task(pg_db, "t1")
+    offer = await offered(pg_db, "t1")
+    await accept_offer(handle, offer)
+    with pytest.raises(OfferLost):
+        await accept_offer(handle, offer, epoch=offer.offer_epoch + 1)
+    other = (await register_instance(principal="claude"))["instance"]
+    await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,
+                      instance=other, takeover=True)
+    with pytest.raises(OfferLost):
+        await accept_offer(handle, offer)
+    async with pg_db() as s:
+        assert (await s.get(RoomTaskRow, ("main", "t1"))).holder_instance == other.split("~")[0]

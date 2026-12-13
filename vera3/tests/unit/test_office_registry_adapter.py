@@ -34,7 +34,7 @@ def _tiers(monkeypatch):
 
 
 class Access:
-    async def verified(self, executor_id, epoch, now):
+    async def verified(self, executor_id, epoch, now, *, session=None):
         return frozenset({"Vera"})
 
 

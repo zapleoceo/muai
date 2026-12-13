@@ -95,7 +95,8 @@ class AttestedAccess:
             raise AttestationRejected("stale_binding")
         self._accepted[(att.binding.instance_id, att.binding.project_key)] = att
 
-    async def verified(self, executor_id: str, epoch: int, now: datetime) -> frozenset[str]:
+    async def verified(self, executor_id: str, epoch: int, now: datetime, *,
+                       session: object = None) -> frozenset[str]:
         projects: set[str] = set()
         for key, att in list(self._accepted.items()):
             if att.expires_at <= now or not await self._still_bound(att):

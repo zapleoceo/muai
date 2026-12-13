@@ -1,10 +1,12 @@
 """Боевой проход диспетчера (E4) — только для проектов канарейки (OFFICE_DISPATCH_CANARY).
 
-Раунды те же, что в тени (0/5/10/15 с): в наступившем раунде лучший исполнитель из ответа
-Router, которому в этой эпохе ещё не предлагали, получает офер со сроком до следующего
-раунда. Офер ничего не выдаёт: задачу даёт только CAS office_accept. Запись офера идёт под
-той же блокировкой строки задачи, что ручной claim и accept (room #8903), поэтому задача,
-взятая иначе, офера не получает. Тень для этих задач пишется своим проходом, как прежде."""
+Раунды те же, что в тени (0/5/10/15 с): офер пишется только для раунда текущего окна
+(current_round) — лучшему исполнителю из ответа Router, которому в этой эпохе ещё не
+предлагали, со сроком до конца окна. Окно и срок перепроверяются под блокировкой перед
+записью, поэтому пропущенный раунд (не было кандидата) не рождает просроченный офер.
+Офер ничего не выдаёт: задачу даёт только CAS office_accept. Запись офера идёт под той же
+блокировкой строки задачи, что ручной claim и accept (room #8903), поэтому задача, взятая
+иначе, офера не получает. Тень для этих задач пишется своим проходом, как прежде."""
 from __future__ import annotations
 
 import asyncio
@@ -45,6 +47,14 @@ def _expires(created_at: datetime, round_no: int) -> datetime:
     return due_at(created_at, round_no) + LAST_OFFER_TTL
 
 
+def current_round(created_at: datetime, now: datetime) -> int | None:
+    """Раунд, в окне которого сейчас now; вне всех окон — None (пропущенный раунд не догоняют)."""
+    for round_no in range(LAST_ROUND, 0, -1):
+        if due_at(created_at, round_no) <= now:
+            return round_no if now < _expires(created_at, round_no) else None
+    return None
+
+
 def _waiting(row: RoomTaskRow | None, now: datetime) -> bool:
     return bool(row is not None and row.status == "open"
                 and not (row.lease_until and row.lease_until > now))
@@ -81,11 +91,9 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
                 o.state, o.answered_at = "expired", now
                 await record_event(s, room=room, task_id=task_id, kind="offer_expired",
                                    data=_data(o))
-        if any(o.state == "sent" for o in offers) or len(offers) >= LAST_ROUND:
-            await s.commit()
-            return 0
-        round_no = len(offers) + 1
-        if due_at(row.created_at, round_no) > now:
+        round_no = current_round(row.created_at, now)
+        if (any(o.state == "sent" for o in offers) or round_no is None
+                or round_no in {o.round for o in offers}):
             await s.commit()
             return 0
         created_at, project = row.created_at, row.project
@@ -105,8 +113,9 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, created_at: 
         offers = await offers_repo.task_offers(s, room, task_id, epoch)
         if (not _waiting(row, now) or not is_canary(row.project)
                 or await offers_repo.dispatch_epoch(s, room, task_id, create=False) != epoch
-                or len(offers) + 1 != round_no):
-            return 0  # пока решали, задачу взяли, канарейку сняли или раунд уже выдан
+                or current_round(created_at, now) != round_no
+                or any(o.round == round_no or o.state == "sent" for o in offers)):
+            return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
         tried = {o.executor_id for o in offers}
         target = next((e for e in ranked if e not in tried), ranked[0])
         offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=room,
