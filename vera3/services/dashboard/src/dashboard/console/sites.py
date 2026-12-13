@@ -16,8 +16,7 @@ from dashboard.console.sites_contracts import SitesView
 DEFAULT_HOST = "zapleo.com"
 CACHE_TTL_S = 600
 CACHE_LIMIT = 200
-NOT_CONNECTED = ("Не подключено. Вставь ниже токен Cloudflare с правом "
-                 "Account Analytics: Read — пульт проверит его и сохранит на сервере.")
+NOT_CONNECTED = "Cloudflare не подключён."
 
 
 class SiteAnalytics(Protocol):

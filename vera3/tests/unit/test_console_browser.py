@@ -122,7 +122,16 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await shot(page, f"{width}-sla")
 
     await from_more(page, width, "Сайты")
-    await page.get_by_text("Не подключено").wait_for()
+    await page.get_by_text("Cloudflare не подключён").wait_for()
+    connect = page.locator("[data-window='sites'] form[data-cloudflare='connect']")
+    field = connect.get_by_label("Токен Cloudflare")
+    assert await field.get_attribute("type") == "password"
+    await field.fill("not a token!")
+    await connect.get_by_role("button", name="Подключить").click()
+    await connect.get_by_text("не похоже на токен").wait_for()
+    assert await field.input_value() == ""
+    # отказ 422 здесь ожидаемый: браузер сам пишет его в консоль
+    problems[:] = [p for p in problems if "status of 422" not in p]
     await shot(page, f"{width}-sites")
 
     await from_more(page, width, "Настройки")

@@ -107,7 +107,7 @@ async def test_without_a_token_the_window_says_not_connected(sqlite_db, monkeypa
         view = (await c.get(PATH)).json()
         assert (await c.get(f"{PATH}?host=a%22b")).status_code == 422
         assert (await c.get(f"{PATH}?days=400")).status_code == 422
-    assert view["available"] is False and "Account Analytics: Read" in view["hint"]
+    assert view["available"] is False and view["hint"] == sites.NOT_CONNECTED
     assert outgoing == []
     async with client(console_app(), signed_in=False) as c:
         assert (await c.get(PATH)).status_code == 401
