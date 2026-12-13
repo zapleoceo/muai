@@ -1,5 +1,5 @@
 """Исполнители брокера (вариант D) на SQLite: отдельный принципал, проба → ready, accept
-только при ёмкости брокера (иначе decline busy/quota/no_repo), события прогона →
+только при свободном слоте брокера (иначе decline busy/quota; проект без каталога брокера — release после accept), события прогона →
 progress под fencing, сбой и квота → fenced release с чекпоинтом, флаг пуст — ничего."""
 from __future__ import annotations
 
@@ -127,7 +127,6 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
 @pytest.mark.parametrize(("broker", "reason"), [
     (FakeBroker(free=0), "busy"),
     (FakeBroker(free=0, waiting_quota=1), "quota"),
-    (FakeBroker(projects=frozenset({"sim"})), "no_repo"),
 ])
 async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -140,6 +139,21 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
     assert broker.submitted == []
+
+
+async def test_project_without_a_broker_workspace_is_released_after_accept(sqlite_db,
+                                                                            env) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker(projects=frozenset({"sim"}))
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert offer.state == "accepted" and broker.submitted == []
+    assert (task.status, task.lease_holder) == ("open", None)
 
 
 async def test_production_access_refuses_the_accept(sqlite_db, env) -> None:

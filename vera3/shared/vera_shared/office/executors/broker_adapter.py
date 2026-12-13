@@ -42,12 +42,12 @@ log = logging.getLogger(__name__)
 MACHINE = "server"
 
 
-def capacity_decline(cap: BrokerCapacity, project: str | None, active: int,
+def capacity_decline(cap: BrokerCapacity, active: int,
                      max_parallel: int) -> DeclineReason | None:
+    """До accept офер непрозрачен (#8939): решаем только по свободному слоту брокера;
+    проект сверяется после accept (no_workspace → fenced release)."""
     if not cap.enabled:
         return "other"
-    if project is None or project not in cap.projects:
-        return "no_repo"
     if active >= max_parallel:
         return "busy"
     if cap.free <= 0:
@@ -127,25 +127,28 @@ class BrokerExecutor:
 
     async def consider(self, offer: dict[str, Any]) -> str:
         w, h = self.worker, self._held()
-        async with get_session() as s:
-            task = await offered_task(s, h.instance_id, offer["offer_id"])
-        if task is None:
-            return "unknown"
+        offer_id, epoch = offer["offer_id"], offer["offer_epoch"]
+        cap: BrokerCapacity | None = None
         try:
             cap = await self._broker.capacity(w.capability)
-            reason = capacity_decline(cap, project_key_or_none(task.project), len(self.runs),
-                                      w.max_parallel)
+            reason = capacity_decline(cap, len(self.runs), w.max_parallel)
         except BrokerRefused:
             reason = "busy"
-        if reason is not None:
-            await office_decline(w.principal, h.instance, task.offer_id, task.offer_epoch, reason)
-            return reason
+        if reason is not None or cap is None:
+            await office_decline(w.principal, h.instance, offer_id, epoch, reason or "busy")
+            return reason or "busy"
         try:
-            acc = await office_accept(w.principal, h.instance, task.offer_id, task.offer_epoch,
+            acc = await office_accept(w.principal, h.instance, offer_id, epoch,
                                       access=self._access)
         except (OfferLost, NotAllowed) as exc:
-            log.info("%s: offer %s not taken: %s", w.principal, task.offer_id, type(exc).__name__)
+            log.info("%s: offer %s not taken: %s", w.principal, offer_id, type(exc).__name__)
             return "lost"
+        async with get_session() as s:  # задачу читаем только после подтверждённого accept
+            task = await offered_task(s, h.instance_id, offer_id)
+        run = ActiveRun(task.room if task else "main", acc.task_id, acc.fencing_token, run_id=0)
+        if task is None or project_key_or_none(task.project) not in cap.projects:
+            await release_run(h, run, "open", "checkpoint: no broker workspace for the project")
+            return "no_workspace"
         return await self._submit(task, acc.fencing_token)
 
     async def _submit(self, task: OfferedTask, fencing: int) -> str:

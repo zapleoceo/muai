@@ -36,14 +36,15 @@
 2. `tick` → `office_wait`. На пробу живости исполнитель отвечает challenge только если
    брокер сейчас отвечает (`capacity`); недоступный брокер — проба без ответа, ready нет.
    Устаревший handle (`StaleInstance`) — новый экземпляр; `HelloRequired` — повтор hello.
-3. Офер → `consider`: задача офера читается `offered_task` (`broker_repo.py`,
-   `OfferedTask`), ёмкость брокера сверяется `capacity_decline`:
+3. Офер → `consider`. Офер непрозрачен (id и эпоха, Dot #8939), поэтому до accept задача
+   не читается, а `capacity_decline` сверяет только свободный слот брокера:
    - профиль выключен — `office_decline other`;
-   - проекта нет в `projects` профиля — `no_repo`;
    - свои прогоны заняли `max_parallel` или у брокера `free == 0` — `busy`, а если при
      этом `waiting_quota > 0` — `quota`.
    Иначе — тот же CAS `office_accept` (`access` — порт `ProjectAccess`; по умолчанию
-   `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится).
+   `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится). Только после accept
+   задача читается `offered_task` (`broker_repo.py`, `OfferedTask`). Проекта нет в
+   `projects` профиля — сразу fenced release в `open` с чекпоинтом.
 4. После accept — прогон брокера (`BrokerRunRequest`, промпт `task_prompt`,
    `idempotency_key = office:<room>:<task>:<fencing>`: повтор не ставит второй прогон).
    Отказ брокера — сразу fenced release `open` с чекпоинтом.
