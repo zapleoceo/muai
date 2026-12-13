@@ -12,56 +12,68 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
+from executor_state import STATE_FILE, StateBusy, StateFile
 from room_env import load_env, require
 from room_mcp_client import ToolError, call_tool
 
 DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
-STATE_FILE = Path.home() / ".vera" / "office_executor.json"
+#: токен уходит только сюда, по HTTPS и без переадресаций (room #8825)
+ALLOWED_ORIGINS = frozenset({"https://dima.veranda.my"})
 RUNTIME = "claude-code"
+STALE_MARK = "instance handle is stale"
+NO_EXECUTOR_MARK = "call office_hello first"
 Call = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+
+def error_code(exc: BaseException) -> str:
+    """Наружу — только общий код, не текст ответа сервера."""
+    text = str(exc)
+    if isinstance(exc, ToolError):
+        if "not enabled" in text:
+            return "tools_disabled"
+        if STALE_MARK in text:
+            return "stale_instance"
+        return "tool_refused"
+    if isinstance(exc, StateBusy):
+        return "already_running"
+    return "transport_error"
 
 
 class Client:
     def __init__(self, call: Call, *, projects: list[str], machine: str,
-                 max_parallel: int, state: Path = STATE_FILE) -> None:
+                 max_parallel: int, state: StateFile) -> None:
         self._call, self._state = call, state
         self._claim = {"runtime": RUNTIME, "machine": machine,
                        "projects_available": projects, "max_parallel": max_parallel}
         self.instance: str | None = None
 
-    def _saved(self) -> str | None:
-        try:
-            return json.loads(self._state.read_text(encoding="utf-8")).get("instance")
-        except (OSError, ValueError):
-            return None
-
-    def _save(self, instance: str) -> None:
-        self._state.parent.mkdir(parents=True, exist_ok=True)
-        self._state.write_text(json.dumps({"instance": instance}), encoding="utf-8")
-        if os.name == "posix":
-            self._state.chmod(0o600)
-
-    def enroll(self) -> dict[str, Any]:
-        """resume прежнего handle; протухший (чужой или после сброса) — новый экземпляр."""
+    def _new_instance(self, resume: str | None) -> str:
         label = f"office-executor@{self._claim['machine']}"
-        saved = self._saved()
         try:
-            issued = self._call("room_instance_hello", {"label": label, "resume": saved})
-        except ToolError:
-            if saved is None:
+            issued = self._call("room_instance_hello", {"label": label, "resume": resume})
+        except ToolError as exc:
+            # новый экземпляр — только если сервер явно отверг сохранённый handle
+            if resume is None or STALE_MARK not in str(exc):
                 raise
             issued = self._call("room_instance_hello", {"label": label})
-        self.instance = issued["instance"]
-        self._save(self.instance)
+        self._state.save(issued["instance"])
+        return issued["instance"]
+
+    def enroll(self) -> dict[str, Any]:
+        self.instance = self._new_instance(self._state.load())
+        return self._hello()
+
+    def _hello(self) -> dict[str, Any]:
         return self._call("office_hello", {"instance": self.instance, **self._claim})
 
     def beat(self) -> dict[str, Any]:
@@ -70,8 +82,13 @@ class Client:
             self.enroll()
         try:
             waited = self._call("office_wait", {"instance": self.instance})
-        except ToolError:
-            self.enroll()
+        except ToolError as exc:
+            if STALE_MARK in str(exc):
+                self.enroll()
+            elif NO_EXECUTOR_MARK in str(exc):
+                self._hello()
+            else:
+                raise
             waited = self._call("office_wait", {"instance": self.instance})
         for probe in waited.get("probes", []):
             reply = self._call("office_probe_result", {
@@ -86,13 +103,30 @@ class Client:
             self._call("office_state", {"instance": self.instance, "status": "offline"})
 
 
-def _client(args: argparse.Namespace) -> Client:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any,
+                         newurl: str) -> None:
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+def checked_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    if parts.scheme != "https" or origin not in ALLOWED_ORIGINS:
+        raise SystemExit(f"VERA_MCP_URL must be one of {', '.join(sorted(ALLOWED_ORIGINS))}")
+    return url
+
+
+def _client(args: argparse.Namespace, state: StateFile) -> Client:
     load_env()
     token = require("ROOM_MCP_TOKEN")
-    url = os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL)
+    url = checked_url(os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL))
+    opener = urllib.request.build_opener(_NoRedirect).open
     projects = [p.strip() for p in args.projects.split(",") if p.strip()]
-    return Client(lambda name, arguments: call_tool(url, token, name, arguments),
-                  projects=projects, machine=args.machine, max_parallel=args.max_parallel)
+    return Client(lambda name, arguments: call_tool(url, token, name, arguments,
+                                                    opener=opener),
+                  projects=projects, machine=args.machine, max_parallel=args.max_parallel,
+                  state=state)
 
 
 def _line(state: dict[str, Any]) -> str:
@@ -101,12 +135,15 @@ def _line(state: dict[str, Any]) -> str:
 
 def run(client: Client, interval: float, sleep: Callable[[float], None] = time.sleep,
         beats: int | None = None) -> None:
-    """В E1 office_wait не держит соединение (оферов нет), поэтому опрос с паузой;
-    с E3 его заменит длинный office_wait."""
+    """В E1 office_wait не держит соединение (оферов нет), поэтому опрос с паузой; с E3 его
+    заменит длинный office_wait. Сетевой сбой — пропуск такта, не новый экземпляр."""
     done = 0
     try:
         while beats is None or done < beats:
-            print(_line(client.beat()), flush=True)
+            try:
+                print(_line(client.beat()), flush=True)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                print(f"skip: {error_code(exc)}", file=sys.stderr, flush=True)
             done += 1
             sleep(interval)
     finally:
@@ -121,17 +158,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-parallel", type=int, default=1)
     parser.add_argument("--interval", type=float, default=60.0)
     args = parser.parse_args(argv)
-    client = _client(args)
     try:
-        if args.command == "once":
-            print(_line(client.beat()), flush=True)
-            return 0
-        run(client, args.interval)
+        with StateFile(STATE_FILE) as state:
+            client = _client(args, state)
+            if args.command == "once":
+                print(_line(client.beat()), flush=True)
+            else:
+                run(client, args.interval)
     except KeyboardInterrupt:
         return 0
-    except ToolError as exc:
-        print(f"office tools refused: {exc}", file=sys.stderr)
-        return 2
+    except (ToolError, StateBusy, urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        print(f"office executor client: {error_code(exc)}", file=sys.stderr)
+        return 3 if isinstance(exc, StateBusy) else 2
     return 0
 
 

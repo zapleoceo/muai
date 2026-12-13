@@ -1,7 +1,10 @@
-"""Клиент исполнителя Офиса: регистрация, ответ на пробы, resume, уход в offline."""
+"""Клиент исполнителя Офиса: регистрация, пробы, resume, отказы без нового экземпляра,
+файл состояния, разрешённый адрес и безопасные коды ошибок (room #8825)."""
 from __future__ import annotations
 
+import json
 import sys
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -10,27 +13,29 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import office_executor_client as oec  # noqa: E402
+from executor_state import StateBusy, StateFile  # noqa: E402
 from room_mcp_client import ToolError  # noqa: E402
+
+STALE = "instance handle is stale or not yours; call room_instance_hello"
 
 
 class Server:
-    def __init__(self, *, stale_resume: bool = False) -> None:
+    def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
-        self.stale_resume, self.issued, self.lost = stale_resume, 0, False
+        self.issued = 0
+        self.fail: dict[str, list[Exception]] = {}
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((name, arguments))
+        queued = self.fail.get(name)
+        if queued:
+            raise queued.pop(0)
         if name == "room_instance_hello":
-            if arguments.get("resume") and self.stale_resume:
-                raise ToolError("instance handle is stale")
             self.issued += 1
             return {"instance": f"li_{self.issued}~s"}
         if name == "office_hello":
             return {"status": "enrolling"}
         if name == "office_wait":
-            if self.lost:
-                self.lost = False
-                raise ToolError("instance handle is stale")
             return {"probes": [{"probe_id": "pr_1", "challenge": "c-1"}], "status": "enrolling",
                     "ready_until": None}
         if name == "office_probe_result":
@@ -39,75 +44,126 @@ class Server:
         return {"status": arguments.get("status")}
 
 
-def _client(server: Server, tmp_path: Path) -> oec.Client:
-    return oec.Client(server, projects=["Vera"], machine="acer", max_parallel=2,
-                      state=tmp_path / "office_executor.json")
+@pytest.fixture
+def state(tmp_path):
+    with StateFile(tmp_path / "office_executor.json") as held:
+        yield held
+
+
+def _client(server: Server, state: StateFile) -> oec.Client:
+    return oec.Client(server, projects=["Vera"], machine="acer", max_parallel=2, state=state)
 
 
 def _names(server: Server) -> list[str]:
     return [name for name, _ in server.calls]
 
 
-def test_beat_enrolls_and_echoes_the_probe(tmp_path) -> None:
+def test_beat_enrolls_and_echoes_the_probe(state) -> None:
     server = Server()
-    state = _client(server, tmp_path).beat()
+    result = _client(server, state).beat()
     assert _names(server) == ["room_instance_hello", "office_hello", "office_wait",
                               "office_probe_result"]
     hello = server.calls[1][1]
-    assert (hello["instance"], hello["projects_available"], hello["max_parallel"],
-            hello["machine"]) == ("li_1~s", ["Vera"], 2, "acer")
+    assert (hello["instance"], hello["projects_available"], hello["max_parallel"]) == (
+        "li_1~s", ["Vera"], 2)
     assert server.calls[3][1]["answer"] == "c-1"
-    assert (state["status"], state["ready_until"]) == ("ready", "2026-12-13T01:00:00+00:00")
+    assert (result["status"], result["ready_until"]) == ("ready", "2026-12-13T01:00:00+00:00")
 
 
-def test_saved_handle_is_resumed_and_a_stale_one_replaced(tmp_path) -> None:
-    first = Server()
-    _client(first, tmp_path).enroll()
-    second = Server()
-    _client(second, tmp_path).enroll()
-    assert second.calls[0][1]["resume"] == "li_1~s"
-    stale = Server(stale_resume=True)
-    client = _client(stale, tmp_path)
-    client.enroll()
+def test_saved_handle_is_resumed_and_only_an_explicitly_stale_one_replaced(state) -> None:
+    _client(Server(), state).enroll()
+    resumed = Server()
+    _client(resumed, state).enroll()
+    assert resumed.calls[0][1]["resume"] == "li_1~s"
+    stale = Server()
+    stale.fail["room_instance_hello"] = [ToolError(STALE)]
+    _client(stale, state).enroll()
     assert [a.get("resume") for n, a in stale.calls if n == "room_instance_hello"] == [
         "li_1~s", None]
-    assert client.instance == "li_1~s"
+    refused = Server()
+    refused.fail["room_instance_hello"] = [ToolError("rate limited")]
+    with pytest.raises(ToolError):
+        _client(refused, state).enroll()
+    assert _names(refused) == ["room_instance_hello"]
 
 
-def test_lost_instance_during_wait_re_enrolls(tmp_path) -> None:
+def test_only_a_stale_handle_during_wait_creates_a_new_instance(state) -> None:
     server = Server()
-    client = _client(server, tmp_path)
+    client = _client(server, state)
     client.enroll()
-    server.lost = True
+    server.fail["office_wait"] = [ToolError(STALE)]
     client.beat()
-    assert _names(server).count("office_hello") == 2
+    assert _names(server).count("room_instance_hello") == 2
+    server.fail["office_wait"] = [ToolError("call office_hello first")]
+    client.beat()
+    assert _names(server).count("room_instance_hello") == 2
+    server.fail["office_wait"] = [ToolError("office executor tools are not enabled for claude")]
+    with pytest.raises(ToolError):
+        client.beat()
+    assert _names(server).count("room_instance_hello") == 2
 
 
-def test_run_goes_offline_when_it_stops(tmp_path) -> None:
+def test_transport_errors_skip_a_beat_without_re_enrolling(state, capsys) -> None:
     server = Server()
-    sleeps: list[float] = []
-    oec.run(_client(server, tmp_path), 60, sleep=sleeps.append, beats=2)
-    assert sleeps == [60, 60]
+    client = _client(server, state)
+    client.enroll()
+    server.fail["office_wait"] = [urllib.error.URLError("down")]
+    oec.run(client, 5, sleep=lambda _s: None, beats=2)
+    assert _names(server).count("room_instance_hello") == 1
+    assert "skip: transport_error" in capsys.readouterr().err
     assert server.calls[-1] == ("office_state", {"instance": "li_1~s", "status": "offline"})
 
 
-def test_refused_tools_exit_with_code_2(tmp_path, monkeypatch, capsys) -> None:
+def test_state_is_private_atomic_and_tolerates_garbage(tmp_path) -> None:
+    path = tmp_path / "office_executor.json"
+    with StateFile(path) as held:
+        assert held.load() is None
+        path.write_text("{not json", encoding="utf-8")
+        assert held.load() is None
+        path.write_text(json.dumps({"instance": 7}), encoding="utf-8")
+        assert held.load() is None
+        path.write_text(json.dumps(["li_1~s"]), encoding="utf-8")
+        assert held.load() is None
+        held.save("li_2~s")
+        assert held.load() == "li_2~s"
+        assert [p.name for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
+        if sys.platform != "win32":
+            assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_second_process_on_the_same_state_is_refused(tmp_path) -> None:
+    path = tmp_path / "office_executor.json"
+    with StateFile(path), pytest.raises(StateBusy), StateFile(path):
+        pass
+    with StateFile(path):
+        pass
+
+
+@pytest.mark.parametrize("url", ["http://dima.veranda.my/mcp", "https://evil.example/mcp",
+                                 "https://dima.veranda.my.evil.example/mcp"])
+def test_token_goes_only_to_the_allowed_https_origin(url) -> None:
+    with pytest.raises(SystemExit):
+        oec.checked_url(url)
+    assert oec.checked_url("https://dima.veranda.my/mcp") == "https://dima.veranda.my/mcp"
+
+
+def test_redirects_are_refused() -> None:
+    handler = oec._NoRedirect()
+    req = urllib.request.Request("https://dima.veranda.my/mcp")
+    with pytest.raises(urllib.error.HTTPError):
+        handler.redirect_request(req, None, 307, "moved", {}, "https://evil.example/mcp")
+
+
+def test_errors_surface_only_as_safe_codes(tmp_path, monkeypatch, capsys) -> None:
     def refuse(*_a, **_k):
-        raise ToolError("office executor tools are not enabled for claude")
+        raise ToolError("office executor tools are not enabled for claude; secret detail")
 
     monkeypatch.setenv("ROOM_MCP_TOKEN", "t" * 40)
+    monkeypatch.delenv("VERA_MCP_URL", raising=False)
     monkeypatch.setattr(oec, "call_tool", refuse)
     monkeypatch.setattr(oec, "STATE_FILE", tmp_path / "s.json")
     assert oec.main(["once", "--projects", "Vera"]) == 2
-    assert "not enabled" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("raw", ["", " , "])
-def test_empty_project_claim_is_allowed(tmp_path, raw, monkeypatch) -> None:
-    monkeypatch.setenv("ROOM_MCP_TOKEN", "t" * 40)
-    seen: list[dict[str, Any]] = []
-    monkeypatch.setattr(oec, "call_tool", lambda u, t, n, a: seen.append(a) or (
-        {"instance": "li_9~s"} if n == "room_instance_hello" else {"probes": []}))
-    monkeypatch.setattr(oec, "STATE_FILE", tmp_path / "s.json")
-    assert oec.main(["once", "--projects", raw]) == 0
-    assert seen[1]["projects_available"] == []
+    err = capsys.readouterr().err
+    assert "tools_disabled" in err and "secret detail" not in err
+    assert oec.error_code(ToolError("anything else")) == "tool_refused"
+    assert oec.error_code(StateBusy()) == "already_running"

@@ -123,7 +123,22 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
 ```
 
 `once` — один опрос (проверка), `run` — цикл с паузой `--interval`: в E1 `office_wait`
-соединение не держит, с E3 паузу заменит длинный `office_wait`. Код 2 — инструменты не
-включены для этого токена (`OFFICE_EXECUTOR_TOOLS`). Автозапуск (хук сессии или
+соединение не держит, с E3 паузу заменит длинный `office_wait`.
+
+Защита (Dot, room #8825):
+- **Новый экземпляр** — только если сервер явно отверг handle («instance handle is
+  stale»). «call office_hello first» — повтор `office_hello` тем же экземпляром. Отказ
+  флага и прочие отказы инструментов — выход без нового экземпляра. Сетевой сбой в `run`
+  — пропуск такта.
+- **Состояние** — `executor_state.py` (`StateFile`): файл создаётся с правами 0600 сразу,
+  заменяется атомарно (временный файл → `os.replace`). Второй процесс на тот же файл
+  получает `StateBusy` (код выхода 3): блокировку на `.lock` снимает ОС, даже если первый
+  процесс упал. Битое содержимое — «handle нет».
+- **Токен** уходит только на разрешённый HTTPS-origin (`ALLOWED_ORIGINS`, `checked_url`),
+  переадресации отвергаются (`_NoRedirect`; `room_mcp_client.call_tool` принимает свой
+  `opener`).
+- **Ошибки** наружу — только общий код (`error_code`: `tools_disabled`,
+  `stale_instance`, `tool_refused`, `already_running`, `transport_error`), без текста
+  ответа сервера. Код выхода 2 — отказ или сбой сети. Автозапуск (хук сессии или
 планировщик) — отдельное решение владельца машины. Тесты —
 `tests/unit/test_office_executor_client.py`.
