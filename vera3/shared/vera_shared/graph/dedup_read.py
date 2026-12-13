@@ -35,10 +35,6 @@ async def get_entity_dossiers(entity_ids: list[int]) -> dict[int, dict]:
     `metadata->>'sender_id'` (indexed, migration 015). Per-entity fanout
     (a session each) exhausts the connection pool on a page with ~200
     candidates — this fetches samples/chats/projects set-based instead.
-
-    NB: the old `get_entity_context.recent_30d_messages` matched alias
-    identifiers (a `user:` prefix, never `.isdigit()`) — it silently returned
-    0. tg_id is the correct signal.
     """
     if not entity_ids:
         return {}

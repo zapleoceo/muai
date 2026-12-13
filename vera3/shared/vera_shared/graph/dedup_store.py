@@ -26,6 +26,14 @@ def _as_dict(attrs: Any) -> dict:
     return attrs or {}
 
 
+def telegram_sender_ids(aliases: list[Any]) -> list[str]:
+    """Алиас человека в Telegram хранится как `user:<tg id>`, событие же несёт голый
+    id в metadata.sender_id. Сравнение без снятия префикса не находило никого."""
+    ids = (a["identifier"].removeprefix("user:") for a in aliases
+           if a["source"] == "telegram")
+    return [i for i in ids if i.lstrip("-").isdigit()]
+
+
 async def load_entity_names() -> list[tuple[int, str]]:
     async with get_session() as s:
         rows = (await s.execute(text(
@@ -102,9 +110,7 @@ async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]
             "WHERE child_entity_id = :eid LIMIT 50"
         ), {"eid": entity_id})).mappings().all())
 
-        # Sender ids of events are numeric tg ids; only digit aliases can match.
-        identifiers = [a["identifier"] for a in aliases
-                       if a["source"] == "telegram" and a["identifier"].lstrip("-").isdigit()]
+        identifiers = telegram_sender_ids(aliases)
         recent_count = 0
         if identifiers:
             r = await s.execute(text(
