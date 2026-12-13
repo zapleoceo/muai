@@ -48,9 +48,14 @@ async def test_direct_send_goes_out_once_audits_no_text_and_notifies_owner(monke
     async with in_process_apps(monkeypatch) as apps:
         token = (await connect(apps.public, apps.client_id, direct=True))["access_token"]
         result = await invoke(apps, token, "send", chat_id=CHAT, text=LONG, request_id="first-send-1")
-        assert result == {"status": "sent", "chat_id": CHAT, "message_id": 42, "owner_notified": True}
+        send_id = result.pop("send_id")
+        assert result == {"status": "sent", "chat_id": CHAT, "message_id": 42, "owner_notice": "queued"}
+        status = await invoke(apps, token, "send_status", pending_id=send_id)
+        assert status == {"pending_id": send_id, "status": "sent", "message_id": 42,
+                          "owner_notice": "queued"}
         again = await invoke(apps, token, "send", chat_id=CHAT, text=LONG, request_id="first-send-1")
-        assert again == {"status": "sent", "chat_id": CHAT, "message_id": 42, "replayed": True}
+        assert again == {"status": "sent", "chat_id": CHAT, "message_id": 42, "send_id": send_id,
+                         "owner_notice": "queued", "replayed": True}
         assert apps.telegram.sends == [(CHAT, LONG, {"reply_to": None, "parse_mode": None,
                                                      "link_preview": False})]
         action, = apps.actions
@@ -67,6 +72,8 @@ async def test_direct_send_goes_out_once_audits_no_text_and_notifies_owner(monke
         assert LONG[:duet_direct.PREVIEW_CHARS] in html and LONG not in html and not options
         stored, = await notices()
         assert stored.status == duet_direct.SHOWN and stored.text is None
+        delivered = await invoke(apps, token, "send_status", pending_id=send_id)
+        assert delivered["status"] == "sent" and delivered["owner_notice"] == "delivered"
         await duet_approval.sync(bot, OWNER)
         assert len(bot.sent) == 1
 
@@ -182,8 +189,10 @@ async def test_bookkeeping_failure_after_telegram_is_not_a_retry(monkeypatch, sq
         monkeypatch.setattr(duet_usage, "finish", broken)
         first = await direct(apps, headers, request_id="db-fails-after")
         assert first.status_code == 200
-        assert first.json() == {"status": "sent", "chat_id": CHAT, "message_id": 42,
-                                "owner_notified": False}
+        body = first.json()
+        body.pop("send_id")
+        assert body == {"status": "sent", "chat_id": CHAT, "message_id": 42,
+                        "owner_notice": "not_recorded"}
         retry = await direct(apps, headers, request_id="db-fails-after")
         assert retry.status_code == 409 and len(apps.telegram.sends) == 1
 
