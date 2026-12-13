@@ -1,5 +1,6 @@
 /** Выбор оболочки по ширине (стол с окнами или телефон), адрес приложения в #hash, часы и живые обновления. */
 import { DEFAULT_APP, parseKey } from "./apps.js";
+import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { firstVisit } from "./shell/layout.js";
 import { setBadge } from "./shell/launcher.js";
@@ -59,6 +60,8 @@ tick();
 start();
 badge();
 watchSignOut();
+// выбор «Работа / Личное» на сводке и на доске один: видимые окна перерисовываются вместе
+addEventListener(AREA_EVENT, () => shell.refresh());
 startLive(() => {
   invalidate();
   shell.refresh();
