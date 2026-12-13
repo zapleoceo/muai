@@ -1,0 +1,95 @@
+"""HTTP-клиент порта брокера (profile=agent-executor) и чистый перевод событий в отчёт."""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from vera_shared.office.executors.broker_http import HttpBrokerJobs, refusal_for
+from vera_shared.office.executors.broker_port import (
+    BrokerEvent,
+    BrokerRefused,
+    BrokerRunRequest,
+)
+from vera_shared.office.executors.broker_progress import (
+    checkpoint_note,
+    outcome_of,
+    progress_text,
+)
+
+pytestmark = pytest.mark.asyncio
+KEY = "aib_test_executor_key"
+
+
+def _client(handler) -> HttpBrokerJobs:
+    return HttpBrokerJobs("http://broker.test", KEY, transport=httpx.MockTransport(handler))
+
+
+async def test_submit_sends_the_profile_and_project_with_its_own_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(202, json={"run_id": 7, "status": "pending"})
+
+    run_id = await _client(handler).submit(BrokerRunRequest(
+        "agent:claude", "acc", "office", "t1", "do it", "office:main:t1:3"))
+    body = json.loads(seen[0].content)
+    assert run_id == 7 and seen[0].url.path == "/v1/agent/runs"
+    assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
+        "agent-executor", "office", "office:main:t1:3")
+    assert "allowed_tools" not in body and seen[0].headers["X-Project-Key"] == KEY
+
+
+async def test_capacity_and_events_are_parsed() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/capacity"):
+            return httpx.Response(200, json={"enabled": True, "slots": 2, "in_flight": 1,
+                                             "waiting_quota": 0, "free": 1,
+                                             "projects": ["office"]})
+        return httpx.Response(200, json={"run_id": 7, "next_after_seq": 2, "finished": False,
+                                         "events": [{"seq": 2, "ts": "x", "type": "run.started",
+                                                     "payload": {}}]})
+
+    c = _client(handler)
+    cap = await c.capacity("agent:claude")
+    batch = await c.events(7, 1)
+    assert (cap.free, cap.projects) == (1, frozenset({"office"}))
+    assert (batch.next_after_seq, batch.events[0].type) == (2, "run.started")
+
+
+async def test_refusal_is_a_code_without_the_key_or_response_text() -> None:
+    c = _client(lambda req: httpx.Response(409, text=f"project_workspace_busy {KEY}"))
+    with pytest.raises(BrokerRefused) as caught:
+        await c.submit(BrokerRunRequest("agent:claude", "a", "office", "t", "p", "k"))
+    assert caught.value.code == "busy" and KEY not in str(caught.value)
+    assert [refusal_for(s) for s in (403, 422, 429, 503, 500)] == [
+        "not_allowed", "no_repo", "quota", "disabled", "unavailable"]
+
+
+async def test_capacity_503_is_disabled_and_declines_as_other_not_busy() -> None:
+    from vera_shared.office.executors.broker_decline import refusal_decline
+
+    c = _client(lambda req: httpx.Response(503, text="profile disabled"))
+    with pytest.raises(BrokerRefused) as caught:
+        await c.capacity("agent:claude")
+    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "other"
+
+
+async def test_plain_http_or_missing_key_is_refused(monkeypatch) -> None:
+    monkeypatch.delenv("OFFICE_BROKER_EXECUTOR_KEY", raising=False)
+    with pytest.raises(ValueError):
+        HttpBrokerJobs("http://broker.example", KEY)
+    with pytest.raises(ValueError):
+        HttpBrokerJobs("https://broker.example")
+
+
+async def test_progress_skips_model_text_and_outcome_finds_the_end() -> None:
+    events = [BrokerEvent(1, "run.started"), BrokerEvent(2, "message.delta", {"text": "x"}),
+              BrokerEvent(3, "file.changed", {"path": "a.py", "action": "created"}),
+              BrokerEvent(4, "run.failed", {"error_class": "adapter_error", "message": "m"})]
+    assert progress_text(events) == "broker: прогон начат\nbroker: файл created a.py"
+    assert progress_text([BrokerEvent(1, "usage")]) is None
+    out = outcome_of(events)
+    assert (out.kind, out.detail) == ("failed", "adapter_error: m")
+    assert checkpoint_note(5, 4, out) == "checkpoint: broker run 5, seq 4, failed — adapter_error: m"
