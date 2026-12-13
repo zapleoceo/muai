@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow, OfficeRoutingRuleRow
+from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key
 
 
@@ -35,7 +36,9 @@ async def grant_history(s: AsyncSession, room: str, project: str) -> Sequence[Of
 
 async def append_grant(s: AsyncSession, *, room: str, project: str, principals: list[str],
                        changed_by: str, reason: str) -> int:
-    """Новая версия = max + 1; гонка двух записей упирается в PK (room, project, version)."""
+    """Новая версия = max + 1; гонка двух записей упирается в PK (room, project, version).
+    Исключительная блокировка политики: отзыв ждёт идущий accept (policy_lock)."""
+    await hold_policy(s, exclusive=True)
     latest = (await s.execute(
         select(func.max(OfficeProjectGrantRow.version))
         .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == project_key(project))
@@ -56,6 +59,20 @@ async def active_rules(s: AsyncSession, task_type: str) -> Sequence[OfficeRoutin
         .where(OfficeRoutingRuleRow.task_type == task_type, OfficeRoutingRuleRow.active.is_(True))
         .order_by(OfficeRoutingRuleRow.version)
     )).scalars().all()
+
+
+async def append_rule(s: AsyncSession, *, task_type: str, candidates: list[str],
+                      changed_by: str, reason: str) -> int:
+    """Новая активная версия правила (max + 1) под исключительной блокировкой политики;
+    маршрутизация берёт старшую активную. Правила меняются только так, не прямым SQL."""
+    await hold_policy(s, exclusive=True)
+    latest = (await s.execute(select(func.max(OfficeRoutingRuleRow.version)).where(
+        OfficeRoutingRuleRow.task_type == task_type))).scalar_one_or_none()
+    version = (latest or 0) + 1
+    s.add(OfficeRoutingRuleRow(version=version, task_type=task_type, candidates=candidates,
+                               changed_by=changed_by, reason=reason))
+    await s.flush()
+    return version
 
 
 def principals_of(row: OfficeProjectGrantRow | None) -> frozenset[str]:

@@ -219,3 +219,38 @@ async def test_refused_before_telegram_frees_the_request_id(monkeypatch, sqlite_
         monkeypatch.setattr(duet_dialogs, "check_action", allow)
         assert (await direct(apps, headers, request_id="blocked-first")).status_code == 200
         assert len(apps.telegram.sends) == 1
+
+
+async def test_owner_notice_goes_out_once_even_if_recording_it_fails(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+        assert (await direct(apps, headers, request_id="notice-once")).status_code == 200
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("synthetic database outage")
+
+        monkeypatch.setattr(duet_direct, "shown", broken)
+        bot = BotDouble()
+        await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
+
+
+async def test_owner_notice_is_retried_when_the_bot_could_not_send_it(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        headers = bearer((await connect(apps.public, apps.client_id, direct=True))["access_token"])
+        assert (await direct(apps, headers, request_id="notice-retry")).status_code == 200
+        bot = BotDouble()
+        sent = bot.send_message
+
+        async def flaky(*args, **kwargs):
+            bot.send_message = sent
+            raise RuntimeError("synthetic Telegram outage")
+
+        bot.send_message = flaky
+        with pytest.raises(RuntimeError):
+            await duet_approval.sync(bot, OWNER)
+        await duet_approval.sync(bot, OWNER)
+        assert len(bot.sent) == 1
+        stored, = await notices()
+        assert stored.status == duet_direct.SHOWN
