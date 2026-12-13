@@ -16,6 +16,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field, field_validator, model_validator
+from vera_shared.voice_command_audio import AUDIO_MAX_BYTES
 from vera_shared.voice_commands import create_command
 
 from gateway.auth import check_internal_secret
@@ -28,6 +29,17 @@ class FragmentLine(BaseModel):
     start: float
     end: float
     text: str = Field(max_length=2000)
+
+
+class AudioDeclaration(BaseModel):
+    """Клип просьбы, который слушатель дошлёт PUT-ом (`gateway.voice_command_audio`)."""
+
+    format: Literal["wav"]
+    bytes: int = Field(ge=1, le=AUDIO_MAX_BYTES)
+    duration_ms: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    lead_ms: int = Field(default=0, ge=0)
+    tail_ms: int = Field(default=0, ge=0)
 
 
 class VoiceCommand(BaseModel):
@@ -57,6 +69,8 @@ class VoiceCommand(BaseModel):
     #: Версия протокола guard; 2 — guard настоящий вердикт. Нечисло — None.
     guard_version: int | None = None
     doubts: list[str] = Field(default_factory=list, max_length=5)
+    #: Без него — старый слушатель или клип не нарезался: поручение то же.
+    audio: AudioDeclaration | None = None
 
     @field_validator("guard_version", mode="before")
     @classmethod
@@ -89,7 +103,9 @@ async def accept_voice_command(
         confidence=body.confidence, doubts=body.doubts, guard=body.guard,
         guard_version=body.guard_version,
         source={"session_id": body.session_id, "start": body.start, "end": body.end},
-        fragment=[line.model_dump() for line in body.fragment])
+        fragment=[line.model_dump() for line in body.fragment],
+        audio=None if body.audio is None else {
+            **body.audio.model_dump(), "sha256": body.audio.sha256.lower()})
     # Текст поручения — только DEBUG: это содержимое сообщения владельца.
     log.info("voice-command: %s (%s, уверенность %s) -> event=%s%s (%d симв.)",
              body.command_id, body.kind, body.confidence, event_id,

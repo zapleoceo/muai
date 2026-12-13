@@ -14,6 +14,9 @@ id с тем же телом — дубль. Повтор слушателя, р
 Поручение про dot/ChatGPT (`policy.routes_to_dot`) — получатель результата
 dot: ref `result_recipient: dot` и строка в next_action; ответственный тот же.
 
+Объявленный слушателем клип просьбы — ref `url` на страницу пульта
+(`audio_ref`): исполнитель сверяет распознанное с голосом.
+
 В комнату текст уходит только через `redact_secrets`.
 """
 from __future__ import annotations
@@ -23,7 +26,9 @@ from typing import Any
 
 from vera_shared.redact import redact_secrets
 from vera_shared.room.messages import post_message
+from vera_shared.room.task_refs import MAX_REFS
 from vera_shared.room.tasks import open_task
+from vera_shared.voice_help.audio_ref import audio_ref
 from vera_shared.voice_help.fact_route import fresh_facts_action
 from vera_shared.voice_help.hold import ask_owner_once
 from vera_shared.voice_help.policy import (
@@ -111,6 +116,9 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
         refs.append({"kind": "source", "ref": RESULT_RECIPIENT_REF})
     if event_id is not None:
         refs.insert(0, {"kind": "voice_event", "ref": str(event_id)})
+    clip = audio_ref(command_id, src, clean)
+    if clip is not None and len(refs) < MAX_REFS:
+        refs.append(clip)
     title, action, body = help_texts(clean, uncertain=uncertain, doubts=doubts,
                                     reference_at=reference_at)
     if preliminary and not uncertain:

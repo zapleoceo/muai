@@ -1,0 +1,97 @@
+"""Клип голосовой просьбы: объявление в строке очереди и сами байты (миграция 082).
+
+Объявление (`source["audio"]` строки `voice_command_queue`) пишет
+`create_command`; байты приходят отдельным PUT и сверяются с ним. Хранится
+объявление в `source`, а не в метаданных события: строку очереди уже читают и
+приём клипа, и бот при открытии задачи (`open_help_task` получает `source`),
+так что ни лишнего запроса, ни новой колонки.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_voice import VoiceCommandAudioRow, VoiceCommandRow
+
+AUDIO_KEY = "audio"
+AUDIO_MAX_BYTES = 16 * 1024 * 1024
+WAV_MIME = "audio/wav"
+
+
+@dataclass(frozen=True)
+class StoredClip:
+    size_bytes: int
+    duration_ms: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class VoiceCommandView:
+    command: VoiceCommandRow
+    event: EventRow | None
+    clip: StoredClip | None
+
+
+def declared_audio(source: dict[str, Any] | None) -> dict[str, Any] | None:
+    audio = (source or {}).get(AUDIO_KEY)
+    return audio if isinstance(audio, dict) else None
+
+
+def is_wav(content: bytes) -> bool:
+    return len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE"
+
+
+async def command_source(command_id: str) -> tuple[bool, dict[str, Any] | None]:
+    """→ (есть ли поручение, его source)."""
+    async with get_session() as s:
+        row = (await s.execute(
+            select(VoiceCommandRow.source).where(VoiceCommandRow.command_id == command_id)
+        )).first()
+    return (False, None) if row is None else (True, row[0])
+
+
+async def stored_clip(command_id: str) -> StoredClip | None:
+    async with get_session() as s:
+        row = (await s.execute(
+            select(VoiceCommandAudioRow.size_bytes, VoiceCommandAudioRow.duration_ms,
+                   VoiceCommandAudioRow.sha256)
+            .where(VoiceCommandAudioRow.command_id == command_id)
+        )).first()
+    return None if row is None else StoredClip(row[0], row[1], row[2])
+
+
+async def save_clip(command_id: str, content: bytes, *, duration_ms: int,
+                    sha256: str) -> bool:
+    """→ записан ли клип; False — клип этого поручения уже лежит (гонка повторов)."""
+    async with get_session() as s:
+        s.add(VoiceCommandAudioRow(command_id=command_id, content=content,
+                                   mime=WAV_MIME, size_bytes=len(content),
+                                   duration_ms=duration_ms, sha256=sha256))
+        try:
+            await s.commit()
+        except IntegrityError:
+            await s.rollback()
+            return False
+    return True
+
+
+async def clip_content(command_id: str) -> bytes | None:
+    async with get_session() as s:
+        return (await s.execute(
+            select(VoiceCommandAudioRow.content)
+            .where(VoiceCommandAudioRow.command_id == command_id)
+        )).scalar_one_or_none()
+
+
+async def load_command_view(command_id: str) -> VoiceCommandView | None:
+    async with get_session() as s:
+        command = await s.get(VoiceCommandRow, command_id)
+        if command is None:
+            return None
+        event = None if command.event_id is None else await s.get(EventRow, command.event_id)
+    return VoiceCommandView(command, event, await stored_clip(command_id))

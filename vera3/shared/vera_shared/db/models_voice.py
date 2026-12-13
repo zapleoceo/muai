@@ -1,10 +1,21 @@
-"""Очередь голосовых поручений: шлюз кладёт, бот исполняет. См. миграцию 035."""
+"""Очередь голосовых поручений: шлюз кладёт, бот исполняет. См. миграции 035 и 082."""
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Float, Index, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
@@ -49,5 +60,23 @@ class VoiceCommandRow(Base):
         DateTime, nullable=False, server_default=func.now(),
     )
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(),
+    )
+
+
+class VoiceCommandAudioRow(Base):
+    """Table voice_command_audio — WAV голосовой просьбы, по клипу на поручение."""
+
+    __tablename__ = "voice_command_audio"
+
+    command_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("voice_command_queue.command_id"), primary_key=True,
+    )
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    mime: Mapped[str] = mapped_column(String(32), nullable=False, default="audio/wav")
+    size_bytes: Mapped[int] = mapped_column("bytes", Integer, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(),
     )
