@@ -50,6 +50,14 @@ function meta(item) {
   return h("p", { class: "meta" }, parts.join(" · "));
 }
 
+/** Вердикт сторожа карточек: «сделал бы» в observe, «сделал» в enforce. */
+function janitorLine(item) {
+  const j = item.janitor;
+  if (!j) return null;
+  const word = j.applied ? "Сторож сделал" : "Сторож сделал бы";
+  return h("p", { class: "meta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
+}
+
 export function taskRow(item, { open, reload, withActions = false }) {
   const slot = h("div", {});
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -57,7 +65,7 @@ export function taskRow(item, { open, reload, withActions = false }) {
     class: "task", role: "button", tabIndex: 0, "data-task": item.task_id, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter") go(); },
   },
-  h("div", { class: "content" }, h("p", { class: "title", title: item.title }, item.title), meta(item)),
+  h("div", { class: "content" }, h("p", { class: "title", title: item.title }, item.title), meta(item), janitorLine(item)),
   h("div", { class: "side" }, statusPill(item), withActions ? actions(item, slot, reload) : null));
   return h("li", {}, row, slot);
 }
