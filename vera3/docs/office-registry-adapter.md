@@ -105,3 +105,25 @@ B — aware UTC.
 идемпотентна, гонка двух ответов на пробу, тень с реестром без эпох и аренд.
 `tests/unit/test_mcp_room_auth.py` — инструменты только с флагом и только room-токену;
 `tests/unit/test_office_executor_tools.py` — вызов только допущенным принципалом.
+
+## Клиент исполнителя (`scripts/office_executor_client.py`)
+
+Минимальный клиент для машины с сессиями Claude, только стандартная библиотека. Один
+процесс на машину регистрирует её исполнителем и держит живой: `room_instance_hello`
+(resume прежнего handle из `~/.vera/office_executor.json`; протухший — новый экземпляр) →
+`office_hello` (заявка `--projects`, `--max-parallel`, `--machine`) → цикл `office_wait` с
+ответом на пробы живости → `office_state offline` при остановке. Задач не берёт и сессии
+не трогает. Токен — `ROOM_MCP_TOKEN` из окружения или `~/.vera/room.env` (как у
+room-слушателя, [ROOM_LISTENER.md](../scripts/ROOM_LISTENER.md)); ни токен, ни handle не
+печатаются.
+
+```
+python vera3/scripts/office_executor_client.py once --projects Vera,SIM
+python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interval 60
+```
+
+`once` — один опрос (проверка), `run` — цикл с паузой `--interval`: в E1 `office_wait`
+соединение не держит, с E3 паузу заменит длинный `office_wait`. Код 2 — инструменты не
+включены для этого токена (`OFFICE_EXECUTOR_TOOLS`). Автозапуск (хук сессии или
+планировщик) — отдельное решение владельца машины. Тесты —
+`tests/unit/test_office_executor_client.py`.
