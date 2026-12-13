@@ -28,9 +28,10 @@ async def _active(client: httpx.AsyncClient, path: str, token: str) -> bool:
     try:
         body = response.json()
     except ValueError:
-        body = {}
-    active = response.status_code == 200 and bool(body.get("success")) and (
-        (body.get("result") or {}).get("status") == "active")
+        body = None
+    result = body.get("result") if isinstance(body, dict) else None
+    active = (response.status_code == 200 and isinstance(body, dict) and body.get("success") is True
+              and isinstance(result, dict) and result.get("status") == "active")
     if not active:
         _log.warning("cloudflare token verify %s: HTTP %s", path.split("/")[1], response.status_code)
     return active

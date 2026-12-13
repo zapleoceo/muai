@@ -144,9 +144,12 @@
 **Подключение из пульта.** Секция «Cloudflare» в окнах «Сайты» и «Настройки»
 (`static/js/views/cloudflare.js`, `cloudflareSection`): поле токена `type=password`,
 кнопки «Подключить», «Заменить» (если токен задан на сервере) и «Отключить».
-`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца и тот же
-сайт — `require_console` и `require_same_origin`; тело читается вручную, чтобы ошибка
-валидации не вернула введённое значение). `cf_connect.connect` проверяет формат, наличие
+`POST /console/api/sites/cloudflare {token}` (`cf_routes.py`: сессия владельца —
+`require_console`; тело читается вручную, чтобы ошибка валидации не вернула введённое
+значение). `POST` и `DELETE` дополнительно требуют `require_console_origin`: заголовок
+`Origin` обязан совпасть с `CONSOLE_BASE_URL` по схеме, хосту и порту (`_origin_key`).
+`Sec-Fetch-Site` этой проверки не заменяет и не разрешает противоречащий `Origin`; без
+`Origin` — 403. `cf_connect.connect` проверяет формат, наличие
 `TOKEN_SECRET`, затем `cloudflare_verify.verify`: токен активен (`/user/tokens/verify`,
 для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
 `traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
@@ -166,6 +169,9 @@ SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу
 422, нет права на аналитику — 422, Cloudflare не отвечает — 502, нет `TOKEN_SECRET` — 503,
 устаревшее намерение — 409.
 Ни токен, ни текст Cloudflare не пишутся ни в ответ, ни в лог; в лог — только HTTP-код.
+Ответ провайдера — не контракт: форма JSON проверяется (`_dig`, `parsed` в
+`cloudflare_rum.py`, объект и `result` в `cloudflare_verify`), и неожиданная форма даёт тот
+же нормализованный отказ (`REFUSED`, «токен не принят» или «не читает аналитику»), а не 500.
 `DELETE` убирает токен пульта. Если в `.env` есть свой токен (`server_fallback`), кнопка
 называется «Убрать токен пульта» с подписью, что снова заработает токен сервера;
 иначе — «Отключить».

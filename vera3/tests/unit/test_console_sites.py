@@ -92,6 +92,17 @@ async def test_upstream_failure_is_a_fixed_502_without_provider_details(response
     assert "cloudflare rum" in caplog.text
 
 
+@pytest.mark.parametrize("account", [
+    {"hosts": "x", "totals": [], "pages": [], "referrers": [], "countries": []},
+    {"hosts": [{"count": 1}], "totals": [], "pages": [], "referrers": [], "countries": []},
+    {"totals": [{"count": "many"}]},
+])
+async def test_odd_report_shapes_are_a_fixed_502(account):
+    async with client(app_with(analytics(lambda _: reply(account)))) as c:
+        failed = await c.get(PATH)
+    assert failed.status_code == 502 and failed.json() == {"detail": REFUSED}
+
+
 async def test_without_a_token_the_window_says_not_connected(sqlite_db, monkeypatch):
     monkeypatch.delenv("CF_ANALYTICS_TOKEN", raising=False)
     outgoing: list[httpx.Request] = []

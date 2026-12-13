@@ -22,7 +22,7 @@ WIDTHS = {375: 740, 768: 1000, 1280: 800}
 
 
 @pytest_asyncio.fixture
-async def served(sqlite_db) -> AsyncIterator[str]:
+async def served(sqlite_db, monkeypatch) -> AsyncIterator[str]:
     await seed_tasks()
     await seed_guard_hit()
     server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
@@ -33,6 +33,8 @@ async def served(sqlite_db) -> AsyncIterator[str]:
             running.result()
         await asyncio.sleep(0.02)
     port = server.servers[0].sockets[0].getsockname()[1]
+    # секрет меняется только с точного адреса пульта — здесь это адрес тестового сервера
+    monkeypatch.setenv("CONSOLE_BASE_URL", f"http://127.0.0.1:{port}")
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     await running

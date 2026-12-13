@@ -7,7 +7,7 @@ import logging
 import httpx
 import pytest
 from console_kit import client, console_app
-from dashboard.console import cf_connect, cloudflare_verify
+from dashboard.console import cf_connect, cf_routes, cloudflare_verify
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
@@ -25,6 +25,7 @@ ANALYTICS = {"data": {"viewer": {"accounts": [{"hosts": [], "totals": [], "pages
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("TOKEN_SECRET", "s" * 40)
+    monkeypatch.setenv("CONSOLE_BASE_URL", "http://testserver")
     monkeypatch.delenv("CF_ANALYTICS_TOKEN", raising=False)
 
 
@@ -213,3 +214,69 @@ async def test_the_conflict_reaches_the_owner_as_409(sqlite_db, monkeypatch):
         late = await pending
     assert late.status_code == 409 and late.json() == {"detail": cf_connect.REFUSALS["conflict"][1]}
     assert TOKEN not in late.text
+
+
+
+@pytest.mark.parametrize("headers", [
+    {"origin": "https://testserver"},
+    {"origin": "http://testserver:8080"},
+    {"origin": "http://evil.example", "sec-fetch-site": "same-origin"},
+    {"origin": "http://testserver.evil.example"},
+    {"origin": "null"},
+    {"origin": "", "sec-fetch-site": "same-origin"},
+])
+async def test_secret_changes_need_the_exact_console_origin(sqlite_db, monkeypatch, headers):
+    transport, calls = cloudflare()
+    through(monkeypatch, transport)
+    async with client(console_app()) as c:
+        c.headers.pop("origin", None)
+        posted = await c.post(PATH, json={"token": TOKEN}, headers=headers)
+        removed = await c.delete(PATH, headers=headers)
+    assert (posted.status_code, removed.status_code) == (403, 403)
+    assert calls == [] and await stored() == []
+
+
+async def test_the_exact_console_origin_passes(sqlite_db, monkeypatch):
+    transport, _ = cloudflare()
+    through(monkeypatch, transport)
+    async with client(console_app()) as c:
+        assert (await c.post(PATH, json={"token": TOKEN},
+                             headers={"origin": "http://testserver"})).status_code == 200
+        assert (await c.delete(PATH, headers={"origin": "http://testserver"})).status_code == 200
+
+
+def test_origin_keys_normalise_scheme_host_and_default_port():
+    key = cf_routes._origin_key
+    assert key("http://TestServer") == key("http://testserver:80") == ("http", "testserver", 80)
+    assert key("https://my.zapleo.com") == ("https", "my.zapleo.com", 443)
+    assert key("https://my.zapleo.com/path") is None and key("null") is None
+    assert key("http://h:notaport") is None
+
+
+@pytest.mark.parametrize(("user", "graphql"), [
+    (["not", "an", "object"], ANALYTICS),
+    ({"success": True, "result": "active"}, ANALYTICS),
+    ({"success": "yes", "result": {"status": "active"}}, ANALYTICS),
+    (ACTIVE, ["odd"]),
+    (ACTIVE, {"data": {"viewer": {"accounts": "nope"}}}),
+    (ACTIVE, {"data": {"viewer": ["x"]}}),
+    (ACTIVE, {"data": {"viewer": {"accounts": ["not a dict"]}}}),
+])
+async def test_odd_provider_answers_are_normalised_refusals(sqlite_db, monkeypatch, caplog,
+                                                          user, graphql):
+    caplog.set_level(logging.DEBUG)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/user/tokens/verify"):
+            return httpx.Response(200, json=user)
+        if request.url.path.endswith("/tokens/verify"):
+            return httpx.Response(401, json=REFUSED)
+        return httpx.Response(200, json=graphql)
+
+    through(monkeypatch, httpx.MockTransport(handler))
+    async with client(console_app()) as c:
+        refused = await c.post(PATH, json={"token": TOKEN})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] in {cf_connect.REFUSALS["invalid"][1],
+                                        cf_connect.REFUSALS["no_analytics"][1]}
+    assert TOKEN not in caplog.text and await stored() == []

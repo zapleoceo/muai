@@ -49,12 +49,12 @@ class CachedRumAnalytics:
     async def _fetch(self, host: str, days: int) -> SitesView:
         until = utc_naive_now()
         since = until - timedelta(days=days)
-        traffic = rum.parse_traffic(await self._client.account(
+        traffic = rum.parsed(rum.parse_traffic, await self._client.account(
             rum.traffic_query(self._account, since, until, host)))
         view = SitesView(available=True, host=host, days=days, fetched_at=until, **traffic)
         # отдельный запрос: отказ по Web Vitals не должен прятать посещаемость
         try:
-            view.vitals = rum.parse_vitals(await self._client.account(
+            view.vitals = rum.parsed(rum.parse_vitals, await self._client.account(
                 rum.vitals_query(self._account, since, until, host)))
         except rum.AnalyticsError as error:
             view.vitals_error = str(error)
