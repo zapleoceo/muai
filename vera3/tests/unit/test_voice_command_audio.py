@@ -1,0 +1,211 @@
+"""Клип голосовой просьбы: объявление в поручении, PUT в шлюз, ссылка в задаче.
+
+Закрепляем контракт со слушателем: 404 пока поручения нет, 413 больше 16 MiB
+(не читая тело целиком), 422 не RIFF/WAVE, 409 не сходится с объявлением,
+повтор того же клипа — 200. Задача из просьбы с объявленным клипом несёт
+ссылку на страницу пульта, без клипа — нет.
+"""
+from __future__ import annotations
+
+import hashlib
+import struct
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+from gateway.app import create_app
+from gateway.voice_command import VoiceCommand, accept_voice_command
+from gateway.voice_command_audio_service import ClipRejected, read_capped
+from pydantic import ValidationError
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_voice import VoiceCommandAudioRow
+from vera_shared.room.task_refs import validate_refs
+from vera_shared.voice_command_audio import (
+    AUDIO_MAX_BYTES,
+    clip_content,
+    load_command_view,
+)
+from vera_shared.voice_help.room_intake import open_help_task
+from voice_help_kit import ROOM, queue_row, tasks_in
+
+SECRET = "test-internal-secret"
+INSTRUCTION = "посмотри логи деплоя"
+
+
+def wav(pcm: bytes = b"\x00\x01" * 800) -> bytes:
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16)
+    data = b"data" + struct.pack("<I", len(pcm)) + pcm
+    return b"RIFF" + struct.pack("<I", 4 + len(fmt) + len(data)) + b"WAVE" + fmt + data
+
+
+CLIP = wav()
+
+
+def declaration(clip: bytes = CLIP, **over: object) -> dict[str, object]:
+    return {"format": "wav", "bytes": len(clip), "duration_ms": 4200,
+            "sha256": hashlib.sha256(clip).hexdigest(), "lead_ms": 1500,
+            "tail_ms": 1500, **over}
+
+
+def command(command_id: str = "vc-audio1", **extra: object) -> VoiceCommand:
+    return VoiceCommand(command_id=command_id, instruction=INSTRUCTION,
+                        spoken_at=datetime.now(timezone.utc), **extra)
+
+
+async def put(command_id: str, body: bytes, secret: str | None = SECRET,
+              headers: dict[str, str] | None = None) -> httpx.Response:
+    sent = {"Content-Type": "audio/wav", **(headers or {})}
+    if secret is not None:
+        sent["X-Internal-Secret"] = secret
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+                                 base_url="http://gw") as client:
+        return await client.put(f"/v1/voice/command/{command_id}/audio",
+                                content=body, headers=sent)
+
+
+async def clips() -> list[VoiceCommandAudioRow]:
+    async with get_session() as s:
+        return list((await s.execute(select(VoiceCommandAudioRow))).scalars())
+
+
+class TestDeclaration:
+    @pytest.mark.parametrize("bad", [
+        {"format": "mp3"}, {"bytes": 0}, {"bytes": AUDIO_MAX_BYTES + 1},
+        {"duration_ms": 0}, {"sha256": "abc"}, {"sha256": "z" * 64},
+        {"lead_ms": -1}, {"tail_ms": -5},
+    ], ids=["format", "empty", "too-big", "duration", "short-sha", "non-hex", "lead", "tail"])
+    def test_bad_declaration_is_rejected(self, bad):
+        with pytest.raises(ValidationError):
+            command(audio=declaration(**bad))
+
+    def test_old_listener_without_audio_still_works(self):
+        assert command().audio is None
+
+    @pytest.mark.asyncio
+    async def test_declaration_is_kept_with_the_command(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        row = await queue_row("vc-audio1")
+        assert row.source["audio"]["sha256"] == hashlib.sha256(CLIP).hexdigest()
+        assert row.source["audio"]["bytes"] == len(CLIP)
+
+
+class TestUpload:
+    @pytest.mark.asyncio
+    async def test_clip_is_stored_and_repeat_is_idempotent(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        first = await put("vc-audio1", CLIP)
+        again = await put("vc-audio1", CLIP)
+        assert first.status_code == 200 and first.json()["deduped"] is False
+        assert again.status_code == 200 and again.json()["deduped"] is True
+        [clip] = await clips()
+        assert clip.content == CLIP and clip.duration_ms == 4200
+        assert clip.sha256 == hashlib.sha256(CLIP).hexdigest()
+        view = await load_command_view("vc-audio1")
+        assert view.event is not None and INSTRUCTION in view.event.content_text
+        assert view.clip is not None and view.clip.size_bytes == len(CLIP)
+        assert await clip_content("vc-audio1") == CLIP
+
+    @pytest.mark.asyncio
+    async def test_unknown_command_is_404(self, sqlite_db):
+        assert (await put("vc-nope", CLIP)).status_code == 404
+        assert await clips() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("secret", [None, "wrong"])
+    async def test_without_secret_is_401(self, sqlite_db, secret):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", CLIP, secret=secret)).status_code == 401
+        assert await clips() == []
+
+    @pytest.mark.asyncio
+    async def test_not_a_wav_is_422(self, sqlite_db):
+        junk = b"ID3" + b"\x00" * 100
+        await accept_voice_command(command(audio=declaration(junk)), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", junk)).status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_sha_mismatch_is_409(self, sqlite_db):
+        other = wav(b"\x07\x00" * 800)
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", other)).status_code == 409
+        assert await clips() == []
+
+    @pytest.mark.asyncio
+    async def test_size_mismatch_is_409(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration(bytes=len(CLIP) + 2)),
+                                   x_internal_secret=SECRET)
+        assert (await put("vc-audio1", CLIP)).status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_command_without_declaration_is_409(self, sqlite_db):
+        await accept_voice_command(command(), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", CLIP)).status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_over_16_mib_is_413_before_reading(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        huge = {"Content-Length": str(AUDIO_MAX_BYTES + 1)}
+        assert (await put("vc-audio1", CLIP, headers=huge)).status_code == 413
+
+    @pytest.mark.asyncio
+    async def test_body_over_16_mib_is_413(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        big = CLIP + b"\x00" * AUDIO_MAX_BYTES
+        assert (await put("vc-audio1", big)).status_code == 413
+        assert await clips() == []
+
+    @pytest.mark.asyncio
+    async def test_lying_content_length_is_still_capped(self):
+        async def chunks():
+            for _ in range(5):
+                yield b"\x00" * 1000
+
+        with pytest.raises(ClipRejected) as exc:
+            await read_capped(chunks(), 3000)
+        assert exc.value.status == 413
+
+    @pytest.mark.asyncio
+    async def test_audio_limit_does_not_widen_other_routes(self, sqlite_db):
+        body = b"{" + b" " * (3 * 1024 * 1024) + b"}"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+                                     base_url="http://gw") as client:
+            r = await client.post("/v1/voice/command", content=body,
+                                  headers={"X-Internal-Secret": SECRET,
+                                           "Content-Type": "application/json"})
+        assert r.status_code == 413
+
+
+class TestTaskRef:
+    @pytest.fixture(autouse=True)
+    def _room(self, monkeypatch):
+        monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+        monkeypatch.delenv("DASHBOARD_BASE_URL", raising=False)
+
+    @pytest.mark.asyncio
+    async def test_declared_clip_becomes_url_ref(self, sqlite_db):
+        await open_help_task(command_id="vc-audio1", event_id=7, instruction=INSTRUCTION,
+                             source={"session_id": "s", "audio": declaration()})
+        [task] = await tasks_in(ROOM)
+        [ref] = [r for r in task.refs if r["kind"] == "url"]
+        assert ref["ref"] == "https://dima.veranda.my/voice/commands/vc-audio1"
+        assert ref["excerpt"].startswith("Аудио просьбы (4 с) — прослушать в пульте; распознано: ")
+        assert INSTRUCTION in ref["excerpt"]
+        assert {r["kind"] for r in task.refs} >= {"voice_event", "voice_command", "source"}
+
+    @pytest.mark.asyncio
+    async def test_long_instruction_is_cut_to_excerpt_limit(self, sqlite_db):
+        long_text = "проверь " * 100
+        await open_help_task(command_id="vc-audio2", event_id=None, instruction=long_text,
+                             source={"audio": declaration()})
+        [task] = await tasks_in(ROOM)
+        [ref] = [r for r in task.refs if r["kind"] == "url"]
+        assert len(ref["excerpt"]) <= 300 and ref["excerpt"].endswith("…")
+        validate_refs(task.refs)
+
+    @pytest.mark.asyncio
+    async def test_no_declaration_no_url_ref(self, sqlite_db):
+        await open_help_task(command_id="vc-audio3", event_id=7, instruction=INSTRUCTION,
+                             source={"session_id": "s"})
+        [task] = await tasks_in(ROOM)
+        assert all(r["kind"] != "url" for r in task.refs)
