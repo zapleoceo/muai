@@ -4,9 +4,9 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
-from dashboard.console import deps, session
+from dashboard.console import deps, live, session
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     ExecutorsView,
@@ -27,6 +27,8 @@ from dashboard.console.sla import sla_view
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+# nginx и прокси не должны копить поток: событие уходит в браузер сразу
+STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 
 
 @router.get("/console/", response_class=HTMLResponse)
@@ -78,3 +80,13 @@ async def get_sites(
 @api.get("/overview", response_model=Overview)
 async def get_overview() -> Overview:
     return await overview()
+
+
+@api.get("/stream", response_class=StreamingResponse)
+async def get_stream(request: Request,
+                     after: Annotated[str | None, Query(max_length=20)] = None) -> StreamingResponse:
+    if not live.stream_slot_free():
+        raise HTTPException(503, "слишком много открытых потоков", headers={"Retry-After": "30"})
+    cursor = live.parse_cursor(request.headers.get("last-event-id") or after)
+    return StreamingResponse(live.change_stream(cursor, request.is_disconnected),
+                             media_type="text/event-stream", headers=STREAM_HEADERS)

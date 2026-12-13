@@ -15,6 +15,7 @@ import pytest_asyncio
 import uvicorn
 from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
+from vera_shared.room import questions, tasks
 
 playwright = pytest.importorskip("playwright.async_api")
 pytestmark = pytest.mark.asyncio
@@ -26,7 +27,8 @@ async def served(sqlite_db) -> AsyncIterator[str]:
     await seed_tasks()
     await seed_guard_hit()
     server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
-                                           port=0, log_level="warning", lifespan="off"))
+                                           port=0, log_level="warning", lifespan="off",
+                                           timeout_graceful_shutdown=5))
     running = asyncio.create_task(server.serve())
     while not server.started:
         if running.done():
@@ -195,3 +197,29 @@ async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chr
     await page.goto(f"{served}/console/auth/callback#code={code}")
     await page.get_by_text("Вход не подтверждён или устарел.").wait_for()
     assert code.split(".")[0] not in page.url
+
+
+async def test_screens_update_live_without_reload_and_keep_typed_answer(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    home = page.locator("[data-window='home']")
+    await page.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await page.locator("[data-live-status][data-state='online']").wait_for()
+    assert await page.locator("[data-live-status]").get_attribute("title") == "на связи"
+    await page.evaluate("window.__marker = 1")
+    await home.get_by_label("Ответ").fill("my.zap")
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
+    window = page.locator("[data-window='tasks']")
+    await window.locator("[data-task='T-free']").wait_for()
+
+    await tasks.claim(room="main", task_id="T-live", agent="codex", lease_seconds=900,
+                      title="Живая задача")
+    await window.locator("[data-task='T-live']").wait_for(timeout=15000)
+    assert await home.get_by_label("Ответ").input_value() == "my.zap"
+
+    await home.get_by_label("Ответ").fill("")
+    await window.get_by_role("button", name="Закрыть").click()
+    asked = [q for q in await questions.questions_of("main", "T-held") if q["status"] == "open"]
+    await questions.answer(room="main", task_id="T-held", qid=asked[0]["qid"], text="с сервера")
+    await home.get_by_role("heading", name="Ничего не ждёт тебя").wait_for(timeout=15000)
+    assert await page.evaluate("window.__marker") == 1
+    assert problems == []

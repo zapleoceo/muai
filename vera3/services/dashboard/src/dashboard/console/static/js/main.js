@@ -1,12 +1,12 @@
-/** Выбор оболочки по ширине, нижняя панель, адрес экрана в #hash и автообновление. */
+/** Выбор оболочки по ширине, нижняя панель, адрес экрана в #hash и живые обновления. */
 import { APPS } from "./apps.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
+import { startLive } from "./live.js";
 import { panels } from "./shell/panels.js";
 import { desktop } from "./shell/windows.js";
 import { invalidate, snapshot } from "./store.js";
 
-const REFRESH_MS = 15000;
 const wide = matchMedia("(min-width: 1024px)");
 const stage = document.getElementById("stage");
 const dock = document.getElementById("dock");
@@ -41,13 +41,13 @@ dock.append(
   ...Object.entries(APPS).filter(([, app]) => app.menu).map(([id, app]) => h("button", {
     type: "button", "data-app": id, onclick: () => shell.show(id),
   }, icon(app.icon), h("span", {}, app.title), id === "home" ? h("span", { class: "badge-count", hidden: true }) : null)),
+  h("span", { "data-live-status": "", class: "live-dock" }),
 );
 wide.addEventListener("change", start);
-setInterval(() => {
-  if (document.hidden) return;
+start();
+badge();
+startLive(() => {
   invalidate();
   shell.refresh();
   badge();
-}, REFRESH_MS);
-start();
-badge();
+});

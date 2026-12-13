@@ -55,7 +55,7 @@
 ## API
 
 Все ответы типизированы в `console/contracts.py`; `Availability` помечает то, чего ещё нет. Чтение — `console/routes.py`
-(`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`),
+(`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`, `get_stream`),
 изменения — `console/actions.py`: сессия пульта плюс `require_same_origin`.
 
 | Метод и путь | Ответ / тело | Откуда данные |
@@ -70,6 +70,7 @@
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+| `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change` / `resync`, пульс | `get_stream` → `change_stream` → `last_event_id`, `events_after` |
 
 `QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
@@ -160,15 +161,66 @@
 `localStorage`. «Главная» — фон стола; первое окно без сохранённого места занимает
 правые 70%, остальные открываются у правого края лесенкой; окно разворачивается кнопкой
 или двойным щелчком по заголовку. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
-Экраны и действия общие. Видимые экраны обновляются раз в 15 с и не затирают
-набранный текст.
+Экраны и действия общие. Видимые экраны обновляются сами (см. «Живые обновления») и не
+затирают набранный текст.
+
+## Живые обновления
+
+Страницу не нужно перезагружать: `static/js/live.js` (`startLive`) держит `EventSource` на
+`api/stream`, и любое событие журнала `room_task_events` (взятие, прогресс, вопрос, ответ,
+действие владельца, закрытие) перечитывает видимые экраны — открытые окна стола или текущую
+панель — тем же `liveView.refresh({ keepInput: true })`: экран с непустым или
+сфокусированным полем не перерисовывается, прокрутка сохраняется. События в пределах 250 мс
+сливаются в одно обновление; скрытая вкладка ничего не грузит и обновляется при возврате.
+
+Сервер (`console/live.py`, SQL — `live_repo.py`) раз в 2 с делает один индексный запрос по
+`id` журнала и отдаёт только курсор и адреса задач — без текста задач (кадр собирает
+`sse_frame`):
+
+```
+retry: 3000
+id: 41
+event: hello
+data: {"cursor":41}
+
+id: 43
+event: change
+data: {"cursor":43,"tasks":[{"room":"main","task_id":"T-1"}]}
+
+: ping
+```
+
+- `id` — последний id журнала; браузер возвращает его в `Last-Event-ID`, а `live.js` при
+  своём переподключении — в `?after=N` (`parse_cursor`; заголовок главнее). Пропущенное за
+  обрыв приходит одним `change` сразу после `hello`.
+- Отстал больше чем на 200 событий, задач в пачке больше 50 или курсор больше последнего
+  id (другая база) — `event: resync` с новым курсором: клиент перечитывает всё видимое.
+- id выдаётся до коммита, поэтому 64 id ниже курсора перечитываются каждый тик: поздно
+  закоммиченная транзакция не теряется.
+- Пульс `: ping` — раз в 15 с без событий (держит nginx `proxy_read_timeout 60s` и
+  Cloudflare). Заголовок `X-Accel-Buffering: no` выключает буфер nginx без правки
+  конфига. Поток заканчивается, когда браузер отключился (`request.is_disconnected`).
+- Не больше 8 потоков на процесс (`stream_slot_free`), сверх — 503 с `Retry-After: 30`.
+  Без сессии — 401, как у всего `/console/api`.
+
+Клиент переподключается с задержкой 1 → 2 → 4 … 30 с (со случайным разбросом). После трёх
+неудач подряд или без `EventSource` в браузере — опрос раз в 10 с (сброс кэша `store.js` и
+перерисовка), а поток пробуется дальше; первое `hello` выключает опрос.
+
+Индикатор: любой элемент `[data-live-status]` получает `data-state` = `online` |
+`reconnecting` | `polling` и `title` «на связи» / «переподключение…» / «обновление раз в 10 с»
+(`paintStatus` — для элементов, добавленных позже; состояние также в
+`<html data-live="…">`). `static/css/live.css` рисует точку: зелёную — на связи, жёлтую —
+иначе. Пока нет панели задач, точка стоит в конце нижнего меню.
 
 ## Проверки
 
 `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
-`test_console_sites.py`, общий `console_kit.py`;
+`test_console_sites.py`, `test_console_stream.py` (поток: 401, `change` после правки, догон по
+`Last-Event-ID`, `resync`, пульс, отключение, лимит 503), общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
-локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).
+локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`), включая
+обновление экрана без перезагрузки с сохранением набранного ответа.
 
 ## TLS и выкладка
 

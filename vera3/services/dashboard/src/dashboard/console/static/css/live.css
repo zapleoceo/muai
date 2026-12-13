@@ -1,0 +1,11 @@
+/* Индикатор живых обновлений: `[data-live-status]` где угодно, состояние — в data-state (live.js). */
+[data-live-status] {
+  display: inline-block; flex: none; align-self: center; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--warning); transition: background-color .2s var(--ease);
+}
+[data-live-status][data-state="online"] { background: var(--good); }
+#dock .live-dock { order: 99; margin-inline-start: 8px; }
+@media (max-width: 1023px) {
+  #dock .live-dock { position: absolute; right: 6px; bottom: 6px; margin: 0; }
+  #dock { position: relative; }
+}
