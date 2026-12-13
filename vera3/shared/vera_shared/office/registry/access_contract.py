@@ -1,10 +1,12 @@
-"""Контракт доверенной проверки доступа к проекту (ProjectAccess, Dot room #8826).
+"""Контракт доверенной проверки доступа к проекту (ProjectAccess, Dot room #8826, #8829).
 
 Ни проба живости, ни зеркало, ни ключ машины сами по себе checkout не доказывают. Доступ
 подтверждает только доверенный управляемый рабочий процесс (WorkspaceVerifier): он
 проверяет заранее заданный проект в своём рабочем каталоге и подписывает короткоживущий
-результат. Сервер принимает его, лишь если совпадают все привязки AccessBinding, nonce
-выдан сервером и ещё не использован, срок не истёк, а проверяющий в списке доверенных.
+результат. Сервер принимает его, лишь если совпадают все привязки AccessBinding (область
+room + project, как у допусков), nonce выдан сервером и ещё не использован, время
+результата не раньше выдачи nonce и в сроке, проверяющий доверен и его серверная область
+покрывает room/project, а серверная правда о принципале, экземпляре и workspace та же.
 Реализации проверяющего пока нет — в проде остаётся NoVerifiedAccess."""
 from __future__ import annotations
 
@@ -15,9 +17,11 @@ from typing import Literal, Protocol, runtime_checkable
 
 CHALLENGE_TTL = timedelta(seconds=60)
 MAX_ATTESTATION_TTL = timedelta(hours=1)
+MAX_PENDING = 1000
 
-RejectReason = Literal["unknown_nonce", "binding_mismatch", "expired", "ttl_too_long",
-                       "untrusted_verifier", "bad_signature", "stale_binding"]
+RejectReason = Literal["unknown_nonce", "binding_mismatch", "foreign_room", "bad_time",
+                       "expired", "ttl_too_long", "untrusted_verifier", "out_of_scope",
+                       "bad_signature", "stale_binding"]
 
 
 class AttestationRejected(PermissionError):
@@ -28,7 +32,8 @@ class AttestationRejected(PermissionError):
 
 @dataclass(frozen=True)
 class AccessBinding:
-    """Всё, к чему привязан результат; смена любого поля его отзывает."""
+    """Всё, к чему привязан результат; смена любого поля на сервере его отзывает."""
+    room: str
     project_key: str
     repo: str
     principal: str
@@ -42,6 +47,7 @@ class AccessBinding:
 class AccessChallenge:
     binding: AccessBinding
     nonce: str
+    issued_at: datetime
     expires_at: datetime
 
 
@@ -73,12 +79,17 @@ class WorkspaceVerifier(Protocol):
 
 @runtime_checkable
 class CurrentBindings(Protocol):
-    """Серверная правда на момент проверки: репозиторий проекта, версия допуска, отзыв."""
+    """Серверная правда на момент проверки; None — нет, отозвано или неизвестно."""
 
-    async def repo_of(self, project_key: str) -> str | None: ...
+    async def repo_of(self, room: str, project_key: str) -> str | None: ...
 
-    async def grant_version(self, project_key: str) -> int | None: ...
+    async def grant_version(self, room: str, project_key: str) -> int | None: ...
 
-    async def instance_epoch(self, instance_id: str) -> int | None: ...
+    async def instance_owner(self, instance_id: str) -> tuple[str, int] | None:
+        """(principal, текущая эпоха) экземпляра."""
 
-    async def workspace_revoked(self, workspace_id: str) -> bool: ...
+    async def workspace_owner(self, workspace_id: str) -> tuple[str, str] | None:
+        """(principal, instance_id), за которым сервер закрепил workspace; отозван — None."""
+
+    async def verifier_scope(self, verifier_id: str) -> frozenset[tuple[str, str]] | None:
+        """Пары (room, project_key), которые сервер доверяет проверяющему; отозван — None."""
