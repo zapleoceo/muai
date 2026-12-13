@@ -301,6 +301,11 @@ services:
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Реакция Веры на новые входящие Telegram по правилам владельца; 0 — цикл не запускается.
+      TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
+      TELEGRAM_REACT_NOTIFY_PER_HOUR: ${TELEGRAM_REACT_NOTIFY_PER_HOUR:-60}
+      TELEGRAM_REACT_DRAFT_PER_HOUR: ${TELEGRAM_REACT_DRAFT_PER_HOUR:-20}
+      TELEGRAM_REACT_MAX_AGE_MINUTES: ${TELEGRAM_REACT_MAX_AGE_MINUTES:-60}
       # reply drafts of rules with allow_llm (docs/telegram-react.md)
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
