@@ -1,7 +1,9 @@
 -- 082: правила реакции Веры на новые входящие Telegram (autoreact).
 --
 -- Владелец задаёт правила словами через Claude Duet (scope telegram:rules). Без правила
--- реакции нет. telegram_react_log — журнал решений без текстов (одна строка на событие:
+-- реакции нет. llm_notice_due — бот должен сообщить владельцу, что правило теперь отдаёт
+-- тексты чатов модели (включён allow_llm или изменены фильтры такого правила).
+-- telegram_react_log — журнал решений без текстов (одна строка на событие:
 -- уникальный event_id защищает от повтора). telegram_react_cursor — одна строка, до
 -- какого события цикл дошёл; при первом включении цикл ставит её на max(events.id), так
 -- что история не обрабатывается. Роли vera_ro таблицы не выданы и явно отозваны.
@@ -29,6 +31,7 @@ CREATE TABLE IF NOT EXISTS telegram_react_rules (
     digest_minutes  INTEGER,
     instructions    TEXT,
     allow_llm       BOOLEAN      NOT NULL DEFAULT FALSE,
+    llm_notice_due  BOOLEAN      NOT NULL DEFAULT FALSE,
     created_at      TIMESTAMP    NOT NULL,
     updated_at      TIMESTAMP    NOT NULL,
     CONSTRAINT ck_telegram_react_rules_action
