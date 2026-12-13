@@ -6,7 +6,11 @@ import contextlib
 import json
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramNetworkError,
+    TelegramServerError,
+)
 from bot_telegram import duet_approval
 from ingestor_telegram import duet_dialogs
 from sqlalchemy import select
@@ -268,6 +272,7 @@ async def test_owner_notice_is_retried_when_telegram_refused_it(monkeypatch, sql
 
 
 @pytest.mark.parametrize("lost", [TelegramNetworkError(method=None, message="synthetic timeout"),
+                                  TelegramServerError(method=None, message="synthetic 502"),
                                   TimeoutError("synthetic timeout")])
 async def test_owner_notice_with_no_answer_is_unknown_and_never_resent(monkeypatch, sqlite_db, lost):
     async with in_process_apps(monkeypatch) as apps:
