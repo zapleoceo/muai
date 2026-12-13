@@ -60,7 +60,7 @@
 
 | Метод и путь | Ответ / тело | Откуда данные |
 |---|---|---|
-| `GET /console/api/queue?tab=work\|me\|done` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item` |
+| `GET /console/api/queue?tab=work\|me\|done[&area=work\|personal]` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item`, `area_of` |
 | `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
@@ -79,8 +79,38 @@
 У готовых и отменённых задач действий нет.
 `QueueItem.janitor` (`JanitorNote`) — последний вердикт сторожа карточек за 7 дней
 (`janitor_notes`, [office-janitor.md](./office-janitor.md)): `verdict`, `verdict_label`,
-`reason`, `applied` (false — только «сделал бы»). Строка задачи показывает его строкой
+`reason`, `applied` (false — только «сделал бы»). Карточка канбана показывает его строкой
 «Сторож сделал бы: …»; карточка — в `item.janitor`.
+
+### Работа и личное (`QueueItem.area`)
+
+`QueueItem.area` — `work` (IT STEP) или `personal`; правило — `console/areas.py`
+(`area_of`, `load_rules`, `AreaRules`, тип `Area`), без своих таблиц. Это **только фильтр
+отображения** в пульте — не права доступа и не граница сводок. Задача рабочая, если
+
+1. `task_id` начинается на `WORK_TASK_PREFIXES` (`SIN-`, `SINOS-`, `STEP-`, без учёта
+   регистра), или
+2. `project` совпадает с именем из `WORK_PROJECTS` — сравнение без регистра, пробелов, `-`,
+   `_` и точек (`IT STEP` = `it-step` = `ItStep`), или
+3. в `refs` (поле `ref`) или `paths` есть адрес рабочего хоста из `WORK_HOSTS`
+   (`AreaRules.is_work_host`): домен (`itstep.org`) — сам он или его поддомен
+   (`lms.itstep.org`); метка без точки (`gitlab`) — первая часть имени хоста
+   (`gitlab.itstep.org`, `git@gitlab.com:…`). `itstep.org.example`, `evil-itstep.org`,
+   `mygitlab.io`, `notgitlab.com` своими не считаются, или
+4. в `paths` есть папка с именем рабочего проекта (`D:/Projects/SintOS/…`). Имена короче
+   5 знаков (`SIN`, `STEP`) как папки не считаются: `src/step/` встречается где угодно.
+
+Всё остальное (GitHub `zapleoceo`: Vera, SIM, AIbroker, Veranda, zapleo, Office, задачи
+без проекта) — `personal`.
+
+| Список | По умолчанию | Переопределение (env дашборда, через запятую) |
+|---|---|---|
+| `WORK_PROJECTS` | `IT STEP`, `SintOS`, `SINOS`, `Sintegrum`, `Sinregrum`, `SinHRM`, `Lamas`, `Stepan`, `Stepan2`, `SIN`, `STEP`, `ИИ-звонилка` | `CONSOLE_WORK_PROJECTS` (`WORK_PROJECTS_ENV`) |
+| `WORK_HOSTS` | `gitlab`, `itstep.org`, `itstep.atlassian.net` | `CONSOLE_WORK_HOSTS` (`WORK_HOSTS_ENV`) |
+
+Переменная заменяет список целиком; пустая — остаются умолчания. Читается на каждый
+запрос (`load_rules`). `?area=work|personal` у `GET /console/api/queue` оставляет в
+списке **и в `counts`** только эту область; другое значение — 422, без параметра — все.
 
 Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
 `last_seen`, `writer_kinds`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
@@ -111,10 +141,23 @@
 | Экран | Что на нём |
 |---|---|
 | Главная (`home.js`) | Вывод («Тебя ждёт 1 вопрос» / «Ничего не ждёт тебя») и одна фраза о проблеме; вопросы с полем ответа; три цифры — застряли, в работе, закрыто за сутки; «Что идёт не так» — до трёх застрявших задач ссылками; график потока с выводом в заголовке; строка-факт: у кого задачи в аренде (или «Нет задач с активной арендой») и от кого нет событий больше 15 минут. Вопросы и формы ответа — только со статусом `open`: `answered` уже ждёт исполнителя |
-| Задачи (`tasks.js`, `task_row.js`) | Группы «Ждёт тебя», «Застряло», «Идёт», «Сделано за сутки»; строка — название, проект, исполнитель, последний шаг, статус словами; кнопка только когда есть решение («Ответить», «Вернуть в очередь») |
+| Задачи (`tasks.js`, `kanban.js`, `css/kanban.css`) | Канбан, см. ниже |
 | Задача (`task.js`) | Открытый вопрос с полем ответа, что сделано и что дальше, действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
 | Исполнители (`executors.js`) | «Работают N из M», кто что держит, один график — сколько каждый закрыл за неделю |
 | Ещё (`more.js`) | Скорость захвата (`sla.js`), Сайты, Настройки, Выйти |
+
+Канбан «Задачи» — пять колонок: «Ждёт тебя» (группа `me`: вопрос владельцу, проверка,
+решение после recover) → «Новые» (`unassigned` — никто не взял) → «В работе» (группа `work`)
+→ «Застряло» (`stale_progress`, `lease_expired`) → «Готово (сегодня)» (`done` за 24 ч, как в
+сводке). Данные — тот же `snapshot()` из `store.js`, что у «Главной», через `liveView`:
+живые обновления доходят сами. Карточка — название, проект простым текстом (без цвета по
+проекту), исполнитель, возраст задачи; щелчок открывает карточку задачи, действия — там.
+В заголовке колонки — число, пустая колонка — бледный прочерк. Над доской — переключатель
+«Все / Работа / Личное» (по `QueueItem.area`) и выбор проекта (проекты выбранной области,
+«без проекта» отдельно); выбор хранится в `localStorage` (`console.kanban`), смена области
+сбрасывает проект. Колонки рядом с горизонтальной прокруткой; уже 1024 px — одна колонка
+на ширину экрана со свайпом (`scroll-snap`), прокрутка доски переживает автообновление.
+Ссылка «и ещё N» с «Главной» открывает доску на колонке «Застряло».
 
 На столе «Главная» — сам рабочий стол без рамки; разделы открываются окнами поверх. В
 нижнем меню четыре пункта: Главная, Задачи, Исполнители, Ещё.
@@ -279,12 +322,13 @@ data: {"cursor":43}
 ## Проверки
 
 `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
-`test_console_sites.py`, `test_console_cf_connect.py`, `test_console_stream.py` (поток: 401,
-`change` после правки, догон по `Last-Event-ID`, `resync`, пульс, отключение, лимит 503,
-закрытие при истёкшей сессии и по сроку жизни, события вне очереди не видны), общий
-`console_kit.py`;
+`test_console_sites.py`, `test_console_cf_connect.py`, `test_console_areas.py` (правило
+области и фильтр `?area=`), `test_console_stream.py` (поток: 401, `change` после правки,
+догон по `Last-Event-ID`, `resync`, пульс, отключение, лимит 503, закрытие при истёкшей
+сессии и по сроку жизни, события вне очереди не видны), общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
 локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`), включая
+колонки канбана, переключатель области с запоминанием, открытие карточки с доски и
 обновление экрана без перезагрузки с сохранением набранного ответа.
 
 ## TLS и выкладка

@@ -100,6 +100,15 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
 
     dock = page.locator("#dock")
     await dock.get_by_role("button", name="Задачи").click()
+    board = page.locator("[data-window='tasks'] .board")
+    await board.wait_for()
+    assert await board.locator("[data-column]").evaluate_all(
+        "cols => cols.map(c => c.dataset.column)") == ["me", "new", "work", "stuck", "done"]
+    assert await board.locator("[data-column='me'] [data-task='T-held']").count() == 1
+    assert await board.locator("[data-column='new'] [data-task='T-free']").count() == 1
+    assert await board.locator("[data-column='me'] .count").inner_text() == "1"
+    assert await board.locator("[data-column='done'] .kempty").count() == 1
+    await shot(page, f"{width}-tasks")
     await page.locator("[data-task='T-held']").click()
     card = page.locator("[data-window='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
@@ -157,6 +166,36 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     assert await choice.input_value() == "observe"
     await shot(page, f"{width}-settings")
 
+    assert await no_sideways_scroll(page)
+    assert problems == []
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_kanban_area_switch_filters_and_remembers(served, chromium, width):
+    await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,
+                      title="Рабочая задача", paths=["D:/Projects/SintOS/api"])
+    await tasks.release(room="main", task_id="T-work", agent="codex", fencing_token=1,
+                        status="open")
+    page, problems = await open_console(chromium, served, width)
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
+    board = page.locator("[data-window='tasks'] .board")
+    await board.locator("[data-task='T-work']").wait_for()
+    switch = page.get_by_role("group", name="Область")
+    await switch.get_by_role("button", name="Работа").click()
+    await board.locator("[data-task='T-held']").wait_for(state="detached")
+    assert await board.locator("[data-task]").evaluate_all(
+        "cards => cards.map(c => c.dataset.task)") == ["T-work"]
+    assert await board.locator("[data-column='me'] .kempty").count() == 1
+    await page.reload()
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
+    await board.locator("[data-task='T-work']").wait_for()
+    assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
+    await switch.get_by_role("button", name="Личное").click()
+    await board.locator("[data-task='T-held']").wait_for()
+    assert await board.locator("[data-task='T-work']").count() == 0
+    await switch.get_by_role("button", name="Все").click()
+    await board.locator("[data-task='T-work']").click()
+    await page.locator("[data-window='task:main:T-work']").get_by_text("Рабочая задача").first.wait_for()
     assert await no_sideways_scroll(page)
     assert problems == []
 
