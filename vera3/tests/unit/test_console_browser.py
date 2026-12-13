@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 import uvicorn
-from console_kit import FakeGuardStore, console_app, console_token, seed_tasks
+from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
 
 playwright = pytest.importorskip("playwright.async_api")
@@ -24,7 +24,8 @@ WIDTHS = {375: 740, 768: 1000, 1280: 800}
 @pytest_asyncio.fixture
 async def served(sqlite_db) -> AsyncIterator[str]:
     await seed_tasks()
-    server = uvicorn.Server(uvicorn.Config(console_app(FakeGuardStore()), host="127.0.0.1",
+    await seed_guard_hit()
+    server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
                                            port=0, log_level="warning", lifespan="off"))
     running = asyncio.create_task(server.serve())
     while not server.started:
@@ -71,19 +72,32 @@ async def no_sideways_scroll(page) -> bool:
     return await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+async def from_more(page, width: int, title: str) -> None:
+    """Разделы вне нижнего меню открываются из «Ещё»."""
+    await page.locator("#dock").get_by_role("button", name="Ещё").click()
+    await page.get_by_role("button", name=title).click()
+
+
 @pytest.mark.parametrize("width", list(WIDTHS))
 async def test_every_screen_and_an_owner_action(served, chromium, width):
     page, problems = await open_console(chromium, served, width)
-    shell = ".window" if width >= 1024 else ".panel"
-    await page.locator("[data-task='T-free']").wait_for()
-    assert await page.locator(shell).count() == 1
+    await page.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await page.get_by_text("Какой домен?").wait_for()
+    assert await page.locator(".window").count() == 0
     assert await page.locator("b:text('задача')").count() == 0
-    await shot(page, f"{width}-queue")
+    home = page.locator("[data-window='home']")
+    await home.get_by_text("Задачи в аренде:").wait_for()
+    # на карточке вопрос open и вопрос answered: ответить можно только на первый
+    assert await home.get_by_role("button", name="Ответить").count() == 1
+    assert await home.get_by_text("Какой порт?").count() == 0
+    await shot(page, f"{width}-home")
 
-    await page.get_by_role("button", name="Нужен я").click()
+    dock = page.locator("#dock")
+    await dock.get_by_role("button", name="Задачи").click()
     await page.locator("[data-task='T-held']").click()
     card = page.locator("[data-window='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
+    assert await card.get_by_role("button", name="Ответить").count() == 1
     await card.locator("[data-action='pause']").click()
     await card.get_by_label("Причина").fill("проверка пульта")
     await card.get_by_label("Причина").press("Enter")
@@ -94,52 +108,72 @@ async def test_every_screen_and_an_owner_action(served, chromium, width):
     await shot(page, f"{width}-task")
     if width < 1024:
         await page.get_by_role("button", name="Назад").click()
-        await page.locator("[data-task='T-free']").or_(
-            page.locator("[data-task='T-held']")).first.wait_for()
+        await page.locator("[data-task='T-free']").wait_for()
     else:
         await card.get_by_role("button", name="Закрыть").click()
 
-    dock = page.locator("#dock")
     await dock.get_by_role("button", name="Исполнители").click()
-    await page.get_by_text("Готовность и квоты появятся с этапом E1.").wait_for()
+    await page.locator("[data-agent='claude']").wait_for()
     await shot(page, f"{width}-executors")
-    await dock.get_by_role("button", name="SLA").click()
-    await page.get_by_text("захвачено / задач").wait_for()
+
+    await from_more(page, width, "Скорость захвата")
+    await page.get_by_role("heading", name="Цель выполнена", exact=False).or_(
+        page.get_by_role("heading", name="Пока нечего считать")).first.wait_for()
     await shot(page, f"{width}-sla")
 
-    await dock.get_by_role("button", name="Настройки").click()
-    guard = page.locator("[data-guard='sla_watch']")
-    await guard.get_by_label("Режим sla_watch").select_option("enforce")
+    await from_more(page, width, "Сайты")
+    await page.get_by_text("Не подключено").wait_for()
+    await shot(page, f"{width}-sites")
+
+    await from_more(page, width, "Настройки")
+    await page.locator("[data-hit='money_and_secrets']").wait_for()
+    guard = page.locator("[data-guard='protected_branch']")
+    choice = guard.get_by_label("Режим protected_branch")
+    assert await choice.locator("option[value='enforce']").is_disabled()
+    await choice.select_option("off")
     await guard.get_by_label("Почему меняем").fill("пора")
     await guard.get_by_role("button", name="Применить").click()
-    await guard.get_by_text("enforce, версия 2").wait_for()
-    await page.locator("[data-rollback='sla_watch:1']").click()
+    await guard.locator("p.faint", has_text="пора").wait_for()
+    assert await choice.input_value() == "off"
+    await page.locator("[data-rollback='protected_branch:1']").click()
     await page.get_by_label("Почему откатываем").fill("рано")
     await page.get_by_role("button", name="Откатить").click()
-    await guard.get_by_text("observe, версия 3").wait_for()
+    await guard.locator("p.faint", has_text="рано").wait_for()
+    assert await choice.input_value() == "observe"
     await shot(page, f"{width}-settings")
 
     assert await no_sideways_scroll(page)
     assert problems == []
 
 
+async def test_answer_on_home_clears_the_question(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    home = page.locator("[data-window='home']")
+    await home.get_by_label("Ответ").fill("my.zapleo.com")
+    await home.get_by_role("button", name="Ответить").click()
+    await home.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    assert problems == []
+
+
 async def test_window_drags_and_keeps_its_place_and_logout_returns_to_login(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
-    window = page.locator("[data-window='queue']")
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
+    window = page.locator("[data-window='tasks']")
     await window.wait_for()
     before = await window.bounding_box()
     bar = await window.locator(".titlebar h2").bounding_box()
     await page.mouse.move(bar["x"] + 20, bar["y"] + 5)
     await page.mouse.down()
-    await page.mouse.move(bar["x"] + 80, bar["y"] + 45)
+    await page.mouse.move(bar["x"] - 80, bar["y"] + 45)
     await page.mouse.up()
     moved = await window.bounding_box()
-    assert moved["x"] > before["x"]
+    assert moved["x"] < before["x"]
     await page.reload()
+    await page.locator("#dock").get_by_role("button", name="Задачи").click()
     await window.wait_for()
-    assert (await window.bounding_box())["x"] == moved["x"]
+    assert abs((await window.bounding_box())["x"] - moved["x"]) < 1
 
-    await page.locator("#dock").get_by_role("button", name="Выход").click()
+    await from_more(page, 1280, "Выйти")
     await page.get_by_text("Войти через Telegram").wait_for()
     assert problems == []
 
@@ -152,8 +186,9 @@ async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chr
     page = await context.new_page()
     page.on("request", lambda r: requested.append(r.url))
     await page.goto(f"{served}/console/auth/callback#code={code}")
-    await page.locator("[data-task='T-free']").wait_for()
-    assert page.url == f"{served}/console/"
+    await page.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    assert page.url.split("#")[0] == f"{served}/console/"
+    assert "code=" not in page.url
     assert not any("code=" in url.split("#")[0] for url in requested)
 
     await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "nonce-1", "url": served}])

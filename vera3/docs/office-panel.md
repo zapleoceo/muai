@@ -47,6 +47,7 @@
 
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
+Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
 
 Страницы `login_page` / `shell_page` отдаются с CSP `default-src 'self'`; текст задач
 рисуется только через `textContent` и проходит `redact_view` / `redact_tree`.
@@ -60,28 +61,93 @@
 | Метод и путь | Ответ / тело | Откуда данные |
 |---|---|---|
 | `GET /console/api/queue?tab=work\|me\|done` | `QueueView` из `QueueItem` | `queue_view` → `load_tabs`, `queue_item` |
+| `GET /console/api/overview` | `Overview`: `HourFlow`, `Executor`, `ActiveTask`, `SlaDay` | `get_overview` → `overview` |
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
-| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange` | порт `GuardStore.view` |
+| `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
+
+`QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
+проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
+«Главной». `state_since` — с какого момента задача в этом состоянии («нет движения 2 ч»).
+У готовых и отменённых задач действий нет.
+
+Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
+`last_seen`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
+
+- `flow` — сколько задач поставлено и закрыто по часам за сутки;
+- `executors` — кто держит аренду (`busy`), был активен за 15 минут (`online`) или дольше
+  (`offline`), что держит и сколько закрыл за неделю; служебные отправители журнала
+  (`NOT_EXECUTORS`) не исполнители;
+- `sla_days` — доля задач, взятых за 15 с, по дням за две недели.
+
+## Экраны
+
+Правило одно: каждый элемент отвечает на «что мне сделать» или «что идёт не так».
+Заголовок — вывод, а не название; одна крупная цифра — одно число из одного источника;
+на экране не больше одного графика; без рамок-плиток, полос прогресса и декоративных
+иконок. Цвет выделяет только вопрос владельцу и проблемные статусы.
+
+| Экран | Что на нём |
+|---|---|
+| Главная (`home.js`) | Вывод («Тебя ждёт 1 вопрос» / «Ничего не ждёт тебя») и одна фраза о проблеме; вопросы с полем ответа; три цифры — застряли, в работе, закрыто за сутки; «Что идёт не так» — до трёх застрявших задач ссылками; график потока с выводом в заголовке; строка-факт: у кого задачи в аренде (или «Нет задач с активной арендой») и от кого нет событий больше 15 минут. Вопросы и формы ответа — только со статусом `open`: `answered` уже ждёт исполнителя |
+| Задачи (`tasks.js`, `task_row.js`) | Группы «Ждёт тебя», «Застряло», «Идёт», «Сделано за сутки»; строка — название, проект, исполнитель, последний шаг, статус словами; кнопка только когда есть решение («Ответить», «Вернуть в очередь») |
+| Задача (`task.js`) | Открытый вопрос с полем ответа, что сделано и что дальше, действия по статусу с подписанным полем причины, ход работы; служебное — в раскрытии |
+| Исполнители (`executors.js`) | «Работают N из M», кто что держит, один график — сколько каждый закрыл за неделю |
+| Ещё (`more.js`) | Скорость захвата (`sla.js`), Сайты, Настройки, Выйти |
+
+На столе «Главная» — сам рабочий стол без рамки; разделы открываются окнами поверх. В
+нижнем меню четыре пункта: Главная, Задачи, Исполнители, Ещё.
 
 ## Что настоящее, а что ждёт этапов
 
 | Экран | Сейчас | Ждёт |
 |---|---|---|
-| Очередь, карточка, действия | боевые `room_tasks` и события | — |
+| Главная, задачи, карточка, действия | боевые `room_tasks` и события | — |
 | Исполнители | живые аренды и экземпляры (`room_lease_instances`) | E1: `ExecutorRegistry.snapshot` → `ExecutorEntry` |
 | SLA | первый `claimed` на задачу; отменённые и проект Sandbox не считаются, незахваченная моложе 15 с не в выборке | E4: считать `office_accept` |
-| Настройки | «появятся с этапом E7» | E7: адаптер `GuardStore` к `office/policy` |
+| Настройки | ограничители E7 (`office_guards`): пять правил каталога, журнал «сработал бы», история с откатом | E7: «блокирует» — когда у правила появится доверенный адаптер |
 
-Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `PendingGuardStore`,
-`NotAvailable`, `GuardConflict`), подмена — `console/deps.py`
-(`executor_registry`, `guard_store`). Интерфейс по `available=false` пишет, какого этапа
-ждать, и ничего не выдумывает.
+Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `NotAvailable`,
+`GuardConflict`, `GuardNotFound`), подмена — `console/deps.py` (`executor_registry`,
+`guard_store`). Интерфейс по `available=false` пишет, какого этапа ждать, и ничего не
+выдумывает.
+
+Ограничители — `PolicyGuardStore` (`console/guards.py`) поверх
+`vera_shared.office.policy.settings` (см. [office-guards.md](office-guards.md)): свои правила
+пульт не хранит. Изменения пишутся от имени `owner`; устаревшая версия — 409, ключ вне
+каталога (auth, ACL) — 404, «блокирует» у правила без доверенного адаптера сервер отклоняет —
+422, а экран показывает этот режим недоступным и объясняет почему. `GuardsView.hits` —
+последние 50 строк журнала «сработал бы» (`GuardHit`: правило, кто, действие, задача,
+причина); история — до 20 версий на правило, откат — новая версия.
+
+## Сайты
+
+Окно показывает Cloudflare Web Analytics: визиты, просмотры, топ страниц, источников и
+стран, Core Web Vitals (p75) за 1/7/30 дней; первым открывается `zapleo.com`, остальные
+сайты аккаунта — из списка. `GET /console/api/sites?host=&days=` (`get_sites`) →
+`SitesView` (`Count`, `Vitals`, `sites_contracts.py`).
+
+Порт `SiteAnalytics.report` (`console/sites.py`, подмена — `site_analytics`): без
+`CF_ANALYTICS_TOKEN` — `NotConnectedAnalytics` с подсказкой, с ним — `CachedRumAnalytics`
+(кэш 10 минут в памяти процесса, `get_analytics`). `CF_ANALYTICS_ACCOUNT` меняет аккаунт.
+Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
+Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
+фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
+(«Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
+ответ, ни в лог: в лог на WARNING пишутся только HTTP-код и категория отказа.
+
+Запросы — `console/cloudflare_rum.py` (`CloudflareRum.account`, `traffic_query`,
+`vitals_query`, `parse_traffic`, `parse_vitals`, `counts`, ошибки — `AnalyticsError`);
+боты исключены, отказ по Web Vitals не прячет посещаемость.
+
+**Не проверено на живом API:** официальная документация не описывает RUM-датасеты. Имена
+полей и то, что времена приходят в микросекундах, нужно сверить интроспекцией после
+появления токена.
 
 Окна Брокер, SIM, Вера и проекты пока не заведены: новое окно — файл в
 `static/js/views/` и запись в `static/js/apps.js`.
@@ -89,13 +155,16 @@
 ## Адаптив
 
 От 1024 px — окна (`shell/windows.js`): перетаскивание, размер, положение в
-`localStorage`. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
+`localStorage`. «Главная» — фон стола; первое окно без сохранённого места занимает
+правые 70%, остальные открываются у правого края лесенкой; окно разворачивается кнопкой
+или двойным щелчком по заголовку. Уже — одна полноэкранная панель и нижняя навигация (`shell/panels.js`).
 Экраны и действия общие. Видимые экраны обновляются раз в 15 с и не затирают
 набранный текст.
 
 ## Проверки
 
-`tests/unit/test_console_auth.py`, `test_console_api.py`, общий `console_kit.py`;
+`tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
+`test_console_sites.py`, общий `console_kit.py`;
 `test_console_browser.py` — Chromium на 375/768/1280 (job `console-e2e`,
 локально `python -m playwright install chromium`; снимки — в `CONSOLE_SHOTS`).
 

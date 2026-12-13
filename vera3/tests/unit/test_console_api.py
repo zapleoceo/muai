@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from console_kit import FakeGuardStore, client, console_app, seed_tasks
+from console_kit import client, console_app, seed_guard_hit, seed_tasks
 from dashboard.console.sla import summarize
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_guards import OfficeGuardChangeRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 
 CARD = "/console/api/tasks/main/T-held"
@@ -24,6 +25,7 @@ async def test_queue_has_stage_age_progress_holder_and_next_step(sqlite_db):
     assert [i["task_id"] for i in work["items"]] == ["T-free"]
     held = mine["items"][0]
     assert held["state"] == "needs_owner" and held["holder"]["agent"] == "claude"
+    assert held["asks_owner"] is True
     assert held["next_step"] == "прогнать браузер" and held["age_s"] is not None
     assert "abcdef123456" not in held["progress_text"]
 
@@ -35,7 +37,8 @@ async def test_card_shows_events_questions_and_actions(sqlite_db):
         card = (await c.get(CARD)).json()
         missing = await c.get("/console/api/tasks/main/nope")
     assert missing.status_code == 404
-    assert card["questions"][0]["question"] == "Какой домен?"
+    assert [(q["question"], q["status"]) for q in card["questions"]] == [
+        ("Какой порт?", "answered"), ("Какой домен?", "open")]
     assert {"claimed", "progress", "question"} <= {e["kind"] for e in card["events"]}
     assert card["actions"] == ["continue", "snooze", "pause", "cancel"]
     assert "abcdef123456" not in str(card)
@@ -90,31 +93,71 @@ async def test_executors_show_live_leases_instances_and_pending_registry(sqlite_
 
 
 @pytest.mark.asyncio
-async def test_guards_are_unavailable_until_their_stage(sqlite_db):
+async def test_guards_come_from_e7_policy_with_hits_and_enforce_refused(sqlite_db):
+    await seed_guard_hit()
     async with client(console_app()) as c:
         view = (await c.get("/console/api/guards")).json()
-        change = await c.post("/console/api/guards/x", json={
-            "mode": "enforce", "reason": "r", "expected_version": 1})
-        undo = await c.post("/console/api/guards/x/rollback", json={
-            "to_version": 1, "reason": "r", "expected_version": 2})
-    assert view["available"] is False and view["stage"] == "E7" and view["items"] == []
-    assert change.status_code == 409 and undo.status_code == 409
+        enforce = await c.post("/console/api/guards/money_and_secrets", json={
+            "mode": "enforce", "reason": "пора", "expected_version": 1})
+        unknown = await c.post("/console/api/guards/auth", json={
+            "mode": "off", "reason": "r", "expected_version": 1})
+    assert view["available"] is True and len(view["items"]) == 5
+    assert {(g["mode"], g["enforceable"]) for g in view["items"]} == {("observe", False)}
+    assert view["hits"][0]["guard_key"] == "money_and_secrets"
+    assert view["hits"][0]["task_id"] == "T-held" and view["hits"][0]["reason"]
+    assert enforce.status_code == 422 and unknown.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_guard_change_history_rollback_and_version_conflict(sqlite_db):
-    path = "/console/api/guards/sla_watch"
-    async with client(console_app(FakeGuardStore())) as c:
-        assert (await c.post(path, json={"mode": "enforce", "reason": "пора",
+    path = "/console/api/guards/protected_branch"
+    async with client(console_app()) as c:
+        assert (await c.post(path, json={"mode": "off", "reason": "мешает",
                                          "expected_version": 1})).status_code == 200
-        stale = await c.post(path, json={"mode": "off", "reason": "r", "expected_version": 1})
+        stale = await c.post(path, json={"mode": "observe", "reason": "r", "expected_version": 1})
         bad = await c.post(path, json={"mode": "maybe", "reason": "r", "expected_version": 2})
         assert (await c.post(f"{path}/rollback", json={
             "to_version": 1, "reason": "назад", "expected_version": 2})).status_code == 200
         view = (await c.get("/console/api/guards")).json()
     assert stale.status_code == 409 and bad.status_code == 422
-    assert view["items"][0]["mode"] == "observe" and view["items"][0]["version"] == 3
-    assert [h["version"] for h in view["history"]] == [3, 2, 1]
+    guard = next(g for g in view["items"] if g["guard_key"] == "protected_branch")
+    assert guard["mode"] == "observe" and guard["version"] == 3 and guard["changed_by"] == "owner"
+    mine = [h for h in view["history"] if h["guard_key"] == "protected_branch"]
+    assert [h["version"] for h in mine] == [3, 2, 1] and mine[0]["rollback_of"] == 1
+
+
+@pytest.mark.asyncio
+async def test_guard_writes_need_the_owner_and_same_origin(sqlite_db):
+    path = "/console/api/guards/protected_branch"
+    change = {"mode": "off", "reason": "r", "expected_version": 1}
+    back = {"to_version": 1, "reason": "r", "expected_version": 1}
+    evil = {"origin": "https://evil.example"}
+    async with client(console_app(), signed_in=False) as c:
+        anonymous = [(await c.post(path, json=change)).status_code,
+                     (await c.post(f"{path}/rollback", json=back)).status_code]
+    async with client(console_app()) as c:
+        foreign = [(await c.post(path, json=change, headers=evil)).status_code,
+                   (await c.post(f"{path}/rollback", json=back, headers=evil)).status_code]
+        view = (await c.get("/console/api/guards")).json()
+    assert anonymous == [401, 401] and foreign == [403, 403]
+    guard = next(g for g in view["items"] if g["guard_key"] == "protected_branch")
+    assert (guard["mode"], guard["version"]) == ("observe", 1) and view["history"][0]["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rollback_cannot_switch_enforce_on(sqlite_db):
+    path = "/console/api/guards/protected_branch"
+    async with client(console_app()) as c:
+        await c.get("/console/api/guards")
+        async with get_session() as s:
+            s.add(OfficeGuardChangeRow(guard_key="protected_branch", version=9, mode="enforce",
+                                       prev_mode="observe", changed_by="planted", reason="r"))
+            await s.commit()
+        refused = await c.post(f"{path}/rollback", json={
+            "to_version": 9, "reason": "r", "expected_version": 1})
+        view = (await c.get("/console/api/guards")).json()
+    assert refused.status_code == 422
+    assert {(g["mode"], g["version"]) for g in view["items"]} == {("observe", 1)}
 
 
 @pytest.mark.asyncio
