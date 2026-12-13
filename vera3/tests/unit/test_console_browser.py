@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -254,8 +255,9 @@ async def test_closed_today_matches_between_summary_and_board(served, chromium):
         # окно «Задачи» может лежать поверх сводки: щелчок событием, без мыши
         await summary.locator(f"[role='group'] [data-area='{area}']").dispatch_event("click")
         await board.locator("[data-column='done'] .count").filter(has_text=closed).wait_for()
-        figure = summary.locator("[data-figure='закрыто за 24 ч'] b")
-        assert await figure.inner_text() == closed
+        # сводка и доска перерисовываются независимо: ждём обе
+        await summary.locator("[data-figure='закрыто за 24 ч'] b").filter(
+            has_text=re.compile(f"^{closed}$")).wait_for()
     await summary.locator("[role='group'] [data-area='all']").dispatch_event("click")
     assert problems == []
 
@@ -280,7 +282,8 @@ async def test_done_column_shows_the_full_count_and_how_many_are_listed(served, 
     for area, total in (("all", 5), ("work", 2), ("personal", 3)):
         await summary.locator(f"[role='group'] [data-area='{area}']").dispatch_event("click")
         await done.locator(".count").filter(has_text=str(total)).wait_for()
-        assert await summary.locator("[data-figure='закрыто за 24 ч'] b").inner_text() == str(total)
+        await summary.locator("[data-figure='закрыто за 24 ч'] b").filter(
+            has_text=re.compile(f"^{total}$")).wait_for()
         listed = await done.locator("[data-task]").count()
         note = done.locator("[data-shown]")
         if listed < total:
