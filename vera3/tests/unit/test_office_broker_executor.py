@@ -12,7 +12,12 @@ from sqlalchemy import select
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from office_broker_fake import FakeBroker  # noqa: E402
-from office_e4_synthetic import SyntheticAccess, open_task, router, set_policy  # noqa: E402
+from office_e4_synthetic import (  # noqa: E402
+    SyntheticAccess,
+    open_task,
+    router,
+    set_policy,
+)
 from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
     models_office_dispatch,
     models_office_offers,
