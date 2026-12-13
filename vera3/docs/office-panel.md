@@ -138,8 +138,8 @@
 Токен — только на сервере, в `vera3/infra/.env`; в браузер и в тексты ошибок не попадает.
 Без токена исходящих запросов нет. Отказ Cloudflare отдаётся в браузер одной из двух
 фиксированных фраз — `UNAVAILABLE` («Cloudflare недоступен», 502) или `REFUSED`
-(«Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера пишется только в
-лог сервера на WARNING.
+(«Cloudflare отклонил запрос»; так же в `vitals_error`). Текст провайдера не попадает ни в
+ответ, ни в лог: в лог на WARNING пишутся только HTTP-код и категория отказа.
 
 Запросы — `console/cloudflare_rum.py` (`CloudflareRum.account`, `traffic_query`,
 `vitals_query`, `parse_traffic`, `parse_vitals`, `counts`, ошибки — `AnalyticsError`);

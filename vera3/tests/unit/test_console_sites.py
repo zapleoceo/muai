@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -65,14 +66,16 @@ async def test_report_is_parsed_cached_and_never_carries_the_token():
     assert TOKEN not in first.text
 
 
-async def test_vitals_refusal_keeps_the_traffic():
+async def test_vitals_refusal_keeps_the_traffic(caplog):
     def handler(request: httpx.Request) -> httpx.Response:
         if "WebVitals" in request.content.decode():
             return httpx.Response(200, json={"errors": [{"message": "unknown field"}]})
         return reply(TRAFFIC)
 
+    caplog.set_level(logging.DEBUG)
     view = await analytics(handler).report("zapleo.com", 1)
     assert view.views == 10 and view.vitals is None and view.vitals_error == REFUSED
+    assert "unknown field" not in caplog.text
 
 
 @pytest.mark.parametrize(("response", "said"), [
@@ -80,10 +83,13 @@ async def test_vitals_refusal_keeps_the_traffic():
     (httpx.Response(200, text="<html>"), UNAVAILABLE),
     (httpx.Response(200, json={"data": None}), REFUSED),
 ])
-async def test_upstream_failure_is_a_fixed_502_without_provider_details(response, said):
+async def test_upstream_failure_is_a_fixed_502_without_provider_details(response, said, caplog):
+    caplog.set_level(logging.DEBUG)
     async with client(app_with(analytics(lambda _: response))) as c:
         failed = await c.get(PATH)
     assert failed.status_code == 502 and failed.json() == {"detail": said}
+    assert "acc-42" not in caplog.text and "not authorized" not in caplog.text
+    assert "cloudflare rum" in caplog.text
 
 
 async def test_without_a_token_the_window_says_not_connected(monkeypatch):

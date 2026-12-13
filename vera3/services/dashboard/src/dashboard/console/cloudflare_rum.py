@@ -97,12 +97,12 @@ class CloudflareRum:
                     ENDPOINT, json={"query": query},
                     headers={"Authorization": f"Bearer {self._token}"})
             body = response.json()
-        # текст провайдера — только в лог сервера: в браузер уходят фиксированные фразы
+        # текст провайдера может нести идентификаторы аккаунта: ни в ответ, ни в лог — только HTTP-код и категория
         except (httpx.HTTPError, ValueError) as error:
             _log.warning("cloudflare rum unavailable: %s", type(error).__name__)
             raise AnalyticsError(UNAVAILABLE) from error
-        if errors := body.get("errors"):
-            _log.warning("cloudflare rum refused: %s", str(errors[0].get("message"))[:300])
+        if body.get("errors"):
+            _log.warning("cloudflare rum refused: HTTP %s, graphql errors", response.status_code)
             raise AnalyticsError(REFUSED)
         accounts = ((body.get("data") or {}).get("viewer") or {}).get("accounts")
         if response.status_code != 200 or not accounts:
