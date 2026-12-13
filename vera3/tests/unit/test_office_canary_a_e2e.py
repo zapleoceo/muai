@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib
 import json
 import os
 import subprocess
@@ -20,10 +21,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import executor_sessions as sessions  # noqa: E402
-import office_executor_client as oec  # noqa: E402
-from executor_offers import OfferHandler  # noqa: E402
-from executor_state import StateFile  # noqa: E402
 from office_e4_synthetic import SyntheticAccess, offered, open_task, set_policy  # noqa: E402
 from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
     models_office_dispatch,
@@ -32,6 +29,12 @@ from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlit
     models_office_routing,
     models_room_lease,
 )
+
+# модули scripts/ — через importlib: их секцию isort определяет по-разному локально и в CI
+sessions = importlib.import_module("executor_sessions")
+oec = importlib.import_module("office_executor_client")
+OfferHandler = importlib.import_module("executor_offers").OfferHandler
+StateFile = importlib.import_module("executor_state").StateFile
 
 pytestmark = pytest.mark.asyncio
 
