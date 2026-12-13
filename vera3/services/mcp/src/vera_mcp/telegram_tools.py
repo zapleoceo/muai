@@ -93,13 +93,13 @@ async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,
 
 
 async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str, Any]:
-    """Status of a prepared send: pending, approved, sending, sent (with message_id), cancelled, expired, failed, rejected, or unknown (check telegram_history before preparing again)."""
+    """Status of a prepared send (pending_id) or a direct send (its send_id): pending, approved, sending, sent (with message_id), cancelled, expired, failed, rejected, or unknown (check telegram_history before sending again). For a direct send, owner_notice tells whether the owner's notice in Vera's bot is queued, sending or delivered."""
     return await _call(ctx, "status", pending_id=pending_id)
 
 
 async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText, request_id: RequestId,
                         reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. On an unknown result check telegram_history instead of sending with a new id."""
+    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. The reply's send_id can be passed to telegram_send_status. On an unknown result check telegram_history instead of sending with a new id."""
     return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to,
                        request_id=request_id)
 

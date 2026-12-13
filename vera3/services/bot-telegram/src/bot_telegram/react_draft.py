@@ -19,7 +19,7 @@ from vera_shared.db import react_context, react_log, react_rules
 from vera_shared.db.react_rules import Rule
 from vera_shared.llm.client import LLMCallFailed
 from vera_shared.telegram_react import settings
-from vera_shared.telegram_react.match import Incoming
+from vera_shared.telegram_react.match import Incoming, match
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.react_prompt import compose
@@ -45,14 +45,15 @@ def notice_html(incoming: Incoming, rule: Rule, headline: str, draft: str | None
             f"<pre>{escape(_excerpt(incoming.text))}</pre>{tail}")
 
 
-async def save_in_chat(rule_id: int, chat_id: int, reply_to: int | None, text: str) -> str:
+async def save_in_chat(rule_id: int, incoming: Incoming, reply_to: int | None, text: str) -> str:
     """The userbot's answer: draft_saved, owner_draft_kept, or a refusal reason."""
     secret = os.environ.get("DUET_APPROVAL_SECRET", "")
     try:
         async with httpx.AsyncClient(base_url=USERBOT, timeout=40, trust_env=False) as client:
             response = await client.post(
                 "/duet/react_draft", headers={"X-Duet-Approval": secret},
-                json={"rule_id": rule_id, "chat_id": chat_id, "reply_to": reply_to, "text": text})
+                json={"rule_id": rule_id, "event_id": incoming.event_id,
+                      "chat_id": incoming.chat_id, "reply_to": reply_to, "text": text})
     except httpx.HTTPError as exc:
         log.warning("react draft: userbot unreachable: %s", type(exc).__name__)
         return "userbot_unreachable"
@@ -66,10 +67,12 @@ async def _say(bot: Bot, owner_id: int, html: str, outcome: str) -> str:
     return outcome
 
 
-async def current(rule: Rule) -> Rule | None:
-    """The rule as stored now: the loop's snapshot may be older than the owner's last edit."""
-    fresh = next((r for r in await react_rules.enabled_rules() if r.id == rule.id), None)
-    return fresh if fresh is not None and fresh.action == "draft" else None
+async def current(rule: Rule, incoming: Incoming) -> Rule | None:
+    """An edit can exclude this chat or give another rule priority over this draft."""
+    fresh = match(await react_rules.enabled_rules(), incoming)
+    if fresh is None or fresh.id != rule.id or fresh.action != "draft":
+        return None
+    return fresh
 
 
 async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str:
@@ -79,7 +82,7 @@ async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str
     since = utc_naive_now() - timedelta(hours=1)
     if await react_log.count_since("draft", since, MODEL_OUTCOMES) >= settings.draft_per_hour():
         return "rate_limited"
-    rule = await current(rule)
+    rule = await current(rule, incoming)
     if rule is None:
         return "rule_inactive"
     if not rule.allow_llm:
@@ -92,7 +95,7 @@ async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str
             "notified_no_secret")
     lines = await react_context.chat_lines(incoming.chat_id, incoming.event_id, HISTORY)
     # Re-read right before the model sees the chat: allow_llm may have been switched off.
-    rule = await current(rule)
+    rule = await current(rule, incoming)
     if rule is None or not rule.allow_llm:
         return "rule_inactive"
     try:
@@ -107,7 +110,10 @@ async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str
         return await _say(bot, owner_id, notice_html(
             incoming, rule, "Новое сообщение; модель вернула пустой черновик"), "notified_empty")
     reply_to = await react_context.source_message_id(incoming.event_id)
-    status = await save_in_chat(rule.id, incoming.chat_id, reply_to, text)
+    rule = await current(rule, incoming)
+    if rule is None or not rule.allow_llm:
+        return "rule_inactive"
+    status = await save_in_chat(rule.id, incoming, reply_to, text)
     chat = incoming.chat_title or str(incoming.chat_id)
     if status == "draft_saved":
         return await _say(bot, owner_id, notice_html(
