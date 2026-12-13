@@ -3,7 +3,8 @@
 import { APPS, DEFAULT_APP, LAUNCHABLE } from "../apps.js";
 import { h } from "../dom.js";
 import { icon } from "../icons.js";
-import { badge, signOut } from "./launcher.js";
+import { signOut } from "../signout.js";
+import { badge } from "./launcher.js";
 
 export function taskbar(bar, { launch, toggle }) {
   const startSlot = bar.querySelector("#taskbar-start");

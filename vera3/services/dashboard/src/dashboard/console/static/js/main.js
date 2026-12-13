@@ -1,12 +1,13 @@
-/** Выбор оболочки по ширине (стол с окнами или телефон), адрес приложения в #hash, часы и автообновление. */
+/** Выбор оболочки по ширине (стол с окнами или телефон), адрес приложения в #hash, часы и живые обновления. */
 import { DEFAULT_APP, parseKey } from "./apps.js";
+import { startLive } from "./live.js";
 import { firstVisit } from "./shell/layout.js";
 import { setBadge } from "./shell/launcher.js";
+import { watchSignOut } from "./signout.js";
 import { panels } from "./shell/panels.js";
 import { desktop } from "./shell/windows.js";
 import { invalidate, snapshot } from "./store.js";
 
-const REFRESH_MS = 15000;
 const CLOCK_MS = 10000;
 const wide = matchMedia("(min-width: 1024px)");
 const stage = document.getElementById("stage");
@@ -53,13 +54,13 @@ function start() {
 
 wide.addEventListener("change", start);
 addEventListener("hashchange", () => route(location.hash));
-setInterval(() => {
-  if (document.hidden) return;
-  invalidate();
-  shell.refresh();
-  badge();
-}, REFRESH_MS);
 setInterval(tick, CLOCK_MS);
 tick();
 start();
 badge();
+watchSignOut();
+startLive(() => {
+  invalidate();
+  shell.refresh();
+  badge();
+});

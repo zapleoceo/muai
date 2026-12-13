@@ -118,6 +118,8 @@ services:
       MCP_TOKENS: ${MCP_TOKENS:-}
       # комната агентов (docs/agent-room.md): свои токены, только room_*-инструменты
       ROOM_TOKENS: ${ROOM_TOKENS:-}
+      # род автора событий статических токенов (079): "smoke:test,ops:service"; по умолчанию agent
+      ROOM_SOURCE_KINDS: ${ROOM_SOURCE_KINDS:-}
       ROOM_NAMES: ${ROOM_NAMES:-main}
       # Disabled by default. Dedicated room key; dashboard owns owner consent.
       # Public OAuth activation requires a separate deployment approval.

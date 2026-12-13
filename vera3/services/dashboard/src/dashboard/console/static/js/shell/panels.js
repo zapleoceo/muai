@@ -3,7 +3,8 @@
 import { APPS, titleOf, windowKey } from "../apps.js";
 import { h } from "../dom.js";
 import { icon } from "../icons.js";
-import { launcher, signOut } from "./launcher.js";
+import { signOut } from "../signout.js";
+import { launcher } from "./launcher.js";
 
 export function panels(stage, bar, { onChange }) {
   const open = new Map();

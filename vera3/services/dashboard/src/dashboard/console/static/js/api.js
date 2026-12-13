@@ -24,7 +24,7 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
-  queue: (tab) => request(`api/queue?tab=${enc(tab)}`),
+  queue: (tab, area = null) => request(`api/queue?tab=${enc(tab)}${area ? `&area=${enc(area)}` : ""}`),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
@@ -32,6 +32,9 @@ export const api = {
   overview: () => request("api/overview"),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
+  cloudflare: () => request("api/sites/cloudflare"),
+  cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
+  cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),
   guards: () => request("api/guards"),
   setGuard: (key, mode, reason, version) =>
     post(`api/guards/${enc(key)}`, { mode, reason, expected_version: version }),

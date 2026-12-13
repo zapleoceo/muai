@@ -33,6 +33,7 @@ from vera_shared.office.owner_routing import verified_office_origin
 from vera_shared.redact import redact_secrets
 from vera_shared.room import handoff, task_queue, task_wait, tasks
 from vera_shared.room.messages import has_reply, post_message
+from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.attest_state import is_attested
 from vera_shared.voice_help.policy import (
@@ -250,6 +251,11 @@ async def _settle_pending() -> bool:
 
 async def dispatch_one() -> bool:
     """Одна единица работы: квитанция/повтор по ожидающей или новая задача. False — пусто."""
+    with writing_as(SERVICE):
+        return await _dispatch_one()
+
+
+async def _dispatch_one() -> bool:
     if await _settle_pending():
         return True
     task = await task_queue.next_task(

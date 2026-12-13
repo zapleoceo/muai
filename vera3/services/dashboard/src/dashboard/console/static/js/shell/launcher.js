@@ -1,5 +1,4 @@
 /** Значки приложений — на столе и на домашнем экране телефона, — счётчики на них и выход. */
-import { api } from "../api.js";
 import { APPS, LAUNCHABLE } from "../apps.js";
 import { h } from "../dom.js";
 import { icon } from "../icons.js";
@@ -19,11 +18,6 @@ export function setBadge(id, n) {
     slot.textContent = String(n);
     slot.hidden = n === 0;
   }
-}
-
-export async function signOut() {
-  await api.logout();
-  location.reload();
 }
 
 /** На столе щелчок выделяет, двойной щелчок и Enter открывают; на телефоне открывает касание. */
