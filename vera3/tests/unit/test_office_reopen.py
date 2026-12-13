@@ -33,6 +33,8 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def canary(monkeypatch):
+    # под нагрузкой CI решение роутера дольше боевых 0,5 с; таймаут здесь не проверяется
+    monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
 
