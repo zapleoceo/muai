@@ -31,7 +31,16 @@ function setState(next) {
 /**
  * @param {() => void} onChange перечитать видимые экраны; вызывается не чаще раза в SETTLE_MS
  */
+let stop = () => {};
+
+/** Выход: закрыть поток и опрос в этой вкладке сразу, без переподключения. */
+export function stopLive() {
+  stop();
+}
+
 export function startLive(onChange) {
+  let stopped = false;
+  let source = null;
   let cursor = null;
   let fails = 0;
   let poller = null;
@@ -62,8 +71,9 @@ export function startLive(onChange) {
   }
 
   function connect() {
+    if (stopped) return;
     const url = cursor === null ? "api/stream" : `api/stream?after=${encodeURIComponent(cursor)}`;
-    const source = new EventSource(url);
+    source = new EventSource(url);
     source.addEventListener("hello", (event) => {
       const resumed = fails > 0 || poller !== null;
       fails = 0;
@@ -90,6 +100,12 @@ export function startLive(onChange) {
       changed();
     }
   });
+  stop = () => {
+    stopped = true;
+    source?.close();
+    polling(false);
+    clearTimeout(settle);
+  };
   setState(state);
   if (typeof EventSource === "function") connect();
   else polling(true);

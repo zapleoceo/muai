@@ -193,6 +193,19 @@ async def test_window_drags_and_keeps_its_place_and_logout_returns_to_login(serv
     assert problems == []
 
 
+async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    other = await page.context.new_page()
+    await other.goto(f"{served}/console/")
+    for tab in (page, other):
+        await tab.wait_for_function("document.documentElement.dataset.live === 'online'")
+    await from_more(page, 1280, "Выйти")
+    # другая вкладка узнаёт о выходе сама, без действий пользователя
+    for tab in (page, other):
+        await tab.get_by_text("Войти через Telegram").wait_for()
+    assert problems == []
+
+
 async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chromium):
     code = session.issue_code(session.state_of("nonce-1"))
     requested: list[str] = []

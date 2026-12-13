@@ -3,6 +3,7 @@ import { APPS } from "./apps.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 import { startLive } from "./live.js";
+import { watchSignOut } from "./signout.js";
 import { panels } from "./shell/panels.js";
 import { desktop } from "./shell/windows.js";
 import { invalidate, snapshot } from "./store.js";
@@ -46,6 +47,7 @@ dock.append(
 wide.addEventListener("change", start);
 start();
 badge();
+watchSignOut();
 startLive(() => {
   invalidate();
   shell.refresh();

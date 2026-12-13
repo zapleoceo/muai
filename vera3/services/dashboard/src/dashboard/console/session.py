@@ -63,12 +63,27 @@ def set_session(response: Response, login_at: int | None = None) -> None:
                         secure=True, samesite="lax", path="/")
 
 
+# Отозванные входы (login_at → когда). Дашборд — один процесс uvicorn, и открытые потоки
+# живут в нём же: после перезапуска потоков нет, а кука у браузера уже удалена выходом.
+_revoked: dict[int, float] = {}
+
+
+def revoke_login(login_at: int) -> None:
+    """Выход: все куки этого входа (в том числе открытые потоки в других вкладках) недействительны."""
+    now = time.time()
+    for stale in [k for k, at in _revoked.items() if now - at > MAX_TTL_S]:
+        del _revoked[stale]
+    _revoked[login_at] = now
+
+
 def session_times(token: str | None) -> tuple[int, int] | None:
     """(время входа, время выдачи) действующей сессии или None."""
     claims = _SESSION.fullmatch(read_signed(token) or "")
     if claims is None or claims[1] != str(OWNER_ID):
         return None
     login_at, issued = int(claims[2]), int(claims[3])
+    if login_at in _revoked:
+        return None
     now = time.time()
     if not login_at <= issued <= now + CLOCK_SKEW_S:
         return None

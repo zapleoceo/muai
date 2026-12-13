@@ -105,6 +105,16 @@ def _fresh_broker_outage():
     reset_outage()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_console_revocations():
+    """Отозванные входы пульта — состояние процесса: выход в одном тесте отозвал бы
+    вход с той же секундой в следующем."""
+    from dashboard.console import session
+    session._revoked.clear()
+    yield
+    session._revoked.clear()
+
+
 @pytest_asyncio.fixture
 async def ro_env(sqlite_db, monkeypatch):
     """`MCP_RO_DATABASE_URL` на той же SQLite, что у теста: sql_query ходит

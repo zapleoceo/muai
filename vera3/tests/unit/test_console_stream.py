@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import pytest
-from console_kit import client, console_app
+from console_kit import client, console_app, console_token
 from dashboard.console import live, routes, session
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -171,6 +172,34 @@ async def test_the_route_rechecks_the_session_on_every_cycle(sqlite_db, monkeypa
     frames_out = [f for f in response.text.split("\n\n") if f.strip()]
     assert response.status_code == 200 and checks["n"] >= 3
     assert all(parse(f)[0] in ("hello", None) for f in frames_out)
+
+
+async def test_logout_revokes_the_login_and_closes_streams_of_other_tabs(sqlite_db):
+    token = await claim("T-1")
+    cookie = console_token()
+    other_tab = lambda: session.session_times(cookie) is not None  # noqa: E731
+    out: list[str] = []
+    async for frame in live.change_stream(None, never, other_tab, poll_s=0):
+        out.append(frame)
+        async with client(console_app(), signed_in=False) as c:
+            c.cookies.set(session.CONSOLE_COOKIE, cookie)
+            assert (await c.post("/console/logout")).status_code == 200
+        await questions.ask(room="main", task_id="T-1", agent="claude",
+                            fencing_token=token, question="после выхода")
+    assert len(out) == 1 and parse(out[0])[0] == "hello"
+    assert session.session_times(cookie) is None
+    async with client(console_app(), signed_in=False) as c:
+        c.cookies.set(session.CONSOLE_COOKIE, cookie)
+        assert (await c.get("/console/api/stream")).status_code == 401
+
+
+async def test_logout_of_one_login_leaves_another_login_alone(sqlite_db):
+    earlier = int(time.time()) - 60
+    first, second = console_token(login_at=earlier), console_token()
+    assert session.session_times(first) is not None
+    session.revoke_login(earlier)
+    assert session.session_times(first) is None
+    assert session.session_times(second) is not None
 
 
 async def test_the_stream_has_a_lifetime_limit(sqlite_db):
