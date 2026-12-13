@@ -7,7 +7,8 @@ kept, encrypted like a pending send, and only until the bot shows the notice; th
 journal never holds text.
 
 Statuses: CLAIMED (claimed, may be in Telegram right now) → NOTICE (sent, notice due) →
-SHOWING (the bot is sending it) → SHOWN (notice shown, text cleared); UNKNOWN when Telegram's answer was lost. A claim
+SHOWING (the bot is sending it) → SHOWN (notice shown, text cleared), or NOTICE_UNKNOWN
+when the bot got no answer from Telegram (never resent, so never doubled); UNKNOWN when Telegram's answer was lost. A claim
 refused before Telegram is released so the same request_id can be tried again.
 """
 from __future__ import annotations
@@ -29,15 +30,17 @@ CLAIMED = "direct_claimed"
 NOTICE = "direct_notice"
 SHOWING = "direct_showing"
 SHOWN = "direct_shown"
+NOTICE_UNKNOWN = "direct_nt_unk"
 UNKNOWN = "direct_unknown"
 
 
-DELIVERED_TO_CHAT = (NOTICE, SHOWING, SHOWN)
-_NOTICE_STATE = {NOTICE: "queued", SHOWING: "sending", SHOWN: "delivered"}
+DELIVERED_TO_CHAT = (NOTICE, SHOWING, SHOWN, NOTICE_UNKNOWN)
+_NOTICE_STATE = {NOTICE: "queued", SHOWING: "sending", SHOWN: "delivered",
+                 NOTICE_UNKNOWN: "unknown"}
 
 
 def owner_notice(status: str) -> str:
-    """The owner's notice, apart from the send itself: queued, sending, delivered or none."""
+    """The owner's notice, apart from the send itself: queued, sending, delivered, unknown or none."""
     return _NOTICE_STATE.get(status, "none")
 
 
@@ -139,6 +142,11 @@ async def take_notice(notice_id: str) -> bool:
 async def untake_notice(notice_id: str) -> None:
     """The bot could not send it: leave it due for the next pass."""
     await _move(notice_id, SHOWING, NOTICE)
+
+
+async def notice_unknown(notice_id: str) -> None:
+    """The bot got no answer from Telegram: the notice may have arrived, so it is not resent."""
+    await _move(notice_id, SHOWING, NOTICE_UNKNOWN, text=None)
 
 
 async def shown(notice_id: str, notice_message_id: int) -> None:
