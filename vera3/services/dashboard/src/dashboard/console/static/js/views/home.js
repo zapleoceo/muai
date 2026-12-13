@@ -100,11 +100,11 @@ export function homeView(root, ctx) {
     const data = await snapshot();
     const area = loadArea();
     return { ...data, area, groups: only(data.groups, area), asks: await questions(only(data.groups, area).me) };
-  }, ({ groups, overview, sla, asks, area }, reload) => {
+  }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
     const go = (group) => () => ctx.open("tasks", { group });
     const s = groups.stuck.length;
-    // поток по часам считается по журналу всех задач: в области — число закрытых из очереди
-    const closed = area === "all" ? total(overview.flow, "done") : groups.done.length;
+    // поток по часам считается по журналу всех задач; в области — счёт сервера по всей вкладке done
+    const closed = area === "all" ? total(overview.flow, "done") : (doneDay?.[area] ?? 0);
     return [h("div", { class: "home" },
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),
