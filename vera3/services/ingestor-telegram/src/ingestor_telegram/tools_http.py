@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException
 from telethon import TelegramClient
 from vera_shared.auth import internal_secret_ok
 
-from ingestor_telegram import chat_tools, duet_direct, duet_http
+from ingestor_telegram import chat_tools, duet_direct, duet_http, react_http
 from ingestor_telegram.media_payload import media_payload
 from ingestor_telegram.tools_specs import TOOL_SPECS
 
@@ -48,6 +48,7 @@ def _check_secret(x_internal_secret: str | None) -> None:
 def build_app(client: TelegramClient) -> FastAPI:
     app = FastAPI(title="ingestor-telegram tools")
     app.include_router(duet_direct.router(client))
+    app.include_router(react_http.router(client))
     app.include_router(duet_http.router(client))
 
     @app.get("/healthz")

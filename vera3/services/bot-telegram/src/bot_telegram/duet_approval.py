@@ -24,6 +24,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 
+from bot_telegram import react_llm_notice
+
 log = logging.getLogger(__name__)
 PREFIX = "td:"
 # The bot has no inbound HTTP and the agent waits on the owner's phone, so a short poll
@@ -105,6 +107,7 @@ async def sync(bot: Bot, owner_id: int) -> None:
         await pending.announced(item.id, sent.message_id)
     for item in await direct.unshown():
         await _show_direct(bot, owner_id, item)
+    await react_llm_notice.announce(bot, owner_id)
 
 
 async def call_userbot(pending_id: str) -> str:
