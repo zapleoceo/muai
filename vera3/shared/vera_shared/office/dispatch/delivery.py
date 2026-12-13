@@ -25,5 +25,6 @@ async def deliverable_offers(s: AsyncSession, executor_id: str,
                                    OfficeOfferRow.expires_at > now)
                             .order_by(OfficeOfferRow.sent_at).limit(MAX_OFFERS))).all()
     return [{"offer_id": o.offer_id, "offer_epoch": o.offer_epoch, "task_id": o.task_id,
-             "round": o.round, "expires_at": o.expires_at.isoformat(), "title": title}
+             "round": o.round, "expires_at": o.expires_at.isoformat(), "title": title,
+             "project": project}
             for o, project, title in rows if is_canary(project)]

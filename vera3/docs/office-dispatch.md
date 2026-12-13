@@ -173,7 +173,8 @@ SQL — `office/dispatch/offers_repo.py`: `dispatch_epoch`, `task_offers`,
 `offer_for_update`, `withdraw_open`.
 
 **Выдача.** `office_wait` отдаёт оферы (`deliverable_offers`, `office/dispatch/delivery.py`)
-только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке.
+только исполнителю в статусе `ready` и только по проектам, стоящим в канарейке; в офере —
+`task_id`, `title` и `project` (клиент сверяет проект с маяком живой сессии, канарейка A).
 
 **CAS `office_accept`** (`office/dispatch/accept.py`). Одна транзакция и одна сериализация
 с ручным claim. Блокировки берутся по порядку: строка задачи FOR UPDATE, затем офер, затем
