@@ -10,6 +10,7 @@ from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
     EventView,
@@ -33,14 +34,15 @@ def _age(since: datetime | None, now: datetime) -> int | None:
     return None if since is None else max(int((now - since).total_seconds()), 0)
 
 
-def queue_item(item: TaskItem, now: datetime) -> QueueItem:
+def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None) -> QueueItem:
     row = item.row
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
                     account=row.holder_account, lease_until=row.lease_until) if live else None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
-        project=row.project, priority=row.priority, state=item.attention.state,
+        project=row.project, area=area_of(row, rules or load_rules()),
+        priority=row.priority, state=item.attention.state,
         state_label=item.attention.label_ru, state_since=item.attention.since,
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
@@ -48,13 +50,18 @@ def queue_item(item: TaskItem, now: datetime) -> QueueItem:
         holder=holder, next_step=_text(row.next_action))
 
 
-async def queue_view(tab: str, now: datetime | None = None) -> QueueView:
+async def queue_view(tab: str, now: datetime | None = None,
+                     area: Area | None = None) -> QueueView:
+    """С `area` и список, и счётчики вкладок — только этой области."""
     now = now or utc_naive_now()
     tab = tab if tab in TABS else "work"
+    rules = load_rules()
     tabs = await load_tabs(now)
+    if area is not None:
+        tabs = {k: [i for i in v if area_of(i.row, rules) == area] for k, v in tabs.items()}
     items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
     return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
-                     items=[queue_item(i, now) for i in items])
+                     items=[queue_item(i, now, rules) for i in items])
 
 
 def _event(event: RoomTaskEventRow) -> EventView:

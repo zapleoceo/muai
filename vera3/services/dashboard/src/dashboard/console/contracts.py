@@ -25,6 +25,7 @@ class QueueItem(BaseModel):
     task_id: str
     title: str
     project: str | None
+    area: Literal["work", "personal"]
     priority: int
     state: str
     state_label: str
