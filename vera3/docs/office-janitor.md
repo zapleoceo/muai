@@ -79,6 +79,10 @@ recover, ответ получен, ждёт приёма передачи, за
   `waiting_decision_owner` и событие `waiting`.
 - `return_to_pool`: событие `watchdog_action` и `open` без держателя.
 
+События сторожа пишутся с `source_kind = service` (миграция 079,
+[agent-room.md](./agent-room.md)): пульт не показывает `janitor` исполнителем.
+Тест — `test_janitor_events_are_service_and_janitor_is_not_an_executor`.
+
 ## Статус PR: публичный GitHub, без токена
 
 `find_prs` берёт полные URL `github.com/<owner>/<repo>/pull/N` и короткие

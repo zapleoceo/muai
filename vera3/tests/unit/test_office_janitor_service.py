@@ -156,3 +156,27 @@ async def test_observe_changes_no_card_event_or_message_of_any_task(sqlite_db, g
     hits = await list_guard_hits("task_janitor")
     assert {h["task_id"] for h in hits} == {"done-pr", "gone", "wait"}
     assert all(h["data"]["applied"] is False for h in hits)
+
+
+async def test_janitor_events_are_service_and_janitor_is_not_an_executor(sqlite_db, github):
+    """Совместная проверка с 079 (Dot #9038): каждое событие сторожа — source_kind=service,
+    и пульт не показывает janitor исполнителем."""
+    from dashboard.console.overview_repo import writer_kinds
+    from dashboard.console.writer_kind import is_executor
+    from vera_shared.db.models_room import RoomTaskEventRow
+
+    await seed()
+    await tasks.open_task(room="main", task_id="wait", agent="acer", title="ждёт",
+                          paths=None, next_action="waiting_decision_owner=dima")
+    await enforce()
+    late = utc_naive_now() + timedelta(hours=8)
+    out = await service.run_once(late)
+    assert {v["verdict"] for v in out["verdicts"] if v["applied"]} == {
+        "janitor_propose_close", "janitor_return_to_pool", "janitor_set_waiting"}
+    async with get_session() as s:
+        kinds = set((await s.execute(select(RoomTaskEventRow.source_kind).where(
+            RoomTaskEventRow.agent == "janitor"))).scalars())
+        writers = await writer_kinds(s, late - timedelta(days=7))
+    assert kinds == {"service"}
+    assert writers["janitor"] == frozenset({"service"})
+    assert not is_executor("janitor", writers["janitor"])

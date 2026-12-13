@@ -1,4 +1,6 @@
-"""SQL сторожа карточек: кандидаты, журнал «сделал бы» (office_guard_hits) и правки карточки."""
+"""SQL сторожа карточек: кандидаты, журнал «сделал бы» (office_guard_hits) и правки карточки.
+
+События сторожа пишутся с source_kind=service (079): пульт не считает его исполнителем."""
 from __future__ import annotations
 
 import uuid
@@ -12,6 +14,7 @@ from vera_shared.db.models_office_guards import OfficeGuardHitRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.janitor.rules import WAIT_FOR, Verdict
 from vera_shared.room.messages import add_message
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 
 JANITOR_KEY = "task_janitor"
@@ -73,7 +76,8 @@ async def return_to_pool(s: AsyncSession, row: RoomTaskRow, verdict: Verdict,
                          now: datetime) -> None:
     """Как reopen сторожа задач: fencing_token прежний, записи пропавшего держателя отвергаются."""
     await record_event(s, room=row.room, task_id=row.task_id, kind="watchdog_action",
-                       agent=ACTOR, fencing_token=row.fencing_token, text=verdict.reason,
+                       agent=ACTOR, source_kind=SERVICE, fencing_token=row.fencing_token,
+                       text=verdict.reason,
                        data={"action": verdict.kind, **verdict.evidence})
     row.status, row.lease_holder, row.lease_until = "open", None, None
     row.pending_handoff_to, row.updated_at = None, now
@@ -84,6 +88,7 @@ async def set_waiting(s: AsyncSession, row: RoomTaskRow, verdict: Verdict,
     row.waiting_until, row.waiting_reason = now + WAIT_FOR, f"Сторож: {verdict.reason}"
     row.waiting_decision_owner, row.updated_at = verdict.decision_owner, now
     await record_event(s, room=row.room, task_id=row.task_id, kind="waiting", agent=ACTOR,
+                       source_kind=SERVICE,
                        fencing_token=row.fencing_token, text=verdict.reason,
                        data={"until_seconds": int(WAIT_FOR.total_seconds()),
                              "decision_owner": verdict.decision_owner, "by": ACTOR})
@@ -93,7 +98,8 @@ async def propose_close(s: AsyncSession, row: RoomTaskRow, verdict: Verdict,
                         body: str) -> None:
     """Одно сообщение в карточку создателю; сама карточка не меняется."""
     await record_event(s, room=row.room, task_id=row.task_id, kind="watchdog_action",
-                       agent=ACTOR, fencing_token=row.fencing_token, text=verdict.reason,
+                       agent=ACTOR, source_kind=SERVICE, fencing_token=row.fencing_token,
+                       text=verdict.reason,
                        data={"action": verdict.kind, "close_as": verdict.close_as,
                              **verdict.evidence})
     await add_message(s, room=row.room, message_id=f"janitor-{uuid.uuid4().hex[:16]}",
