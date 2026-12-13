@@ -35,7 +35,7 @@ async def test_gestures(served, chromium, width):
     touch = width < 851
     ctx = await chromium.new_context(viewport={"width":width, "height":820}, has_touch=touch,
                                      is_mobile=touch, reduced_motion="reduce")
-    await ctx.add_cookies([dict(name=session.CONSOLE_COOKIE,value=console_token(),url=served)])
+    await ctx.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     await ctx.route(re.compile(r"/console/api/studio/"),studio_api)
     p=await ctx.new_page()
     p.set_default_timeout(7000)
