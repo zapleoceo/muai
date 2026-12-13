@@ -28,6 +28,7 @@ from vera_shared.office.dispatch.shadow import (
     decide_bounded,
     shadow_pass,
 )
+from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_events import record_event
@@ -69,10 +70,12 @@ async def live_pass(router: Router, *, room: str = ROOM) -> int:
     async with get_session() as s:
         waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
                                                dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
+        again = await offers_repo.reopened(s, room, since=now - WINDOW, now=now, limit=BATCH)
+    due = [t.task_id for t in waiting
+           if t.legacy_holder is None and project_key_or_none(t.project) in projects]
     sent = 0
-    for task in waiting:
-        if task.legacy_holder is None and project_key_or_none(task.project) in projects:
-            sent += await offer_due(router, task.room, task.task_id)
+    for task_id in dict.fromkeys([*due, *again]):
+        sent += await offer_due(router, room, task_id)
     return sent
 
 
@@ -82,30 +85,36 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
         now = utc_naive_now()
         if not _waiting(row, now) or not is_canary(row.project):
             return 0
-        epoch = await offers_repo.dispatch_epoch(s, room, task_id, create=True)
+        dispatch = await offers_repo.dispatch_row(s, room, task_id)
+        epoch = dispatch.offer_epoch
         offers = await offers_repo.task_offers(s, room, task_id, epoch)
         if any(o.state == "accepted" for o in offers):
-            return 0
+            # Задача снова open без живой аренды: принятая аренда кончилась release-ом.
+            # Новая эпоха гасит старый офер и повтор его Accepted; раунды — с этого момента.
+            epoch = offers_repo.advance_epoch(dispatch, now)
+            log.info("office dispatch: %s/%s reopened, offer epoch %s", room, task_id, epoch)
+            offers = []
         for o in offers:
             if o.state == "sent" and o.expires_at <= now:
                 o.state, o.answered_at = "expired", now
                 await record_event(s, room=room, task_id=task_id, kind="offer_expired",
                                    data=_data(o))
-        round_no = current_round(row.created_at, now)
+        start = row.created_at if epoch == START_EPOCH else dispatch.updated_at
+        round_no = current_round(start, now)
         if (any(o.state == "sent" for o in offers) or round_no is None
                 or round_no in {o.round for o in offers}):
             await s.commit()
             return 0
-        created_at, project = row.created_at, row.project
+        project = row.project
         await s.commit()  # Router читает своими сессиями: лок строки на время решения не держим
     outcome = await decide_bounded(router, RouteContext(room, task_id, project, DEFAULT_TASK_TYPE,
                                                  epoch), now)
     if outcome.reason != "ranked":
         return 0
-    return await _send(room, task_id, epoch, round_no, created_at, outcome.executor_ids)
+    return await _send(room, task_id, epoch, round_no, start, outcome.executor_ids)
 
 
-async def _send(room: str, task_id: str, epoch: int, round_no: int, created_at: datetime,
+async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datetime,
                 ranked: tuple[str, ...]) -> int:
     async with get_session() as s:
         row = await _locked(s, room, task_id)
@@ -113,15 +122,21 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, created_at: 
         offers = await offers_repo.task_offers(s, room, task_id, epoch)
         if (not _waiting(row, now) or not is_canary(row.project)
                 or await offers_repo.dispatch_epoch(s, room, task_id, create=False) != epoch
-                or current_round(created_at, now) != round_no
+                or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
+        # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
+        # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
+        returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
+        eligible = [e for e in ranked if e not in returned]
+        if not eligible:
+            return 0
         tried = {o.executor_id for o in offers}
-        target = next((e for e in ranked if e not in tried), ranked[0])
+        target = next((e for e in eligible if e not in tried), eligible[0])
         offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=room,
                                task_id=task_id, executor_id=target, round=round_no,
                                offer_epoch=epoch, state="sent", sent_at=now,
-                               expires_at=_expires(created_at, round_no))
+                               expires_at=_expires(start, round_no))
         s.add(offer)
         await record_event(s, room=room, task_id=task_id, kind="offer_sent", data=_data(offer))
         await s.commit()
