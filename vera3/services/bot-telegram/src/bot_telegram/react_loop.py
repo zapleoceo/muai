@@ -7,7 +7,6 @@ account, so nothing is marked as read, and it never writes to anyone but the own
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -21,33 +20,19 @@ from vera_shared.telegram_react import settings
 from vera_shared.telegram_react.match import Incoming, incoming_from_event, match
 from vera_shared.timeutil import utc_naive_now
 
-from bot_telegram import react_notify
+from bot_telegram import react_draft, react_notify
 
 log = logging.getLogger(__name__)
 # The bot has no inbound HTTP, and a reaction within seconds is the point of the feature,
 # so a short poll of the indexed id range is the trigger.
 INTERVAL_S = 5.0
 BATCH = 200
-NO_DRAFT_HOOK = "notified_no_draft"
 DraftHook = Callable[[Bot, int, Incoming, Rule], Awaitable[str]]
 
 
 def max_age() -> timedelta:
     """Older messages are history (a backfill, a long outage): stored, never reacted to."""
     return timedelta(minutes=int(os.getenv("TELEGRAM_REACT_MAX_AGE_MINUTES", "60")))
-
-
-async def _notify_instead(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
-    await react_notify.notify(bot, owner_id, item, rule)
-    return NO_DRAFT_HOOK
-
-
-def draft_hook() -> DraftHook:
-    """PR-C's react_draft.handle when that module is deployed; a plain notice until then."""
-    try:
-        return importlib.import_module("bot_telegram.react_draft").handle
-    except ImportError:
-        return _notify_instead
 
 
 async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
@@ -91,7 +76,7 @@ async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[
     rules = await react_rules.enabled_rules()
     outcomes = []
     for event in await react_feed.new_events(last, BATCH):
-        outcome = await _react(bot, owner_id, event, rules, draft or draft_hook())
+        outcome = await _react(bot, owner_id, event, rules, draft or react_draft.handle)
         if outcome is not None:
             outcomes.append(outcome)
         await react_log.advance(event.id)

@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from bot_telegram import react_loop, react_notify
+from bot_telegram import react_draft, react_loop, react_notify
 from sqlalchemy import select, update
 from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.engine import get_session
@@ -140,7 +140,7 @@ async def test_two_workers_on_one_event_act_once(sqlite_db, on):
     event_id = await stored()
     (event,) = await react_feed.new_events(event_id - 1, 10)
     rules = await react_rules.enabled_rules()
-    hook = react_loop._notify_instead
+    hook = react_draft.handle
     done = await asyncio.gather(*(react_loop._react(bot, OWNER, event, rules, hook)
                                   for _ in range(5)))
     assert sorted(map(str, done)) == ["None"] * 4 + ["notified"]
@@ -261,7 +261,7 @@ async def test_backlog_of_a_switched_off_digest_rule_is_dropped(sqlite_db, on):
     assert not bot.sent and [outcome for _, _, outcome in await journal()] == ["dropped"]
 
 
-async def test_draft_goes_to_the_hook_and_falls_back_to_a_notice_without_it(sqlite_db, on):
+async def test_draft_goes_to_the_hook_and_its_outcome_is_journalled(sqlite_db, on):
     bot, seen = BotDouble(), []
     rule = await a_rule(action="draft")
     await started(bot)
@@ -274,9 +274,11 @@ async def test_draft_goes_to_the_hook_and_falls_back_to_a_notice_without_it(sqli
     assert await react_loop.tick(bot, OWNER, hook) == ["drafted"]
     assert seen == [(bot, OWNER, event_id, rule.id)] and not bot.sent
     assert await journal() == [(event_id, "draft", "drafted")]
-    await stored("second")
-    assert await react_loop.tick(bot, OWNER, react_loop._notify_instead) == [react_loop.NO_DRAFT_HOOK]
-    assert len(bot.sent) == 1
+
+    second = await stored("second")
+    assert await react_loop.tick(bot, OWNER) == ["notified_no_llm"]
+    assert len(bot.sent) == 1 and "Synthetic rule" in bot.sent[0][1]
+    assert (await journal())[-1] == (second, "draft", "notified_no_llm")
 
 
 async def test_refuses_to_run_without_the_owner_id(sqlite_db, on):
