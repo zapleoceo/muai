@@ -121,3 +121,38 @@ async def test_console_note_is_latest_verdict(sqlite_db, github):
     note = notes[("main", "gone")]
     assert (note["verdict_label"], note["applied"]) == ("возврат в пул", False)
     assert "codex" in note["reason"]
+
+
+async def _snapshot() -> tuple[list[tuple], list[int], list[int]]:
+    from vera_shared.db.models_room import RoomTaskEventRow
+
+    async with get_session() as s:
+        cards = [tuple(getattr(r, c.key) for c in RoomTaskRow.__table__.columns)
+                 for r in (await s.execute(select(RoomTaskRow).order_by(
+                     RoomTaskRow.task_id))).scalars()]
+        events = list((await s.execute(select(RoomTaskEventRow.id).order_by(
+            RoomTaskEventRow.id))).scalars())
+        msgs = list((await s.execute(select(RoomMessageRow.id).order_by(
+            RoomMessageRow.id))).scalars())
+    return cards, events, msgs
+
+
+async def test_observe_changes_no_card_event_or_message_of_any_task(sqlite_db, github):
+    """Dot #8990: до явного включения enforce сторож не трогает ни одну карточку —
+    ни статус, ни аренду, ни ожидание, ни журнал, ни сообщения; растёт только «сделал бы»."""
+    await seed()
+    await tasks.open_task(room="main", task_id="wait", agent="acer", title="ждёт",
+                          paths=None, next_action="waiting_decision_owner=dima")
+    await tasks.open_task(room="main", task_id="live", agent="acer", title="в работе",
+                          paths=None)
+    await tasks.claim(room="main", task_id="live", agent="claude", lease_seconds=14400)
+    before = await _snapshot()
+    late = utc_naive_now() + timedelta(hours=8)
+    for step in range(3):
+        out = await service.run_once(late + timedelta(minutes=15 * step))
+        assert out["mode"] == "observe"
+        assert not any(v["applied"] for v in out["verdicts"])
+    assert await _snapshot() == before
+    hits = await list_guard_hits("task_janitor")
+    assert {h["task_id"] for h in hits} == {"done-pr", "gone", "wait"}
+    assert all(h["data"]["applied"] is False for h in hits)

@@ -69,15 +69,11 @@ def test_two_prs_reason_is_plural():
 
 @pytest.mark.parametrize("text", ["Дима отменил этот этап", "задача отменена владельцем",
                                   "снято владельцем 12.12", "cancelled by owner"])
-def test_cancel_note_proposes_close_as_cancelled(text):
-    v = decide(card(texts=(text,)), NOW)
-    assert (v.kind, v.close_as) == (PROPOSE_CLOSE, "cancelled")
-    assert "отмена" in v.reason
-
-
-@pytest.mark.parametrize("text", ["миграция не отменена", "отмена не нужна", "отменяем?"])
-def test_negated_or_question_is_not_a_cancel(text):
-    assert decide(card(texts=(text,)), NOW) is None
+def test_cancel_words_in_agent_text_are_not_a_cancel(text):
+    """Dot #8990: отмена — действие владельца, а не слова агента в заметке."""
+    facts = card(texts=(text,))
+    assert decide(facts, NOW) is None
+    assert not has_marks(facts.texts)
 
 
 def test_waiting_label_sets_waiting_with_its_owner():
@@ -104,8 +100,8 @@ def test_holder_gone_returns_to_pool_but_not_after_late_progress():
     assert decide(late, NOW) is None
 
 
-def test_pr_evidence_wins_over_cancel_and_waiting():
-    v = decide(card(prs=((MUAI_141, DEPLOYED),), texts=("ждёт решения Димы", "отменена")), NOW)
+def test_pr_evidence_wins_over_waiting():
+    v = decide(card(prs=((MUAI_141, DEPLOYED),), texts=("ждёт решения Димы",)), NOW)
     assert (v.kind, v.close_as) == (PROPOSE_CLOSE, "done")
 
 
@@ -124,4 +120,4 @@ def test_candidates():
     assert is_candidate("in_progress", "c", NOW - timedelta(hours=7), NOW, False, NOW)
     assert not is_candidate("in_progress", "c", NOW + timedelta(hours=1), old, False, NOW)
     assert not is_candidate("done", None, None, old, True, NOW)
-    assert has_marks(("отменена владельцем",)) and not has_marks(("в работе",))
+    assert has_marks(("ждёт решения владельца",)) and not has_marks(("в работе",))

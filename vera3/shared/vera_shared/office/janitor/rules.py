@@ -2,10 +2,11 @@
 
 Одна карточка — не больше одного вердикта, по старшинству:
 1. все PR из карточки влиты и выкачены — предложить закрыть (done);
-2. в заметке/шаге/прогрессе записана отмена — предложить закрыть (cancelled);
-3. в тексте «ждёт решения X», а ожидания нет — поставить waiting с decision_owner;
-4. держатель пропал (аренда истекла давно, прогресса после неё нет) — вернуть в пул.
-Закрывать сторож не умеет вовсе: закрытие — только владелец или создатель.
+2. в тексте «ждёт решения X», а ожидания нет — поставить waiting с decision_owner;
+3. держатель пропал (аренда истекла давно, прогресса после неё нет) — вернуть в пул.
+Закрывать сторож не умеет вовсе: закрытие — только владелец или создатель. Отмену
+владельца из текста карточки сторож не выводит (Dot #8990): заметку пишет агент, а отмена —
+это действие владельца (`cancel` в пульте), а не слова о нём.
 """
 from __future__ import annotations
 
@@ -28,12 +29,7 @@ HOLDER_GONE_AFTER = timedelta(hours=6)
 QUIET_BEFORE_CLOSE = timedelta(hours=1)  # держатель мог только что влить и ещё дописывает
 WAIT_FOR = timedelta(days=3)
 OWNER_LABEL = "owner"
-QUOTE_CHARS = 120
 
-#: «не отменена», «отмена не нужна» — не отмена; поэтому только формы-утверждения
-_CANCEL = re.compile(
-    r"(?<!не )(?:отмен[её]н[аоы]?|отменил[аи]?|снят[аоы]? владельцем)\b"
-    r"|\b(?:владелец|дима) отменил|\bcancell?ed by (?:the )?owner\b", re.IGNORECASE)
 _WAIT_LABEL = re.compile(r"waiting_decision_owner\s*=\s*([A-Za-z0-9_.-]{1,64})")
 _WAIT_TEXT = re.compile(
     r"жд[её]т (?:решения|подтверждения|ответа) (?:владельца|димы)", re.IGNORECASE)
@@ -68,12 +64,6 @@ class Verdict:
     decision_owner: str | None = None
 
 
-def _quote(text: str, match: re.Match[str]) -> str:
-    start = max(match.start() - 40, 0)
-    piece = " ".join(text[start:start + QUOTE_CHARS].split())
-    return piece if start == 0 else "…" + piece
-
-
 def _last_activity(f: CardFacts) -> datetime:
     return max(t for t in (f.updated_at, f.last_progress_at) if t is not None)
 
@@ -89,15 +79,6 @@ def _prs_done(f: CardFacts, now: datetime) -> Verdict | None:
                         for ref, st in f.prs if st is not None]}
     word = "влит и выкачен" if len(f.prs) == 1 else "влиты и выкачены"
     return Verdict(PROPOSE_CLOSE, f"{names} {word}", f"prs:{names}", evidence, close_as="done")
-
-
-def _cancelled(f: CardFacts) -> Verdict | None:
-    for text in f.texts:
-        if match := _CANCEL.search(text):
-            quote = _quote(text, match)
-            return Verdict(PROPOSE_CLOSE, f"в карточке записана отмена: «{quote}»",
-                           f"cancel:{quote}", {"quote": quote}, close_as="cancelled")
-    return None
 
 
 def _waiting(f: CardFacts, now: datetime) -> Verdict | None:
@@ -128,12 +109,12 @@ def _holder_gone(f: CardFacts, now: datetime) -> Verdict | None:
 def decide(f: CardFacts, now: datetime) -> Verdict | None:
     if f.attested or f.state in SKIP_STATES or f.status not in ("open", "in_progress"):
         return None
-    return _prs_done(f, now) or _cancelled(f) or _waiting(f, now) or _holder_gone(f, now)
+    return _prs_done(f, now) or _waiting(f, now) or _holder_gone(f, now)
 
 
 def is_candidate(status: str, holder: str | None, lease_until: datetime | None,
                  updated_at: datetime, has_marks: bool, now: datetime) -> bool:
-    """Кого вообще смотреть: давно ничейные, без живой аренды, и все с PR/отменой/ожиданием."""
+    """Кого вообще смотреть: давно ничейные, без живой аренды, и все с PR или ожиданием."""
     if status not in ("open", "in_progress"):
         return False
     if has_marks:
@@ -144,5 +125,4 @@ def is_candidate(status: str, holder: str | None, lease_until: datetime | None,
 
 
 def has_marks(texts: tuple[str, ...]) -> bool:
-    return any(_CANCEL.search(t) or _WAIT_LABEL.search(t) or _WAIT_TEXT.search(t)
-               for t in texts)
+    return any(_WAIT_LABEL.search(t) or _WAIT_TEXT.search(t) for t in texts)
