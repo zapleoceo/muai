@@ -54,6 +54,9 @@ class RoomOAuthConsentMixin:
             if (realm is None or actor not in actors_for(realm)
                     or not duet.client_for_realm(realm, row.client_id)):
                 return None
+            # Telegram tokens never write room events, so the role is fixed, not chosen.
+            if realm == duet.TELEGRAM and source_kind != AGENT:
+                raise ValueError("telegram grants are always source_kind=agent")
             scopes = params.scopes or SCOPES
             if realm == duet.TELEGRAM and not allow_telegram_send:
                 scopes = [s for s in scopes if s != duet.SEND]

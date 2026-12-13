@@ -110,7 +110,9 @@ async def room_oauth_consent(request: Request) -> Response:
          "Permissions: room read and write only. No personal memory.",
          "Allow room access"))
     send_box = ""
+    kinds_box = f"<label>Writes as <select name='source_kind'>{kinds}</select></label>"
     if data.get("realm") == duet.TELEGRAM:
+        kinds_box = ""
         title, button = "Connect Claude Duet to Telegram?", "Authorize Telegram access"
         scopes = set(data["scopes"])
         permissions = [label for scope, label in ((duet.READ, "list dialogs and read history"),
@@ -129,8 +131,7 @@ async def room_oauth_consent(request: Request) -> Response:
         "<form method='post'>"
         f"<input type='hidden' name='ticket' value='{html.escape(ticket)}'>"
         f"<label>Agent identity <select name='actor'>{actors}</select></label>"
-        f"<label>Writes as <select name='source_kind'>{kinds}</select></label>"
-        f"{send_box}<button type='submit'>{button}</button></form>",
+        f"{kinds_box}{send_box}<button type='submit'>{button}</button></form>",
         headers=_consent_headers(callback_origin))
 
 

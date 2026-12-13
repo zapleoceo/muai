@@ -35,6 +35,7 @@ from vera_shared import telegram_duet as duet
 from vera_shared.crypto import decrypt, encrypt
 from vera_shared.db.duet_grants import current_grant
 from vera_shared.db.engine import get_session
+from vera_shared.room.source_kind import AGENT
 
 from vera_mcp.auth import load_room_tokens, match_token
 from vera_mcp.oauth_models import RoomOAuthClient, RoomOAuthGrant
@@ -214,7 +215,7 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
             return None
         return RoomAccessToken(token=token, client_id=grant.client_id, scopes=list(grant.scopes),
                            expires_at=int(grant.expires.timestamp()),
-                           resource=duet.RESOURCE, subject=duet.ACTOR)
+                           resource=duet.RESOURCE, subject=duet.ACTOR, source_kind=AGENT)
 
     async def load_memory_token(self, token: str) -> RoomAccessToken | None:
         return await self.load_realm_token(token, MEMORY)
