@@ -1,7 +1,8 @@
 """Direct sends: only with telegram:send.direct, which the owner grants by its own checkbox.
 
 No bot button, but the same fail-closed gate right before Telegram, a per-connector rate
-limit, an audit row without text, and a notice to the owner in Vera's bot for every send.
+limit, an audit row without text, a notice to the owner in Vera's bot for every send, and
+the agent's request_id so a retry never sends twice.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ class SendDirect(BaseModel):
     chat_id: Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
     text: Annotated[str, Field(min_length=1, max_length=4096)]
     reply_to: MessageId | None = None
+    request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")]
 
     @field_validator("text")
     @classmethod
@@ -51,15 +53,28 @@ def last_check_for(token: str, grant: DuetGrant) -> Callable[[], Awaitable[None]
     return last_check
 
 
-async def _notify(grant: DuetGrant, args: SendDirect, title: str, message_id: int) -> bool:
-    try:
-        await notices.record_notice(grant.client_id, grant.family_id, args.chat_id, title,
-                                    args.reply_to, args.text, message_id)
-    except Exception:
-        # Already sent: a retry would send twice, so report success and flag the notice.
-        log.exception("telegram_duet direct send %s: owner notice not recorded", message_id)
-        return False
-    return True
+def _replay(claim: notices.Claim, chat_id: int) -> dict[str, Any]:
+    """A repeated request_id never sends again; it reports what the first attempt did."""
+    if not claim.same_payload:
+        raise usage.Denied(409, "request_id_reused_with_other_message")
+    if claim.status in (notices.NOTICE, notices.SHOWN):
+        return {"status": "sent", "chat_id": chat_id, "message_id": claim.message_id,
+                "replayed": True}
+    raise usage.Denied(409, "send_in_progress_or_unknown_check_history")
+
+
+async def _after_telegram(audit_id: int, key: str, title: str, message_id: int) -> bool:
+    """Telegram accepted it: a bookkeeping failure must not turn into a retry."""
+    recorded = True
+    for step in (lambda: usage.finish(audit_id, "sent", message_id),
+                 lambda: notices.mark_sent(key, title, message_id)):
+        try:
+            await step()
+        except Exception:
+            log.exception("telegram_duet direct send %s: bookkeeping failed after send",
+                          message_id)
+            recorded = False
+    return recorded
 
 
 async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str, Any]:
@@ -70,7 +85,15 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         raise usage.Denied(422, "invalid_arguments") from None
     if not notices.configured():
         raise usage.Denied(503, "owner_notice_unconfigured")
-    audit_id = await usage.reserve(token, OPERATION, args.chat_id)
+    claim = await notices.claim(grant.client_id, grant.family_id, args.request_id,
+                                args.chat_id, args.reply_to, args.text)
+    if not claim.fresh:
+        return _replay(claim, args.chat_id)
+    try:
+        audit_id = await usage.reserve(token, OPERATION, args.chat_id)
+    except usage.Denied:
+        await notices.release(claim.id)
+        raise
     try:
         await telegram.check_account(client)
         async with asyncio.timeout(25):
@@ -78,13 +101,15 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
                 client, args.chat_id, args.text, args.reply_to, last_check_for(token, grant))
     except usage.Denied:
         await usage.finish(audit_id, "denied")
+        await notices.release(claim.id)
         raise
     except Exception:
         await usage.finish(audit_id, "unknown")
+        await notices.mark_unknown(claim.id)
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
-    await usage.finish(audit_id, "sent", message_id)
+    recorded = await _after_telegram(audit_id, claim.id, title, message_id)
     return {"status": "sent", "chat_id": args.chat_id, "message_id": message_id,
-            "owner_notified": await _notify(grant, args, title, message_id)}
+            "owner_notified": recorded}
 
 
 def router(client: TelegramClient) -> APIRouter:

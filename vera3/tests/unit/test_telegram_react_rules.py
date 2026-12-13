@@ -22,10 +22,10 @@ SECRET_WORDS = "synthetic private instruction"
 
 
 def rule(rule_id=1, **overrides):
-    base = dict(name="r", enabled=True, priority=100, chat_ids=None, sender_ids=None,
-                chat_kinds=None, keywords=None, weekdays=None, hour_from=None, hour_to=None,
-                tz="Asia/Ho_Chi_Minh", action="notify", digest_minutes=None,
-                instructions=None, allow_llm=False)
+    base = {"name": "r", "enabled": True, "priority": 100, "chat_ids": None, "sender_ids": None,
+            "chat_kinds": None, "keywords": None, "weekdays": None, "hour_from": None,
+            "hour_to": None, "tz": "Asia/Ho_Chi_Minh", "action": "notify",
+            "digest_minutes": None, "instructions": None, "allow_llm": False}
     base.update(overrides)
     for key in ("chat_ids", "sender_ids", "chat_kinds", "keywords", "weekdays"):
         base[key] = tuple(base[key]) if base[key] else None
@@ -70,9 +70,9 @@ def test_filters_and_local_time_window(overrides, hit):
 
 @pytest.mark.asyncio
 async def test_repository_validates_and_round_trips(sqlite_db):
-    for bad in [dict(action="send"), dict(action="notify", tz="Mars/Base"),
-                dict(action="digest", digest_minutes=5), dict(action="notify", weekdays=[7]),
-                dict(action="notify", name=" ")]:
+    for bad in [{"action": "send"}, {"action": "notify", "tz": "Mars/Base"},
+                {"action": "digest", "digest_minutes": 5}, {"action": "notify", "weekdays": [7]},
+                {"action": "notify", "name": " "}]:
         with pytest.raises(react_rules.RuleInvalid):
             await react_rules.set_rule(**{"name": "n", **bad})
     made = await react_rules.set_rule(name="n", action="notify", keywords=[" Urgent "])
@@ -101,15 +101,15 @@ async def test_journal_is_once_per_event_and_cursor_starts_at_newest(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_rules_tools_need_their_own_checkbox_and_audit_without_words(monkeypatch, sqlite_db):
+async def test_rules_tools_need_the_rules_scope_and_audit_without_words(monkeypatch, sqlite_db):
     async with synthetic_app(monkeypatch) as client:
         client_id = await register(client)
         monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
-        plain = (await connect(client, client_id))["access_token"]
+        plain = (await connect(client, client_id, scopes=[duet.READ]))["access_token"]
         refused = (await rpc(client, duet.PATH, plain, "tools/call", name="telegram_rules_list",
                              arguments={})).json()["result"]
         assert refused["isError"] and "telegram:rules" in json.dumps(refused)
-        token = (await connect(client, client_id, rules=True))["access_token"]
+        token = (await connect(client, client_id))["access_token"]
 
         async def call(tool, **arguments):
             result = (await rpc(client, duet.PATH, token, "tools/call", name=tool,

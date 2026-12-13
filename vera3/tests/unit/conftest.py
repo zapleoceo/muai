@@ -61,11 +61,11 @@ async def sqlite_db(tmp_path):
     from vera_shared.db import (  # noqa: F401
         models,
         models_duet_pending,
-        models_react,
         models_graph,
         models_links,
         models_mcp,
         models_pair_roles,
+        models_react,
         models_room,
         models_sources,
         models_voice,

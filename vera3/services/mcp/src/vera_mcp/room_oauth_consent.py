@@ -43,8 +43,7 @@ class RoomOAuthConsentMixin:
 
     async def approve_pending(self, ticket: str, actor: str, source_kind: str = AGENT, *,
                               allow_telegram_send: bool = False,
-                              allow_telegram_direct: bool = False,
-                              allow_telegram_rules: bool = False) -> str | None:
+                              allow_telegram_direct: bool = False) -> str | None:
         """Internal dashboard call only; consumes a ticket once and returns redirect."""
         check_source_kind(source_kind)
         async with get_session() as db:
@@ -64,8 +63,6 @@ class RoomOAuthConsentMixin:
                 withheld = {duet.SEND} if not allow_telegram_send else set()
                 if not allow_telegram_direct:
                     withheld.add(duet.DIRECT)
-                if not allow_telegram_rules:
-                    withheld.add(duet.RULES)
                 scopes = [s for s in scopes if s not in withheld]
                 if not scopes:
                     return None

@@ -18,6 +18,7 @@ Peer = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Text = Annotated[str, Field(min_length=1, max_length=3500)]
 DirectText = Annotated[str, Field(min_length=1, max_length=4096)]
+RequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")]
 DIRECT_HINT = ("Direct sending is not granted; use telegram_send_prepare so the owner "
                "confirms the message in Vera's bot")
 MessageId = Annotated[int, Field(ge=1, le=2_147_483_647)]
@@ -96,10 +97,11 @@ async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str,
     return await _call(ctx, "status", pending_id=pending_id)
 
 
-async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText,
+async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText, request_id: RequestId,
                         reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. On an unknown result check telegram_history before retrying."""
-    return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to)
+    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. On an unknown result check telegram_history instead of sending with a new id."""
+    return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to,
+                       request_id=request_id)
 
 
 def register_telegram_tools(server: Any) -> None:
