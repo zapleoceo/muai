@@ -22,7 +22,7 @@ from brain_triage.config import (  # noqa: E402
 )
 from brain_triage.prompts import build_batch_prompt  # noqa: E402
 from brain_triage.schemas import TRIAGE_BATCH_JSON_SCHEMA  # noqa: E402
-from brain_triage.triage_calls import triage_group_batch  # noqa: E402
+from brain_triage.triage_calls import triage_group_batch, triage_one  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
 
 
@@ -162,11 +162,11 @@ class TestBuildBatchPrompt:
         rows = [_row(1, content="УНИКАЛЬНЫЙ_ТЕКСТ_42")]
         assert "УНИКАЛЬНЫЙ_ТЕКСТ_42" in build_batch_prompt(rows)
 
-    def test_truncates_long_content_per_event(self):
-        rows = [_row(1, content="x" * 5000)]
-        prompt = build_batch_prompt(rows)
-        # per-event cap 2000 chars — не весь 5000-символьный текст
-        assert prompt.count("x") < 5000
+    def test_long_content_keeps_head_and_tail(self):
+        content = "НАЧАЛО " + "x" * 9000 + " СРОК_В_КОНЦЕ"
+        prompt = build_batch_prompt([_row(1, content=content)])
+        assert "НАЧАЛО" in prompt and "СРОК_В_КОНЦЕ" in prompt
+        assert prompt.count("x") < 4000
 
 
 # ─── TRIAGE_BATCH_JSON_SCHEMA structure ─────────────────────────────────
@@ -319,3 +319,24 @@ async def test_group_batch_passes_batch_schema_and_first_event_id():
     assert captured["response_format"] == TRIAGE_BATCH_JSON_SCHEMA
     assert captured["event_id"] == 5   # первое событие chunk'а — для трейса
     assert captured["workflow"] == "triage"
+
+
+# ─── маршрут Gmail: одиночный триаж, начало и хвост длинного письма ──────
+
+
+class TestGmailRoute:
+    def test_gmail_is_never_batched(self):
+        assert chat_kind(_row(source="gmail", metadata={"from": "a@b.c"})) == "other"
+
+    @pytest.mark.asyncio
+    async def test_long_email_prompt_keeps_start_and_fact_in_tail(self):
+        content = ("Subject: Договор\n---\nНАЧАЛО_ПИСЬМА " + "текст " * 5000
+                   + " оплатить 4200 USD до 15 января ФАКТ_В_ХВОСТЕ")
+        assert len(content) > 20_000
+        chat = AsyncMock(return_value=(json.dumps({"importance": 50}), {}))
+        with patch("brain_triage.triage_calls.chat_async", chat):
+            await triage_one(_row(source="gmail", content=content))
+        prompt = chat.call_args.kwargs["messages"][0]["content"]
+        assert "НАЧАЛО_ПИСЬМА" in prompt
+        assert "оплатить 4200 USD до 15 января ФАКТ_В_ХВОСТЕ" in prompt
+        assert len(prompt) < 12_000

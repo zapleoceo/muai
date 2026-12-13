@@ -66,6 +66,7 @@ async def _record_due(router: Router, task: shadow_repo.Candidate) -> int:
                 s, room=task.room, task_id=task.task_id, offer_epoch=epoch, round=round_no,
                 due_at=due_at(task.created_at, round_no), decided_at=now,
                 reason=outcome.reason, rule_version=outcome.rule_version,
+                policy_version=outcome.policy_version,
                 executor_ids=list(outcome.executor_ids), legacy_holder=task.legacy_holder)
     return written
 

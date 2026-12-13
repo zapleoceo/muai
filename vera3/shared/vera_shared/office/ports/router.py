@@ -26,6 +26,7 @@ class RouteOutcome:
     reason: str
     rule_version: int | None = None
     executor_ids: tuple[str, ...] = ()
+    policy_version: int | None = None
 
 
 @runtime_checkable

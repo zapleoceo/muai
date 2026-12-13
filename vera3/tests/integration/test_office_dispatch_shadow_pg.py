@@ -172,3 +172,48 @@ async def test_router_failure_on_one_task_does_not_hold_the_rest(pg_db):
         reasons = dict((await s.execute(text(
             "SELECT task_id, reason FROM office_dispatch_shadow"))).all())
     assert reasons == {"boom": "router_error", "hang": "router_timeout", "fine": "ranked"}
+
+
+async def test_shadow_with_sol_router_writes_only_the_shadow_table(pg_db):
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.office.dispatch.route_adapter import SolRouter
+    from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingRule
+    from vera_shared.timeutil import utc_naive_now
+
+    class Policy:
+        async def authorized(self, room, project):
+            from vera_shared.office.ports.routing_policy import Authorization
+            # порт получает канонический ключ проекта (project_key), не сырое имя задачи
+            return Authorization(frozenset({"li_a"}) if project == "vera" else frozenset(), 3)
+
+    class Rules:
+        async def rules(self, task_type):
+            return (RoutingRule("default", 4, ("primary",)),)
+
+    class Directory:
+        async def snapshots(self, now):
+            ready = utc_naive_now() + timedelta(seconds=30)  # naive, как из БД
+            return (ExecutorSnapshot("li_a", "primary", "ready", "ok", ready,
+                                     frozenset({"Vera"}), 0, 1),
+                    ExecutorSnapshot("li_b", "primary", "ready", "ok", ready,
+                                     frozenset({"Vera"}), 0, 1))
+
+    await _task(pg_db, "routed")
+    async with pg_db() as s:
+        await s.execute(text("INSERT INTO room_tasks (room, task_id, created_by, status, "
+                             "fencing_token, paths, priority, refs, depends_on, auto_pickup) "
+                             "VALUES ('main', 'no-project', 'dot', 'open', 0, '[]', 2, '[]', "
+                             "'[]', false)"))
+    router = SolRouter(room="main", projects=frozenset({"Vera"}), policy=Policy(),
+                       rules=Rules(), directory=Directory())
+    assert await shadow.shadow_pass(router) == 2
+    async with pg_db() as s:
+        rows = dict((await s.execute(text(
+            "SELECT task_id, reason || ':' || coalesce(rule_version::text, '-') || ':' "
+            "|| executor_ids::text FROM office_dispatch_shadow"))).all())
+        live = (await s.execute(text(
+            "SELECT (SELECT count(*) FROM office_task_dispatch) + (SELECT count(*) FROM "
+            "room_tasks WHERE lease_holder IS NOT NULL) + (SELECT count(*) FROM "
+            "room_messages)"))).scalar_one()
+    assert rows == {"routed": 'ranked:4:["li_a"]', "no-project": "unknown_project:-:[]"}
+    assert live == 0
