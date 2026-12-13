@@ -1,9 +1,8 @@
-/** Настройки: режимы ограничителей, журнал «сработал бы», история изменений с откатом. */
+/** Правила Офиса (E7): режимы ограничителей и история изменений с откатом; журнал «сработал бы» — отдельным разделом. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { agentName, plural } from "../ui.js";
-import { cloudflareSection } from "./cloudflare.js";
 import { liveView, reasonForm } from "../view.js";
 
 const MODES = { off: "выключен", observe: "наблюдает", enforce: "блокирует" };
@@ -94,14 +93,15 @@ function change(entry, current, reload) {
     rollback, slot);
 }
 
-export function settingsView(root, { open }) {
+function waiting(data) {
+  return [h("div", { class: "page" }, h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`),
+    h("p", { class: "faint" }, ALWAYS))];
+}
+
+export function settingsView(root) {
   return liveView(root, () => api.guards(), (data, reload) => {
-    if (!data.available) {
-      return [h("div", { class: "page" }, h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`),
-        h("p", { class: "faint" }, ALWAYS))];
-    }
+    if (!data.available) return waiting(data);
     const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
-    const titles = new Map(data.items.map((g) => [g.guard_key, g.title]));
     const locked = data.items.some((g) => !g.enforceable);
     return [h("div", { class: "page" },
       lead(data.items, data.hits),
@@ -109,12 +109,18 @@ export function settingsView(root, { open }) {
         h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
         locked ? h("p", { class: "faint", style: "margin-top:10px" }, LOCKED) : null,
         h("p", { class: "faint", style: "margin-top:6px" }, ALWAYS)),
-      h("section", {}, h("h2", {}, "Сработал бы"),
-        data.hits.length
-          ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open)))
-          : h("p", { class: "muted" }, "Пока ни одно правило не сработало бы.")),
       h("section", {}, h("h2", {}, "История изменений"),
-        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))),
-      cloudflareSection())];
+        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
+  });
+}
+
+/** Журнал правил: последние срабатывания «сработал бы» со ссылкой на задачу. */
+export function guardLogView(root, { open }) {
+  return liveView(root, () => api.guards(), (data) => {
+    if (!data.available) return waiting(data);
+    const titles = new Map(data.items.map((g) => [g.guard_key, g.title]));
+    const title = data.hits.length ? "Сработал бы" : "Пока ни одно правило не сработало бы";
+    return [h("div", { class: "page" }, h("header", { class: "lead small" }, h("h1", {}, title)),
+      data.hits.length ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open))) : null)];
   });
 }

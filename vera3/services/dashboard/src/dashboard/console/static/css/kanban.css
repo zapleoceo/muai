@@ -1,4 +1,4 @@
-/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; на телефоне — колонка на экран со свайпом. */
+/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; в узком окне — колонка на ширину окна со свайпом. */
 .kanban { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .kbar { justify-content: space-between; gap: 10px; }
 .kbar select { min-width: 170px; max-width: 100%; }
@@ -26,7 +26,7 @@
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kmeta .age { color: var(--text-3); margin-left: auto; font-variant-numeric: tabular-nums; }
 
-@media (max-width: 1023px) {
+@container (max-width: 760px) {
   .board { grid-auto-columns: 100%; gap: 16px; scroll-snap-type: x mandatory; }
   .kcol { scroll-snap-align: start; }
   .kbar { flex-direction: column; align-items: stretch; }

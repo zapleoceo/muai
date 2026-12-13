@@ -116,9 +116,17 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       }
     });
     return [h("div", { class: "kanban" },
-      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set)),
+      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set),
+        // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
+        h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
       board)];
   }
 
-  return { draw };
+  /** Открыть доску на колонке (ссылка «и ещё N» со сводки): прокрутка — при следующей перерисовке. */
+  function aim(column) {
+    firstColumn = column;
+    scrolled = false;
+  }
+
+  return { draw, aim };
 }

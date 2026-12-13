@@ -3,10 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<title>Пульт</title>
-<link rel="stylesheet" href="static/css/base.css">
-<link rel="stylesheet" href="static/css/shell.css">
+<meta name="theme-color" content="#181d48">
+<link rel="icon" href="static/studio/mark.svg">
+<title>Vera OS</title>
+<link rel="stylesheet" href="static/studio/desk.css">
+<link rel="stylesheet" href="static/studio/apps.css">
+<link rel="stylesheet" href="static/studio/workspace.css">
+<link rel="stylesheet" href="static/css/office.css">
 <link rel="stylesheet" href="static/css/views.css">
 <link rel="stylesheet" href="static/css/kanban.css">
 <link rel="stylesheet" href="static/css/charts.css">
@@ -15,11 +18,10 @@
 <script type="module" src="static/js/main.js"></script>
 </head>
 <body>
+<header id="bar"></header>
 <main id="stage"></main>
-<nav id="taskbar" aria-label="Панель задач">
-<div id="taskbar-start"></div>
-<div id="taskbar-apps"></div>
-<div class="tray"><span data-live-status></span><time id="clock"></time></div>
-</nav>
+<nav id="dock" aria-label="Приложения"></nav>
+<div id="popover" hidden></div>
+<div id="toast" role="status" hidden></div>
 </body>
 </html>
