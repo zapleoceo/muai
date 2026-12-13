@@ -203,3 +203,13 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   (`icacls %USERPROFILE%\.vera`). Автозапуск (хук сессии или
 планировщик) — отдельное решение владельца машины. Тесты —
 `tests/unit/test_office_executor_client.py`.
+
+Постоянный запуск на Windows — `scripts/install-office-executor.ps1` (задача планировщика
+`VeraOfficeExecutor`). Скрипт только регистрирует задачу (`-Projects Office,...`) или
+снимает её (`-Uninstall`), клиент сам не запускает. Включает владелец машины после своего
+«да»; до того скрипт не выполняется. Требует `~/.vera/room.env` с `ROOM_MCP_TOKEN`, сам его
+не создаёт и не читает. Задача:
+- стартует при входе пользователя, без лимита времени;
+- второй экземпляр не поднимает (`IgnoreNew`, плюс `StateBusy` в самом клиенте);
+- после падения перезапускается через минуту, не больше 10 раз подряд, чтобы отказ
+  флага (`tools_disabled`) не крутился вечно.
