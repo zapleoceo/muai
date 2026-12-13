@@ -1,0 +1,178 @@
+"""CAS office_accept и office_decline (E4, контракт docs/office-ports.md; Dot room #8903).
+
+Одна транзакция и одна сериализация с ручным claim: сначала строка задачи FOR UPDATE
+(`_locked`, как в room_task_claim), затем офер и исполнитель FOR UPDATE. Под этими
+блокировками сервер заново проверяет всё, от чего зависит выдача: канарейку проекта,
+эпоху оферов, офер (свой, sent, не истёк), отсутствие живой аренды и запретов новой
+аренды, и через ту же чистую route() — допуск (текущая версия), правило, готовность
+текущей эпохи экземпляра, квоту, ёмкость и подтверждённый доступ к проекту. Только
+затем — аренда на (instance, epoch) и офер accepted с её fencing.
+
+Перепроверка сериализована с отзывом допуска, правила и доступа: разделяемая блокировка
+политики (policy_lock) держится до commit, а их запись берёт её исключительной (#8917).
+Офер читается только после блокировки задачи (до неё — лишь его адрес, без объекта).
+
+Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) с той же
+эпохой офера получает ровно прежний Accepted, если аренда жива и её текущий fencing —
+выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
+from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
+from vera_shared.office.registry import registry_repo
+from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
+from vera_shared.office.registry.refusals import HelloRequired
+from vera_shared.office.registry.tiers import tier_of
+from vera_shared.office.routing import policy_repo
+from vera_shared.office.routing.pg_policy import rule_of
+from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
+from vera_shared.office.routing.policy_lock import hold_policy
+from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import apply_claim
+from vera_shared.room.task_store import _locked
+from vera_shared.timeutil import utc_naive_now
+
+ACCEPT_LEASE_S = 900
+
+
+async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
+                        access: ProjectAccess | None = None) -> Accepted:
+    async with get_session() as s:
+        ident = await resolve_instance(s, principal, instance)
+        if ident is None:
+            raise ValueError("office_accept needs the instance handle from room_instance_hello")
+        where = await offers_repo.offer_address(s, offer_id)
+        if where is None or where[2] != ident.instance_id:
+            raise OfferLost("unknown offer")
+        task = await _locked(s, where[0], where[1])
+        await hold_policy(s, exclusive=False)
+        offer = await offers_repo.offer_for_update(s, offer_id)
+        executor = await registry_repo.executor_for_update(s, ident.instance_id)
+        now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
+        if task is None or offer is None or offer.executor_id != ident.instance_id:
+            raise OfferLost("unknown offer")
+        if executor is None:
+            raise HelloRequired
+        if offer.state == "accepted":
+            return _replay(offer, offer_epoch, task, ident, now)
+        await _check_offer(s, offer, offer_epoch, task, now)
+        await _check_eligible(s, task, executor, principal, ident, now,
+                              access or NoVerifiedAccess())
+        refusal = await check_new_lease(s, task, now, agent=principal, via="next")
+        if refusal is not None:
+            raise OfferLost(refusal.code)
+        apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
+                    session=None, account=None, identity=ident)
+        offer.state, offer.accepted_fencing, offer.answered_at = (
+            "accepted", task.fencing_token, now)
+        data = {"offer_id": offer.offer_id, "offer_epoch": offer.offer_epoch,
+                "executor_id": offer.executor_id, "round": offer.round}
+        await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
+                           agent=principal, fencing_token=task.fencing_token,
+                           data={"via": "office_accept", **data})
+        await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
+                           agent=principal, fencing_token=task.fencing_token, data=data)
+        await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")
+        await s.commit()
+        return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch,
+                        task.project, task.title)
+
+
+def _replay(offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow, ident: LeaseIdentity,
+            now: datetime) -> Accepted:
+    if (offer.offer_epoch == offer_epoch and offer.executor_id == ident.instance_id
+            and task.holder_instance == ident.instance_id
+            and task.holder_epoch == ident.epoch
+            and task.lease_until is not None and task.lease_until > now
+            and task.fencing_token == offer.accepted_fencing):
+        return Accepted(task.task_id, offer.accepted_fencing, ident.instance_id, ident.epoch,
+                        task.project, task.title)
+    raise OfferLost("already accepted")
+
+
+async def _check_offer(s: AsyncSession, offer: OfficeOfferRow, offer_epoch: int, task: RoomTaskRow,
+                       now: datetime) -> None:
+    if offer.state != "sent":
+        raise OfferLost(offer.state)
+    if offer.offer_epoch != offer_epoch:
+        raise OfferLost("epoch mismatch")
+    if offer.expires_at <= now:
+        raise OfferLost("expired")
+    if not is_canary(task.project):
+        raise OfferLost("canary off")
+    current = await offers_repo.dispatch_epoch(s, task.room, task.task_id, create=False)
+    if current != offer.offer_epoch:
+        raise OfferLost("epoch moved")
+    if task.status != "open" or (task.lease_until and task.lease_until > now):
+        raise OfferLost("task taken")
+
+
+async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeExecutorRow,
+                          principal: str, ident: LeaseIdentity, now: datetime,
+                          access: ProjectAccess) -> None:
+    """Те же правила, что у маршрутизации, но над заблокированными строками этой транзакции."""
+    project = project_key_or_none(task.project)
+    if (project is None or executor.principal != principal
+            or executor.epoch != ident.epoch):
+        raise NotAllowed("executor or project changed")
+    grant = await policy_repo.current_grant(s, task.room, project)
+    rows = await policy_repo.active_rules(s, DEFAULT_TASK_TYPE)
+    rules = tuple(rule_of(r.task_type, r.version, r.candidates) for r in rows)
+    leases = await registry_repo.live_leases(s, [executor.executor_id], now)
+    at = now.replace(tzinfo=UTC)
+    view = ExecutorSnapshot(
+        executor_id=executor.executor_id, tier=tier_of(principal),
+        status=executor.status,  # type: ignore[arg-type]
+        quota_state=executor.quota_state,  # type: ignore[arg-type]
+        ready_until=_aware(executor.ready_until), paused_until=_aware(executor.paused_until),
+        projects_available=frozenset(filter(None, map(project_key_or_none, await access.verified(
+            executor.executor_id, executor.epoch, at, session=s)))),
+        active_leases=leases.get(executor.executor_id, 0), max_parallel=executor.max_parallel)
+    authorized = (frozenset({executor.executor_id})
+                  if principal in policy_repo.principals_of(grant) else frozenset())
+    decision = route(RoutingInput(DEFAULT_TASK_TYPE, project, ident.epoch, authorized),
+                     rules, (view,), now=at)
+    if decision.reason != "ranked":
+        raise NotAllowed(decision.reason)
+
+
+def _aware(at: datetime | None) -> datetime | None:
+    return at.replace(tzinfo=UTC) if at is not None and at.utcoffset() is None else at
+
+
+async def office_decline(principal: str, instance: str, offer_id: str, offer_epoch: int,
+                         reason: DeclineReason) -> str:
+    async with get_session() as s:
+        ident = await resolve_instance(s, principal, instance)
+        if ident is None:
+            raise ValueError("office_decline needs the instance handle from room_instance_hello")
+        where = await offers_repo.offer_address(s, offer_id)
+        if where is None or where[2] != ident.instance_id:
+            raise OfferLost("unknown offer")
+        await _locked(s, where[0], where[1])
+        offer = await offers_repo.offer_for_update(s, offer_id)
+        if (offer is None or offer.executor_id != ident.instance_id or offer.state != "sent"
+                or offer.offer_epoch != offer_epoch):
+            raise OfferLost(offer.state if offer else "unknown offer")
+        now = utc_naive_now()
+        offer.state, offer.reason, offer.answered_at = "declined", reason, now
+        await record_event(s, room=offer.room, task_id=offer.task_id, kind="offer_declined",
+                           agent=principal, data={"offer_id": offer.offer_id,
+                                                  "offer_epoch": offer.offer_epoch,
+                                                  "executor_id": offer.executor_id,
+                                                  "round": offer.round, "reason": reason})
+        await s.commit()
+        return "declined"
