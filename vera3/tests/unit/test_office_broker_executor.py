@@ -1,0 +1,260 @@
+"""Исполнители брокера (вариант D) на SQLite: отдельный принципал, проба → ready, accept
+только при свободном слоте брокера (иначе decline busy/quota; проект без каталога брокера — release после accept), события прогона →
+progress под fencing, сбой и квота → fenced release с чекпоинтом, флаг пуст — ничего."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from office_broker_fake import FakeBroker  # noqa: E402
+from office_e4_synthetic import (  # noqa: E402
+    SyntheticAccess,
+    open_task,
+    router,
+    set_policy,
+)
+from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+    models_office_dispatch,
+    models_office_offers,
+    models_office_registry,
+    models_office_routing,
+    models_room_lease,
+)
+from vera_shared.office.executors.broker_config import parse_workers  # noqa: E402
+
+pytestmark = pytest.mark.asyncio
+PRINCIPAL = "broker-claude"
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary")
+    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude@acc-main")
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.seen: list = []
+
+    async def observed(self, evidence) -> None:
+        self.seen.append(evidence)
+
+
+def _executor(broker: FakeBroker, access=None, evidence=None):
+    from vera_shared.office.executors.broker_adapter import BrokerExecutor
+
+    (worker,) = parse_workers(f"{PRINCIPAL}=claude@acc-main")
+    return BrokerExecutor(worker, broker, access=access or SyntheticAccess(), evidence=evidence)
+
+
+async def _row(db, model, key):
+    async with db() as s:
+        return await s.get(model, key)
+
+
+async def _ready(db, broker: FakeBroker, **kw):
+    ex = _executor(broker, **kw)
+    await ex.register()
+    await ex.tick()
+    await set_policy(db, [PRINCIPAL])
+    return ex
+
+
+async def _offered(db, ex, task_id: str = "t1") -> str:
+    from vera_shared.office.dispatch import live
+
+    await open_task(db, task_id)
+    assert await live.offer_due(router(), "main", task_id) == 1
+    await ex.tick()
+    return task_id
+
+
+async def test_principal_must_be_a_separate_broker_principal() -> None:
+    (w,) = parse_workers(" broker-codex=codex@acc-1/2 ,")
+    assert (w.principal, w.capability, w.account_id, w.max_parallel) == (
+        "broker-codex", "agent:codex", "acc-1", 2)
+    for bad in ("claude=claude@acc", "broker-x=gpt@acc", "broker-x=claude@acc,broker-x=codex@b"):
+        with pytest.raises(ValueError):
+            parse_workers(bad)
+    assert parse_workers("") == ()
+
+
+async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> None:
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+
+    ex = _executor(FakeBroker())
+    out = await ex.register()
+    inst = await _row(sqlite_db, RoomLeaseInstanceRow, ex.holder.instance_id)
+    row = await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)
+    assert inst.principal == row.principal == PRINCIPAL
+    assert (out["status"], out["tier"], row.runtime, row.machine) == (
+        "enrolling", "primary", "aibroker-claude", "server")
+    assert row.projects_available == ["office"]
+
+
+async def test_probe_makes_it_ready_only_while_the_broker_answers(sqlite_db, env) -> None:
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+
+    broker = FakeBroker()
+    broker.down = True
+    ex = _executor(broker)
+    await ex.register()
+    await ex.tick()
+    assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "enrolling"
+    broker.down = False
+    ex2 = _executor(broker)
+    await ex2.register()
+    await ex2.tick()
+    assert (await _row(sqlite_db, OfficeExecutorRow, ex2.holder.instance_id)).status == "ready"
+
+
+async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, env) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    (req,) = broker.submitted
+    assert (task.lease_holder, task.holder_instance) == (PRINCIPAL, ex.holder.instance_id)
+    assert (req.capability, req.account_id, req.project_key) == ("agent:claude", "acc-main", "office")
+    assert req.idempotency_key == f"office:main:t1:{task.fencing_token}"
+    assert "прогон 101" in task.last_progress_text
+
+
+@pytest.mark.parametrize(("broker", "reason"), [
+    (FakeBroker(free=0), "busy"),
+    (FakeBroker(free=0, waiting_quota=1), "quota"),
+])
+async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
+    assert broker.submitted == []
+
+
+async def test_project_without_a_broker_workspace_is_released_after_accept(sqlite_db,
+                                                                            env) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker(projects=frozenset({"sim"}))
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert offer.state == "accepted" and broker.submitted == []
+    assert (task.status, task.lease_holder) == ("open", None)
+
+
+async def test_production_access_refuses_the_accept(sqlite_db, env) -> None:
+    from vera_shared.office.registry.directory import NoVerifiedAccess
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker, access=NoVerifiedAccess())
+    await _offered(sqlite_db, ex)
+    assert broker.submitted == [] and ex.runs == {}
+
+
+async def test_events_become_fenced_progress_and_workspace_evidence(sqlite_db, env) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker, sink = FakeBroker(), Sink()
+    ex = await _ready(sqlite_db, broker, evidence=sink)
+    await _offered(sqlite_db, ex)
+    broker.emit(101, "run.started")
+    broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="master")
+    broker.emit(101, "message.delta", text="secret thoughts")
+    broker.emit(101, "tool.call", call_id="c1", name="Edit")
+    await ex.pump()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert "рабочий каталог office @ aaaaaaaaaaaa" in task.last_progress_text
+    assert "инструмент Edit" in task.last_progress_text
+    assert "secret" not in task.last_progress_text
+    (seen,) = sink.seen
+    assert (seen.principal, seen.instance_id, seen.workspace_id, seen.broker_run_id) == (
+        PRINCIPAL, ex.holder.instance_id, "aibroker:agent:claude:office", 101)
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).fencing_token += 1  # аренду перехватили
+        await s.commit()
+    broker.emit(101, "file.changed", path="a.py")
+    await ex.pump()
+    assert broker.cancelled == [101] and ex.runs == {}
+    assert "a.py" not in (await _row(sqlite_db, RoomTaskRow, ("main", "t1"))).last_progress_text
+
+
+@pytest.mark.parametrize(("kind", "payload", "status", "cancelled"), [
+    ("run.failed", {"error_class": "adapter_error", "message": "boom"}, "open", []),
+    ("run.waiting_quota", {"not_before": "2026-12-13T10:00:00", "attempt": 1}, "open", [101]),
+    ("run.completed", {"final_text": "patched"}, "blocked", []),
+])
+async def test_run_end_releases_with_a_checkpoint(sqlite_db, env, kind, payload, status,
+                                                  cancelled) -> None:
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    broker.emit(101, kind, **payload)
+    await ex.pump()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (task.status, task.lease_holder, ex.runs) == (status, None, {})
+    assert task.note.startswith("checkpoint: broker run 101")
+    assert broker.cancelled == cancelled
+    async with sqlite_db() as s:
+        kinds = (await s.execute(select(RoomTaskEventRow.kind).where(
+            RoomTaskEventRow.task_id == "t1"))).scalars().all()
+    assert "released" in kinds
+
+
+async def test_submit_refusal_returns_the_task(sqlite_db, env) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+
+    broker = FakeBroker()
+    broker.refuse_submit = "busy"
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (task.status, task.lease_holder, ex.runs) == ("open", None, {})
+    assert "broker refused the run (busy)" in task.note
+
+
+async def test_empty_flag_registers_nothing_and_removal_stops(sqlite_db, env, monkeypatch) -> None:
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.office.executors.broker_runner import BrokerExecutors
+
+    made: list[FakeBroker] = []
+
+    def factory() -> FakeBroker:
+        made.append(FakeBroker())
+        return made[-1]
+
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "")
+    runner = BrokerExecutors(factory, access=SyntheticAccess())
+    await runner.tick()
+    async with sqlite_db() as s:
+        assert (await s.execute(select(RoomLeaseInstanceRow))).first() is None
+    assert made == [] and runner.executors == {}
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude@acc-main")
+    await runner.tick()
+    ex = runner.executors[PRINCIPAL]
+    assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "ready"
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "")
+    await runner.tick()
+    assert runner.executors == {}
+    assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "offline"
