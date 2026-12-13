@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
+from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 
@@ -84,6 +85,9 @@ async def _execute(client: TelegramClient, args: _Arguments, token: str) -> dict
 
 
 def _view(item: pending.Pending) -> dict[str, Any]:
+    if item.status.startswith("direct_"):
+        return {"pending_id": item.id, "status": direct.send_view(item.status),
+                "message_id": item.message_id, "owner_notice": direct.owner_notice(item.status)}
     return {"pending_id": item.id, "status": item.status,
             "expires_at": item.expires_at.isoformat() + "Z", "message_id": item.message_id}
 
