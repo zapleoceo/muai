@@ -151,7 +151,7 @@
 для токена аккаунта — `/accounts/{id}/tokens/verify`) и читает аналитику (пробный
 `traffic_query` за сутки). Удачный токен шифруется `vera_shared.crypto` ключом
 `TOKEN_SECRET` (в `.env` сервера, не в БД) и пишется в `console_secrets` под именем
-`cloudflare_analytics` (миграция `076_console_secrets.sql`, модель `ConsoleSecretRow`,
+`cloudflare_analytics` (миграция `078_console_secrets.sql`, модель `ConsoleSecretRow`,
 SQL — `secrets_repo`: `read`, `write`, `remove`). Наружу — только `CfConnection`
 (`connected`, `source` = `console`\|`server`, `verified_at`). Отказы (`ConnectRefused`,
 `TokenRejected`, `REFUSALS`) — фиксированные фразы: неверный формат и непринятый токен —
