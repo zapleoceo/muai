@@ -30,11 +30,17 @@ router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
 STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
+UNAVAILABLE_PAGE = ("<!doctype html><meta charset=utf-8><title>Пульт</title>"
+                    "<p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p>")
 
 
 @router.get("/console/", response_class=HTMLResponse)
 async def console_index(request: Request) -> HTMLResponse:
-    signed_in = session.session_times(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+    # отозванный вход — страница входа, а не оболочка, иначе API ответит 401 и страница зациклится
+    try:
+        signed_in = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+    except session.SessionCheckUnavailable:
+        return HTMLResponse(UNAVAILABLE_PAGE, status_code=503, headers=SECURITY_HEADERS)
     return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
 
 
@@ -89,8 +95,12 @@ async def get_stream(request: Request,
     if not live.stream_slot_free():
         raise HTTPException(503, "слишком много открытых потоков", headers={"Retry-After": "30"})
     cursor = live.parse_cursor(request.headers.get("last-event-id") or after)
-    def allowed() -> bool:
-        return session.session_times(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+    async def allowed() -> bool:
+        # проверка недоступна — поток закрывается: данные без проверки входа не отдаём
+        try:
+            return await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+        except session.SessionCheckUnavailable:
+            return False
 
     return StreamingResponse(live.change_stream(cursor, request.is_disconnected, allowed),
                              media_type="text/event-stream", headers=STREAM_HEADERS)
