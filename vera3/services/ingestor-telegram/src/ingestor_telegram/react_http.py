@@ -18,6 +18,9 @@ from telethon.tl.functions.messages import SaveDraftRequest
 from telethon.tl.types import InputReplyToMessage
 from vera_shared.db import react_rules
 from vera_shared.db.duet_usage import Denied
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.telegram_react.match import incoming_from_event, match
 
 from ingestor_telegram import duet_dialogs as telegram
 
@@ -30,6 +33,7 @@ class ReactDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rule_id: Annotated[int, Field(strict=True, ge=1)]
+    event_id: Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
     chat_id: Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
     reply_to: MessageId | None = None
     text: Annotated[str, Field(min_length=1, max_length=DRAFT_CHARS)]
@@ -47,15 +51,22 @@ def _approval_ok(header: str | None) -> bool:
     return bool(secret) and hmac.compare_digest(header or "", secret)
 
 
-async def _rule_live(rule_id: int) -> bool:
-    """Still enabled, still a draft rule, and still allowed to use the model's text."""
-    return any(r.id == rule_id and r.action == "draft" and r.allow_llm
-               for r in await react_rules.enabled_rules())
+async def _rule_live(args: ReactDraft) -> bool:
+    """Rebuild the incoming message locally and verify the destination and winning rule."""
+    async with get_session() as db:
+        event = await db.get(EventRow, args.event_id)
+    if event is None or (event.metadata_ or {}).get("msg_id") != args.reply_to:
+        return False
+    incoming = incoming_from_event(event)
+    if incoming is None or incoming.chat_id != args.chat_id:
+        return False
+    rule = match(await react_rules.enabled_rules(), incoming)
+    return rule is not None and rule.id == args.rule_id and rule.action == "draft" and rule.allow_llm
 
 
 async def write_draft(client: TelegramClient, args: ReactDraft) -> str:
     """"draft_saved", or "owner_draft_kept" when the owner already has a draft there."""
-    if not await _rule_live(args.rule_id):
+    if not await _rule_live(args):
         raise Denied(409, "rule_inactive")
     await telegram.check_account(client)
     dialog = await telegram.find_dialog(client, args.chat_id)
@@ -63,7 +74,7 @@ async def write_draft(client: TelegramClient, args: ReactDraft) -> str:
     if draft is not None and not draft.is_empty:
         return "owner_draft_kept"
     # The rule can be switched off while dialogs are listed: check again with nothing between.
-    if not await _rule_live(args.rule_id):
+    if not await _rule_live(args):
         raise Denied(409, "rule_inactive")
     reply_to = InputReplyToMessage(args.reply_to) if args.reply_to else None
     await client(SaveDraftRequest(peer=dialog.input_entity, message=args.text,
