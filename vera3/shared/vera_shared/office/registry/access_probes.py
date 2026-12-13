@@ -5,7 +5,8 @@
 эпоха — из проверенного handle, версия допуска — текущая. Отвечает только тот же
 экземпляр (токен + handle) после локальных проверок в своём workspace своими учётными
 данными; ключей и секретов нет. Проба расходуется первой попыткой под FOR UPDATE
-отдельным коммитом до проверок. Причины отказа — RejectReason контракта; bad_signature
+отдельным коммитом до проверок, просроченная тоже: ответ после TTL получает expired,
+повтор того же nonce — unknown_nonce. Причины отказа — RejectReason контракта; bad_signature
 здесь не возникает: подпись заменена аутентифицированным экземпляром."""
 from __future__ import annotations
 
@@ -107,10 +108,12 @@ class PgAccessProbes:
             if row is None or row.used_at is not None:
                 raise AttestationRejected("unknown_nonce")
             issued_at, expires_at = as_utc(row.issued_at), as_utc(row.expires_at)
-            if issued_at is None or expires_at is None or expires_at <= now:
-                raise AttestationRejected("unknown_nonce")
             row.used_at, bound = at, binding_of(row)
             await s.commit()
+            if issued_at is None or expires_at is None:
+                raise AttestationRejected("unknown_nonce")
+            if expires_at <= now:
+                raise AttestationRejected("expired")
             att = AccessAttestation(answer.binding, answer.nonce, now, now + answer.ttl,
                                     bound.instance_id, "")
             check_attestation_shape(self._room, att,
