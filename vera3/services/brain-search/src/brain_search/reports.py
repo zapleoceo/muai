@@ -25,9 +25,10 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import DateTime, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.telegram_peer import chat_filter, peer_sql
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +93,30 @@ async def find_report_chat(q: str) -> tuple[str, str] | None:
     for chat_id, label in rows:
         if label and label.lower() in ql and (best is None or len(label) > len(best[1])):
             best = (chat_id, label)
-    return best
+    if not best:
+        return None
+    key, label = best
+    marked = await _project_peer(key)
+    return (marked, label) if marked else None
+
+
+async def _project_peer(key: str) -> str | None:
+    """A bare membership key can refer to two group types. Never combine both."""
+    if not key.isascii() or not key.isdecimal():
+        return key
+    if int(key) > 10**12:
+        return "-" + key
+    params = {"raw": key, "group_id": "-" + key, "channel": str(-10**12 - int(key))}
+    async with get_session() as s:
+        peers = (await s.scalars(text(f"""
+            SELECT DISTINCT {peer_sql()} FROM events
+            WHERE source = 'telegram' AND {NOT_HIDDEN_SQL}
+              AND CAST(metadata->>'chat_id' AS TEXT) IN (:raw, :group_id, :channel)
+        """), params)).all()
+    groups = {peer for peer in peers if peer in (params["group_id"], params["channel"])}
+    if len(groups) > 1:
+        return None
+    return next(iter(groups), key)
 
 
 def _parse_kv(body: str) -> dict[str, float]:
@@ -119,8 +143,9 @@ async def build_monthly_report(chat_id: str, chat_title: str,
 
     Без LIMIT — отчёт обязан покрыть ВСЕ сообщения периода, иначе суммы врут.
     """
-    where = ["metadata->>'chat_id' = :cid", NOT_HIDDEN_SQL]
-    params: dict[str, Any] = {"cid": chat_id}
+    scope, binds = chat_filter(chat_id)
+    where = ["source = 'telegram'", scope, NOT_HIDDEN_SQL]
+    params: dict[str, Any] = dict(binds)
     if year is not None:
         where.append("occurred_at >= :y_start AND occurred_at < :y_end")
         # occurred_at в БД — naive UTC; сдвигаем границы локального года на TZ.
@@ -129,17 +154,22 @@ async def build_monthly_report(chat_id: str, chat_title: str,
 
     async with get_session() as s:
         rows = (await s.execute(text(f"""
-            SELECT occurred_at, content_text FROM events
+            SELECT occurred_at, content_text, metadata->>'msg_id' FROM events
             WHERE {' AND '.join(where)}
-            ORDER BY occurred_at ASC
-        """), params)).all()
+            ORDER BY occurred_at ASC, id ASC
+        """).columns(occurred_at=DateTime()), params)).all()
 
     months: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     counts: dict[str, int] = defaultdict(int)
     unstructured: dict[str, int] = defaultdict(int)
     all_keys: list[str] = []
 
-    for occurred_at, body in rows:
+    seen: set[str] = set()
+    for occurred_at, body, msg_id in rows:
+        if msg_id is not None:
+            if str(msg_id) in seen:
+                continue
+            seen.add(str(msg_id))
         local_dt = occurred_at + _tz_delta()
         month_key = local_dt.strftime("%Y-%m")
         counts[month_key] += 1
@@ -160,7 +190,7 @@ async def build_monthly_report(chat_id: str, chat_title: str,
     return {
         "chat_title": chat_title,
         "year": year,
-        "total_messages": len(rows),
+        "total_messages": sum(counts.values()),
         "months": dict(sorted(months.items())),
         "counts": dict(counts),
         "unstructured": dict(unstructured),

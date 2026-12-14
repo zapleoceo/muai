@@ -120,3 +120,30 @@ async def test_backfill_dialog_keeps_messages_read_before_failure():
 
     assert inserted == 1
     assert await _count() == 1
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, marked", [("Chat", -27), ("Channel", -1000000000027)])
+async def test_live_group_and_backfill_use_same_peer(kind, marked):
+    from ingestor_telegram import backfill, userbot
+
+    me = User(id=1, first_name="Self", last_name=None, username="me")
+    author = User(id=3, first_name="Other", last_name=None, username="other")
+    chat = type(kind, (SimpleNamespace,), {})(id=27, title="Room", megagroup=True)
+    msg = _msg(71, chat, author)
+    dialog = SimpleNamespace(id=marked, title="Room", entity=chat)
+
+    async def messages(*_a, **_kw):
+        yield msg
+
+    client = SimpleNamespace(iter_messages=messages, get_me=AsyncMock(return_value=me))
+    with (patch.object(userbot, "sync_message_entities", AsyncMock()),
+          patch.object(userbot, "own_message_count", AsyncMock(return_value=0)) as count,
+          patch.object(backfill, "own_message_count", AsyncMock(return_value=0))):
+        await userbot.save_message(client, msg)
+        count.assert_awaited_once_with(marked)
+        await backfill.backfill_dialog(client, dialog, datetime(2026, 10, 1), me, 1)
+    [row] = await _rows()
+    assert row.source_event_id == f"tg:{marked}:71"
+    assert row.metadata_["chat_id"] == marked

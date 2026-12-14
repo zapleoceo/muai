@@ -84,7 +84,8 @@ async def test_refresh_counts_dms_co_activity_work_chats_mail_and_groups(pg_db):
     await _event(pg_db, 90, "telegram", 3, chat_type="user", chat_id=str(OWNER),
                  sender_id=str(OWNER), direction="sent")                     # «Избранное»
     for day in (1, 2):
-        await _seed_group_day(pg_db, -1001, [200, 300], day, 100 + day * 10)
+        await _seed_group_day(pg_db, 1001 if day == 1 else -1000000001001, [200, 300],
+                              day, 100 + day * 10)
     await _seed_group_day(pg_db, -1002, [200, 300], 3, 140)                  # не рабочий чат
     async with pg_db() as s:
         await s.execute(sa_text("INSERT INTO project_membership (project, kind, key, source) "
