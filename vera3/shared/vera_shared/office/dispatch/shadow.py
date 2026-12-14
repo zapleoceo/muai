@@ -15,7 +15,7 @@ from vera_shared.office.dispatch.schedule import due_at, due_rounds
 from vera_shared.office.dispatch.shadow_presence import (
     PresenceSample,
     WrittenRound,
-    record_presence_safely,
+    presence_pass,
 )
 from vera_shared.office.ports.router import (
     DEFAULT_TASK_TYPE,
@@ -37,19 +37,16 @@ ROUTER_TIMEOUT_S = 0.5
 
 async def shadow_pass(router: Router, *, room: str = ROOM,
                       presence: PresenceSample | None = None) -> int:
-    """Число записанных раундов основной выборки (registry) за проход; presence пишется
-    рядом в свою таблицу и в счёт не входит."""
+    """Число записанных раундов основной выборки (registry) за проход. Presence — после
+    всего registry-прохода, в своём бюджете и своей таблице; в счёт не входит."""
     now = utc_naive_now()
     async with get_session() as s:
         waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
                                                dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
-    written = 0
-    for task in waiting:
-        rounds = await _record_due(router, task)
-        written += len(rounds)
-        if presence is not None:
-            await record_presence_safely(presence, task, rounds)
-    return written
+    batch = [(task, await _record_due(router, task)) for task in waiting]
+    if presence is not None:
+        await presence_pass(presence, batch)
+    return sum(len(rounds) for _, rounds in batch)
 
 
 async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:

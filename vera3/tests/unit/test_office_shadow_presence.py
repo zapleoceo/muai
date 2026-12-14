@@ -121,58 +121,25 @@ def _candidate(task_id: str) -> shadow_repo.Candidate:
     return shadow_repo.Candidate("main", task_id, "Office", utc_naive_now(), None)
 
 
-_ROUND = WrittenRound(1, 1, datetime(2026, 12, 14), datetime(2026, 12, 14))
+_AT = datetime(2026, 12, 14, 9, 0, 0)
+
+
+def _round(n: int = 1) -> WrittenRound:
+    return WrittenRound(1, n, _AT, _AT)
 
 
 class _Router:
-    def __init__(self, *, fail: bool = False, delay: float = 0.0) -> None:
-        self.fail, self.delay, self.calls = fail, delay, 0
+    def __init__(self, *, fail_on: frozenset[str] = frozenset(), delay: float = 0.0) -> None:
+        self.fail_on, self.delay, self.calls = fail_on, delay, 0
 
     async def decide(self, ctx, now):
+        from vera_shared.office.ports.router import RouteOutcome
+
         self.calls += 1
         await asyncio.sleep(self.delay)
-        if self.fail:
+        if ctx.task_id in self.fail_on:
             raise RuntimeError("presence directory broke")
-        raise AssertionError("must not get here in these tests")
-
-
-async def test_presence_failure_or_delay_is_contained(monkeypatch, caplog):
-    monkeypatch.setattr(shadow_presence, "PRESENCE_TIMEOUT_S", 0.05)
-    broken = PresenceSample(_Router(fail=True), "cfg")  # type: ignore[arg-type]
-    slow = PresenceSample(_Router(delay=1.0), "cfg")  # type: ignore[arg-type]
-    assert await shadow_presence.record_presence_safely(broken, _candidate("t1"), [_ROUND]) == 0
-    assert await shadow_presence.record_presence_safely(slow, _candidate("t2"), [_ROUND]) == 0
-    assert "failed on t1" in caplog.text and "timeout on t2" in caplog.text
-
-
-async def test_presence_skips_help_and_rounds_registry_did_not_write():
-    router = _Router(fail=True)
-    sample = PresenceSample(router, "cfg")  # type: ignore[arg-type]
-    assert await shadow_presence.record_presence_safely(sample, _candidate("help-vc-1"),
-                                                        [_ROUND]) == 0
-    assert await shadow_presence.record_presence_safely(sample, _candidate("t1"), []) == 0
-    assert router.calls == 0
-
-
-async def test_registry_pass_continues_after_a_presence_failure(monkeypatch):
-    from vera_shared.office.dispatch import shadow
-
-    tasks = [_candidate("t1"), _candidate("t2")]
-    recorded: list[str] = []
-
-    async def candidates(*args, **kwargs):
-        return tasks
-
-    async def record_due(router, task):
-        recorded.append(task.task_id)
-        return [_ROUND]
-
-    monkeypatch.setattr(shadow.shadow_repo, "candidates", candidates)
-    monkeypatch.setattr(shadow, "_record_due", record_due)
-    monkeypatch.setattr(shadow, "get_session", _NullSession)
-    broken = PresenceSample(_Router(fail=True), "cfg")  # type: ignore[arg-type]
-    assert await shadow.shadow_pass(object(), presence=broken) == 2  # type: ignore[arg-type]
-    assert recorded == ["t1", "t2"]
+        return RouteOutcome("ranked", 1, ("presence:claude",), 1)
 
 
 class _NullSession:
@@ -181,6 +148,84 @@ class _NullSession:
 
     async def __aexit__(self, *exc):
         return False
+
+
+@pytest.fixture
+def rows(monkeypatch) -> list[dict]:
+    written: list[dict] = []
+
+    async def record_presence(s, **values):
+        written.append(values)
+        return True
+
+    monkeypatch.setattr(shadow_presence.shadow_repo, "record_presence", record_presence)
+    monkeypatch.setattr(shadow_presence, "get_session", _NullSession)
+    return written
+
+
+async def test_presence_shares_the_round_key_and_measures_separately(rows):
+    sample = PresenceSample(_Router(), "cfg")  # type: ignore[arg-type]
+    assert await shadow_presence.presence_pass(sample, [(_candidate("t1"), [_round(1)])]) == 1
+    [row] = rows
+    assert (row["task_id"], row["offer_epoch"], row["round"], row["decided_at"]) == (
+        "t1", 1, 1, _AT)
+    assert row["reason"] == "ranked" and row["config"] == "cfg"
+    assert row["measured_at"] is not None and row["measured_at"] != _AT
+
+
+async def test_a_failing_card_is_an_error_row_and_the_pass_goes_on(rows):
+    sample = PresenceSample(_Router(fail_on=frozenset({"t1"})), "cfg")  # type: ignore[arg-type]
+    batch = [(_candidate("t1"), [_round()]), (_candidate("t2"), [_round()])]
+    assert await shadow_presence.presence_pass(sample, batch) == 2
+    assert [(r["task_id"], r["reason"]) for r in rows] == [
+        ("t1", shadow_presence.ERROR), ("t2", "ranked")]
+
+
+async def test_budget_is_per_pass_and_the_rest_is_skipped(rows, monkeypatch):
+    monkeypatch.setattr(shadow_presence, "PRESENCE_BUDGET_S", 0.25)
+    sample = PresenceSample(_Router(delay=0.1), "cfg")  # type: ignore[arg-type]
+    batch = [(_candidate(f"t{i}"), [_round()]) for i in range(10)]
+    started = asyncio.get_running_loop().time()
+    decided = await shadow_presence.presence_pass(sample, batch)
+    assert asyncio.get_running_loop().time() - started < 1.0
+    assert 1 <= decided < 10
+    skipped = [r for r in rows if r["reason"] == shadow_presence.SKIPPED]
+    assert len(skipped) == 10 - decided and all(r["measured_at"] is None for r in skipped)
+    assert sorted(r["task_id"] for r in rows) == sorted(f"t{i}" for i in range(10))
+
+
+async def test_help_tasks_and_empty_rounds_never_reach_the_presence_router(rows):
+    router = _Router()
+    sample = PresenceSample(router, "cfg")  # type: ignore[arg-type]
+    batch = [(_candidate("help-vc-1"), [_round()]), (_candidate("t1"), [])]
+    assert await shadow_presence.presence_pass(sample, batch) == 0
+    assert router.calls == 0 and rows == []
+
+
+async def test_slow_presence_does_not_change_registry_count_or_rhythm(rows, monkeypatch):
+    from vera_shared.office.dispatch import shadow
+
+    monkeypatch.setattr(shadow_presence, "PRESENCE_BUDGET_S", 0.2)
+    tasks = [_candidate(f"t{i}") for i in range(5)]
+    loop = asyncio.get_running_loop()
+    registry_at: list[float] = []
+
+    async def candidates(*args, **kwargs):
+        return tasks
+
+    async def record_due(router, task):
+        registry_at.append(loop.time())
+        return [_round()]
+
+    monkeypatch.setattr(shadow.shadow_repo, "candidates", candidates)
+    monkeypatch.setattr(shadow, "_record_due", record_due)
+    monkeypatch.setattr(shadow, "get_session", _NullSession)
+    slow = PresenceSample(_Router(delay=5.0), "cfg")  # type: ignore[arg-type]
+    started = loop.time()
+    assert await shadow.shadow_pass(object(), presence=slow) == 5  # type: ignore[arg-type]
+    assert len(registry_at) == 5 and registry_at[-1] - started < 0.05
+    assert loop.time() - started < 0.2 + shadow_presence.SKIP_WRITE_S + 0.3
+    assert all(r["reason"] == shadow_presence.SKIPPED for r in rows) and len(rows) == 5
 
 
 async def test_both_passes_keep_the_registry_router(monkeypatch):

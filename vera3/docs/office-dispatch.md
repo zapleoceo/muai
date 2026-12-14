@@ -64,19 +64,25 @@
 `on`) пишется в `config` каждой строки (`on_since=...`, `wiring.presence_sample`).
 
 Вторая выборка — `office/dispatch/shadow_presence.py` (`PresenceSample`, `WrittenRound`,
-`record_presence_safely`, `PRESENCE_TIMEOUT_S`), таблица `office_dispatch_shadow_presence`
-(`OfficeDispatchShadowPresenceRow`, миграция 083; `shadow_repo.record_presence`,
-`shadow_repo.presence_rounds`):
+`presence_pass`, `PRESENCE_BUDGET_S`, `SKIP_WRITE_S`, `SKIPPED`, `ERROR`), таблица
+`office_dispatch_shadow_presence` (`OfficeDispatchShadowPresenceRow`, миграция 083;
+`shadow_repo.record_presence`). Условия Dot #9572/#9589:
 
-- **одновременный замер:** пишутся только раунды, которые основная выборка записала в
-  этом же проходе (`_record_due` возвращает `WrittenRound`), с тем же ключом
-  `(room, task_id, offer_epoch, round)` и тем же `decided_at`; раунды до включения
-  выборка не догоняет;
-- **изоляция:** на карточку — свой таймаут `PRESENCE_TIMEOUT_S` (1 с) и свой перехват
-  ошибок (WARNING/ERROR в лог); сбой или задержка presence не прерывает registry-проход
-  по следующим карточкам;
-- `config` (`presence.presence_config`) — окно, tiers и время включения в каждой строке, чтобы отчёт не смешивал
-  выборки.
+- **порядок:** сначала весь registry-проход по всем карточкам (`_record_due` возвращает
+  записанные `WrittenRound`), потом presence; presence не меняет ни число, ни ритм
+  registry-записей;
+- **общий ключ:** presence пишет только раунды, записанные основной выборкой в этом
+  проходе, с тем же `(room, task_id, offer_epoch, round)` и тем же `decided_at`; реальное
+  время своего решения — отдельным полем `measured_at`;
+- **один бюджет на проход:** `PRESENCE_BUDGET_S` (1 с) на всю выборку, не на карточку;
+  что не успели — строка `presence_skipped` (`measured_at` пуст), догоняющей записи нет;
+  пропуски пишутся одной транзакцией в своей отсечке `SKIP_WRITE_S`;
+- **сбой карточки:** строка `presence_error`, выборка идёт дальше; сбой всей выборки —
+  ERROR в лог, registry уже записан;
+- `config` (`presence.presence_config`) — окно, tiers и время включения в каждой строке.
+
+Если пропусков окажется много, следующий шаг — отдельная ограниченная очередь после
+основного прохода, а не рост задержки registry.
 
 Каталог присутствия — `office/dispatch/presence.py`: `PresenceDirectory` и
 `PresenceIndex`. Принципалы — ключи `OFFICE_EXECUTOR_TIERS`; executor_id —

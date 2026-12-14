@@ -76,13 +76,15 @@ async def test_shadow_pass_records_present_candidates_and_skips_help(pg_db):
         registry = (await s.execute(select(R.task_id, R.offer_epoch, R.round, R.decided_at,
                                            R.reason, R.executor_ids))).all()
         presence = (await s.execute(select(P.task_id, P.offer_epoch, P.round, P.decided_at,
-                                           P.reason, P.executor_ids, P.config))).all()
+                                           P.reason, P.executor_ids, P.config,
+                                           P.measured_at))).all()
         offers = (await s.execute(select(func.count()).select_from(OfficeOfferRow))).scalar_one()
     assert {r.task_id for r in registry} == {"office-1", "help-vc-1"}
     assert {r.task_id for r in presence} == {"office-1"}
     office = {(r.offer_epoch, r.round, r.decided_at) for r in registry if r.task_id == "office-1"}
     assert office == {(r.offer_epoch, r.round, r.decided_at) for r in presence}
     assert all(r.reason != "ranked" and r.executor_ids == [] for r in registry)
+    assert all(r.measured_at is not None and r.measured_at >= r.decided_at for r in presence)
     assert all(r.reason == "ranked" and r.executor_ids == ["presence:claude"]
                and r.config == ("presence window=15m tiers=claude:primary,dot:primary "
                                 "on_since=2026-12-14T09:30:00Z")

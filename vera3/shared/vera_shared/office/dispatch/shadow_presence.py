@@ -1,10 +1,12 @@
-"""Вторая выборка тени (каталог присутствия) — изолированно от основной (Dot #9572).
+"""Вторая выборка тени (каталог присутствия) — после основной и в своём бюджете (Dot #9589).
 
-Пишет только те раунды, которые основная выборка (registry) записала в этом же проходе,
-с тем же ключом (room, task_id, offer_epoch, round) и тем же decided_at — это и есть
-одновременный замер; раунды до включения выборки она не догоняет. Свой таймаут на
-карточку и свой перехват ошибок: сбой или задержка presence не прерывает registry-проход.
-Голосовые просьбы (VERA_OWNED_PREFIX) в эту выборку не попадают; основную не трогает."""
+Сначала весь registry-проход, потом presence: она получает раунды, которые основная
+записала в этом проходе, и пишет их с тем же ключом (room, task_id, offer_epoch, round) и
+тем же decided_at; реальное время своего решения — отдельно, measured_at. На всю выборку
+прохода — один потолок PRESENCE_BUDGET_S: не успели — раунд пишется пропуском
+(SKIPPED, measured_at пуст) и больше не догоняется; задержка presence не двигает
+ни число, ни ритм registry. Сбой решения по одной карточке — строка ERROR, проход идёт
+дальше. Голосовые просьбы (VERA_OWNED_PREFIX) в эту выборку не попадают."""
 from __future__ import annotations
 
 import asyncio
@@ -14,12 +16,17 @@ from datetime import datetime
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import shadow_repo
-from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, RouteOutcome, Router
+from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
+from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
-#: на всю карточку: решения всех её раундов и запись
-PRESENCE_TIMEOUT_S = 1.0
+#: на всю выборку presence одного прохода, а не на карточку
+PRESENCE_BUDGET_S = 1.0
+#: запись пропусков после исчерпания бюджета — своя короткая отсечка
+SKIP_WRITE_S = 0.5
+SKIPPED = "presence_skipped"
+ERROR = "presence_error"
 
 
 @dataclass(frozen=True)
@@ -38,35 +45,72 @@ class WrittenRound:
     decided_at: datetime
 
 
-async def record_presence_safely(sample: PresenceSample, task: shadow_repo.Candidate,
-                                 rounds: list[WrittenRound]) -> int:
-    if not rounds or task.task_id.startswith(shadow_repo.VERA_OWNED_PREFIX):
+@dataclass(frozen=True)
+class _Item:
+    task: shadow_repo.Candidate
+    round: WrittenRound
+
+
+async def presence_pass(sample: PresenceSample,
+                        written: list[tuple[shadow_repo.Candidate, list[WrittenRound]]]) -> int:
+    """Число записанных решений presence (без пропусков)."""
+    items = [_Item(task, r) for task, rounds in written
+             if not task.task_id.startswith(shadow_repo.VERA_OWNED_PREFIX) for r in rounds]
+    if not items:
         return 0
+    done: list[_Item] = []
     try:
-        return await asyncio.wait_for(_record(sample, task, rounds), PRESENCE_TIMEOUT_S)
+        await asyncio.wait_for(_decide_all(sample, items, done), PRESENCE_BUDGET_S)
     except TimeoutError:
-        log.warning("office shadow presence: timeout on %s", task.task_id)
+        log.warning("office shadow presence: budget %.1fs spent, %d of %d rounds skipped",
+                    PRESENCE_BUDGET_S, len(items) - len(done), len(items))
     except Exception:
-        log.exception("office shadow presence: failed on %s", task.task_id)
-    return 0
+        log.exception("office shadow presence: pass failed")
+    left = [i for i in items if i not in done]
+    if left:
+        await _mark_skipped(sample, left)
+    return len(done)
 
 
-async def _decide(router: Router, task: shadow_repo.Candidate, epoch: int,
-                  at: datetime) -> RouteOutcome:
-    return await router.decide(RouteContext(task.room, task.task_id, task.project,
-                                            DEFAULT_TASK_TYPE, epoch), at)
+async def _decide_all(sample: PresenceSample, items: list[_Item], done: list[_Item]) -> None:
+    for item in items:
+        await _decide_one(sample, item)
+        done.append(item)
 
 
-async def _record(sample: PresenceSample, task: shadow_repo.Candidate,
-                  rounds: list[WrittenRound]) -> int:
-    written = 0
+async def _decide_one(sample: PresenceSample, item: _Item) -> None:
+    task, r = item.task, item.round
+    try:
+        outcome = await sample.router.decide(RouteContext(
+            task.room, task.task_id, task.project, DEFAULT_TASK_TYPE, r.epoch), r.decided_at)
+        values = {"reason": outcome.reason, "rule_version": outcome.rule_version,
+                  "policy_version": outcome.policy_version,
+                  "executor_ids": list(outcome.executor_ids)}
+    except Exception:
+        log.exception("office shadow presence: decide failed on %s", task.task_id)
+        values = {"reason": ERROR, "rule_version": None, "policy_version": None,
+                  "executor_ids": []}
     async with get_session() as s:
-        for r in rounds:
-            outcome = await _decide(sample.router, task, r.epoch, r.decided_at)
-            written += await shadow_repo.record_presence(
-                s, room=task.room, task_id=task.task_id, offer_epoch=r.epoch, round=r.round,
-                due_at=r.due_at, decided_at=r.decided_at, reason=outcome.reason,
-                rule_version=outcome.rule_version, policy_version=outcome.policy_version,
-                executor_ids=list(outcome.executor_ids), legacy_holder=task.legacy_holder,
-                config=sample.config)
-    return written
+        await shadow_repo.record_presence(s, **_key(sample, item), **values,
+                                          measured_at=utc_naive_now())
+
+
+async def _mark_skipped(sample: PresenceSample, items: list[_Item]) -> None:
+    try:
+        async with asyncio.timeout(SKIP_WRITE_S):
+            async with get_session() as s:
+                for item in items:
+                    await shadow_repo.record_presence(
+                        s, **_key(sample, item), reason=SKIPPED, rule_version=None,
+                        policy_version=None, executor_ids=[], measured_at=None)
+    except TimeoutError:
+        log.warning("office shadow presence: %d skips not written in time", len(items))
+    except Exception:
+        log.exception("office shadow presence: writing %d skips failed", len(items))
+
+
+def _key(sample: PresenceSample, item: _Item) -> dict[str, object]:
+    r = item.round
+    return {"room": item.task.room, "task_id": item.task.task_id, "offer_epoch": r.epoch,
+            "round": r.round, "due_at": r.due_at, "decided_at": r.decided_at,
+            "legacy_holder": item.task.legacy_holder, "config": sample.config}

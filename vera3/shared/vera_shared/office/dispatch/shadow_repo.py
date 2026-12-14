@@ -66,12 +66,6 @@ async def record(s: AsyncSession, **values: Any) -> bool:
     return result.first() is not None
 
 
-async def presence_rounds(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[int]:
-    row = OfficeDispatchShadowPresenceRow
-    return set((await s.execute(select(row.round).where(
-        row.room == room, row.task_id == task_id, row.offer_epoch == epoch))).scalars())
-
-
 async def record_presence(s: AsyncSession, **values: Any) -> bool:
     """Вторая выборка тени (083); True — записано, False — раунд уже записан."""
     row = OfficeDispatchShadowPresenceRow

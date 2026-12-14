@@ -1,5 +1,6 @@
 """Тень на каталоге присутствия (миграция 083): решение того же раунда, что и
-office_dispatch_shadow, но по присутствию в комнате; config — настройка каталога."""
+office_dispatch_shadow (общий ключ и decided_at), но по присутствию в комнате;
+measured_at — реальное время решения presence (пусто у пропуска); config — настройка."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -43,3 +44,4 @@ class OfficeDispatchShadowPresenceRow(Base):
     executor_ids: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list)
     legacy_holder: Mapped[str | None] = mapped_column(String(64), nullable=True)
     config: Mapped[str] = mapped_column(String(200), nullable=False)
+    measured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

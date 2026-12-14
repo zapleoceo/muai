@@ -2,7 +2,10 @@
 --   office_dispatch_shadow (registry, как прежде) не меняется. Рядом для того же раунда
 --   пишется решение каталога присутствия (presence.py): кто из OFFICE_EXECUTOR_TIERS был
 --   в комнате за 15 мин и пущен допуском. config — настройка каталога в каждой строке
---   (окно, tiers), чтобы сверка не путала выборки. Ничего не назначает.
+--   (окно, tiers, время включения), чтобы сверка не путала выборки. Ключ раунда и
+--   decided_at — общие с основной выборкой; measured_at — реальное время решения presence
+--   (пусто у пропуска presence_skipped, когда не уложились в бюджет прохода). Ничего не
+--   назначает.
 -- Новая пустая таблица; прочее не меняется. Идемпотентна. Применять ДО выкладки кода.
 
 \set ON_ERROR_STOP on
@@ -26,6 +29,7 @@ CREATE TABLE IF NOT EXISTS office_dispatch_shadow_presence (
     executor_ids   JSONB        NOT NULL DEFAULT '[]'::jsonb,
     legacy_holder  VARCHAR(64),
     config         VARCHAR(200) NOT NULL,
+    measured_at    TIMESTAMP,
     CONSTRAINT uq_office_dispatch_shadow_presence_round
         UNIQUE (room, task_id, offer_epoch, round)
 );
