@@ -7,7 +7,6 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.office.mail_intake.ci_github import FAILED, RunFacts
-from vera_shared.office.mail_intake.ci_mail import CiMail
 
 PROJECTS = {"zapleoceo/muai": "Vera", "zapleoceo/sim": "SIM", "zapleoceo/aibroker": "AIbroker"}
 LIVE_STATUSES = ("open", "in_progress", "blocked")
@@ -63,16 +62,17 @@ def task_id_for(run: RunFacts, prs: tuple[int, ...]) -> str:
     return f"ci-{name}-{where}-{run.run_id}"
 
 
-def summary(mail: CiMail, run: RunFacts, prs: tuple[int, ...]) -> str:
+def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...]) -> str:
+    """Только факты GitHub API: репозиторий, PR, workflow, SHA, упавшие задания, ссылка."""
     where = ", ".join(f"PR #{n}" for n in prs) or (run.head_branch or run.event)
-    jobs = ", ".join(mail.failed_jobs) or "—"
-    return (f"Упал CI · {run.repo} · {where} · {mail.workflow} · {run.head_sha[:12]}\n"
-            f"Упавшие задания: {jobs}\n{run.url}/attempts/{run.run_attempt}")
+    return (f"Упал CI · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
+            f"{run.conclusion}\nУпавшие задания: {', '.join(jobs) or '—'}\n"
+            f"{run.url}/attempts/{run.run_attempt}")
 
 
-def card_title(run: RunFacts, prs: tuple[int, ...], mail: CiMail) -> str:
+def card_title(run: RunFacts, prs: tuple[int, ...]) -> str:
     where = f"PR #{prs[0]}" if prs else (run.head_branch or run.event)
-    return f"Упал CI: {run.repo} {where} — {mail.workflow}"[:500]
+    return f"Упал CI: {run.repo} {where} — {run.name or run.event}"[:500]
 
 
 def card_refs(run: RunFacts, prs: tuple[int, ...]) -> list[dict[str, str]]:

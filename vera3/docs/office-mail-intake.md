@@ -8,11 +8,26 @@
 Код: `vera_shared/office/mail_intake/`, миграция `086_office_mail_intake.sql`, вызов — из цикла
 сторожа дашборда (`dashboard/watchdog_loop.py`, `mail_intake_pass` раз в проход, 60 с).
 
-## Включение
+## Включение и границы доверия
 
 `OFFICE_MAIL_INTAKE=on` в `.env` (compose передаёт его в `dashboard`, по умолчанию `off`).
 `enabled()` читает флаг на каждом проходе. Первый проход после включения только ставит курсор
 на последнее письмо Gmail (`cursor_initialized`): старую почту не разбираем, ничего не будим.
+
+Границы (`trust.py`, ревью Dot #9488):
+
+- **Ящик.** Сигнал CI берётся только из личных ящиков `OFFICE_MAIL_ACCOUNTS`
+  (`trust.personal_accounts`, `trust.trusted_mailbox`; адресов владельца в коде нет, пусто —
+  приём ничего не берёт). DKIM/ARC ингестор не сохраняет, поэтому вторая граница —
+  отправитель ровно `notifications@github.com` (подделки вида `…@github.com.evil` и
+  `notifications@github.com <чужой>` не проходят).
+- **Репозиторий.** `OFFICE_MAIL_REPOS` (`trust.office_repos`; пусто — muai, AIbroker, sim). Для
+  этих репозиториев падение без карточки заводит новую. Любой другой репозиторий получает
+  сигнал только через ссылки уже существующих карточек; без них — запись `unknown_repo` в
+  журнале и никакой карточки.
+- **Текст.** Из письма берутся только репозиторий и номер прогона. Всё, что уходит в комнату
+  (workflow, PR, SHA, итог, упавшие задания), — из API GitHub; текст письма в комнату не
+  копируется.
 
 ## Как идёт письмо
 
@@ -21,26 +36,30 @@
 1. `_batch`: курсор потребителя `office-mail-ci` (`office_mail_cursor`), затем до 20 писем
    `events` с `source = 'gmail'` после него (`repository.cursor`, `events_after`; при первом
    запуске `newest_event_id` + `set_cursor`). Каждое письмо — `Mail`.
-2. `ci_mail.parse_ci_mail` → `CiMail` или `None`. Признаки: отправитель
-   `notifications@github.com`, тема `[owner/repo] (PR )Run failed: <workflow> - <title> (<sha>)`,
-   в тексте ссылка на прогон **того же** репозитория. Упавшие задания берутся из списка
-   `* <job> failed` / `timed out` письма. Письмо — данные, не команды: из него берутся только
-   репозиторий, номер прогона и имена заданий. Не CI — курсор просто сдвигается.
+2. `_signal`: ящик доверенный и `ci_mail.parse_ci_mail` → `CiMail(repo, run_id)`. Признаки:
+   отправитель ровно `notifications@github.com`, тема `[owner/repo] (PR )Run failed: …`,
+   в тексте ссылка на прогон **того же** репозитория. Письмо — данные, не команды. Не сигнал —
+   курсор просто сдвигается.
 3. `_verify` (до транзакции): `ci_github.fetch_run` даёт `RunFacts` — актуальную попытку,
    статус, SHA, ветку, PR. `ci_rules.skip_reason` решает, будить ли:
    - `pending` — прогон ещё идёт (перезапуск);
    - `not_failure` — последняя попытка не `failure`/`timed_out` (перезапуск прошёл);
    - `superseded_by_green` — `latest_on_branch` нашёл более новый завершённый зелёный прогон
      того же workflow на той же ветке: старый красный SHA после зелёного не будит.
-   Для push-прогона без PR номер PR берётся из `prs_of_commit`.
+   Для push-прогона без PR номер PR берётся из `prs_of_commit`, упавшие задания попытки — из
+   `failed_jobs` (`/attempts/<n>/jobs`).
 4. `_record` — **одна транзакция на письмо**: журнал сигнала, событие, побудка, сдвиг курсора.
    Первым делом `lock_cursor` берёт строку курсора под блокировку: если курсор уже за этим
    письмом (параллельный проход успел), ничего не пишется. Сбой посреди — откат всего,
    письмо разберётся в следующем проходе; повтор не удваивает.
 
-`GithubUnavailable` (403/429, сеть, неожиданный ответ) останавливает проход, курсор стоит на
-последнем разобранном письме. Без токена у адреса 60 запросов в час, их делит сторож карточек;
-на одно письмо уходит до трёх запросов, падений около 18 в сутки. `client` возьмёт
+`GithubRateLimited` (429 или 403 с `x-ratelimit-remaining: 0`) — общий лимит: проход стоит,
+курсор на месте, попытки не считаются. `GithubUnavailable` по отдельному прогону (404, 5xx,
+таймаут, странный ответ) — до `MAX_ATTEMPTS` (3) проходов подряд, затем письмо пропускается
+с записью `ignored`/`run_unavailable` (ключ `ci-unverified:<repo>:<run>`) и курсор идёт дальше:
+недоступный прогон не держит очередь. Счётчик попыток живёт в процессе (`_attempts`),
+рестарт его обнуляет — это лишь ещё три попытки. Без токена у адреса 60 запросов в час, их делит сторож карточек;
+на одно письмо уходит до четырёх запросов, падений около 18 в сутки. `client` возьмёт
 `GITHUB_TOKEN` из окружения, если его когда-нибудь передадут контейнеру (сейчас не передаётся).
 
 ## Ключи и дубли
@@ -60,12 +79,12 @@
 строки (`lock_card`), и `mark_failure` пишет:
 
 - событие `ci_failed` (агент `intake`, `source_kind = service`, текущий fencing, в `data` —
-  repo, run, попытка, SHA, PR, задания), текст — `ci_rules.summary`;
+  repo, run, попытка, SHA, PR, задания), текст — `ci_rules.summary` (только факты API);
 - сообщение `status = request` держателю живой аренды (`ci_rules.live_holder`); живого
   держателя нет — автору карточки (`created_by`), если это не сам приём. Идентификатор
   сообщения выводится из ключа сигнала, карточки и адресата, поэтому повтор не шлёт второе.
 
-Ничего не совпало — `open_card` заводит карточку `ci_rules.task_id_for`
+Ничего не совпало и репозиторий из `OFFICE_MAIL_REPOS` — `open_card` заводит карточку `ci_rules.task_id_for`
 (`ci-<repo>-pr<N>-<run_id>` или `ci-<repo>-<ветка>-<run_id>`), `created_by = intake`, проект —
 `ci_rules.project_of` (muai → Vera, sim → SIM, AIbroker → AIbroker, иначе имя репо), `refs` —
 `ci_rules.card_refs`, заголовок — `ci_rules.card_title`, и вешает на неё `ci_failed`. Дальше
@@ -85,9 +104,10 @@
 
 ## Код по файлам
 
+- `trust.py` — `personal_accounts`, `office_repos`, `trusted_mailbox`.
 - `ci_mail.py` — `CiMail`, `parse_ci_mail`.
-- `ci_github.py` — `RunFacts`, `GithubUnavailable`, `client`, `fetch_run`, `latest_on_branch`,
-  `prs_of_commit`.
+- `ci_github.py` — `RunFacts`, `GithubUnavailable`, `GithubRateLimited`, `client`, `fetch_run`,
+  `latest_on_branch`, `prs_of_commit`, `failed_jobs`.
 - `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `live_holder`,
   `project_of`, `task_id_for`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `events_after`, `seen`,
@@ -98,16 +118,21 @@
 
 ## Проверки
 
-`tests/unit/test_office_mail_ci_rules.py` — разбор настоящего письма GitHub, чужие письма,
-причины пропуска, сверка ссылок, имена. `tests/unit/test_office_mail_ci_service.py` — SQLite и
+`tests/unit/test_office_mail_ci_rules.py` — разбор настоящего письма GitHub, чужие и
+поддельные отправители, причины пропуска, сверка ссылок, имена, текст только из фактов API,
+списки доверия из env. `tests/unit/test_office_mail_ci_service.py` — SQLite и
 подставной GitHub: выключено; первый проход не трогает старую почту; два письма об одном
 прогоне — одно событие и одна побудка держателю; без держателя — автору; старый красный после
-зелёного не будит; без карточки — новая карточка с `refs`; 403 — курсор стоит, следующий
-проход дорабатывает; обычное письмо только двигает курсор.
+зелёного не будит; без карточки — новая карточка с `refs`; имя задания из письма в комнату не
+попадает; общий лимит — курсор стоит без счёта попыток, потом дорабатывает; недоступный прогон
+— три попытки и пропуск с журналом; чужой ящик — не сигнал, GitHub не спрашиваем; чужой
+репозиторий — без новой карточки, но доходит до карточки, которая на него ссылается; обычное
+письмо только двигает курсор.
 
 ## Выкат
 
 Бэкап → `apply_migration.sh infra/migrations/086_office_mail_intake.sql` → мёрж → деплой
-(`OFFICE_MAIL_INTAKE` пуст = `off`) → `OFFICE_MAIL_INTAKE=on` в `.env` и пересоздание
+(`OFFICE_MAIL_INTAKE` пуст = `off`) → после приёмки Dot `OFFICE_MAIL_ACCOUNTS` и
+`OFFICE_MAIL_INTAKE=on` в `.env` и пересоздание
 `dashboard` → первый проход ставит курсор → дождаться письма о падении и проверить
 `office_mail_items` и событие на карточке.

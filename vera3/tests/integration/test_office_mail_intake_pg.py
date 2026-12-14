@@ -37,6 +37,7 @@ def _statements(path: Path) -> list[str]:
 async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", "me@example.com")
     import vera_shared.db.engine as engine_mod
     from vera_shared.db.engine import close_engine, get_session, init_engine
 

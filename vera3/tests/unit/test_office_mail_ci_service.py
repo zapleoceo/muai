@@ -16,7 +16,14 @@ from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_mail_fake import PR_URL, REPO, FakeGithub, add_mail, run_body  # noqa: E402
+from office_mail_fake import (  # noqa: E402
+    MAILBOX,
+    PR_URL,
+    REPO,
+    FakeGithub,
+    add_mail,
+    run_body,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -24,6 +31,8 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 def github(monkeypatch) -> FakeGithub:
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)
+    ci_service._attempts.clear()
     return FakeGithub()
 
 
@@ -76,6 +85,7 @@ async def test_failure_wakes_live_holder_once_even_from_two_mails(sqlite_db, git
     msgs = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake")
     assert [(m.to_agent, m.task_id, m.status) for m in msgs] == [("claude", "fix-191", "request")]
     assert "test" in msgs[0].body and "/actions/runs/11/attempts/1" in msgs[0].body
+    assert "mail-says-this" not in msgs[0].body
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.key, i.decision, i.task_ids) for i in items] == [
         (f"ci:{REPO}:11:1", "notified", ["fix-191"])]
@@ -118,18 +128,60 @@ async def test_unmatched_failure_opens_a_card_with_refs(sqlite_db, github):
     assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
 
 
-async def test_github_outage_keeps_cursor_and_retries(sqlite_db, github):
+async def test_rate_limit_keeps_cursor_without_counting_attempts(sqlite_db, github):
     await start(sqlite_db, github)
     await card("fix-191", holder="claude")
     github.runs[16] = run_body(16)
     event_id = await add_mail(sqlite_db, 16, "g16")
-    github.status = 403
-    assert (await ci_service.run_once(github.transport()))["stopped"] == event_id
+    github.limited = True
+    for _ in range(ci_service.MAX_ATTEMPTS + 1):
+        assert (await ci_service.run_once(github.transport()))["stopped"] == event_id
     assert await rows(sqlite_db, OfficeMailItemRow) == []
-    github.status = 200
+    github.limited = False
     assert (await ci_service.run_once(github.transport()))["notified"] == 1
     cursor = await rows(sqlite_db, OfficeMailCursorRow)
     assert cursor[0].last_event_id == event_id
+
+
+async def test_unavailable_run_is_skipped_after_bounded_attempts(sqlite_db, github):
+    await start(sqlite_db, github)
+    github.broken.add(17)
+    event_id = await add_mail(sqlite_db, 17, "g17")
+    for _ in range(ci_service.MAX_ATTEMPTS - 1):
+        assert (await ci_service.run_once(github.transport()))["stopped"] == event_id
+    assert (await ci_service.run_once(github.transport()))["ignored"] == 1
+    items = await rows(sqlite_db, OfficeMailItemRow)
+    assert [(i.key, i.decision, i.reason) for i in items] == [
+        (f"ci-unverified:{REPO}:17", "ignored", "run_unavailable")]
+    assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == event_id
+    assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
+
+
+async def test_untrusted_mailbox_is_not_a_signal(sqlite_db, github):
+    await start(sqlite_db, github)
+    github.runs[18] = run_body(18)
+    await add_mail(sqlite_db, 18, "g18", account="stranger@example.com")
+    assert await ci_service.run_once(github.transport()) == {"mode": "on"}
+    assert github.calls == 0
+
+
+async def test_unknown_repo_reaches_only_cards_that_already_refer_to_it(sqlite_db, github):
+    await start(sqlite_db, github)
+    other = "someone/else"
+    body = {**run_body(19), "pull_requests": [{"number": 5}]}
+    github.runs[19] = body
+    await add_mail(sqlite_db, 19, "g19", repo=other)
+    result = await ci_service.run_once(github.transport())
+    assert result["ignored"] == 1
+    assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
+    items = await rows(sqlite_db, OfficeMailItemRow)
+    assert [(i.decision, i.reason) for i in items] == [("ignored", "unknown_repo")]
+    await tasks.open_task(room="main", task_id="watch-else", agent="acer", title="w",
+                          paths=None,
+                          refs=[{"kind": "url", "ref": f"https://github.com/{other}/pull/5"}])
+    github.runs[20] = {**body, "id": 20}
+    await add_mail(sqlite_db, 20, "g20", repo=other)
+    assert (await ci_service.run_once(github.transport()))["notified"] == 1
 
 
 async def test_ordinary_mail_only_moves_cursor(sqlite_db, github):

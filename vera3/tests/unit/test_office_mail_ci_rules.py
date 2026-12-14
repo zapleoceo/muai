@@ -4,13 +4,15 @@ from __future__ import annotations
 from datetime import timedelta
 
 from vera_shared.office.mail_intake.ci_github import RunFacts
-from vera_shared.office.mail_intake.ci_mail import parse_ci_mail
+from vera_shared.office.mail_intake.ci_mail import CiMail, parse_ci_mail
 from vera_shared.office.mail_intake.ci_rules import (
+    card_title,
     ci_key,
     live_holder,
     project_of,
     refers_to,
     skip_reason,
+    summary,
     targets,
     task_id_for,
 )
@@ -30,25 +32,23 @@ def run(**kw) -> RunFacts:
     base = {"repo": "zapleoceo/muai", "run_id": 49178270406, "run_attempt": 1,
             "status": "completed", "conclusion": "failure", "head_sha": SHA,
             "head_branch": "fix/duet", "event": "pull_request", "workflow_id": 7,
-            "pr_numbers": (191,)}
+            "pr_numbers": (191,), "name": "Deploy vera3 to Hetzner"}
     return RunFacts(**{**base, **kw})
 
 
-def test_real_github_mail_is_parsed():
-    ci = parse_ci_mail(META, TEXT)
-    assert ci is not None
-    assert (ci.repo, ci.run_id, ci.short_sha, ci.is_pr) == (
-        "zapleoceo/muai", 49178270406, "d8a8bd9", True)
-    assert ci.workflow == "Deploy vera3 to Hetzner"
-    assert ci.failed_jobs == ("test", "e2e")
+def test_real_github_mail_gives_only_repo_and_run():
+    assert parse_ci_mail(META, TEXT) == CiMail("zapleoceo/muai", 49178270406)
 
 
-def test_push_run_subject_and_foreign_mail():
+def test_push_run_subject_and_foreign_or_spoofed_mail():
     push = {**META, "subject": "[zapleoceo/AIbroker] Run failed: CI - feat/voice (452eaa9)"}
     text = "https://github.com/zapleoceo/AIbroker/actions/runs/123"
-    ci = parse_ci_mail(push, text)
-    assert ci is not None and (ci.repo, ci.is_pr, ci.run_id) == ("zapleoceo/aibroker", False, 123)
+    assert parse_ci_mail(push, text) == CiMail("zapleoceo/aibroker", 123)
     assert parse_ci_mail({**META, "from": "someone@example.com"}, TEXT) is None
+    for spoof in ("x <notifications@github.com.evil.example>",
+                  "notifications@github.com <attacker@evil.example>",
+                  "evil-notifications@github.com"):
+        assert parse_ci_mail({**META, "from": spoof}, TEXT) is None, spoof
     assert parse_ci_mail({**META, "subject": "Re: lunch"}, TEXT) is None
     assert parse_ci_mail(META, "no link here") is None
     other_repo = "https://github.com/evil/repo/actions/runs/1"
@@ -91,3 +91,21 @@ def test_names_and_holder():
     assert live_holder("claude", now + timedelta(minutes=5), now) == "claude"
     assert live_holder("claude", now - timedelta(minutes=5), now) is None
     assert live_holder(None, now + timedelta(minutes=5), now) is None
+
+
+def test_room_text_is_built_from_api_facts_only():
+    text = summary(run(), (191,), ("test",))
+    assert "PR #191" in text and "Deploy vera3 to Hetzner" in text and "test" in text
+    assert "/actions/runs/49178270406/attempts/1" in text and "failure" in text
+    assert card_title(run(), (191,)) == "Упал CI: zapleoceo/muai PR #191 — Deploy vera3 to Hetzner"
+
+
+def test_trust_lists_come_from_env_with_office_repos_by_default(monkeypatch):
+    from vera_shared.office.mail_intake import trust
+    monkeypatch.setenv("OFFICE_MAIL_REPOS", "")
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", " Me@Example.com ,")
+    assert trust.office_repos() == {"zapleoceo/muai", "zapleoceo/aibroker", "zapleoceo/sim"}
+    assert trust.trusted_mailbox("me@example.com") and not trust.trusted_mailbox(None)
+    monkeypatch.setenv("OFFICE_MAIL_REPOS", "a/b")
+    monkeypatch.delenv("OFFICE_MAIL_ACCOUNTS")
+    assert trust.office_repos() == {"a/b"} and not trust.trusted_mailbox("me@example.com")

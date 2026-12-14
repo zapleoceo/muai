@@ -1,8 +1,10 @@
 """Сверка падения с публичным API GitHub: факты прогона, новее ли зелёный, PR коммита.
 
 Токен необязателен (`GITHUB_TOKEN`): репозитории публичные. Без него лимит 60 запросов в
-час на адрес делится со сторожем карточек, поэтому на 403/429 проход останавливается, а
-курсор не двигается — письмо разберётся в следующем проходе.
+час на адрес делится со сторожем карточек. Исчерпан общий лимит (`GithubRateLimited`: 429
+или 403 с `x-ratelimit-remaining: 0`) — проход стоит; недоступен отдельный прогон
+(404, 5xx, таймаут, странный ответ) — `GithubUnavailable`, у вызывающего ограничено число
+попыток.
 """
 from __future__ import annotations
 
@@ -15,10 +17,15 @@ import httpx
 API = "https://api.github.com"
 TIMEOUT_S = 10.0
 FAILED = ("failure", "timed_out")
+MAX_JOBS = 5
 
 
 class GithubUnavailable(Exception):
-    """Лимит, сеть или неожиданный ответ: проверить прогон сейчас нельзя."""
+    """Этот прогон сейчас проверить нельзя: нет, сеть, 5xx или неожиданный ответ."""
+
+
+class GithubRateLimited(GithubUnavailable):
+    """Исчерпан общий лимит адреса: ждать надо всем, а не одному прогону."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,7 @@ class RunFacts:
     event: str
     workflow_id: int
     pr_numbers: tuple[int, ...]
+    name: str = ""
 
     @property
     def url(self) -> str:
@@ -58,6 +66,10 @@ async def _get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None
         resp = await http.get(path, params=params)
     except httpx.HTTPError as e:
         raise GithubUnavailable(f"{path}: {type(e).__name__}") from e
+    limited = resp.status_code == 429 or (
+        resp.status_code == 403 and resp.headers.get("x-ratelimit-remaining") == "0")
+    if limited:
+        raise GithubRateLimited(f"{path}: rate limited")
     if resp.status_code != 200:
         raise GithubUnavailable(f"{path}: HTTP {resp.status_code}")
     return resp.json()
@@ -70,7 +82,7 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
                     status=str(body["status"]), conclusion=body.get("conclusion"),
                     head_sha=str(body["head_sha"]).lower(), head_branch=body.get("head_branch"),
                     event=str(body["event"]), workflow_id=int(body["workflow_id"]),
-                    pr_numbers=prs)
+                    pr_numbers=prs, name=str(body.get("name") or "")[:120])
 
 
 async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
@@ -100,3 +112,12 @@ async def prs_of_commit(http: httpx.AsyncClient, repo: str, sha: str) -> tuple[i
     body = await _get(http, f"/repos/{repo}/commits/{sha}/pulls")
     return tuple(int(p["number"]) for p in body or ()
                  if isinstance(p, dict) and isinstance(p.get("number"), int))
+
+
+async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]:
+    """Имена упавших заданий этой попытки — из API, не из письма."""
+    body = await _get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
+                            f"{run.run_attempt}/jobs", {"per_page": 50})
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    return tuple(str(j.get("name"))[:120] for j in jobs or ()
+                 if isinstance(j, dict) and j.get("conclusion") in FAILED)[:MAX_JOBS]
