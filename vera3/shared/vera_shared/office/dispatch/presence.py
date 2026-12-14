@@ -1,12 +1,13 @@
-"""Каталог присутствия — только для тени (OFFICE_SHADOW_DIRECTORY=presence).
+"""Каталог присутствия — вторая выборка тени (OFFICE_SHADOW_PRESENCE), рядом с реестром.
 
 Реестр SOL B пуст, пока исполнители не ходят в office_hello/office_wait (runner
 выключен, Dot не регистрируется), и тень всегда отвечает none_eligible. Чтобы суточная
 сверка что-то доказывала, тень видит принципалов из OFFICE_EXECUTOR_TIERS так, как их
 видно в комнате: готов, если за PRESENCE_WINDOW писал в комнату или работал с задачами;
 проекты — те, куда его пускает текущий допуск. Это заявка, а не проверка: такой каталог
-никогда не попадает в боевой проход (оферы, accept), только в office_dispatch_shadow.
-executor_id — `presence:<принципал>`, его видно в записи тени."""
+никогда не попадает в боевой проход (оферы, accept) и не подменяет основную тень на
+реестре: решения пишутся в office_dispatch_shadow_presence (миграция 083) с config.
+executor_id — `presence:<принципал>`."""
 from __future__ import annotations
 
 import os
@@ -26,6 +27,13 @@ UNBOUNDED = 1_000_000
 
 def presence_id(principal: str) -> str:
     return f"{PREFIX}{principal}"
+
+
+def presence_config() -> str:
+    """Настройка выборки в каждой строке результата: окно и tiers на момент записи."""
+    minutes = int(PRESENCE_WINDOW.total_seconds() // 60)
+    tiers = ",".join(f"{p}:{t}" for p, t in sorted(parse_tiers(os.environ.get(ENV)).items()))
+    return f"presence window={minutes}m tiers={tiers}"[:200]
 
 
 def _principals() -> frozenset[str]:

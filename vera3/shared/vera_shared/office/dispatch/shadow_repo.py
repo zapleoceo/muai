@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow, OfficeTaskDispatchRow
+from vera_shared.db.models_office_shadow_presence import OfficeDispatchShadowPresenceRow
 from vera_shared.db.models_room import RoomTaskRow
 
 START_EPOCH = 1
@@ -63,4 +64,18 @@ async def record(s: AsyncSession, **values: Any) -> bool:
     result = await s.execute(pg_insert(OfficeDispatchShadowRow).values(**values)
                              .on_conflict_do_nothing(constraint="uq_office_dispatch_shadow_round")
                              .returning(OfficeDispatchShadowRow.id))
+    return result.first() is not None
+
+
+async def presence_rounds(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[int]:
+    row = OfficeDispatchShadowPresenceRow
+    return set((await s.execute(select(row.round).where(
+        row.room == room, row.task_id == task_id, row.offer_epoch == epoch))).scalars())
+
+
+async def record_presence(s: AsyncSession, **values: Any) -> bool:
+    """Вторая выборка тени (083); True — записано, False — раунд уже записан."""
+    row = OfficeDispatchShadowPresenceRow
+    result = await s.execute(pg_insert(row).values(**values).on_conflict_do_nothing(
+        constraint="uq_office_dispatch_shadow_presence_round").returning(row.id))
     return result.first() is not None

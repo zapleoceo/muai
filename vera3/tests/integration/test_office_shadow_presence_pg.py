@@ -1,5 +1,5 @@
-"""Тень на каталоге присутствия на живом Postgres: раунд пишется с кандидатами
-presence:*, голосовая просьба help-* не получает решения, офер не появляется."""
+"""Две выборки тени на живом Postgres: основная (registry) пишется как прежде, вторая
+(presence) — в свою таблицу с config; help-* решений не получает; офера нет."""
 from __future__ import annotations
 
 import os
@@ -23,7 +23,7 @@ pytestmark = [
 async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary,dot:primary")
-    monkeypatch.delenv("OFFICE_SHADOW_DIRECTORY", raising=False)
+    monkeypatch.delenv("OFFICE_SHADOW_PRESENCE", raising=False)
     monkeypatch.delenv("OFFICE_DISPATCH_CANARY", raising=False)
     # под нагрузкой CI решение роутера дольше боевых 0,5 с; таймаут здесь не проверяется
     monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
@@ -43,6 +43,9 @@ async def test_shadow_pass_records_present_candidates_and_skips_help(pg_db):
     from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow as R
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_office_routing import OfficeRoutingRuleRow
+    from vera_shared.db.models_office_shadow_presence import (
+        OfficeDispatchShadowPresenceRow as P,
+    )
     from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
     from vera_shared.office.dispatch import live, wiring
     from vera_shared.office.routing.grants_service import set_project_grants
@@ -64,11 +67,19 @@ async def test_shadow_pass_records_present_candidates_and_skips_help(pg_db):
 
     from vera_shared.office.dispatch.shadow import shadow_pass
 
-    assert await shadow_pass(wiring.shadow_only_router()) >= 1
+    sample = wiring.presence_sample()
+    assert sample is not None
+    assert await shadow_pass(wiring.shadow_router(), presence=sample) >= 1
     assert await live.live_pass(wiring.shadow_router()) == 0
     async with pg_db() as s:
-        rows = (await s.execute(select(R.task_id, R.reason, R.executor_ids))).all()
+        registry = (await s.execute(select(R.task_id, R.round, R.reason, R.executor_ids))).all()
+        presence = (await s.execute(select(P.task_id, P.round, P.reason, P.executor_ids,
+                                           P.config))).all()
         offers = (await s.execute(select(func.count()).select_from(OfficeOfferRow))).scalar_one()
-    assert {r.task_id for r in rows} == {"office-1"}
-    assert all(r.reason == "ranked" and r.executor_ids == ["presence:claude"] for r in rows)
+    assert {r.task_id for r in registry} == {r.task_id for r in presence} == {"office-1"}
+    assert {r.round for r in registry} == {r.round for r in presence}
+    assert all(r.reason != "ranked" and r.executor_ids == [] for r in registry)
+    assert all(r.reason == "ranked" and r.executor_ids == ["presence:claude"]
+               and r.config == "presence window=15m tiers=claude:primary,dot:primary"
+               for r in presence)
     assert offers == 0

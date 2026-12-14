@@ -62,15 +62,17 @@ async def test_recent_room_activity_makes_a_principal_ready_with_granted_project
 
 
 @pytest.mark.usefixtures("sqlite_db")
-async def test_shadow_router_ranks_present_candidates_only(monkeypatch):
+async def test_presence_sample_ranks_present_candidates_registry_stays_empty(monkeypatch):
     await _world(claude_ago=timedelta(minutes=1), dot_ago=timedelta(minutes=2))
-    monkeypatch.delenv(wiring.SHADOW_DIRECTORY_ENV, raising=False)
+    monkeypatch.delenv(wiring.PRESENCE_ENV, raising=False)
+    sample = wiring.presence_sample()
+    assert sample is not None
+    assert sample.config == "presence window=15m tiers=claude:primary,dot:primary"
     now = datetime.now(UTC)
-    office = await wiring.shadow_only_router().decide(
-        RouteContext("main", "t1", "Office", "default", 1), now)
+    office = await sample.router.decide(RouteContext("main", "t1", "Office", "default", 1), now)
     assert office.reason == "ranked"
     assert set(office.executor_ids) == {"presence:claude", "presence:dot"}
-    personal = await wiring.shadow_only_router().decide(
+    personal = await sample.router.decide(
         RouteContext("main", "t2", "personal", "default", 1), now)
     assert personal.executor_ids == ("presence:dot",)
     registry = await wiring.shadow_router().decide(
@@ -81,18 +83,20 @@ async def test_shadow_router_ranks_present_candidates_only(monkeypatch):
 @pytest.mark.usefixtures("sqlite_db")
 async def test_nobody_in_the_room_is_none_eligible():
     await _world(claude_ago=None, dot_ago=None)
-    outcome = await wiring.shadow_only_router().decide(
+    sample = wiring.presence_sample()
+    assert sample is not None
+    outcome = await sample.router.decide(
         RouteContext("main", "t1", "Office", "default", 1), datetime.now(UTC))
     assert outcome.reason == "none_eligible"
 
 
-async def test_directory_flag(monkeypatch):
-    monkeypatch.setenv(wiring.SHADOW_DIRECTORY_ENV, " Registry ")
-    assert wiring.shadow_directory() == "registry"
-    monkeypatch.setenv(wiring.SHADOW_DIRECTORY_ENV, "bogus")
-    with pytest.raises(ValueError):
-        wiring.shadow_directory()
-    assert isinstance(wiring.shadow_only_router()._directory, wiring.PgExecutorDirectory)
+async def test_presence_flag(monkeypatch):
+    monkeypatch.setenv(wiring.PRESENCE_ENV, " OFF ")
+    assert wiring.presence_sample() is None
+    monkeypatch.setenv(wiring.PRESENCE_ENV, "bogus")
+    assert wiring.presence_enabled() is False
+    monkeypatch.setenv(wiring.PRESENCE_ENV, "on")
+    assert wiring.presence_enabled() is True
 
 
 @pytest.mark.usefixtures("sqlite_db")
@@ -108,20 +112,20 @@ async def test_help_tasks_are_not_routing_candidates():
     assert sorted(c.task_id for c in found) == ["helpdesk-1", "office-1"]
 
 
-async def test_live_pass_keeps_the_registry_router(monkeypatch):
-    seen: dict[str, object] = {}
+async def test_both_passes_keep_the_registry_router(monkeypatch):
+    seen: dict[str, tuple[object, object]] = {}
 
-    async def record(name):
-        async def one_pass(router):
-            seen[name] = router
-            if len(seen) == 2:
-                raise asyncio.CancelledError
-            return 0
-        return one_pass
+    async def shadow_pass(router, *, presence=None):
+        seen["shadow"] = (router, presence)
+        return 0
 
-    monkeypatch.setattr(live, "shadow_pass", await record("shadow"))
-    monkeypatch.setattr(live, "live_pass", await record("live"))
-    registry, presence = object(), object()
+    async def live_pass(router):
+        seen["live"] = (router, None)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(live, "shadow_pass", shadow_pass)
+    monkeypatch.setattr(live, "live_pass", live_pass)
+    registry, sample = object(), object()
     with pytest.raises(asyncio.CancelledError):
-        await live.run_forever(registry, presence)
-    assert seen == {"shadow": presence, "live": registry}
+        await live.run_forever(registry, sample)  # type: ignore[arg-type]
+    assert seen == {"shadow": (registry, sample), "live": (registry, None)}
