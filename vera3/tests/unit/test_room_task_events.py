@@ -101,6 +101,7 @@ async def test_unknown_kind_rejected_and_all_kinds_accepted(sqlite_db):
         "waiting", "delegated_attestation", "metadata_updated", "cancelled", "recovered",
         "start_approved", "wait_resolved", "rebind", "run_unverified", "question_closed",
         "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
+        "ci_failed",
     }
     assert sorted(EVENT_KINDS) == sorted(expected)
     async with sqlite_db() as s:
