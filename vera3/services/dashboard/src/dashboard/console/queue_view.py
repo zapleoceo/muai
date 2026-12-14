@@ -54,7 +54,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
-        holder=holder, next_step=_text(row.next_action),
+        holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
         if janitor else None)
 
@@ -127,7 +127,8 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
     notes = await janitor_notes([(room, task_id)], now)
     return TaskCard(
-        item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note), responsible=row.responsible,
+        item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),
+        responsible=_text(row.responsible),
         owner=row.owner, created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),
         actions=_actions(item, owner_paused), events=[_event(e) for e in events],

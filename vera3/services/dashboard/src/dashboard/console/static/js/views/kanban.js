@@ -2,23 +2,11 @@
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
-import { agentName, firstSentence, statusOf } from "../ui.js";
+import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill } from "../ui.js";
 
-const COLUMNS = [
-  ["me", "Ждёт тебя"],
-  ["new", "Новые"],
-  ["work", "В работе"],
-  ["stuck", "Застряло"],
-  ["done", "Готово за 24 ч"],
-];
 const ALL_PROJECTS = "";
 const NO_PROJECT = "__none__";
 const STORE = "console.kanban";
-
-/** «Новые» — никто не взял; остальное — группа статуса, как в сводке. */
-function columnOf(item) {
-  return item.state === "unassigned" ? "new" : statusOf(item).group;
-}
 
 function loadProject() {
   try {
@@ -43,7 +31,9 @@ function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
   const facts = [
     h("span", { class: "badge" }, item.project || "без проекта"),
-    item.holder ? h("span", {}, agentName(item.holder.agent)) : null,
+    statusPill(item),
+    item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
+    item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     item.age_s !== null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
@@ -75,12 +65,15 @@ function projectFilter(items, prefs, change) {
   return select;
 }
 
+function columnOffset(board, index) {
+  return index * (board.scrollWidth - board.clientWidth) / (board.children.length - 1);
+}
+
 /** Свайп и кнопки листают одни и те же колонки, статус карточек не меняется. */
 function navigation(board) {
   const cols = [...board.children];
   const jump = (index) => {
-    const target = cols[index];
-    if (target) board.scrollLeft = index * (board.scrollWidth - board.clientWidth) / (cols.length - 1);
+    if (cols[index]) board.scrollLeft = columnOffset(board, index);
     sync();
   };
   const select = h("select", { "aria-label": "Колонка доски", onchange: () => jump(select.selectedIndex) },
@@ -116,6 +109,8 @@ export function kanbanBoard({ firstColumn = null } = {}) {
   let scrolled = false;
 
   function change(next, reload) {
+    scrolled = false;
+    firstColumn = null;
     if (next.area) {
       saveArea(next.area);
       reload();
@@ -135,19 +130,25 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const set = (next) => change(next, reload);
     const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
       ...COLUMNS.map((col) => {
-        const items = shown.filter((item) => columnOf(item) === col[0]);
+        const items = shown.filter((item) => statusOf(item).group === col[0]);
         // полный счёт сервера знает только область; с фильтром проекта — то, что видно
         const total = col[0] === "done" && prefs.project === ALL_PROJECTS && doneDay
           ? Math.max(doneDay[prefs.area] ?? items.length, items.length) : items.length;
         return column(col, items, open, total);
       }));
     queueMicrotask(() => {
-      if (firstColumn && !scrolled) {
-        scrolled = true;
+      if (!board.isConnected) return;
+      if (!scrolled && firstColumn) {
         board.querySelector(`[data-column="${firstColumn}"]`)?.scrollIntoView({ block: "nearest", inline: "start" });
+      } else if (!scrolled && getComputedStyle(board).scrollSnapType !== "none") {
+        // При прямом открытии на телефоне первая колонка часто пуста.
+        const first = [...board.children].findIndex((col) => col.querySelector(".kcard"));
+        board.scrollLeft = columnOffset(board, Math.max(first, 0));
       } else {
         board.scrollLeft = scrollLeft;
       }
+      scrolled = true;
+      scrollLeft = board.scrollLeft;
     });
     return [h("div", { class: "kanban" },
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set),

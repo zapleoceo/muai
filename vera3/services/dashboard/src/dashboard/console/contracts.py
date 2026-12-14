@@ -47,6 +47,7 @@ class QueueItem(BaseModel):
     progress_text: str | None
     progress_age_s: int | None
     holder: Holder | None
+    responsible: str | None = None
     next_step: str | None
     janitor: JanitorNote | None = None
 

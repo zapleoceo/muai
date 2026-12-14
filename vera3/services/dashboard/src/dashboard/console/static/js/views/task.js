@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate } from "../store.js";
-import { agentName, firstSentence, plain, statusPill } from "../ui.js";
+import { actorName, agentName, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 const ACTIONS = {
@@ -90,7 +90,7 @@ export function taskView(root, { params }) {
     const item = card.item;
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     // «никто не взял» уже сказано статусом
-    const who = item.holder ? ` · ${agentName(item.holder.agent)}` : "";
+    const who = item.holder ? ` · Держит ${actorName(item.holder)}` : "";
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),

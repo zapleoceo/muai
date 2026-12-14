@@ -184,7 +184,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert page.url.endswith("#tasks")
 
     await go(page, "office", "executors")
-    await view(page, "executors").locator("[data-agent='claude']").wait_for()
+    await view(page, "executors").locator("[data-agent='claude'][data-session='s-1']").wait_for()
     await shot(page, f"{width}-executors")
 
     await go(page, "office", "sla")
@@ -649,4 +649,116 @@ async def test_hash_follows_the_visible_app_while_a_task_card_stays_open(served,
     # в Офисе карточка всё ещё открыта — адрес снова её
     await page.locator("#dock [data-id='office']").click()
     assert page.url.endswith("#task:main:T-held")
+    assert problems == []
+
+
+async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
+    context = await chromium.new_context(viewport={"width": 390, "height": 844},
+                                         is_mobile=True, has_touch=True, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    items = [
+        {"room": "main", "task_id": f"T-{i}", "title": f"Проверка {i}", "area": "personal",
+         "state": state, "state_label": state, "age_s": 30, "responsible": "Cloud",
+         "holder": {"agent": "dot", "session": "Acer"} if state == "in_progress" else None}
+        for i, state in enumerate(["unassigned"] * 8 + ["in_progress"] + ["blocked"] * 9)
+    ]
+
+    async def queue(route):
+        rows = items if "tab=work" in route.request.url else []
+        await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
+
+    await context.route("**/api/queue?*", queue)
+    page = await context.new_page()
+    await page.goto(f"{served}/console/#tasks")
+    board = view(page, "tasks").locator(".board")
+    jump = view(page, "tasks").locator(".kjump select")
+    await board.locator("[data-column='new'].current").wait_for()
+    assert await jump.input_value() == "new"
+    assert await board.locator(".count").all_text_contents() == ["0", "8", "1", "9", "0"]
+    assert await board.locator("[data-task='T-0']").evaluate("""e => {
+        const r = e.getBoundingClientRect();
+        return r.width > 300 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+            && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }""")
+    await shot(page, "390-queue")
+    await jump.select_option("work")
+    work = board.locator("[data-column='work'].current")
+    assert "Держит Acer (Dot)" in await work.inner_text()
+    assert "Отвечает Cloud" in await work.inner_text()
+    await jump.select_option("stuck")
+    blocked = board.locator("[data-column='stuck'].current")
+    await blocked.wait_for()
+    assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
+    assert await no_sideways_scroll(page)
+    await shot(page, "390-blocked")
+    await go(page, "office", "summary")
+    figures = view(page, "summary").locator("[data-figure] b")
+    await figures.first.wait_for()
+    assert await figures.all_text_contents() == ["8", "1", "9", "0"]
+    await shot(page, "390-summary")
+    await context.close()
+
+
+async def test_executors_distinguish_two_sessions_and_responsibility(served, chromium):
+    from vera_shared.room import messages
+
+    await tasks.claim(room="main", task_id="session-live", title="Общая задача",
+                      agent="dot", session="Fixture_Local", lease_seconds=900)
+    await tasks.update(room="main", task_id="session-live", agent="dot",
+                       fencing_token=1, responsible="Fixture_Remote")
+    await messages.post_message(room="main", message_id="from-cloud", from_agent="dot",
+                                from_session="Fixture_Remote", body="test")
+    await messages.post_message(room="main", message_id="from-dot", from_agent="dot",
+                                from_session="Dot", body="test")
+    await tasks.open_task(room="main", task_id="explicit-dot", agent="dot", paths=None,
+                          title="Задача Dot", responsible="DOT")
+    page, problems = await open_console(chromium, served, 375, "#executors")
+    people = view(page, "executors")
+    holder = people.locator("[data-agent='dot'][data-session='Fixture_Local']")
+    assigned = people.locator("[data-agent='dot'][data-session='Fixture_Remote']")
+    root = people.locator("[data-agent='dot']:not([data-session])")
+    assert "Держит" in await holder.inner_text()
+    assert "Отвечает" in await assigned.inner_text()
+    named = people.locator("[data-agent='dot'][data-session='Dot']")
+    assert await people.locator("[data-agent='dot']").count() == 4
+    assert "Задача Dot" in await named.inner_text()
+    assert "Отвечает" in await named.inner_text()
+    assert "без сессии" not in await named.inner_text()
+    assert "без сессии" in await root.inner_text()
+    assert await root.locator(".row-link").count() == 0
+    assert "Общая задача" not in await root.inner_text()
+    assert "без задач" not in await assigned.inner_text()
+    assert await no_sideways_scroll(page)
+    await shot(page, "375-sessions")
+    await named.scroll_into_view_if_needed()
+    await shot(page, "375-explicit-dot")
+    await assigned.get_by_text("Общая задача").click()
+    detail = page.locator("[data-card='task:main:session-live']")
+    assert "Держит Fixture_Local (Dot)" in await detail.locator(".meta").inner_text()
+    assert "Fixture_Remote" in await detail.locator(".facts").first.inner_text()
+    assert problems == []
+
+
+@pytest.mark.parametrize("width", [320, 375, 390])
+async def test_phone_section_menu_reserves_its_own_space(served, chromium, width):
+    page, problems = await open_console(chromium, served, 375, "#tasks")
+    await page.set_viewport_size({"width": width, "height": 844})
+    office = window(page, "office")
+    menu = office.locator(".sections-menu select")
+    await menu.wait_for()
+    for key in OFFICE_SECTIONS:
+        await menu.select_option(key)
+        await view(page, key).wait_for()
+        # Дожидаемся завершения горизонтального scroll-snap при переходе из меню.
+        await page.wait_for_function("""key => {
+            const win = document.querySelector(".win[data-win='office']");
+            const side = win.querySelector("aside").getBoundingClientRect();
+            const menu = win.querySelector(".sections-menu").getBoundingClientRect();
+            const tab = win.querySelector("aside .selected");
+            const active = tab.getBoundingClientRect();
+            return tab.dataset.section === key && side.right <= menu.left && menu.right <= innerWidth &&
+                active.left >= side.left - 1 && active.right <= side.right + 1;
+        }""", arg=key, timeout=2000)
+        if key == "executors":
+            await shot(page, f"{width}-sections")
     assert problems == []

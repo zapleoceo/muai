@@ -1,11 +1,11 @@
-/** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, три цифры и один график.
+/** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, четыре цифры и один график.
  * Каждый элемент отвечает на «что мне сделать» или «что идёт не так»; остальное — в разделах. */
 import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
 import { invalidate, snapshot } from "../store.js";
-import { agentName, plural, statusPill } from "../ui.js";
+import { agentName, executorLabels, plural, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
@@ -83,9 +83,10 @@ function wrong(groups, open) {
 }
 
 function people(overview) {
-  const busy = overview.executors.filter((e) => e.state === "busy")
-    .map((e) => `${agentName(e.agent)} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
-  const away = overview.executors.filter((e) => e.state === "offline").map((e) => agentName(e.agent));
+  const executors = executorLabels(overview.executors);
+  const busy = executors.filter((e) => e.state === "busy")
+    .map((e) => `${e.label} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
+  const away = executors.filter((e) => !e.online && e.last_seen_at).map((e) => e.label);
   const parts = [busy.length ? `Задачи в аренде: ${busy.join(", ")}` : "Нет задач с активной арендой"];
   if (away.length) parts.push(`без событий больше 15 минут: ${away.join(", ")}`);
   return h("p", { class: "muted" }, `${parts.join("; ")}.`);
@@ -109,9 +110,10 @@ export function homeView(root, ctx) {
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),
       asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
-      h("div", { class: "figures3" },
-        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
+      h("div", { class: "figures" },
+        figure(groups.new.length, "новые", "", go("new")),
         figure(groups.work.length, "в работе", "", go("work")),
+        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(closed, "закрыто за 24 ч", "", go("done"))),
       wrong(groups, ctx.open),
       area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },

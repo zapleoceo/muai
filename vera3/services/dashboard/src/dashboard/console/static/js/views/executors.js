@@ -3,38 +3,42 @@ import { bars } from "../charts.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
 import { snapshot } from "../store.js";
-import { agentColor, agentName, plural, since } from "../ui.js";
+import { agentColor, executorLabels, since } from "../ui.js";
 import { liveView } from "../view.js";
 
-const SHOWN_TASKS = 2;
-const STATE = {
-  busy: { word: "работает", tone: "good" },
-  online: { word: "на связи, без задач", tone: "neutral" },
-  offline: { word: "не на связи", tone: "neutral" },
-};
-
 function lead(executors) {
-  const busy = executors.filter((e) => e.state === "busy").length;
-  const title = busy ? `${plural(busy, "Работает", "Работают", "Работают")} ${busy} из ${executors.length}` : "Сейчас никто не работает";
-  return h("header", { class: "lead small" }, h("h1", {}, title));
+  const busy = executors.filter((e) => e.tasks.length).length;
+  const online = executors.filter((e) => e.online).length;
+  return h("header", { class: "lead small" },
+    h("h1", {}, `С задачами в аренде — ${busy} из ${executors.length}`),
+    h("p", {}, `На связи за последние 15 минут — ${online}`));
+}
+
+function workList(e, open) {
+  const key = (t) => JSON.stringify([t.room, t.task_id]);
+  const rows = new Map(e.tasks.map((t) => [key(t), [t, "Держит"]]));
+  for (const task of e.assigned ?? []) {
+    const id = key(task);
+    rows.set(id, [task, rows.has(id) ? "Держит и отвечает" : "Отвечает"]);
+  }
+  if (!rows.size) return null;
+  return h("ul", { class: "bare" }, ...[...rows.values()].map(([task, role]) =>
+    h("li", {}, h("button", {
+      type: "button", class: "row-link", onclick: () => open("task", { room: task.room, taskId: task.task_id }),
+    }, h("span", { class: "row-title" }, task.title), h("span", { class: "status" }, role)))));
 }
 
 function person(e, open) {
-  const state = STATE[e.state];
-  const seen = e.state === "offline" && e.last_seen_at ? `, был ${duration(since(e.last_seen_at))} назад` : "";
-  const more = e.tasks.length - SHOWN_TASKS;
-  const work = e.tasks.slice(0, SHOWN_TASKS).map((t) => h("li", {}, h("button", {
-    type: "button", class: "row-link", onclick: () => open("task", { room: t.room, taskId: t.task_id }),
-  }, h("span", { class: "row-title" }, t.title))));
-  return h("li", { class: "person", "data-agent": e.agent },
-    h("p", {}, h("b", {}, agentName(e.agent)), " ", h("span", { class: `status tone-${state.tone}` }, state.word + seen)),
-    work.length ? h("ul", { class: "bare" }, ...work) : null,
-    more > 0 ? h("p", { class: "faint" }, `и ещё ${more}`) : null);
+  const seen = e.online ? "на связи" : e.last_seen_at
+    ? `активность ${duration(since(e.last_seen_at))} назад` : "нет недавней активности";
+  return h("li", { class: "person", "data-agent": e.agent, "data-session": e.session },
+    h("p", {}, h("b", {}, e.label), " ", h("span", { class: e.online ? "tone-good" : "faint" }, seen)),
+    workList(e, open));
 }
 
 function weekChart(executors) {
   const items = executors.filter((e) => e.done_7d > 0).sort((a, b) => b.done_7d - a.done_7d)
-    .map((e) => ({ label: agentName(e.agent), value: e.done_7d, hint: "сделано за неделю", color: agentColor(e.agent) }));
+    .map((e) => ({ label: e.label, value: e.done_7d, hint: "сделано за неделю", color: agentColor(e.label) }));
   if (!items.length) return null;
   return h("section", {}, h("h2", {}, `Больше всех за неделю сделал ${items[0].label}`),
     bars({ caption: "Сделано задач за неделю по исполнителям", items }));
@@ -42,7 +46,7 @@ function weekChart(executors) {
 
 export function executorsView(root, { open }) {
   return liveView(root, () => snapshot(), ({ overview }) => {
-    const people = overview.executors;
+    const people = executorLabels(overview.executors);
     if (!people.length) return [h("div", { class: "page" }, h("p", { class: "muted" }, "За неделю никто не работал."))];
     return [h("div", { class: "page" }, lead(people),
       h("ul", { class: "bare people" }, ...people.map((e) => person(e, open))),

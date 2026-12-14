@@ -112,7 +112,8 @@ export function desktop({ render, mount, onChange }) {
       box("row", tool("Обновить раздел", "refresh", () => state.reload())));
     title.ondblclick = (e) => { if (!e.target.closest("button")) max(); };
     const grip = box("grip");
-    w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", w.side, w.body, w.panel), grip);
+    const sections = box("section-strip", w.side);
+    w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
     w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
     for (const [key, label, sym] of app.sections) {
       const item = button(label, () => open(id, key), "item", sym);
@@ -123,7 +124,7 @@ export function desktop({ render, mount, onChange }) {
     // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
       ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
-    w.side.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
+    sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
     stage.append(w.el);
