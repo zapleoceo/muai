@@ -184,7 +184,7 @@ def gateway_post(gateway_url: str, secret: str) -> Post:
     return lambda command: post_json(url, secret, command)
 
 
-def gateway_upload(gateway_url: str, secret: str) -> Upload:
+def gateway_upload(gateway_url: str, token: str) -> Upload:
     return lambda command_id, wav: put_bytes(
-        f"{gateway_url}/v1/voice/command/{command_id}/audio", secret, wav,
+        f"{gateway_url}/v1/voice/command/{command_id}/audio", token, wav,
         "audio/wav")

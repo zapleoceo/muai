@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from vera_listener.capture import MIC, SYSTEM, Capture, Frame
-from vera_listener.command_audio import with_audio
+from vera_listener.command_audio import mic_ring_for, with_audio
 from vera_listener.command_outbox import CommandOutbox, gateway_post, gateway_upload
 from vera_listener.commands import CommandWatch
 from vera_listener.config import Config
@@ -25,7 +25,6 @@ from vera_listener.dedup import mark_echo
 from vera_listener.diagnostics import CaptureActivity, command_stage
 from vera_listener.gate import judge, system_audio_allowed
 from vera_listener.hold import BYTES_PER_S, Hold
-from vera_listener.mic_ring import MicRing
 from vera_listener.outbox import Outbox, read_payload
 from vera_listener.preroll import PreRoll
 from vera_listener.recorder import PAUSE_FLUSH_S, TrackRecorder
@@ -67,11 +66,11 @@ class Listener:
         self.sender = Sender(config, self.outbox)
         self.commands = CommandOutbox(
             config.queue_dir, gateway_post(config.gateway_url, config.internal_secret),
-            upload=gateway_upload(config.gateway_url, config.internal_secret))
+            upload=(gateway_upload(config.gateway_url, config.audio_token)
+                    if config.audio_token else None))
         # Звук поручения режется отсюда, а не из `TrackRecorder`: тот теряет
         # тишину по краям и забывает звук сразу после распознавания.
-        self.mic_ring = (MicRing() if config.voice_commands and config.command_audio
-                         else None)
+        self.mic_ring = mic_ring_for(config)
         # Слежение за кодовой фразой — своё на каждую сессию, по её файлу:
         # задания распознавания несут путь, и по нему находят своё слежение
         # даже когда главный поток уже открыл следующую сессию.

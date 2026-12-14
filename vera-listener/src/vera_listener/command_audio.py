@@ -16,6 +16,7 @@ import logging
 import wave
 from typing import Any
 
+from vera_listener.config import Config
 from vera_listener.hold import BYTES_PER_S
 from vera_listener.mic_ring import Clip, MicRing
 
@@ -24,6 +25,16 @@ log = logging.getLogger("listener.command_audio")
 LEAD_S = 1.5
 TAIL_S = 1.5
 SAMPLE_RATE = BYTES_PER_S // 2
+
+
+def mic_ring_for(config: Config) -> MicRing | None:
+    """Без токена слушателя сервер клип не примет — незачем его резать и объявлять."""
+    if not (config.voice_commands and config.command_audio):
+        return None
+    if not config.audio_token:
+        log.info("VERA_LISTENER_AUDIO_TOKEN не задан — поручения уходят без клипа")
+        return None
+    return MicRing()
 
 
 def encode_wav(pcm: bytes) -> bytes:

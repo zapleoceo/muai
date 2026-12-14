@@ -69,13 +69,13 @@ def post_json_body(url: str, secret: str,
         return (False, True, f"{type(e).__name__}: {e}", "")
 
 
-def put_bytes(url: str, secret: str, body: bytes,
+def put_bytes(url: str, token: str, body: bytes,
               content_type: str) -> tuple[bool, bool, str]:
-    """PUT готовых байтов (клип поручения). → как у `post_json`."""
+    """PUT готовых байтов (клип поручения) со своим токеном. → как у `post_json`."""
     request = urllib.request.Request(
         url, data=body, method="PUT",
         headers={"Content-Type": content_type,
-                 "X-Internal-Secret": secret,
+                 "Authorization": f"Bearer {token}",
                  "User-Agent": USER_AGENT},
     )
     try:
