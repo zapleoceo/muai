@@ -1,9 +1,11 @@
 """Клип голосовой просьбы: объявление в поручении, PUT в шлюз, ссылка в задаче.
 
-Закрепляем контракт со слушателем: 404 пока поручения нет, 413 больше 16 MiB
-(не читая тело целиком), 422 не RIFF/WAVE, 409 не сходится с объявлением,
-повтор того же клипа — 200. Задача из просьбы с объявленным клипом несёт
-ссылку на страницу пульта, без клипа — нет.
+Закрепляем контракт со слушателем: PUT только с `Authorization: Bearer`
+токена слушателя (не X-Internal-Secret; токена на сервере нет — 503), 404 пока
+поручения нет, 413 больше 16 MiB (не читая тело целиком), 422 не RIFF/WAVE,
+409 не сходится с объявлением, 410 клип уже удалён, повтор того же клипа — 200.
+Задача из просьбы с объявленным клипом несёт ссылку на страницу пульта, без
+клипа — нет.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from gateway.app import create_app
+from gateway.config import get_settings
 from gateway.voice_command import VoiceCommand, accept_voice_command
 from gateway.voice_command_audio_service import ClipRejected, read_capped
 from pydantic import ValidationError
@@ -28,11 +31,13 @@ from vera_shared.voice_command_audio import (
     AUDIO_MAX_BYTES,
     clip_content,
     load_command_view,
+    tombstone_clip,
 )
 from vera_shared.voice_help.room_intake import open_help_task
 from voice_help_kit import ROOM, queue_row, tasks_in
 
 SECRET = "test-internal-secret"
+TOKEN = "test-voice-listener-token"
 INSTRUCTION = "посмотри логи деплоя"
 
 
@@ -56,11 +61,16 @@ def command(command_id: str = "vc-audio1", **extra: object) -> VoiceCommand:
                         spoken_at=datetime.now(UTC), **extra)
 
 
-async def put(command_id: str, body: bytes, secret: str | None = SECRET,
+@pytest.fixture(autouse=True)
+def _listener_token(monkeypatch):
+    monkeypatch.setattr(get_settings(), "voice_listener_token", TOKEN)
+
+
+async def put(command_id: str, body: bytes, token: str | None = TOKEN,
               headers: dict[str, str] | None = None) -> httpx.Response:
     sent = {"Content-Type": "audio/wav", **(headers or {})}
-    if secret is not None:
-        sent["X-Internal-Secret"] = secret
+    if token is not None:
+        sent["Authorization"] = f"Bearer {token}"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
                                  base_url="http://gw") as client:
         return await client.put(f"/v1/voice/command/{command_id}/audio",
@@ -144,11 +154,47 @@ class TestUpload:
         assert await clips() == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("secret", [None, "wrong"])
-    async def test_without_secret_is_401(self, sqlite_db, secret):
+    @pytest.mark.parametrize("token", [None, "wrong", ""], ids=["missing", "wrong", "empty"])
+    async def test_without_listener_token_is_401(self, sqlite_db, token):
         await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
-        assert (await put("vc-audio1", CLIP, secret=secret)).status_code == 401
+        assert (await put("vc-audio1", CLIP, token=token)).status_code == 401
         assert await clips() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("auth", [f"Basic {TOKEN}", TOKEN, f"Bearer {TOKEN}x"])
+    async def test_not_a_bearer_of_the_token_is_401(self, sqlite_db, auth):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        r = await put("vc-audio1", CLIP, token=None, headers={"Authorization": auth})
+        assert r.status_code == 401 and await clips() == []
+
+    @pytest.mark.asyncio
+    async def test_internal_secret_is_no_longer_accepted(self, sqlite_db):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        r = await put("vc-audio1", CLIP, token=None, headers={"X-Internal-Secret": SECRET})
+        assert r.status_code == 401 and await clips() == []
+
+    @pytest.mark.asyncio
+    async def test_token_unset_on_server_is_503_even_with_a_token(self, sqlite_db,
+                                                                  monkeypatch):
+        monkeypatch.setattr(get_settings(), "voice_listener_token", "")
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        for token in (TOKEN, "", None):
+            r = await put("vc-audio1", CLIP, token=token)
+            assert r.status_code == 503
+            assert r.json() == {"detail": "voice clip upload disabled"}
+        assert await clips() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason", ["owner", "retention"])
+    async def test_deleted_clip_is_410_and_never_stored_again(self, sqlite_db, reason):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        assert (await put("vc-audio1", CLIP)).status_code == 200
+        assert await tombstone_clip("vc-audio1", reason) is True
+        for _ in range(2):
+            assert (await put("vc-audio1", CLIP)).status_code == 410
+        [clip] = await clips()
+        assert clip.content is None and clip.deleted_reason == reason
+        assert await clip_content("vc-audio1") is None
 
     @pytest.mark.asyncio
     async def test_not_a_wav_is_422(self, sqlite_db):
