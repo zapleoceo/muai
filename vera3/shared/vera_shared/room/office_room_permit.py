@@ -87,7 +87,8 @@ async def _write_permit(since: datetime, task_id: str, message_id: str, body: st
         if prior := await _prior(db, message_id, fingerprint):
             return prior
         now = (await db.scalar(text("SELECT clock_timestamp()"))).astimezone(UTC)
-        ready_and_expired = row["state"] == "ready" and row["permit_until"] <= now
+        ready_and_expired = (row["state"] == "ready" and row["permit_until"] is not None
+                             and row["permit_until"] <= now)
         if (not ready_and_expired and row["state"] not in {"pending", "rejected"}):
             raise ValueError("closure already permitted or not eligible for retry")
         if (row["attempts"] >= 3 or permit.attempt != row["attempts"] + 1

@@ -2,8 +2,29 @@
 
 Migration 065_office_notice.sql installs an insert-only trigger for *future* ordinary
 done events in the main room. It does not read old completions into the outbox;
-voice/help or receipt-bearing completions stay with their existing sender. No
-message body is prepared until the owner coordinator verifies the outcome.
+voice/help or receipt-bearing completions stay with their existing sender.
+
+## Automatic delivery
+
+Every ordinary main-room release to done calls `queue_closure_report` after
+flushing the event. In the same transaction `prepare_automatic_notice` promotes
+only the matching fresh pending row to ready, without a deadline. The owner
+gets a redacted summary of the closure note (fallback: last progress or a
+link to the card), first recorded claim, completion time and elapsed interval
+where available. The interval is calendar time, not billed work.
+
+The existing bot picks up the report on its next pass, including at night.
+No coordinator action, approval or quiet-hours check is required. A ready row
+with a NULL permit_until and zero attempts is automatic. A timed permit still
+expires normally. Legacy hold/allow commands cannot change an automatic
+ready row. A rollback cancels the closure and its report together.
+There is no historical pending sweep, schema change or second sender.
+
+For a staged deployment upgrade the bot and Room services together. An older
+bot leaves automatic rows ready until upgraded. Keep the existing production
+cutover unchanged. Check ordinary_notice for sent and a positive message_id.
+
+## Initial installation and legacy reports
 
 Rollout: check database health and normal recovery readiness. Apply migration
 065 through the documented migration runner. Release with the optional sender
@@ -11,8 +32,8 @@ off. Confirm the legacy ordinary notifier is no longer sending. Set
 OFFICE_NOTICE_CUTOVER_UTC to the current timestamp from the production database clock, never a past date,
 and recreate only the production bot via the regular deployment procedure.
 
-After a new completion, the coordinator uses room_closure_notice, verifies
-the result, checks previous Telegram delivery, checks quiet hours and passes
+For an individual legacy pending event the coordinator can use room_closure_notice,
+verify the result, check previous Telegram delivery and pass
 a short result and verification instructions in Ukrainian. If already sent,
 do not allow. A new permit lasts ten minutes. Hold revokes an unclaimed
 permit. A report is immutable. No recipient or Telegram credentials are
@@ -31,7 +52,7 @@ send_next_notice sends at most one closure. notice_loop invokes it using the
 existing owner-only transport. Validate one real closure, one physical message
 in the owner chat and its matching receipt before declaring the rollout live.
 
-## Private coordinator command through the existing Room connection
+## Legacy private coordinator command through the existing Room connection
 
 Migration 066_office_notice_room_permits.sql adds a watermark and a private
 permit journal. It stores an opaque request ID, verification time, event ID
@@ -46,8 +67,8 @@ reserved command is recognized by the authenticated server, only if
 authorizes one specific send via the existing private owner transport; it does
 not send from the MCP server and grants no new access to any other agent.
 
-After independently checking the actual result, prior delivery and current
-quiet hours, submit this command using `room_post`: `room=main`,
+After independently checking the actual result and prior delivery for an
+individual legacy report, submit this command using `room_post`: `room=main`,
 `to=office-closure-sender`, exact `task_id`, `status=request`, no reply link,
 and `message_id=office-closure-permit-v1-<done-event-id>-<next-attempt>-<receipt-key>`.
 The key is 8–32 lowercase alphanumerics, stable for that verified request.
@@ -64,8 +85,7 @@ summary and authorized evidence pointers, never credentials. Use a link or
 short SHA instead of a full digest/token-like value. `verified_at` is the
 coordinator's actual verification time, no earlier than the closure; both
 times have timezone. `allow_until` is no more than ten minutes after
-verification, and no later than the end of the current allowed send window.
-Do not authorize during quiet hours, or if previously sent or unknown.
+verification. Do not authorize if previously sent or unknown.
 
 The server independently checks authenticated Dot principal, exact task and
 latest ordinary done event after cutoff, voice/help/delegated exclusions,
@@ -79,22 +99,10 @@ effect may already be in progress and must be checked by receipt. `room_task_his
 returns only event ID, state, attempt count and positive Telegram message ID
 in the Dot-only `ordinary_notice` receipt. Never replay uncertain effects.
 
-For rollout: deploy code with both switches off, apply 066, and verify Dot
-can read the receipt via the existing authenticated connection. Configure one
-coordinator to use only the reserved command, never a parallel direct sender.
-Existing `room_closure_notice allow` is disabled when the reserved route is
-active; status and hold remain available. Use a fresh production DB-clock
-cutoff shared by the two services, then verify precisely one genuine new
-closure and one real owner Telegram receipt. Do not test by synthesizing a
-production closure/message or retrying historical outcomes.
-
-Reconciliation is necessary even when events work: a Dot-authored `done`
-can be suppressed if that subscriber's preceding event for the same task
-was a `review`; both are named `result`. Check only newly done tasks inside
-the configured post-cutover window using existing task history and its exact
-event ID. Handle eligible pending states through the same command, never a
-second sender. A definitive rejection requires a verified correction and a
-new permit; unknown and sent are never authorized again.
+The legacy route remains for explicitly selected prior events. Do not
+issue a second report in response to a new automatic closure. Check the
+receipt for the exact event. A rejected attempt requires inspection, and
+unknown or sent events must never be retried automatically.
 
 Code boundaries: `reserved_room_permit` identifies the explicit reserved
 command, `parse_room_permit` validates its `RoomPermit` values,

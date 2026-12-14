@@ -1,9 +1,11 @@
 """Трекер задач, шаг 1: события пишутся в той же транзакции, heartbeat не двигает прогресс."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from vera_shared.db.models_room import EVENT_KINDS, RoomTaskRow
-from vera_shared.room import tasks
+from vera_shared.room import task_lifecycle, tasks
 from vera_shared.room.task_events import list_events, record_event
 
 pytestmark = pytest.mark.asyncio
@@ -68,11 +70,19 @@ async def test_status_without_note_is_progress(sqlite_db):
 
 @pytest.mark.parametrize(("status", "kind"), [("done", "done"), ("open", "released"),
                                               ("blocked", "released")])
-async def test_release_kind_follows_status(sqlite_db, status, kind):
+async def test_release_kind_follows_status(sqlite_db, status, kind, monkeypatch):
+    enqueue = AsyncMock()
+    monkeypatch.setattr(task_lifecycle, "queue_closure_report", enqueue)
     t = await tasks.claim(room="main", task_id="T", agent="claude", lease_seconds=60)
     await tasks.release(room="main", task_id="T", agent="claude",
                         fencing_token=t["fencing_token"], status=status)
     assert (await kinds(sqlite_db))[-1] == kind
+    if status == "done":
+        enqueue.assert_awaited_once()
+        _, task, event = enqueue.await_args.args
+        assert task.task_id == event.task_id == "T" and event.kind == "done" and event.id
+    else:
+        enqueue.assert_not_awaited()
 
 
 async def test_claim_stores_session_and_account_and_legacy_call_still_works(sqlite_db):

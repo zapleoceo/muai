@@ -29,7 +29,7 @@ async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: da
     if row is None:
         return False
     event_id, body, deadline = row
-    if deadline <= datetime.now(UTC):
+    if deadline is not None and deadline <= datetime.now(UTC):
         await settle_notice(event_id, "rejected")
         return True
     try:
