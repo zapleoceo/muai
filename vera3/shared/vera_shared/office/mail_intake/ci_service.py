@@ -1,9 +1,10 @@
 """Проход приёма CI: письма после курсора → сверка с GitHub → событие карточки или новая карточка.
 
 Включается `OFFICE_MAIL_INTAKE=on`. Первый проход только ставит курсор на последнее письмо.
-Границы доверия (`trust`): ящик из `OFFICE_MAIL_ACCOUNTS`, отправитель notifications@github.com,
-репозиторий личного Офиса — иначе сигнал только по ссылкам существующих карточек, без новой.
-В комнату идут только факты API GitHub. Сверка — до транзакции; журнал, событие, побудка и
+Границы доверия (`trust`), по порядку: ящик из `OFFICE_MAIL_ACCOUNTS` — фильтр прямо в SQL;
+отправитель notifications@github.com; репозиторий из `OFFICE_MAIL_REPOS` — до любого запроса к
+GitHub и поиска карточек, чужой репозиторий только пишется в журнал. В комнату идут только
+факты API GitHub. Сверка — до транзакции; журнал, событие, побудка и
 курсор — одной транзакцией на письмо. Исчерпан общий лимит GitHub — проход стоит; отдельный
 прогон недоступен — `MAX_ATTEMPTS` попыток, затем письмо пропускается с отметкой в журнале.
 """
@@ -88,8 +89,6 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime,
         touched.append(task_id)
     if touched:
         return "notified", touched, None
-    if v.run.repo not in trust.office_repos():
-        return "ignored", [], "unknown_repo"
     row = await repo.open_card(
         s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs),
         project=ci_rules.project_of(v.run.repo), refs=ci_rules.card_refs(v.run, v.prs),
@@ -99,7 +98,7 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime,
 
 
 async def _record(mail: Mail, key: str, v: Verified | None, reason: str | None) -> str:
-    """v=None — прогон так и не удалось сверить: только запись в журнале и сдвиг курсора."""
+    """v=None — прогон не сверяли (чужой репозиторий) или не смогли: журнал и сдвиг курсора."""
     now = utc_naive_now()
     async with get_session() as s:
         at = await repo.lock_cursor(s, CONSUMER)
@@ -133,13 +132,13 @@ async def _batch() -> list[Mail] | int:
             newest = await repo.newest_event_id(s)
             await repo.set_cursor(s, CONSUMER, newest, utc_naive_now())
             return newest
-        rows = await repo.events_after(s, at, BATCH)
+        rows = await repo.events_after(s, at, BATCH, trust.personal_accounts())
         return [Mail(r.id, f"gmail:{r.account}:{r.source_event_id}", r.metadata_,
                      r.content_text or "", r.account) for r in rows]
 
 
 def _signal(mail: Mail) -> CiMail | None:
-    """Только письмо GitHub в доверенном ящике; прочее — не сигнал CI."""
+    """Только письмо GitHub в доверенном ящике (SQL уже отфильтровал, здесь — вторая проверка)."""
     if not trust.trusted_mailbox(mail.account):
         return None
     return parse_ci_mail(mail.metadata, mail.text)
@@ -157,6 +156,11 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
             ci = _signal(mail)
             if ci is None:
                 await _advance(mail.event_id)
+                continue
+            if ci.repo not in trust.office_repos():
+                decision = await _record(mail, f"ci-repo:{ci.repo}:{ci.run_id}", None,
+                                         "unknown_repo")
+                done[decision] = done.get(decision, 0) + 1
                 continue
             try:
                 verified: Verified | None = await _verify(http, ci)

@@ -45,10 +45,15 @@ async def newest_event_id(s: AsyncSession) -> int:
     return (await s.scalar(select(func.max(EventRow.id)).where(EventRow.source == SOURCE))) or 0
 
 
-async def events_after(s: AsyncSession, after_id: int, limit: int) -> list[EventRow]:
+async def events_after(s: AsyncSession, after_id: int, limit: int,
+                       accounts: frozenset[str]) -> list[EventRow]:
+    """Только письма доверенных ящиков: чужие строки и их тела даже не читаются."""
+    if not accounts:
+        return []
     return list((await s.execute(select(EventRow).where(
-        EventRow.source == SOURCE, EventRow.id > after_id).order_by(EventRow.id).limit(limit)
-    )).scalars())
+        EventRow.source == SOURCE, EventRow.id > after_id,
+        func.lower(EventRow.account).in_(sorted(accounts)),
+    ).order_by(EventRow.id).limit(limit))).scalars())
 
 
 async def seen(s: AsyncSession, key: str) -> bool:

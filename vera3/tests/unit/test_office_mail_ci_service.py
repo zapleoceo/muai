@@ -165,23 +165,32 @@ async def test_untrusted_mailbox_is_not_a_signal(sqlite_db, github):
     assert github.calls == 0
 
 
-async def test_unknown_repo_reaches_only_cards_that_already_refer_to_it(sqlite_db, github):
+async def test_unknown_repo_is_checked_before_github_and_cards(sqlite_db, github):
     await start(sqlite_db, github)
     other = "someone/else"
-    body = {**run_body(19), "pull_requests": [{"number": 5}]}
-    github.runs[19] = body
-    await add_mail(sqlite_db, 19, "g19", repo=other)
-    result = await ci_service.run_once(github.transport())
-    assert result["ignored"] == 1
-    assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
-    items = await rows(sqlite_db, OfficeMailItemRow)
-    assert [(i.decision, i.reason) for i in items] == [("ignored", "unknown_repo")]
     await tasks.open_task(room="main", task_id="watch-else", agent="acer", title="w",
                           paths=None,
                           refs=[{"kind": "url", "ref": f"https://github.com/{other}/pull/5"}])
-    github.runs[20] = {**body, "id": 20}
-    await add_mail(sqlite_db, 20, "g20", repo=other)
-    assert (await ci_service.run_once(github.transport()))["notified"] == 1
+    github.runs[19] = {**run_body(19), "pull_requests": [{"number": 5}]}
+    event_id = await add_mail(sqlite_db, 19, "g19", repo=other)
+    assert (await ci_service.run_once(github.transport()))["ignored"] == 1
+    assert github.calls == 0
+    assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed") == []
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
+    items = await rows(sqlite_db, OfficeMailItemRow)
+    assert [(i.key, i.decision, i.reason) for i in items] == [
+        (f"ci-repo:{other}:19", "ignored", "unknown_repo")]
+    assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == event_id
+
+
+async def test_events_query_reads_only_trusted_mailboxes(sqlite_db, github):
+    from vera_shared.office.mail_intake import repository
+    await add_mail(sqlite_db, 1, "a", account="Stranger@example.com")
+    mine = await add_mail(sqlite_db, 2, "b", account=MAILBOX.upper())
+    async with sqlite_db() as s:
+        assert [r.id for r in await repository.events_after(s, 0, 10, frozenset({MAILBOX}))] \
+            == [mine]
+        assert await repository.events_after(s, 0, 10, frozenset()) == []
 
 
 async def test_ordinary_mail_only_moves_cursor(sqlite_db, github):
