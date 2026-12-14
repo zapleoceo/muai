@@ -29,11 +29,11 @@ def presence_id(principal: str) -> str:
     return f"{PREFIX}{principal}"
 
 
-def presence_config() -> str:
-    """Настройка выборки в каждой строке результата: окно и tiers на момент записи."""
+def presence_config(since: str) -> str:
+    """Настройка выборки в каждой строке результата: окно, tiers и время включения."""
     minutes = int(PRESENCE_WINDOW.total_seconds() // 60)
     tiers = ",".join(f"{p}:{t}" for p, t in sorted(parse_tiers(os.environ.get(ENV)).items()))
-    return f"presence window={minutes}m tiers={tiers}"[:200]
+    return f"presence window={minutes}m tiers={tiers} on_since={since}"[:200]
 
 
 def _principals() -> frozenset[str]:

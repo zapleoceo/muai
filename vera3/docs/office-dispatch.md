@@ -58,15 +58,25 @@
 исполнитель» ничего не доказывает.
 
 Основная тень (`office_dispatch_shadow`) и боевой проход остаются на реестре — ничего не
-подменяется (Dot #9532). Рядом, для того же раунда, тень считает вторую выборку и пишет
-её в `office_dispatch_shadow_presence` (`OfficeDispatchShadowPresenceRow`, миграция 083;
-`shadow_repo.presence_rounds`, `shadow_repo.record_presence`): те же колонки плюс
-`config` — настройка каталога в каждой строке (`presence_config()`: окно и tiers), чтобы
-отчёт не смешивал выборки. `OFFICE_SHADOW_PRESENCE`: `on` (по умолчанию) или `off`
+подменяется (Dot #9532, #9572). `OFFICE_SHADOW_PRESENCE`: `off` (по умолчанию) или `on`
 (`wiring.presence_enabled`, `PRESENCE_ENV`); неверное значение — ERROR в лог, выборка
-выключена, бот не падает. Сборка — `wiring.presence_sample()` → `shadow.PresenceSample`
-(router + config); `live.run_forever(router, presence)` передаёт её в
-`shadow_pass(router, presence=...)`; оферы и основная тень — всегда через `router`.
+выключена, бот не падает. Включение — отдельным решением; время включения (старт бота с
+`on`) пишется в `config` каждой строки (`on_since=...`, `wiring.presence_sample`).
+
+Вторая выборка — `office/dispatch/shadow_presence.py` (`PresenceSample`, `WrittenRound`,
+`record_presence_safely`, `PRESENCE_TIMEOUT_S`), таблица `office_dispatch_shadow_presence`
+(`OfficeDispatchShadowPresenceRow`, миграция 083; `shadow_repo.record_presence`,
+`shadow_repo.presence_rounds`):
+
+- **одновременный замер:** пишутся только раунды, которые основная выборка записала в
+  этом же проходе (`_record_due` возвращает `WrittenRound`), с тем же ключом
+  `(room, task_id, offer_epoch, round)` и тем же `decided_at`; раунды до включения
+  выборка не догоняет;
+- **изоляция:** на карточку — свой таймаут `PRESENCE_TIMEOUT_S` (1 с) и свой перехват
+  ошибок (WARNING/ERROR в лог); сбой или задержка presence не прерывает registry-проход
+  по следующим карточкам;
+- `config` (`presence.presence_config`) — окно, tiers и время включения в каждой строке, чтобы отчёт не смешивал
+  выборки.
 
 Каталог присутствия — `office/dispatch/presence.py`: `PresenceDirectory` и
 `PresenceIndex`. Принципалы — ключи `OFFICE_EXECUTOR_TIERS`; executor_id —
@@ -78,10 +88,10 @@
 `presence_repo.live_leases`; предела параллельности выборка не выдумывает (`UNBOUNDED`).
 Это заявка, а не проверка доступа: в боевой проход такой каталог не попадает.
 
-**Голосовые просьбы не маршрутизируются** (отдельное изменение). Задачи
-`help-<command_id>` ведёт сама Вера (легаси-держатель `vera`), поэтому
-`shadow_repo.candidates` их не берёт (`VERA_OWNED_PREFIX`) — ни в одну выборку тени, ни в
-боевой проход.
+**Голосовые просьбы — только в presence.** Задачи `help-<command_id>` ведёт сама Вера
+(легаси-держатель `vera`); выборка presence их не берёт (`VERA_OWNED_PREFIX`). Основная
+выборка (registry) и боевой проход их по-прежнему видят — когорта окна сверки не
+меняется; в отчёте сверки help-* показываются отдельной строкой.
 
 ## Стык с маршрутизацией
 

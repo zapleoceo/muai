@@ -15,8 +15,9 @@ from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_routing import OfficeRoutingRuleRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.dispatch import live, shadow_repo, wiring
+from vera_shared.office.dispatch import live, shadow_presence, shadow_repo, wiring
 from vera_shared.office.dispatch.presence import PresenceDirectory, PresenceIndex
+from vera_shared.office.dispatch.shadow_presence import PresenceSample, WrittenRound
 from vera_shared.office.ports.router import RouteContext
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.timeutil import utc_naive_now
@@ -64,10 +65,11 @@ async def test_recent_room_activity_makes_a_principal_ready_with_granted_project
 @pytest.mark.usefixtures("sqlite_db")
 async def test_presence_sample_ranks_present_candidates_registry_stays_empty(monkeypatch):
     await _world(claude_ago=timedelta(minutes=1), dot_ago=timedelta(minutes=2))
-    monkeypatch.delenv(wiring.PRESENCE_ENV, raising=False)
-    sample = wiring.presence_sample()
+    monkeypatch.setenv(wiring.PRESENCE_ENV, "on")
+    sample = wiring.presence_sample(datetime(2026, 12, 14, 9, 30, tzinfo=UTC))
     assert sample is not None
-    assert sample.config == "presence window=15m tiers=claude:primary,dot:primary"
+    assert sample.config == ("presence window=15m tiers=claude:primary,dot:primary "
+                             "on_since=2026-12-14T09:30:00Z")
     now = datetime.now(UTC)
     office = await sample.router.decide(RouteContext("main", "t1", "Office", "default", 1), now)
     assert office.reason == "ranked"
@@ -81,8 +83,9 @@ async def test_presence_sample_ranks_present_candidates_registry_stays_empty(mon
 
 
 @pytest.mark.usefixtures("sqlite_db")
-async def test_nobody_in_the_room_is_none_eligible():
+async def test_nobody_in_the_room_is_none_eligible(monkeypatch):
     await _world(claude_ago=None, dot_ago=None)
+    monkeypatch.setenv(wiring.PRESENCE_ENV, "on")
     sample = wiring.presence_sample()
     assert sample is not None
     outcome = await sample.router.decide(
@@ -91,6 +94,8 @@ async def test_nobody_in_the_room_is_none_eligible():
 
 
 async def test_presence_flag(monkeypatch):
+    monkeypatch.delenv(wiring.PRESENCE_ENV, raising=False)
+    assert wiring.presence_sample() is None
     monkeypatch.setenv(wiring.PRESENCE_ENV, " OFF ")
     assert wiring.presence_sample() is None
     monkeypatch.setenv(wiring.PRESENCE_ENV, "bogus")
@@ -100,16 +105,82 @@ async def test_presence_flag(monkeypatch):
 
 
 @pytest.mark.usefixtures("sqlite_db")
-async def test_help_tasks_are_not_routing_candidates():
+async def test_registry_candidates_keep_help_tasks():
     now = utc_naive_now()
     async with get_session() as s:
-        for task_id in ("help-vc-1", "office-1", "helpdesk-1"):
+        for task_id in ("help-vc-1", "office-1"):
             s.add(RoomTaskRow(room="main", task_id=task_id, created_by="vera", status="open",
                               fencing_token=0, paths=[], project="Office", created_at=now))
         await s.commit()
         found = await shadow_repo.candidates(s, room="main", since=now - timedelta(minutes=5),
                                              now=now, dispatcher_agent="vera", limit=10)
-    assert sorted(c.task_id for c in found) == ["helpdesk-1", "office-1"]
+    assert sorted(c.task_id for c in found) == ["help-vc-1", "office-1"]
+
+
+def _candidate(task_id: str) -> shadow_repo.Candidate:
+    return shadow_repo.Candidate("main", task_id, "Office", utc_naive_now(), None)
+
+
+_ROUND = WrittenRound(1, 1, datetime(2026, 12, 14), datetime(2026, 12, 14))
+
+
+class _Router:
+    def __init__(self, *, fail: bool = False, delay: float = 0.0) -> None:
+        self.fail, self.delay, self.calls = fail, delay, 0
+
+    async def decide(self, ctx, now):
+        self.calls += 1
+        await asyncio.sleep(self.delay)
+        if self.fail:
+            raise RuntimeError("presence directory broke")
+        raise AssertionError("must not get here in these tests")
+
+
+async def test_presence_failure_or_delay_is_contained(monkeypatch, caplog):
+    monkeypatch.setattr(shadow_presence, "PRESENCE_TIMEOUT_S", 0.05)
+    broken = PresenceSample(_Router(fail=True), "cfg")  # type: ignore[arg-type]
+    slow = PresenceSample(_Router(delay=1.0), "cfg")  # type: ignore[arg-type]
+    assert await shadow_presence.record_presence_safely(broken, _candidate("t1"), [_ROUND]) == 0
+    assert await shadow_presence.record_presence_safely(slow, _candidate("t2"), [_ROUND]) == 0
+    assert "failed on t1" in caplog.text and "timeout on t2" in caplog.text
+
+
+async def test_presence_skips_help_and_rounds_registry_did_not_write():
+    router = _Router(fail=True)
+    sample = PresenceSample(router, "cfg")  # type: ignore[arg-type]
+    assert await shadow_presence.record_presence_safely(sample, _candidate("help-vc-1"),
+                                                        [_ROUND]) == 0
+    assert await shadow_presence.record_presence_safely(sample, _candidate("t1"), []) == 0
+    assert router.calls == 0
+
+
+async def test_registry_pass_continues_after_a_presence_failure(monkeypatch):
+    from vera_shared.office.dispatch import shadow
+
+    tasks = [_candidate("t1"), _candidate("t2")]
+    recorded: list[str] = []
+
+    async def candidates(*args, **kwargs):
+        return tasks
+
+    async def record_due(router, task):
+        recorded.append(task.task_id)
+        return [_ROUND]
+
+    monkeypatch.setattr(shadow.shadow_repo, "candidates", candidates)
+    monkeypatch.setattr(shadow, "_record_due", record_due)
+    monkeypatch.setattr(shadow, "get_session", _NullSession)
+    broken = PresenceSample(_Router(fail=True), "cfg")  # type: ignore[arg-type]
+    assert await shadow.shadow_pass(object(), presence=broken) == 2  # type: ignore[arg-type]
+    assert recorded == ["t1", "t2"]
+
+
+class _NullSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
 
 
 async def test_both_passes_keep_the_registry_router(monkeypatch):

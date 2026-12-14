@@ -15,7 +15,8 @@ from vera_shared.db.models_room import RoomTaskRow
 
 START_EPOCH = 1
 WAITING_STATUSES = ("open", "in_progress")  # blocked ждёт решения, не исполнителя
-#: голосовые просьбы (help-<command_id>) ведёт сама Вера — их не маршрутизируют
+#: голосовые просьбы (help-<command_id>) ведёт сама Вера: выборка presence их не берёт;
+#: основная (registry) и боевой проход — как прежде, чтобы не менять когорту окна сверки
 VERA_OWNED_PREFIX = "help-"
 
 
@@ -30,14 +31,12 @@ class Candidate:
 
 async def candidates(s: AsyncSession, *, room: str, since: datetime, now: datetime,
                      dispatcher_agent: str, limit: int) -> list[Candidate]:
-    """Ждущие задачи окна без исполнителя: свободные или у старого диспетчера; кроме
-    голосовых просьб, которые ведёт Вера (VERA_OWNED_PREFIX)."""
+    """Ждущие задачи окна без исполнителя: свободные или у старого диспетчера."""
     free = or_(RoomTaskRow.lease_holder.is_(None), RoomTaskRow.lease_until.is_(None),
                RoomTaskRow.lease_until <= now, RoomTaskRow.lease_holder == dispatcher_agent)
     rows = (await s.execute(select(RoomTaskRow).where(
         RoomTaskRow.room == room, RoomTaskRow.status.in_(WAITING_STATUSES),
         RoomTaskRow.created_at >= since, free,
-        ~RoomTaskRow.task_id.startswith(VERA_OWNED_PREFIX, autoescape=True),
     ).order_by(RoomTaskRow.created_at).limit(limit))).scalars().all()
     return [Candidate(r.room, r.task_id, r.project, r.created_at,
                       r.lease_holder if r.lease_until and r.lease_until > now else None)

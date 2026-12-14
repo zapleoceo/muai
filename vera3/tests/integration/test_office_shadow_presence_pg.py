@@ -1,9 +1,10 @@
-"""Две выборки тени на живом Postgres: основная (registry) пишется как прежде, вторая
-(presence) — в свою таблицу с config; help-* решений не получает; офера нет."""
+"""Две выборки тени на живом Postgres: основная (registry) пишется как прежде, включая
+help-*; вторая (presence) — те же ключи раундов и decided_at, с config, без help-*;
+офера нет."""
 from __future__ import annotations
 
 import os
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -23,7 +24,7 @@ pytestmark = [
 async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary,dot:primary")
-    monkeypatch.delenv("OFFICE_SHADOW_PRESENCE", raising=False)
+    monkeypatch.setenv("OFFICE_SHADOW_PRESENCE", "on")
     monkeypatch.delenv("OFFICE_DISPATCH_CANARY", raising=False)
     # под нагрузкой CI решение роутера дольше боевых 0,5 с; таймаут здесь не проверяется
     monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
@@ -67,19 +68,23 @@ async def test_shadow_pass_records_present_candidates_and_skips_help(pg_db):
 
     from vera_shared.office.dispatch.shadow import shadow_pass
 
-    sample = wiring.presence_sample()
+    sample = wiring.presence_sample(datetime(2026, 12, 14, 9, 30, tzinfo=UTC))
     assert sample is not None
     assert await shadow_pass(wiring.shadow_router(), presence=sample) >= 1
     assert await live.live_pass(wiring.shadow_router()) == 0
     async with pg_db() as s:
-        registry = (await s.execute(select(R.task_id, R.round, R.reason, R.executor_ids))).all()
-        presence = (await s.execute(select(P.task_id, P.round, P.reason, P.executor_ids,
-                                           P.config))).all()
+        registry = (await s.execute(select(R.task_id, R.offer_epoch, R.round, R.decided_at,
+                                           R.reason, R.executor_ids))).all()
+        presence = (await s.execute(select(P.task_id, P.offer_epoch, P.round, P.decided_at,
+                                           P.reason, P.executor_ids, P.config))).all()
         offers = (await s.execute(select(func.count()).select_from(OfficeOfferRow))).scalar_one()
-    assert {r.task_id for r in registry} == {r.task_id for r in presence} == {"office-1"}
-    assert {r.round for r in registry} == {r.round for r in presence}
+    assert {r.task_id for r in registry} == {"office-1", "help-vc-1"}
+    assert {r.task_id for r in presence} == {"office-1"}
+    office = {(r.offer_epoch, r.round, r.decided_at) for r in registry if r.task_id == "office-1"}
+    assert office == {(r.offer_epoch, r.round, r.decided_at) for r in presence}
     assert all(r.reason != "ranked" and r.executor_ids == [] for r in registry)
     assert all(r.reason == "ranked" and r.executor_ids == ["presence:claude"]
-               and r.config == "presence window=15m tiers=claude:primary,dot:primary"
+               and r.config == ("presence window=15m tiers=claude:primary,dot:primary "
+                                "on_since=2026-12-14T09:30:00Z")
                for r in presence)
     assert offers == 0

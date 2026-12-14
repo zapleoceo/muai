@@ -2,13 +2,15 @@
 реестром SOL B (каталог исполнителей и перевод принципалов в executor_id). Тест может
 подменить реестр заглушками.
 
-Основная тень и боевой проход — всегда на реестре. OFFICE_SHADOW_PRESENCE (`on` по
-умолчанию, `off`) добавляет вторую выборку тени — каталог присутствия (`presence.py`),
-она пишется в свою таблицу с настройкой в каждой строке и ничего не подменяет."""
+Основная тень и боевой проход — всегда на реестре. OFFICE_SHADOW_PRESENCE (`off` по
+умолчанию, `on`) добавляет вторую выборку тени — каталог присутствия (`presence.py`),
+она пишется в свою таблицу с настройкой и временем включения в каждой строке и ничего
+не подменяет (Dot #9572)."""
 from __future__ import annotations
 
 import logging
 import os
+from datetime import UTC, datetime
 
 from vera_shared.office.dispatch.presence import (
     PresenceDirectory,
@@ -16,7 +18,8 @@ from vera_shared.office.dispatch.presence import (
     presence_config,
 )
 from vera_shared.office.dispatch.route_adapter import SolRouter
-from vera_shared.office.dispatch.shadow import ROOM, PresenceSample
+from vera_shared.office.dispatch.shadow import ROOM
+from vera_shared.office.dispatch.shadow_presence import PresenceSample
 from vera_shared.office.ports.executor_directory import ExecutorDirectory
 from vera_shared.office.ports.routing_policy import ExecutorIndex
 from vera_shared.office.registry.directory import PgExecutorDirectory, PgExecutorIndex
@@ -35,7 +38,7 @@ def shadow_router(*, executors: ExecutorIndex | None = None,
 
 
 def presence_enabled() -> bool:
-    raw = (os.environ.get(PRESENCE_ENV) or "on").strip().lower()
+    raw = (os.environ.get(PRESENCE_ENV) or "off").strip().lower()
     if raw not in ("on", "off"):
         # Неверное значение не роняет бот (в нём голос и уведомления); выборка выключена.
         log.error("office shadow: %s must be on|off, got %r; presence sample is off",
@@ -44,8 +47,12 @@ def presence_enabled() -> bool:
     return raw == "on"
 
 
-def presence_sample() -> PresenceSample | None:
+def presence_sample(now: datetime | None = None) -> PresenceSample | None:
+    """Время включения — момент сборки выборки (старт бота с флагом on) — идёт в config."""
     if not presence_enabled():
         return None
+    since = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    log.info("office shadow: presence sample on since %s", since)
     return PresenceSample(shadow_router(executors=PresenceIndex(),
-                                        directory=PresenceDirectory(ROOM)), presence_config())
+                                        directory=PresenceDirectory(ROOM)),
+                          presence_config(since))
