@@ -49,6 +49,7 @@ class Pending:
     expires_at: datetime
     notice_message_id: int | None
     message_id: int | None
+    created_at: datetime | None = None
 
 
 def _key() -> str:
@@ -70,7 +71,7 @@ def _open(stored: str | None) -> str | None:
 def _snapshot(row: DuetPendingSend) -> Pending:
     return Pending(row.id, row.client_id, row.grant_family, row.chat_id, row.chat_title,
                    row.reply_to, _open(row.text), row.payload_hash, row.status, row.expires_at,
-                   row.notice_message_id, row.message_id)
+                   row.notice_message_id, row.message_id, row.created_at)
 
 
 def payload_hash(chat_id: int, reply_to: int | None, text: str) -> str:

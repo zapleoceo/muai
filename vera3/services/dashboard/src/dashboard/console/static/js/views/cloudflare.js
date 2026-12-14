@@ -57,3 +57,13 @@ export function cloudflareSection(onChange) {
   api.cloudflare().then(render, (failure) => section.append(h("p", { class: "error" }, failure.message)));
   return section;
 }
+
+/** Раздел «Настройки» Офиса. Поток событий очереди статус Cloudflare не меняет: перерисовка — только по «Обновить». */
+export function cloudflareView(root) {
+  const draw = () => root.replaceChildren(h("div", { class: "page" },
+    h("header", { class: "lead small" }, h("h1", {}, "Настройки пульта"),
+      h("p", {}, "Вход и разграничение доступа включены всегда. Здесь — подключения, которые пульт хранит сам.")),
+    cloudflareSection()));
+  draw();
+  return { refresh: ({ keepInput = false } = {}) => { if (!keepInput) draw(); } };
+}

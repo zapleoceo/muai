@@ -12,8 +12,13 @@ CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 READ = "telegram:read"
 SEARCH = "telegram:search"
 SEND = "telegram:send"
-SCOPES = [READ, SEARCH, SEND]
-OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND}
+# Sending without the bot button: granted only by its own consent checkbox.
+DIRECT = "telegram:send.direct"
+# Rules change how incoming messages are handled (even sent to a model): own checkbox.
+RULES = "telegram:rules"
+SCOPES = [READ, SEARCH, SEND, DIRECT, RULES]
+OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,
+              "send_direct": DIRECT}
 
 
 def pinned_client() -> str:

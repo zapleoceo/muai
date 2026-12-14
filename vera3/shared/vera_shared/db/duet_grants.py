@@ -32,8 +32,8 @@ async def current_grant(db: AsyncSession, token: str) -> DuetGrant | None:
     return _valid(row)
 
 
-async def family_may_send(db: AsyncSession, family_id: str) -> bool:
-    """Revocation deletes the whole family, so a pending send dies with its grant."""
+async def family_may_send(db: AsyncSession, family_id: str, scope: str = duet.SEND) -> bool:
+    """Revocation deletes the whole family, so a pending or direct send dies with its grant."""
     if not family_id or not duet.pinned_client():
         return False
     rows = (await db.scalars(select(RoomOAuthGrant).join(
@@ -41,7 +41,7 @@ async def family_may_send(db: AsyncSession, family_id: str) -> bool:
     ).where(RoomOAuthGrant.family_id == family_id))).all()
     for row in rows:
         grant = _valid(row)
-        if grant is not None and duet.SEND in grant.scopes:
+        if grant is not None and scope in grant.scopes:
             return True
     return False
 

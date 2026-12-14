@@ -43,7 +43,7 @@ function ask({ card, q }, reload) {
 }
 
 function figure(value, caption, tone, onclick) {
-  return h("button", { type: "button", class: "big", onclick, "data-figure": caption },
+  return h("button", { type: "button", class: "bigfig", onclick, "data-figure": caption },
     h("b", { class: tone ? `tone-${tone}` : "" }, String(value)), h("span", {}, caption));
 }
 
@@ -78,7 +78,7 @@ function wrong(groups, open) {
     h("button", { type: "button", class: "row-link", onclick: () => open("task", { room: item.room, taskId: item.task_id }) },
       h("span", { class: "row-title" }, item.title), statusPill(item))));
   const more = groups.stuck.length - WRONG_LIMIT;
-  return h("section", {}, h("h2", {}, "Что идёт не так"), h("ul", { class: "plain" }, ...rows),
+  return h("section", {}, h("h2", {}, "Что идёт не так"), h("ul", { class: "bare" }, ...rows),
     more > 0 ? h("button", { type: "button", class: "ghost", onclick: () => open("tasks", { group: "stuck" }) }, `и ещё ${more}`) : null);
 }
 
@@ -108,7 +108,7 @@ export function homeView(root, ctx) {
     return [h("div", { class: "home" },
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),
-      asks.length ? h("ul", { class: "plain asks" }, ...asks.map((a) => ask(a, reload))) : null,
+      asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
       h("div", { class: "figures3" },
         figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(groups.work.length, "в работе", "", go("work")),

@@ -1,0 +1,223 @@
+/** Стол Vera OS (по Vera Studio): док приложений внизу и одно видимое окно со «светофором»
+ * (закрыть, свернуть, развернуть) и боковой панелью разделов. От 851 px окно двигается за
+ * заголовок и тянется за угол, место помнит браузер; уже — окно во весь стол, разделы строкой.
+ * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
+import { box, button, empty, errorPanel, getStored, h, hide, icon, mark, remember, span, tool } from "../../studio/ui.js";
+import { APPS, appOf, sectionOf } from "../apps.js";
+
+const NARROW = 851;
+const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
+
+/**
+ * @param {{render: (id: string, section: string) => Promise<Node>,
+ *          mount: (section: string, view: Function, root: HTMLElement, params?: object) => {refresh: Function, aim?: Function},
+ *          onChange: () => void}} hooks render — разделы Vera Studio, mount — наши экраны Офиса
+ */
+export function desktop({ render, mount, onChange }) {
+  const wins = new Map();
+  const counters = new Map();
+  const dock = document.getElementById("dock");
+  const stage = document.getElementById("stage");
+  let active = null;
+  const state = {
+    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible,
+    focus: () => active, section: () => wins.get(active)?.section,
+  };
+
+  function bounds(w) {
+    const W = stage.clientWidth;
+    const H = stage.clientHeight;
+    const width = Math.min(W * 0.94, 1360);
+    const height = H * 0.95;
+    const [x, y, a, b] = w.rect || [(W - width) / 2, (H - height) / 2, width, height];
+    const ww = clamp(a, Math.min(615, W), W);
+    const hh = clamp(b, Math.min(H, 340), H);
+    const rect = innerWidth < NARROW || w.max ? [0, 0, W, H] : [clamp(x, 0, W - ww), clamp(y, 0, H - hh), ww, hh];
+    ["left", "top", "width", "height"].forEach((p, i) => { w.el.style[p] = `${Math.round(rect[i])}px`; });
+    w.el.classList.toggle("max", Boolean(w.max));
+  }
+
+  function drag(w, handle, resize) {
+    handle.onpointerdown = (e) => {
+      if (e.target.closest("button") || w.max || e.button || innerWidth < NARROW) return;
+      const { offsetLeft: x, offsetTop: y, offsetWidth: a, offsetHeight: b } = w.el;
+      handle.setPointerCapture(e.pointerId);
+      handle.onpointermove = (m) => {
+        const dx = m.clientX - e.clientX;
+        const dy = m.clientY - e.clientY;
+        w.rect = resize
+          ? [x, y, Math.min(stage.clientWidth - x, a + dx), Math.min(stage.clientHeight - y, b + dy)]
+          : [x + dx, y + dy, a, b];
+        bounds(w);
+      };
+      handle.onlostpointercapture = () => { handle.onpointermove = null; remember(`rect3.${w.id}`, w.rect); };
+    };
+  }
+
+  function sync() {
+    for (const w of wins.values()) w.el.hidden = w.id !== active;
+    dock.querySelectorAll("button").forEach((el) => {
+      el.classList.toggle("open", wins.has(el.dataset.id));
+      el.setAttribute("aria-pressed", String(el.dataset.id === active));
+    });
+    launcher.hidden = Boolean(active);
+  }
+
+  function reveal() {
+    active = null;
+    sync();
+    onChange();
+  }
+
+  function reset() {
+    for (const w of wins.values()) {
+      w.rect = null;
+      w.max = false;
+      remember(`rect3.${w.id}`, null);
+      bounds(w);
+    }
+    if (!active) open("office");
+  }
+
+  /** Счётчик на кнопке дока и на разделе; переживает пересоздание окна. */
+  function badge(id, section, n) {
+    counters.set(`${id}:${section}`, n);
+    paintBadges();
+  }
+
+  function paintBadges() {
+    for (const [key, n] of counters) {
+      const [id, section] = key.split(":");
+      for (const slot of [dock.querySelector(`[data-id="${id}"]`), wins.get(id)?.side.querySelector(`[data-section="${section}"]`)]) {
+        if (!slot) continue;
+        slot.querySelector(".counter")?.remove();
+        if (n) slot.append(span(String(n), "counter"));
+      }
+    }
+  }
+
+  function create(id) {
+    const app = APPS[id];
+    const w = {
+      id, section: app.sections[0][0], rect: getStored(`rect3.${id}`, null), version: 0, updated: 0,
+      body: box("content"), rendered: box("rendered"), mounted: new Map(),
+      side: h("aside", { "aria-label": "Разделы" }), panel: h("dialog", { class: "inspector" }),
+    };
+    w.body.append(w.rendered);
+    const close = () => { wins.delete(id); w.el.remove(); reveal(); };
+    const max = () => { w.max = !w.max; bounds(w); };
+    const lights = box("lights", ...[["Закрыть", "close", close], ["Свернуть", "min", reveal], ["Развернуть", "max", max]]
+      .map(([title, sym, fn]) => h("button", { type: "button", title, "aria-label": title, onclick: fn }, icon(sym, 10))));
+    const title = box("titlebar", lights, h("strong", {}, icon(app.symbol, 17), app.title),
+      box("row", tool("Обновить раздел", "refresh", () => state.reload())));
+    title.ondblclick = (e) => { if (!e.target.closest("button")) max(); };
+    const grip = box("grip");
+    w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", w.side, w.body, w.panel), grip);
+    w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
+    for (const [key, label, sym] of app.sections) {
+      const item = button(label, () => open(id, key), "item", sym);
+      item.dataset.section = key;
+      w.side.append(item);
+    }
+    w.side.append(span("", "space"), box("side-foot", icon("lock", 14), span("Пульт владельца")));
+    // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
+    w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
+      ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
+    w.side.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
+    // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
+    new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
+    stage.append(w.el);
+    wins.set(id, w);
+    drag(w, title, false);
+    drag(w, grip, true);
+    bounds(w);
+    paintBadges();
+    return w;
+  }
+
+  /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
+  function open(id, section, params) {
+    if (!APPS[id]) {
+      section = id;
+      id = appOf(section);
+    }
+    if (!id) return;
+    const isNew = !wins.has(id);
+    const w = wins.get(id) || create(id);
+    active = id;
+    sync();
+    const chosen = typeof section === "string" && sectionOf(id, section);
+    if (chosen) {
+      hide();
+      w.section = section;
+    }
+    if (isNew || chosen || w.mounted.has(w.section)) refresh(id, !chosen && !isNew, params);
+    else if (!w.panel.open && Date.now() - w.updated > 30000) refresh(id, true);
+    onChange();
+  }
+
+  /** Экран Офиса монтируется один раз; повторный показ — обновление без потери набранного. */
+  function showMounted(w, view, quiet, params, force) {
+    w.rendered.hidden = true;
+    for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
+    const slot = w.mounted.get(w.section);
+    if (slot) {
+      if (params) slot.view.aim?.(params);
+      slot.view.refresh({ keepInput: !force });
+    } else {
+      const node = h("div", { class: "ov", "data-view": w.section });
+      w.body.append(node);
+      w.mounted.set(w.section, { node, view: mount(w.section, view, node, params) });
+    }
+    if (!quiet) w.body.scrollTop = 0;
+    w.updated = Date.now();
+  }
+
+  async function refresh(id = active, quiet = false, params = null, force = false) {
+    const w = wins.get(id);
+    if (!w) return;
+    const version = ++w.version;
+    const section = w.section;
+    w.sections.value = section;
+    w.side.querySelectorAll("button").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === section));
+    if (!quiet) w.side.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const view = sectionOf(id, section)[3];
+    if (view) return showMounted(w, view, quiet, params, force);
+    for (const slot of w.mounted.values()) slot.node.hidden = true;
+    w.rendered.hidden = false;
+    const scroll = w.body.scrollTop;
+    const timer = setTimeout(() => { if (version === w.version && !quiet) w.rendered.replaceChildren(empty("Загрузка…")); }, 180);
+    try {
+      const node = await render(id, section);
+      if (version !== w.version) return;
+      w.rendered.replaceChildren(node);
+      w.body.scrollTop = quiet ? scroll : 0;
+      w.updated = Date.now();
+    } catch (err) {
+      if (version === w.version) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Все смонтированные экраны окна, и скрытые: смена области перерисовывает сводку и доску вместе. */
+  function views(id) {
+    return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
+  }
+
+  /** Живое событие очереди: видимый экран Офиса, без потери набранного. */
+  function refreshVisible() {
+    const w = wins.get(active);
+    w?.mounted.get(w.section)?.view.refresh({ keepInput: true });
+  }
+
+  addEventListener("resize", () => { for (const w of wins.values()) bounds(w); });
+  const launcher = box("launch", mark(), h("h1", {}, "Vera OS"), button("Открыть Офис", () => open("office", "summary"), "plain", "tasks"));
+  launcher.id = "launcher";
+  stage.append(launcher);
+  for (const [id, app] of Object.entries(APPS)) {
+    dock.append(h("button", { type: "button", "data-id": id, "aria-label": app.title, onclick: () => open(id) },
+      span(icon(app.symbol, 23), `app-symbol ${id}`), span(app.title)));
+  }
+  return state;
+}

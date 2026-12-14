@@ -7,9 +7,9 @@
 .lead.small p { font-size: 15px; margin-top: 6px; }
 .section-head .count { color: var(--text-3); font-weight: 500; margin-left: 8px; }
 .error { color: var(--critical); }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.story-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.plain { list-style: none; margin: 0; padding: 0; }
+.bare { list-style: none; margin: 0; padding: 0; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows > li { border-bottom: 1px solid var(--line); padding: 10px 0; }
 .rows > li:first-child { border-top: 1px solid var(--line); }

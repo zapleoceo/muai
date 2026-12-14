@@ -1,0 +1,147 @@
+# Офис v2 — исполнители брокера на сервере (вариант D, черновик)
+
+Решение владельца 13.12: основной путь «задача взята за 15 с без человека» — subscription-
+воркеры AIbroker (`agent:claude`, `agent:codex`), которые сами становятся исполнителями
+Офиса на сервере. Автономный агент на ноутбуке не делается. Условие Dot (room #8903):
+«D — отдельный профиль с минимальными правами и своими доказательствами, не общая
+папка/ключ; готовность пока не доказана». Поэтому здесь только код за флагом и
+синтетические тесты: в проде флаг пуст, доступ к проекту — `NoVerifiedAccess`.
+
+Парный черновик в репозитории брокера — ветка `feat/agent-executor-profile` (профиль
+`agent-executor`: постоянный рабочий каталог на проект, клон по удостоверению
+репозитория из конфига сервера, явный список инструментов, событие `workspace.ready`,
+`GET /v1/agent/executor/capacity`).
+
+Код — `shared/vera_shared/office/executors/`.
+
+## Флаг и принципалы
+
+`OFFICE_BROKER_EXECUTORS` (`broker_config.py`: `parse_workers`, `configured_workers`,
+`BrokerWorker`) — записи `broker-claude=claude@<account>[/n]` через запятую. Принципал
+обязан начинаться с `broker-`: он не совпадает с клиентскими `claude`/`codex`, и у
+него свои tier (`OFFICE_EXECUTOR_TIERS=broker-claude:primary`), допуски
+(`set_project_grants(..., principals=["broker-claude"])`) и отзыв. Флаг читается на
+каждом такте: пусто — ни регистрации, ни клиента брокера; снятая запись останавливает
+исполнителя (`BrokerExecutor.stop`: прогоны отменяются, задачи возвращаются `open` с
+чекпоинтом, статус `offline`). `n` — `max_parallel`, не больше 4.
+
+## Проверка доступа к проекту: `OFFICE_BROKER_PROJECT_ACCESS`
+
+`broker_config.py`: `parse_access_mode` (`AccessMode`), `configured_access`. Значения:
+
+- `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
+  `not_allowed`, прогон не ставится. Так в проде.
+- `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`) из PR
+  проверяющего (`office-v2-workspace-verifier`, `docs/office-workspace-access.md` в той ветке).
+  Статического импорта нет: класс грузится лениво через `importlib`
+  (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
+  `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
+  `RuntimeError` — старт падает громко, а не уходит молча в `NoVerifiedAccess`.
+- Любое другое значение — `ValueError` при старте.
+
+Флаг читается один раз — при создании `BrokerExecutors` (и `BrokerExecutor` без явного
+`access`), а не на каждом такте: смена требует рестарта. Включение `attested` —
+отдельное решение владельца после влития проверяющего.
+
+## Поток
+
+`BrokerExecutors` (`broker_runner.py`) — цикл: `reconcile` по флагу, затем `tick`
+каждого `BrokerExecutor` (`broker_adapter.py`). Всё — вызовы сервисов в процессе, без MCP:
+
+1. `register` — `register_instance` (экземпляр аренды под принципалом `broker-*`) и
+   `office_hello` (`runtime=aibroker-claude`, `machine=server`, заявка проектов — из
+   ёмкости брокера; заявка в снимок не идёт).
+2. `tick` → `office_wait`. На пробу живости исполнитель отвечает challenge только если
+   брокер сейчас отвечает (`capacity`); недоступный брокер — проба без ответа, ready нет.
+   Устаревший handle (`StaleInstance`) — новый экземпляр; `HelloRequired` — повтор hello.
+3. Офер → `consider`. Офер непрозрачен (id и эпоха, Dot #8939), поэтому до accept задача
+   не читается, а `capacity_decline` сверяет только свободный слот брокера:
+   - профиль выключен — `office_decline other`;
+   - свои прогоны заняли `max_parallel` или у брокера `free == 0` — `busy`, а если при
+     этом `waiting_quota > 0` — `quota`;
+   - сам запрос ёмкости отказан — `refusal_decline` по коду `BrokerRefused`: 503
+     (`disabled`) и 403 (`not_allowed`) — `other`, как выключенный профиль (кода
+     `disabled` в `office_decline` нет, а `busy` соврал бы, что профиль просто занят),
+     429 — `quota`, недоступность и прочее — `busy`.
+   Обе функции — `broker_decline.py`. Проба при отказе ёмкости остаётся без ответа и
+   истекает на сервере сама (`PROBE_TTL`): ready не выставляется.
+   Иначе — тот же CAS `office_accept` (`access` — порт `ProjectAccess`; по умолчанию
+   `NoVerifiedAccess`, то есть `not_allowed`, и прогон не ставится; `attested` — см.
+   `OFFICE_BROKER_PROJECT_ACCESS`). Только после accept
+   задача читается `offered_task` (`broker_repo.py`, `OfferedTask`). Проекта нет в
+   `projects` профиля — сразу fenced release в `open` с чекпоинтом.
+4. После accept — прогон брокера (`BrokerRunRequest`, промпт `task_prompt`,
+   `idempotency_key = office:<room>:<task>:<fencing>`: повтор не ставит второй прогон).
+   Отказ брокера — сразу fenced release `open` с чекпоинтом.
+5. `pump` → `pump_run` (`broker_runs.py`, `ActiveRun`, `LeaseHolder`): события прогона
+   переводятся `progress_text` (`broker_progress.py`) в `room_task_progress` (`report`)
+   — старт, рабочий каталог и коммит, инструменты, файлы, ожидание квоты. Текст модели
+   (`message.delta`) и `usage` в задачу не идут. Аренда продлевается heartbeat раз в
+   треть `LEASE_S` (900 с). Каждая запись — под `held_row` с instance и fencing.
+6. Конец (`outcome_of` → `RunOutcome`, `checkpoint_note`, `release_run`):
+   - `failed`, `timed_out`, `cancelled`, прогон без терминала — release `open`;
+   - `run.waiting_quota` — прогон отменяется и release `open`: задача уходит другому
+     исполнителю, а не ждёт сброса квоты;
+   - `completed` — release `blocked` с итогом в чекпоинте: исполнитель профиля ничего не
+     пушит, результат ждёт проверки; закрытие `done` — отдельное решение владельца.
+   Потерянная аренда (`StaleLease`) — прогон брокера отменяется, в задачу ничего не пишется.
+   Тихий прогон без событий в задачу не пишет и `StaleLease` бы не увидел, поэтому
+   `pump_run` на каждом такте до чтения событий сверяет аренду `lease_held` — тем же
+   `held_row` (principal, instance, epoch, fencing, `lease_until`). Истекла аренда или
+   задачу взял другой держатель с бо́льшим fencing — прогон отменяется сразу (один
+   `cancel`, WARNING в журнал), снимается с учёта, в задачу ничего не пишется.
+
+## Порт брокера
+
+`broker_port.py`: `BrokerJobs` (`capacity`, `submit`, `events`, `cancel`),
+`BrokerCapacity`, `BrokerRunRequest`, `BrokerEvent`, `BrokerEvents`, `BrokerRefused`
+(только код: busy/quota/not_allowed/no_repo/disabled/unavailable).
+
+`HttpBrokerJobs` (`broker_http.py`) ходит в `/v1/agent/runs` брокера с
+`profile=agent-executor` и `project_key`, а не в `/v1/jobs`: у прогона есть журнал
+событий (`/v1/agent/runs/{id}/events`), у чатового `/v1/jobs` его нет. Ключ —
+`OFFICE_BROKER_EXECUTOR_KEY`, отдельный проект брокера только со scope `llm:agent` и
+разрешённым профилем; общий `BROKER_PROJECT_KEY` Веры не используется. URL —
+`OFFICE_BROKER_URL`, только https, без переадресаций. Коды ответа → отказ —
+`refusal_for` (403 not_allowed, 409 busy, 422 no_repo, 429 quota, 503 disabled); ни ключ,
+ни текст ответа в журнал и в отказ не попадают.
+
+## Доказательство доступа к проекту (шов)
+
+Проверяющий для D — рабочий каталог, которым управляет брокер. Событие прогона
+`workspace.ready` (`project_key`, `head_sha`, `branch`) переводится `evidence_from` в
+`WorkspaceEvidence` (принципал, экземпляр, эпоха, `workspace_id_of` =
+`aibroker:<capability>:<project>` — один каталог на воркер и проект) и отдаётся
+`WorkspaceEvidenceSink`. `binding_for` строит из него `AccessBinding` контракта
+([office-registry-adapter.md](./office-registry-adapter.md#контракт-доверенной-проверки-черновик-синтетическая-заглушка)).
+
+Само событие доступом не является: оно не подписано и не привязано к nonce сервера.
+Принимать и подписывать результат будет PG-проверяющий из параллельного PR
+(`office-v2-workspace-verifier`): он реализует `WorkspaceEvidenceSink`, выдаёт
+`AccessChallenge` под привязку и отдаёт проект в `ProjectAccess.verified`. Здесь он не
+дублируется. В проде — `DiscardEvidence` и `NoVerifiedAccess`.
+
+## Что нужно решить владельцу до включения
+
+- Проект брокера для `OFFICE_BROKER_EXECUTOR_KEY` (scope `llm:agent`, профиль разрешён
+  только ему) и ключ в `.env` сервера.
+- Удостоверение репозитория на стороне брокера (по имени из конфига брокера, своё на
+  каждый репозиторий, только чтение или push в ветки — решение) и сетевой выход
+  воркеров брокера к GitHub — см. парный PR брокера.
+- Tier и допуски принципалов `broker-claude` / `broker-codex`.
+- Подключение цикла `BrokerExecutors.run_forever` к сервису (в этом PR не подключён).
+- Что считать закрытием прогона `completed` (сейчас — `blocked` и проверка человеком).
+
+## Тесты
+
+`tests/unit/test_office_broker_executor.py` (SQLite, фейк `tests/office_broker_fake.py`):
+отдельный принципал и tier, проба → ready только при живом брокере, accept при ёмкости и
+один прогон, decline busy/quota/no_repo, отказ ёмкости 503 → decline `other`, а не `busy`, `NoVerifiedAccess` не даёт прогона, события →
+progress и свидетельство рабочего каталога, перехваченная аренда → отмена прогона без
+записи, тихий прогон после истечения или перехвата аренды → одна отмена на следующем
+такте без записи и без второго прогона, сбой/квота/завершение → fenced release с чекпоинтом, отказ брокера → задача
+возвращается, пустой флаг — ничего, снятие флага — offline;
+`OFFICE_BROKER_PROJECT_ACCESS`: по умолчанию `NoVerifiedAccess`, разбор значений,
+`attested` грузит класс лениво, без модуля — `RuntimeError` при создании цикла.
+`tests/unit/test_office_broker_http.py` — HTTP-клиент на `httpx.MockTransport` и перевод
+событий.

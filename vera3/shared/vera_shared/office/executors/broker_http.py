@@ -1,0 +1,94 @@
+"""HTTP-клиент порта BrokerJobs поверх `/v1/agent/runs` AIbroker (profile=agent-executor).
+
+Ключ — отдельный проект брокера только со scope `llm:agent` и разрешённым профилем
+(`OFFICE_BROKER_EXECUTOR_KEY`), не общий ключ Веры (`BROKER_PROJECT_KEY`). Ни ключ, ни
+текст ответа брокера в журнал и в отказ не попадают: отказ — только код."""
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+import httpx
+
+from vera_shared.office.executors.broker_port import (
+    PROFILE,
+    BrokerCapacity,
+    BrokerEvent,
+    BrokerEvents,
+    BrokerRefused,
+    BrokerRunRequest,
+    RefusalCode,
+)
+
+log = logging.getLogger(__name__)
+
+URL_ENV = "OFFICE_BROKER_URL"
+KEY_ENV = "OFFICE_BROKER_EXECUTOR_KEY"
+TIMEOUT_S = 20.0
+_REFUSALS: dict[int, RefusalCode] = {403: "not_allowed", 409: "busy", 422: "no_repo",
+                                     429: "quota", 503: "disabled"}
+
+
+def refusal_for(status: int) -> RefusalCode:
+    return _REFUSALS.get(status, "unavailable")
+
+
+class HttpBrokerJobs:
+    def __init__(self, base_url: str | None = None, project_key: str | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._url = (base_url or os.environ.get(URL_ENV, "")).rstrip("/")
+        self._key = project_key or os.environ.get(KEY_ENV, "")
+        if not self._url.startswith("https://") and transport is None:
+            raise ValueError(f"{URL_ENV} must be an https URL")
+        if not self._key:
+            raise ValueError(f"{KEY_ENV} is required for broker executors")
+        self._transport = transport
+
+    async def _call(self, method: str, path: str, **kw: Any) -> dict[str, Any]:
+        async with httpx.AsyncClient(base_url=self._url, timeout=TIMEOUT_S,
+                                     headers={"X-Project-Key": self._key},
+                                     transport=self._transport,
+                                     follow_redirects=False) as c:
+            try:
+                r = await c.request(method, path, **kw)
+            except httpx.HTTPError as exc:
+                log.warning("broker %s %s: %s", method, path, type(exc).__name__)
+                raise BrokerRefused("unavailable") from None
+        if r.status_code >= 400:
+            log.warning("broker %s %s -> %s", method, path, r.status_code)
+            raise BrokerRefused(refusal_for(r.status_code))
+        data = r.json()
+        if not isinstance(data, dict):
+            raise BrokerRefused("unavailable")
+        return data
+
+    async def capacity(self, capability: str) -> BrokerCapacity:
+        d = await self._call("GET", "/v1/agent/executor/capacity",
+                             params={"capability": capability})
+        return BrokerCapacity(capability=capability, enabled=bool(d.get("enabled")),
+                              slots=int(d.get("slots", 0)), in_flight=int(d.get("in_flight", 0)),
+                              waiting_quota=int(d.get("waiting_quota", 0)),
+                              free=int(d.get("free", 0)),
+                              projects=frozenset(str(p) for p in d.get("projects") or ()))
+
+    async def submit(self, req: BrokerRunRequest) -> int:
+        body: dict[str, Any] = {
+            "capability": req.capability, "prompt": req.prompt, "task_id": req.task_id,
+            "account_id": req.account_id, "idempotency_key": req.idempotency_key,
+            "wall_timeout_s": req.wall_timeout_s, "idle_timeout_s": req.idle_timeout_s,
+            "profile": PROFILE, "project_key": req.project_key}
+        if req.model:
+            body["model"] = req.model
+        return int((await self._call("POST", "/v1/agent/runs", json=body))["run_id"])
+
+    async def events(self, run_id: int, after_seq: int) -> BrokerEvents:
+        d = await self._call("GET", f"/v1/agent/runs/{int(run_id)}/events",
+                             params={"after_seq": after_seq})
+        items = tuple(BrokerEvent(int(e["seq"]), str(e["type"]), dict(e.get("payload") or {}))
+                      for e in d.get("events") or ())
+        return BrokerEvents(items, int(d.get("next_after_seq", after_seq)),
+                            bool(d.get("finished")))
+
+    async def cancel(self, run_id: int) -> None:
+        await self._call("POST", f"/v1/agent/runs/{int(run_id)}/cancel")

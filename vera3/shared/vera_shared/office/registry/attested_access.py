@@ -30,6 +30,22 @@ def _aware(at: datetime) -> bool:
     return at.utcoffset() is not None
 
 
+def check_attestation_shape(room: str, att: AccessAttestation, challenge: AccessChallenge,
+                            now: datetime) -> None:
+    """Проверки формы результата против выданного nonce; общие для памяти и Postgres."""
+    if att.binding.room != room:
+        raise AttestationRejected("foreign_room")
+    if att.binding != challenge.binding:
+        raise AttestationRejected("binding_mismatch")
+    if not (_aware(att.verified_at) and _aware(att.expires_at)) or (
+            att.verified_at < challenge.issued_at or att.verified_at > now):
+        raise AttestationRejected("bad_time")
+    if att.expires_at <= now:
+        raise AttestationRejected("expired")
+    if att.expires_at - att.verified_at > MAX_ATTESTATION_TTL:
+        raise AttestationRejected("ttl_too_long")
+
+
 class AttestedAccess:
     def __init__(self, room: str, verifiers: list[WorkspaceVerifier],
                  current: CurrentBindings) -> None:
@@ -63,26 +79,12 @@ class AttestedAccess:
                 and await cur.instance_owner(b.instance_id) == (b.principal, b.epoch)
                 and await cur.workspace_owner(b.workspace_id) == (b.principal, b.instance_id))
 
-    def _check_shape(self, att: AccessAttestation, challenge: AccessChallenge,
-                     now: datetime) -> None:
-        if att.binding.room != self._room:
-            raise AttestationRejected("foreign_room")
-        if att.binding != challenge.binding:
-            raise AttestationRejected("binding_mismatch")
-        if not (_aware(att.verified_at) and _aware(att.expires_at)) or (
-                att.verified_at < challenge.issued_at or att.verified_at > now):
-            raise AttestationRejected("bad_time")
-        if att.expires_at <= now:
-            raise AttestationRejected("expired")
-        if att.expires_at - att.verified_at > MAX_ATTESTATION_TTL:
-            raise AttestationRejected("ttl_too_long")
-
     async def accept(self, att: AccessAttestation, now: datetime) -> None:
         """Nonce расходуется при первой попытке — и удачной, и нет: повтор не пройдёт."""
         challenge = self._pending.pop(att.nonce, None)
         if challenge is None or challenge.expires_at <= now:
             raise AttestationRejected("unknown_nonce")
-        self._check_shape(att, challenge, now)
+        check_attestation_shape(self._room, att, challenge, now)
         verifier = self._verifiers.get(att.verifier_id)
         if verifier is None:
             raise AttestationRejected("untrusted_verifier")

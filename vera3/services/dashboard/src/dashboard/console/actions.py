@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
-from dashboard.console import deps, session
+from dashboard.console import deps, protected, session
 from dashboard.console.contracts import GuardMode
 from dashboard.console.ports import (
     GuardConflict,
@@ -17,6 +17,7 @@ from dashboard.console.ports import (
     GuardStore,
     NotAvailable,
 )
+from dashboard.console.queue_view import task_card
 from dashboard.csrf import same_origin_or_403
 from dashboard.tasks_service import (
     owner_move,
@@ -31,6 +32,22 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "cross-origin request refused")
 
 
+async def writable_task(room: str, task_id: str) -> None:
+    """Every owner write to a task, classic console and Studio alike, passes here first."""
+    task = await task_card(room, task_id)
+    if task is None:
+        raise HTTPException(404, "задача не найдена")
+    if protected.is_protected_task(task.item.project, task_id):
+        raise HTTPException(403, protected.TASK_REFUSED)
+
+
+def editable_guard(key: str) -> None:
+    if protected.is_protected_guard(key):
+        raise HTTPException(403, protected.GUARD_REFUSED)
+
+
+TASK_WRITE = [Depends(writable_task)]
+GUARD_WRITE = [Depends(editable_guard)]
 router = APIRouter(prefix="/console/api", dependencies=[
     Depends(session.require_console), Depends(require_same_origin)])
 
@@ -66,12 +83,12 @@ async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     return {"ok": True}
 
 
-@router.post("/tasks/{room}/{task_id}/answer")
+@router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)
 async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
     return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
 
 
-@router.post("/tasks/{room}/{task_id}/actions/{action}")
+@router.post("/tasks/{room}/{task_id}/actions/{action}", dependencies=TASK_WRITE)
 async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
@@ -86,14 +103,14 @@ async def task_action(room: str, task_id: str, action: str, body: ReasonBody) ->
     return await _run(calls[action])
 
 
-@router.post("/guards/{key}")
+@router.post("/guards/{key}", dependencies=GUARD_WRITE)
 async def set_guard(key: str, body: GuardBody,
                     store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
     return await _run(lambda: store.set_mode(
         key, body.mode, reason=body.reason, expected_version=body.expected_version))
 
 
-@router.post("/guards/{key}/rollback")
+@router.post("/guards/{key}/rollback", dependencies=GUARD_WRITE)
 async def rollback_guard(
         key: str, body: RollbackBody,
         store: Annotated[GuardStore, Depends(deps.guard_store)]) -> dict[str, bool]:
