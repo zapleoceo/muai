@@ -148,13 +148,15 @@ def _data(o: OfficeOfferRow) -> dict[str, object]:
             "executor_id": o.executor_id, "round": o.round}
 
 
-async def run_forever(router: Router) -> None:
+async def run_forever(router: Router, shadow_router: Router | None = None) -> None:
     """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы —
-    только при непустой канарейке. Сбой одного прохода не валит другой."""
+    только при непустой канарейке. Сбой одного прохода не валит другой. shadow_router —
+    свой каталог для тени (wiring.shadow_only_router); оферы всегда через router."""
     while True:
-        for name, one_pass in (("shadow", shadow_pass), ("live", live_pass)):
+        for name, one_pass, routed in (("shadow", shadow_pass, shadow_router or router),
+                                       ("live", live_pass, router)):
             try:
-                await one_pass(router)
+                await one_pass(routed)
             except asyncio.CancelledError:
                 raise
             except Exception:

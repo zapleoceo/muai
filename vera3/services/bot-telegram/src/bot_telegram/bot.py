@@ -13,7 +13,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
-from vera_shared.office.dispatch.wiring import shadow_router
+from vera_shared.office.dispatch.wiring import shadow_only_router, shadow_router
 from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.telegram_react import settings as react_settings
@@ -215,7 +215,7 @@ async def main():
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
     if office_mode == "shadow":
-        workers.append(asyncio.create_task(office_dispatch.run_forever(shadow_router()),
+        workers.append(asyncio.create_task(office_dispatch.run_forever(shadow_router(), shadow_only_router()),
                                            name="office-dispatch-shadow"))
     if stall_worker.enabled():
         workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),

@@ -49,6 +49,37 @@
 или проход после рестарта не дают дублей (`shadow_repo.recorded_rounds` — уже
 записанные). Задержка тени видна как `decided_at - due_at`.
 
+## Каталог тени: присутствие в комнате (`OFFICE_SHADOW_DIRECTORY`)
+
+Находка теневой сверки 14.12: реестр SOL B пуст, пока исполнители не ходят в
+`office_hello`/`office_wait` (runner выключен, Dot не регистрируется вовсе), а каталог
+реестра без доверенной проверки доступа не даёт проектов. Поэтому тень на реестре всегда
+отвечала `none_eligible`/`none_authorized`, и сверка «кандидаты тени ↔ фактический
+исполнитель» ничего не доказывала.
+
+`OFFICE_SHADOW_DIRECTORY` выбирает каталог **только для теневого прохода**
+(`wiring.shadow_only_router`, `wiring.shadow_directory`; значения `SHADOW_DIRECTORIES`):
+
+- `presence` (по умолчанию) — `office/dispatch/presence.py`: `PresenceDirectory` и
+  `PresenceIndex`. Принципалы — ключи `OFFICE_EXECUTOR_TIERS`; executor_id —
+  `presence:<принципал>` (`presence_id`, префикс `PREFIX`). Готов, если за
+  `PRESENCE_WINDOW` (15 мин) писал в комнату или работал с задачами
+  (`presence_repo.last_seen`: `room_messages.from_agent`, `room_task_events.agent`);
+  `ready_until` = последняя активность + окно. Проекты — те, куда принципала пускает
+  текущая версия допуска (`presence_repo.granted_projects`); живые аренды —
+  `presence_repo.live_leases`; предела параллельности тень не выдумывает (`UNBOUNDED`).
+  Это заявка, а не проверка доступа: такой каталог никогда не попадает в боевой проход.
+- `registry` — реестр SOL B, как у боевого прохода (поведение до этой правки).
+
+Неверное значение не роняет бот (в нём голос и уведомления): ERROR в лог, тень на
+реестре. `live.run_forever(router, shadow_router)` гоняет тень через `shadow_router`, а
+оферы — всегда через `router` (реестр); `bot.py` передаёт `shadow_router()` и
+`shadow_only_router()`.
+
+**Голосовые просьбы не маршрутизируются.** Задачи `help-<command_id>` ведёт сама Вера
+(легаси-держатель `vera`), поэтому `shadow_repo.candidates` их не берёт
+(`VERA_OWNED_PREFIX`) — ни в тень, ни в боевой проход.
+
 ## Стык с маршрутизацией
 
 Порт `Router` (`office/ports/router.py`): `decide(RouteContext(room, task_id, project,
