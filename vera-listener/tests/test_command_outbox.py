@@ -126,8 +126,9 @@ class _Transcriber:
         return [Segment(at=0.0, end=4.0, text=self.text)]
 
 
-def _listener(tmp_path, text: str) -> Listener:
-    listener = Listener(replace(Config(root=tmp_path, internal_secret="x")))
+def _listener(tmp_path, text: str, audio_token: str = "") -> Listener:
+    listener = Listener(replace(Config(root=tmp_path, internal_secret="x"),
+                                audio_token=audio_token))
     listener.transcriber = _Transcriber(text)
     listener.segmenter.feed(0.0, MIC, True, app="zoom.exe", window_title="Созвон")
     listener._ensure_open()
@@ -149,7 +150,7 @@ def test_mic_phrase_reaches_the_command_queue(tmp_path):
 
 
 def test_command_carries_the_mic_clip_of_the_request(tmp_path):
-    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне")
+    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне", audio_token="t")
     for i in range(int(20.0 / 0.032)):
         listener.mic_ring.push(listener._session_zero + i * 0.032, b"\0" * 1024)
     listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
@@ -162,7 +163,7 @@ def test_command_carries_the_mic_clip_of_the_request(tmp_path):
 
 
 def test_command_without_mic_audio_goes_as_before(tmp_path):
-    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне")
+    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне", audio_token="t")
     listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
     [path] = listener.commands.ready()
     assert "audio" not in json.loads(path.read_text(encoding="utf-8"))
