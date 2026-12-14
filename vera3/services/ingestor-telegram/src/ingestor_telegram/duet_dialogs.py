@@ -46,6 +46,11 @@ async def _dialog(client: TelegramClient, chat_id: int) -> Any:
     raise Denied(404, "dialog_not_found")
 
 
+async def find_dialog(client: TelegramClient, chat_id: int) -> Any:
+    """One of the owner's own dialogs, or Denied 404."""
+    return await _dialog(client, chat_id)
+
+
 def _message(message: Any) -> dict[str, Any]:
     return {"id": message.id, "chat_id": message.chat_id, "sender_id": message.sender_id,
             "from_self": bool(message.out), "text": message.raw_text or "",
@@ -85,6 +90,13 @@ async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
 async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
                         last_check: Callable[[], Awaitable[None]]) -> int:
     """Send what the owner approved with the bot button; returns the new message id."""
+    message_id, _ = await send_checked(client, chat_id, text, reply_to, last_check)
+    return message_id
+
+
+async def send_checked(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
+                       last_check: Callable[[], Awaitable[None]]) -> tuple[int, str]:
+    """Existing dialog, Office policy, then last_check right before Telegram: (id, chat title)."""
     dialog = await _dialog(client, chat_id)
     decision = await check_action(GuardAction(
         kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
@@ -94,4 +106,4 @@ async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_t
     await last_check()
     message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
                                         parse_mode=None, link_preview=False)
-    return int(message.id)
+    return int(message.id), str(dialog.name or "")

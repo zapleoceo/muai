@@ -1,12 +1,14 @@
-"""Таблицы пульта: вход (072), секреты владельца (078), отозванные входы (081)."""
+"""Таблицы пульта: вход (072), секреты владельца (078), отозванные входы (081), Студия (084)."""
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import BigInteger, DateTime, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
+from vera_shared.db.models import JsonType
 
 
 class ConsoleSsoRedemptionRow(Base):
@@ -42,3 +44,16 @@ class ConsoleRevokedSessionRow(Base):
     sid: Mapped[str] = mapped_column(String(32), primary_key=True)
     revoked_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now())
+
+
+class ConsoleStudioItemRow(Base):
+    """Документ Студии (миграция 084): kind — policy, plan, run или attempt; id — ключ внутри kind.
+
+    Индексы по body->>'at' и уникальный body->>'job_id' попыток — только в миграции:
+    выражения над JSONB, SQLite в тестах их не строит.
+    """
+    __tablename__ = "console_studio_items"
+
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    body: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False)

@@ -1,0 +1,72 @@
+"""Порт к AIbroker для серверных исполнителей: ёмкость профиля agent-executor, запуск
+прогона в изолированном рабочем каталоге проекта, события прогона и отмена.
+
+Контракт — `/v1/agent/runs` брокера с `profile=agent-executor` (у прогона есть журнал
+событий; `/v1/jobs` — чатовый контракт без событий). Реализации: `HttpBrokerJobs`
+(broker_http.py) и фейк в тестах."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol, runtime_checkable
+
+PROFILE = "agent-executor"
+TERMINAL_EVENTS = frozenset({"run.completed", "run.failed", "run.cancelled", "run.timed_out"})
+
+RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable"]
+
+
+class BrokerRefused(RuntimeError):
+    """Брокер не принял прогон; `code` — короткая причина без текста ответа."""
+
+    def __init__(self, code: RefusalCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BrokerCapacity:
+    capability: str
+    enabled: bool
+    slots: int
+    in_flight: int
+    waiting_quota: int
+    free: int
+    projects: frozenset[str]
+
+
+@dataclass(frozen=True)
+class BrokerRunRequest:
+    capability: str
+    account_id: str
+    project_key: str
+    task_id: str
+    prompt: str
+    idempotency_key: str
+    wall_timeout_s: int = 3600
+    idle_timeout_s: int = 600
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class BrokerEvent:
+    seq: int
+    type: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BrokerEvents:
+    events: tuple[BrokerEvent, ...]
+    next_after_seq: int
+    finished: bool
+
+
+@runtime_checkable
+class BrokerJobs(Protocol):
+    async def capacity(self, capability: str) -> BrokerCapacity: ...
+
+    async def submit(self, req: BrokerRunRequest) -> int: ...
+
+    async def events(self, run_id: int, after_seq: int) -> BrokerEvents: ...
+
+    async def cancel(self, run_id: int) -> None: ...

@@ -28,7 +28,7 @@ function person(e, open) {
   }, h("span", { class: "row-title" }, t.title))));
   return h("li", { class: "person", "data-agent": e.agent },
     h("p", {}, h("b", {}, agentName(e.agent)), " ", h("span", { class: `status tone-${state.tone}` }, state.word + seen)),
-    work.length ? h("ul", { class: "plain" }, ...work) : null,
+    work.length ? h("ul", { class: "bare" }, ...work) : null,
     more > 0 ? h("p", { class: "faint" }, `и ещё ${more}`) : null);
 }
 
@@ -45,7 +45,7 @@ export function executorsView(root, { open }) {
     const people = overview.executors;
     if (!people.length) return [h("div", { class: "page" }, h("p", { class: "muted" }, "За неделю никто не работал."))];
     return [h("div", { class: "page" }, lead(people),
-      h("ul", { class: "plain people" }, ...people.map((e) => person(e, open))),
+      h("ul", { class: "bare people" }, ...people.map((e) => person(e, open))),
       weekChart(people))];
   });
 }

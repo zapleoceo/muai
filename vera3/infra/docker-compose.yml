@@ -304,6 +304,14 @@ services:
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Реакция Веры на новые входящие Telegram по правилам владельца; 0 — цикл не запускается.
+      TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
+      TELEGRAM_REACT_NOTIFY_PER_HOUR: ${TELEGRAM_REACT_NOTIFY_PER_HOUR:-60}
+      TELEGRAM_REACT_DRAFT_PER_HOUR: ${TELEGRAM_REACT_DRAFT_PER_HOUR:-20}
+      TELEGRAM_REACT_MAX_AGE_MINUTES: ${TELEGRAM_REACT_MAX_AGE_MINUTES:-60}
+      # reply drafts of rules with allow_llm (docs/telegram-react.md)
+      BROKER_URL: ${BROKER_URL:-}
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       VOICE_RESULT_DELIVERY_SINCE: ${VOICE_RESULT_DELIVERY_SINCE:-}
       SEARCH_URL: http://brain-search:8000
       GATEWAY_URL: http://gateway:8000
@@ -363,6 +371,9 @@ services:
       TG_SEND_ALLOWED_CHATS: ${TG_SEND_ALLOWED_CHATS:-}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Прямая отправка Claude Duet (telegram:send.direct): лимит на коннектор.
+      TELEGRAM_DUET_DIRECT_PER_MINUTE: ${TELEGRAM_DUET_DIRECT_PER_MINUTE:-10}
+      TELEGRAM_DUET_DIRECT_PER_DAY: ${TELEGRAM_DUET_DIRECT_PER_DAY:-100}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
     volumes:
@@ -527,9 +538,14 @@ services:
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
+      # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
+      CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}
+      OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
+      OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
+      OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

@@ -1,0 +1,137 @@
+/** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
+import { h } from "../js/dom.js";
+export { h };
+const glyphs = {
+  team:"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 4a3.5 3.5 0 0 1 0 7m1 4q4 1 4 5",
+  zones:"M12 3 1.8 8.5 12 14l10.2-5.5ZM2 13l10 5 10-5M2 17l10 5 10-5",
+  overview:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  tasks:"M8 4H5a2 2 0 0 0-2 2v14q0 2 2 2h14q2 0 2-2V6q0-2-2-2h-3 M8 2h8v5H8zM7 14l3 3 7-7",
+  broker:"M2 12h5l3-9 4 18 3-9h5",
+  vera:"M12 2Q11 11 2 12q9 1 10 10 1-9 10-10Q13 11 12 2ZM19 2v5m-2.5-2.5h5M5 18v4m-2-2h4",
+  exec:"M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 22h8m-4-4v4M6 8l3 3-3 3m6 0h5",
+  jobs:"M4 5h16M4 12h9M4 19h8M17 10l6 5-6 5Z",
+  lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+  help:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9q1-4 5-2 3 3-1.5 5.5L12 14M12 17h.01",
+  moon:"M20.5 14.5A9.5 9.5 0 0 1 9.5 3a9.5 9.5 0 1 0 11 11.5Z",
+  plus:"M5 12h14M12 5v14",close:"M5 5l14 14M19 5 5 19",min:"M5 12h14",
+  max:"M5 11V5h6m2 14h6v-6M5 5l14 14",next:"m9 5 7 7-7 7",down:"m6 9 6 6 6-6",
+  external:"M10 5H4v15h15v-6m-9 0L21 3m-8 0h8v8",
+  refresh:"M20 10a8.5 8.5 0 1 0-.5 6M20 4v6h-6",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6",
+  play:"M6 3l14 9-14 9Z",pause:"M8 4v16m8-16v16",
+  edit:"m4 15 12-12 5 5-12 12-6 1ZM13 6l5 5",
+  clock:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2",
+  settings:"M3 6h10m4 0h4M3 12h4m4 0h10M3 18h9m4 0h5M13 4h4v4h-4zM7 10h4v4H7zM12 16h4v4h-4z",
+  exit:"M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5",check:"M4 12l5 5L20 6",
+  windows:"M3 5h13v12H3zM17 8h4v12H8v-2",
+  links:"M10 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2m2 5a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
+  globe:"M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
+  gauge:"M12 14l4-4M3.3 17a9 9 0 1 1 17.4 0",
+  cloud:"M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19 10a4 4 0 0 1 0 8Z"
+};
+export const $=s=>document.querySelector(s);
+export const box=(cls,...kids)=>h("div",{class:cls},...kids);
+export const span=(str,cls="")=>h("span",{class:cls},str);
+export const sub=str=>h("small",{},str);
+export function svg(tag,attrs,...kids){
+  const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+  el.append(...kids);return el;
+}
+export function icon(name,size=18){
+  return svg("svg",{width:size,height:size,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",
+    "stroke-linecap":"round","stroke-linejoin":"round","stroke-width":size<=13?2.5:1.8,"aria-hidden":"true"},svg("path",{d:glyphs[name]||glyphs.vera}));
+}
+export const button=(text,fn,cls="",symbol="")=>h("button",{type:"button",class:cls,onclick:fn},symbol&&icon(symbol),text);
+export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":label,title:label,class:"tool",onclick:fn},icon(symbol,17));
+export const mark=()=>h("img",{src:"static/studio/mark.svg",alt:""});
+export const empty=msg=>box("empty",msg);
+export const number=n=>n==null?"—":new Intl.NumberFormat("ru").format(n);
+export const usd=n=>n==null?"—":Number(n).toLocaleString("ru",{minimumFractionDigits:2,maximumFractionDigits:3})+" $";
+export const stamp=s=>s?new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s)?s:s+"Z").toLocaleString("ru",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):"—";
+export function face(id){
+  const n=Array.from(id).reduce((v,c)=>v*31+c.charCodeAt(0)>>>0,0);
+  const item=box("face f"+({atlas:0,pixel:4,pulse:1,luna:5,iris:3,prism:2}[id.replace(/^staff-/,"")]??n%6),box("bot",box("visor",span(""),span(""))));
+  item.setAttribute("aria-hidden","true");return item;
+}
+export function tabs(items,active,onpick){
+  return box("tabs",...items.map(([id,label])=>h("button",{type:"button","aria-pressed":String(active===id),
+    onclick:()=>onpick(id)},label)));
+}
+export const label=(txt,control,help)=>h("label",{class:"field"},span(txt),control,help&&sub(help));
+export const input=(placeholder,p={})=>h("input",{type:"text",placeholder,...p});
+export function select(items,value){
+  const el=h("select",{},...items.map(([id,txt])=>h("option",{value:id},txt)));
+  if(value!=null) el.value=value;
+  return el;
+}
+export function getStored(k,def){
+  try{return JSON.parse(localStorage.getItem("vera-os."+k))??def;}catch{return def;}
+}
+export function remember(k,v){try{localStorage.setItem("vera-os."+k,JSON.stringify(v));}catch{/* private tab */}}
+let timer;
+export function toast(msg){
+  const el=$("#toast"); el.textContent=msg;el.hidden=false;clearTimeout(timer);
+  timer=setTimeout(()=>el.hidden=true,3300);
+}
+const activePanel=()=>$(".win:not([hidden]) .inspector");
+export function back(){
+  const dlg=activePanel();
+  if(!dlg?.open)return;
+  const old=dlg.trail?.pop();
+  if(!old){hide();return;}
+  dlg.replaceChildren(...old.nodes);dlg.scrollTop=old.scroll;dlg.querySelector('.body')?.dispatchEvent(new Event('resume'));
+}
+export function modal(title,...kids){
+  const dlg=activePanel();
+  const body=box("body",...kids);
+  if(!dlg)return body;
+  if(!dlg.open)dlg.trail=[];
+  else {clearTimeout(dlg.querySelector('.body')?.timer);dlg.trail.push({nodes:[...dlg.childNodes],scroll:dlg.scrollTop});}
+  const prev=button("Назад",back,"text return","next");
+  dlg.replaceChildren(h("header",{},prev,h("h2",{},title),tool("Закрыть карточку","close",hide)),body);
+  if(!dlg.open)dlg.show();
+  dlg.scrollTop=0;return body;
+}
+export function hide(){
+  const d=activePanel();if(!d?.open)return;
+  d.close();d.trail=[];d.replaceChildren();
+}
+/** Закрыть карточку, в которой стоит эта форма, — только если форма всё ещё в ней показана.
+ * true — форма была на виду у владельца: можно показывать итог (тост, следующую карточку).
+ * Ответ, пришедший после ухода в другое окно или после новой формы в той же карточке,
+ * не трогает то, что владелец набирает сейчас. */
+function closer(el){
+  return ()=>{
+    const dlg=el.closest("dialog");
+    if(!dlg?.open)return false;
+    const visible=dlg===activePanel();
+    dlg.close();dlg.trail=[];dlg.replaceChildren();
+    return visible;
+  };
+}
+export function form(submitText,save,...kids){
+  const error=box("error"), send=h("button",{type:"submit",class:"primary"},submitText);
+  const el=h("form",{class:"stack",onsubmit:async e=>{
+    e.preventDefault();if(send.disabled)return;
+    error.textContent="";send.disabled=true;send.textContent="Отправка…";
+    try{await save(closer(el));}catch(err){error.textContent=err.message;error.scrollIntoView({block:"nearest"});}
+    finally{send.disabled=false;send.textContent=submitText;}
+  }},...kids,error,box("row end",button("Отмена",back,"plain"),send));
+  return el;
+}
+export function errorPanel(err,fn){
+  return box("empty",h("p",{},err.message),button("Повторить",fn,"plain","refresh"));
+}
+export async function api(path,data){
+  const options={credentials:"same-origin",signal:AbortSignal.timeout(25000),cache:"no-store"};
+  if(data!==undefined)Object.assign(options,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  let resp;
+  try{resp=await fetch("api/"+path,options);}
+  catch{throw new Error("Нет ответа. Проверьте соединение и обновите данные.");}
+  if(resp.status===401){location.replace("./");throw new Error("Сессия завершена");}
+  const body=await resp.json().catch(()=>null);
+  if(!resp.ok||body===null)throw new Error(typeof body?.detail==="string"?body.detail:
+    resp.status===422?"Проверьте формат полей.":"Не удалось получить данные ("+resp.status+")");
+  return body;
+}

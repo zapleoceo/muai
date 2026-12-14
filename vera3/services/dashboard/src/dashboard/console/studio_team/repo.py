@@ -1,0 +1,74 @@
+"""SQL of Studio: console_studio_items (084) and the read-only hub summary."""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import ColumnElement, func, literal_column, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
+
+# BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
+# does the same across connections and processes.
+LOCK_KEY = 0x5653_5455_4449_4F
+FIELDS = frozenset({"at", "agent", "state"})
+
+
+def field(name: str) -> ColumnElement[Any]:
+    # A literal key, not a bound parameter: Postgres matches it to the (body->>'at') index.
+    # SQLite ≥ 3.38 reads the same operator in tests.
+    if name not in FIELDS:
+        raise ValueError(f"unknown Studio field {name}")
+    return literal_column(f"console_studio_items.body ->> '{name}'")
+
+
+async def lock_all(s: AsyncSession) -> None:
+    if s.bind.dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
+
+
+async def get_body(s: AsyncSession, kind: str, key: str, *, lock: bool) -> dict[str, Any] | None:
+    query = select(Item.body).where(Item.kind == kind, Item.id == key)
+    if lock:
+        query = query.with_for_update()
+    return (await s.execute(query)).scalar_one_or_none()
+
+
+async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> None:
+    insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+    statement = insert(Item).values(kind=kind, id=key, body=body)
+    await s.execute(statement.on_conflict_do_update(
+        index_elements=["kind", "id"], set_={"body": statement.excluded.body}))
+
+
+async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,
+                      states: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    query = select(Item.body).where(Item.kind == kind)
+    if states:
+        query = query.where(field("state").in_(states))
+    query = query.order_by(field("at").desc(), Item.id.desc())
+    if limit is not None:
+        query = query.limit(limit)
+    return list((await s.execute(query)).scalars())
+
+
+async def count_attempts(s: AsyncSession, agent_id: str, since: str) -> int:
+    query = select(func.count()).select_from(Item).where(
+        Item.kind == "attempt", field("at") >= since, field("agent") == agent_id)
+    return (await s.execute(query)).scalar_one()
+
+
+async def hub_rows(s: AsyncSession) -> dict[str, list[dict[str, Any]]]:
+    up, ag, ca = HubUpstreamRow, HubAgentRow, HubCallRow
+    endpoints = await s.execute(select(
+        up.project, up.slug, up.title, up.enabled, up.health, up.health_at, up.tool_count,
+        up.transport).order_by(up.project, up.slug))
+    members = await s.execute(select(ag.name, ag.enabled, ag.allow, ag.last_seen_at))
+    events = await s.execute(select(
+        ca.agent, ca.method, ca.tool, ca.project, ca.upstream, ca.status, ca.duration_ms,
+        ca.created_at).order_by(ca.id.desc()).limit(150))
+    return {"endpoints": [dict(r) for r in endpoints.mappings()],
+            "members": [dict(r) for r in members.mappings()],
+            "events": [dict(r) for r in events.mappings()]}
