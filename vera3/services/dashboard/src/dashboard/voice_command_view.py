@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from vera_shared.redact import redact_secrets
 from vera_shared.voice_command_audio import VoiceCommandView
@@ -11,6 +12,7 @@ from dashboard.render import esc, local_dt
 from dashboard.ui.components import kv_block
 
 _EVENT_PREFIX = event_text("x")[:-1]
+_DELETED_BY = {"owner": "владельцем", "retention": "по сроку хранения"}
 
 
 def recognized_text(view: VoiceCommandView) -> str:
@@ -33,12 +35,18 @@ def _fragment_html(fragment: list[dict[str, Any]]) -> str:
 
 
 def _player(command_id: str, view: VoiceCommandView) -> str:
-    if view.clip is None:
+    clip = view.clip
+    if clip is None:
         return '<p class="muted">клип ещё не загружен</p>'
-    seconds = view.clip.duration_ms / 1000
-    return (f'<audio controls preload="none" '
-            f'src="/voice/commands/{esc(command_id)}/audio.wav"></audio>'
-            f'<p class="muted">{seconds:.1f} с · {view.clip.size_bytes} байт</p>')
+    if clip.deleted_at is not None:
+        by = _DELETED_BY.get(clip.deleted_reason or "", esc(clip.deleted_reason or "—"))
+        return (f'<p class="muted">клип удалён {local_dt(clip.deleted_at, "datetime")} '
+                f'({by})</p>')
+    base = f"/voice/commands/{esc(quote(command_id, safe=''))}"
+    return (f'<audio controls preload="none" src="{base}/audio.wav"></audio>'
+            f'<p class="muted">{clip.duration_ms / 1000:.1f} с · {clip.size_bytes} байт</p>'
+            f'<form method="post" action="{base}/audio/delete" class="inline">'
+            f'<button type="submit" class="secondary">Удалить клип</button></form>')
 
 
 def voice_command_page(command_id: str, view: VoiceCommandView) -> str:

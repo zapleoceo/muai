@@ -9,7 +9,10 @@
 -- не прибавляется.
 --
 -- Один клип на поручение (PRIMARY KEY); повтор того же клипа — не ошибка.
--- Срока хранения нет (решение владельца); предел — 16 MiB на клип, его держит шлюз.
+-- Предел — 16 MiB на клип, его держит шлюз. Удаление (кнопка владельца в пульте
+-- или срок хранения VOICE_CLIP_RETENTION_DAYS, 30 дней) оставляет надгробие:
+-- content = NULL, deleted_at, deleted_reason ('owner' | 'retention'); строка
+-- остаётся, чтобы повторный PUT слушателя получил 410, а не записал клип заново.
 -- Голос владельца — не для чтения агентами: роли vera_ro таблица не выдаётся.
 -- Новая пустая таблица; прочее не меняется. Идемпотентна. Применять ДО выкладки кода.
 
@@ -21,13 +24,21 @@ SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS voice_command_audio (
     command_id  VARCHAR(64) PRIMARY KEY
                 REFERENCES voice_command_queue (command_id),
-    content     BYTEA       NOT NULL,
-    mime        VARCHAR(32) NOT NULL DEFAULT 'audio/wav',
-    bytes       INTEGER     NOT NULL,
-    duration_ms INTEGER     NOT NULL,
-    sha256      VARCHAR(64) NOT NULL,
-    created_at  TIMESTAMP   NOT NULL DEFAULT now()
+    content        BYTEA       NULL,
+    mime           VARCHAR(32) NOT NULL DEFAULT 'audio/wav',
+    bytes          INTEGER     NOT NULL,
+    duration_ms    INTEGER     NOT NULL,
+    sha256         VARCHAR(64) NOT NULL,
+    created_at     TIMESTAMP   NOT NULL DEFAULT now(),
+    deleted_at     TIMESTAMP   NULL,
+    deleted_reason VARCHAR(16) NULL
+                   CHECK (deleted_reason IN ('owner', 'retention')),
+    CHECK ((deleted_at IS NULL) = (content IS NOT NULL))
 );
+
+-- Чистка по сроку: только живые клипы, по возрасту.
+CREATE INDEX IF NOT EXISTS ix_voice_command_audio_live_created
+    ON voice_command_audio (created_at) WHERE content IS NOT NULL;
 
 DO $$
 BEGIN
@@ -39,7 +50,7 @@ $$;
 
 INSERT INTO schema_migrations (version, note)
 VALUES ('085_voice_command_audio',
-        'клип голосовой просьбы: шлюз принимает WAV, пульт отдаёт владельцу')
+        'клип голосовой просьбы: шлюз принимает WAV, пульт отдаёт и удаляет, срок 30 дней')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

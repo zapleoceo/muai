@@ -72,7 +72,8 @@ class VoiceCommandAudioRow(Base):
     command_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("voice_command_queue.command_id"), primary_key=True,
     )
-    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # NULL — надгробие: клип удалён (deleted_at, deleted_reason), повтор PUT — 410.
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mime: Mapped[str] = mapped_column(String(32), nullable=False, default="audio/wav")
     size_bytes: Mapped[int] = mapped_column("bytes", Integer, nullable=False)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -80,3 +81,5 @@ class VoiceCommandAudioRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(),
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deleted_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)

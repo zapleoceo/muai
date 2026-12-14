@@ -11,18 +11,21 @@ from __future__ import annotations
 import io
 import wave
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandAudioRow, VoiceCommandRow
+from vera_shared.timeutil import utc_naive_now
 
 AUDIO_KEY = "audio"
 AUDIO_MAX_BYTES = 16 * 1024 * 1024
 WAV_MIME = "audio/wav"
+DeleteReason = Literal["owner", "retention"]
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,12 @@ class StoredClip:
     size_bytes: int
     duration_ms: int
     sha256: str
+    deleted_at: datetime | None = None
+    deleted_reason: str | None = None
+
+    @property
+    def deleted(self) -> bool:
+        return self.deleted_at is not None
 
 
 @dataclass(frozen=True)
@@ -75,10 +84,11 @@ async def stored_clip(command_id: str) -> StoredClip | None:
     async with get_session() as s:
         row = (await s.execute(
             select(VoiceCommandAudioRow.size_bytes, VoiceCommandAudioRow.duration_ms,
-                   VoiceCommandAudioRow.sha256)
+                   VoiceCommandAudioRow.sha256, VoiceCommandAudioRow.deleted_at,
+                   VoiceCommandAudioRow.deleted_reason)
             .where(VoiceCommandAudioRow.command_id == command_id)
         )).first()
-    return None if row is None else StoredClip(row[0], row[1], row[2])
+    return None if row is None else StoredClip(*row)
 
 
 async def save_clip(command_id: str, content: bytes, *, duration_ms: int,
@@ -94,6 +104,30 @@ async def save_clip(command_id: str, content: bytes, *, duration_ms: int,
             await s.rollback()
             return False
     return True
+
+
+async def tombstone_clip(command_id: str, reason: DeleteReason) -> bool:
+    """Байты стираются, строка остаётся надгробием. → был ли живой клип."""
+    async with get_session() as s:
+        result = await s.execute(
+            update(VoiceCommandAudioRow)
+            .where(VoiceCommandAudioRow.command_id == command_id,
+                   VoiceCommandAudioRow.content.is_not(None))
+            .values(content=None, deleted_at=utc_naive_now(), deleted_reason=reason))
+        await s.commit()
+    return result.rowcount > 0
+
+
+async def purge_clips_created_before(cutoff: datetime) -> int:
+    """Срок хранения: живые клипы старше `cutoff` → надгробие 'retention'. → сколько."""
+    async with get_session() as s:
+        result = await s.execute(
+            update(VoiceCommandAudioRow)
+            .where(VoiceCommandAudioRow.content.is_not(None),
+                   VoiceCommandAudioRow.created_at < cutoff)
+            .values(content=None, deleted_at=utc_naive_now(), deleted_reason="retention"))
+        await s.commit()
+    return result.rowcount
 
 
 async def clip_content(command_id: str) -> bytes | None:

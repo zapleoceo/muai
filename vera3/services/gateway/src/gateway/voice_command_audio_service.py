@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from vera_shared.voice_command_audio import (
+    StoredClip,
     command_source,
     declared_audio,
     is_wav,
@@ -35,6 +36,16 @@ async def declaration_for(command_id: str) -> dict[str, Any]:
     return declared
 
 
+def _refuse_tombstone(existing: StoredClip | None) -> None:
+    if existing is not None and existing.deleted:
+        raise ClipRejected(410, "voice clip was deleted and is not stored again")
+
+
+async def refuse_deleted(command_id: str) -> None:
+    """Удалённый клип (надгробие) не принимается заново — ни владельцем, ни по сроку."""
+    _refuse_tombstone(await stored_clip(command_id))
+
+
 async def read_capped(chunks: AsyncIterator[bytes], limit: int) -> bytes:
     """Тело целиком, но не больше `limit`: Content-Length клиент может и соврать."""
     body = bytearray()
@@ -56,6 +67,7 @@ async def accept_clip(command_id: str, declared: dict[str, Any], content: bytes)
             command_id, content, duration_ms=int(declared["duration_ms"]), sha256=digest):
         return False
     existing = await stored_clip(command_id)
+    _refuse_tombstone(existing)
     if existing is None or existing.sha256 != digest:
         raise ClipRejected(409, "another clip is already stored for this command")
     return True
