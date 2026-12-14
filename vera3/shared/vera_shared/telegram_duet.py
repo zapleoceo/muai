@@ -14,7 +14,7 @@ SEARCH = "telegram:search"
 SEND = "telegram:send"
 # Sending without the bot button: granted only by its own consent checkbox.
 DIRECT = "telegram:send.direct"
-# Managing Vera's reaction rules: only notices to the owner, so it comes with consent.
+# Rules change how incoming messages are handled (even sent to a model): own checkbox.
 RULES = "telegram:rules"
 SCOPES = [READ, SEARCH, SEND, DIRECT, RULES]
 OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,

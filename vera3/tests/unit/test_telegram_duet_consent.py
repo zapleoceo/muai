@@ -40,7 +40,7 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
             assert "type='checkbox' name='allow_telegram_send'" in page.text and "checked" not in page.text
             assert "Writes as" not in page.text and "name='source_kind'" not in page.text
             assert "type='checkbox' name='allow_telegram_direct'" in page.text
-            assert "manage Vera's reaction rules" in page.text
+            assert "type='checkbox' name='allow_telegram_rules'" in page.text
             form = {"actor": duet.ACTOR, "ticket": ticket}
             if allow_send:
                 form["allow_telegram_send"] = "yes"
@@ -52,7 +52,7 @@ async def test_owner_consent_displays_telegram_and_persists_only_selected_rights
         code = (query(result.headers["location"])["code"])[0]
         grant = await provider.load_authorization_code(registered, code)
         assert grant.subject == duet.ACTOR and grant.resource == duet.RESOURCE
-        base = {duet.READ, duet.SEARCH, duet.RULES}
+        base = {duet.READ, duet.SEARCH}
         assert set(grant.scopes) == (base | {duet.SEND} if allow_send else base)
 
 
@@ -74,3 +74,18 @@ async def test_telegram_consent_refuses_any_writer_role_but_agent(monkeypatch, s
     code = query(accepted.json()["redirect_uri"])["code"][0]
     grant = await provider.load_authorization_code(await provider.get_client(client_id), code)
     assert grant.subject == duet.ACTOR and grant.resource == duet.RESOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rules", [False, True])
+async def test_rules_scope_only_with_its_own_box_called_directly(monkeypatch, sqlite_db, rules):
+    async with synthetic_app(monkeypatch) as oauth:
+        client_id = await register(oauth)
+        monkeypatch.setenv("TELEGRAM_DUET_CLIENT_ID", client_id)
+        ticket = (await authorize(oauth, client_id))["ticket"][0]
+        provider = RoomOAuthProvider()
+        url = await provider.approve_pending(ticket, duet.ACTOR, allow_telegram_rules=rules)
+        code = query(url)["code"][0]
+        grant = await provider.load_authorization_code(await provider.get_client(client_id), code)
+    expected = {duet.READ, duet.SEARCH} | ({duet.RULES} if rules else set())
+    assert set(grant.scopes) == expected
