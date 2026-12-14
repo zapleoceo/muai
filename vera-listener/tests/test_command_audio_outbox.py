@@ -82,7 +82,7 @@ def test_clip_waits_until_the_command_is_accepted(tmp_path):
     assert server.uploaded == [("vc-1", WAV)]
 
 
-@pytest.mark.parametrize("code", [404, 500, 503])
+@pytest.mark.parametrize("code", [401, 404, 500, 503])
 def test_unseen_command_or_server_error_is_retried(tmp_path, code):
     clock = _Clock()
     server = _Server(uploads=[(False, True, f"HTTP {code}: x")])
@@ -108,7 +108,7 @@ def test_network_failure_is_retried(tmp_path):
     assert len(server.uploaded) == 2 and list(box.ready_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("code", [400, 409, 413, 422])
+@pytest.mark.parametrize("code", [400, 409, 410, 413, 422])
 def test_rejected_clip_is_parked(tmp_path, code):
     server = _Server(uploads=[(False, False, f"HTTP {code}: x")])
     box = _box(tmp_path, server)

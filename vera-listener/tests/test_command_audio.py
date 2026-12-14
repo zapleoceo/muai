@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import wave
 
 import pytest
 
-from vera_listener.command_audio import encode_wav, with_audio
+from vera_listener import config as config_mod
+from vera_listener.command_audio import encode_wav, mic_ring_for, with_audio
+from vera_listener.config import Config
 from vera_listener.mic_ring import FRAME_BYTES, MicRing
 
 FRAME_S = 0.032
@@ -70,3 +73,28 @@ def test_cutting_failure_sends_the_command_as_before(caplog):
         command, wav = with_audio(COMMAND, Broken(), ZERO)
     assert wav is None and "audio" not in command
     assert "RuntimeError" in caplog.text
+
+
+def test_no_audio_token_means_no_ring_and_one_info(caplog):
+    with caplog.at_level(logging.INFO, logger="listener.command_audio"):
+        assert mic_ring_for(Config(audio_token="")) is None
+    [record] = [r for r in caplog.records if "VERA_LISTENER_AUDIO_TOKEN" in r.getMessage()]
+    assert record.levelno == logging.INFO
+
+
+def test_audio_token_turns_the_ring_on():
+    assert isinstance(mic_ring_for(Config(audio_token="t")), MicRing)
+
+
+@pytest.mark.parametrize("over", [{"command_audio": False}, {"voice_commands": False}])
+def test_clips_off_means_no_ring_even_with_token(over):
+    assert mic_ring_for(Config(audio_token="t", **over)) is None
+
+
+def test_token_comes_from_listener_env(tmp_path, monkeypatch):
+    env = tmp_path / "listener.env"
+    env.write_text("INTERNAL_SECRET=s\nVERA_LISTENER_AUDIO_TOKEN= tok \n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "ENV_FILE", env)
+    monkeypatch.setattr(config_mod, "LEGACY_ENV_FILE", tmp_path / "none.env")
+    monkeypatch.delenv("VERA_LISTENER_AUDIO_TOKEN", raising=False)
+    assert config_mod.load_config().audio_token == "tok"
