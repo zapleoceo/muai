@@ -297,21 +297,37 @@ ack от другого агента или ack на другое сообщен
 поля объявления не добавит — первое тело поручения решает.
 
 **Приём клипа** — `PUT /v1/voice/command/{command_id}/audio`, тело — байты
-WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
-`upload_voice_command_audio` → ответ `AudioUploadResult {ok, bytes, deduped}`;
-логика — `gateway/voice_command_audio_service.py`):
+WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
+(`gateway/voice_command_audio.py`, `upload_voice_command_audio` → ответ
+`AudioUploadResult {ok, bytes, deduped}`; логика —
+`gateway/voice_command_audio_service.py`).
+
+**Токен слушателя** (14.12.2026, ревью Dot #9578). Клип принимается только по
+отдельному токену `VOICE_LISTENER_TOKEN` (env шлюза, `config.voice_listener_token`;
+у слушателя тот же токен — `VERA_LISTENER_AUDIO_TOKEN`), а не по
+`X-Internal-Secret`: внутренний секрет знают все службы, а голос владельца
+пишет только слушатель. `check_voice_listener_token` (`gateway/auth.py`)
+сравнивает через `hmac.compare_digest`; `X-Internal-Secret` на этом пути больше
+не принимается (401). Токен на сервере не задан — 503
+`{"detail":"voice clip upload disabled"}`: fail-closed, без запасного пути через
+внутренний секрет. `POST /v1/voice/command` — по-прежнему `X-Internal-Secret`.
+Доступа к клипу у исполнителя карточки и агентов нет (отложено до решения
+владельца): слушать — только в пульте под входом владельца.
 
 | Код | Когда |
 |---|---|
 | 200 | клип записан; повтор того же клипа — тоже 200, `deduped: true` |
-| 401 | нет или неверный секрет |
+| 401 | нет `Authorization: Bearer`, токен неверный или прислан только `X-Internal-Secret` |
 | 404 | поручения с таким `command_id` нет (ещё не дошло — слушатель повторит) |
 | 409 | размер или sha256 не совпали с объявленными; поручение клипа не объявляло; уже лежит другой клип |
+| 410 | клип этого поручения удалён (владельцем или по сроку) — заново не пишется никогда |
 | 413 | больше 16 MiB — по `Content-Length` до чтения тела и по факту при чтении (`read_capped`) |
 | 422 | не воспроизводимый WAV (`is_wav`): не RIFF/WAVE, не PCM16 16 кГц mono, размер RIFF не совпал, без кадров или обрезан |
+| 503 | `VOICE_LISTENER_TOKEN` на сервере пуст — приём клипов выключен |
 
-Порядок проверок: секрет → `Content-Length` → `declaration_for` (404/409) →
-`read_capped` (413) → `accept_clip` (422, 409, запись). Общий предел тела шлюза
+Порядок проверок: токен (503/401) → `Content-Length` → `declaration_for` (404/409)
+→ `refuse_deleted` (410) → `read_capped` (413) → `accept_clip` (422, 409, запись;
+удалённый между проверкой и записью — тоже 410). Общий предел тела шлюза
 — 2 МБ (`GATEWAY_MAX_BODY_BYTES`); `body_limit` в `gateway/app.py` поднимает
 его до 16 MiB только для PUT на этот путь (`AUDIO_UPLOAD_PATH`). nginx перед
 шлюзом тоже должен пропускать 16 MiB на `/v1/voice/command/*/audio`: у хоста vera
@@ -324,13 +340,48 @@ WAV, `X-Internal-Secret` (`gateway/voice_command_audio.py`,
 
 **Хранение** — таблица `voice_command_audio` (миграция 085,
 `VoiceCommandAudioRow`): `command_id` (PK, ссылка на `voice_command_queue`),
-`content` (bytea), `mime`, `bytes`, `duration_ms`, `sha256`, `created_at`. Клип
-один на поручение. Срока хранения и квот нет (решение владельца) — только
-16 MiB на клип. Роли `vera_ro` таблица не выдана: голос владельца агентам через
-SQL недоступен. Репозиторий — `vera_shared/voice_command_audio.py`:
-`command_source`, `declared_audio`, `stored_clip` (`StoredClip` без байтов),
-`save_clip` (гонку повторов ловит PK), `clip_content`, `load_command_view`
-(`VoiceCommandView`: строка очереди, событие, `StoredClip`).
+`content` (bytea, NULL у удалённого), `mime`, `bytes`, `duration_ms`, `sha256`,
+`created_at`, `deleted_at`, `deleted_reason` (`'owner'` | `'retention'`). Клип
+один на поручение, до 16 MiB. Роли `vera_ro` таблица не выдана: голос владельца
+агентам через SQL недоступен. Репозиторий — `vera_shared/voice_command_audio.py`:
+`command_source`, `declared_audio`, `stored_clip` (`StoredClip` без байтов, с
+`deleted_at`/`deleted_reason` и свойством `deleted`), `save_clip` (гонку повторов
+ловит PK), `clip_content`, `load_command_view` (`VoiceCommandView`: строка
+очереди, событие, `StoredClip`), `tombstone_clip`, `purge_clips_created_before`.
+
+**Удаление — надгробие.** Удалённый клип не стирается строкой: `content = NULL`,
+`deleted_at = now`, `deleted_reason` (`DeleteReason`). Строка остаётся, чтобы
+повторный PUT слушателя (из его офлайн-очереди) получил 410, а не записал голос
+заново. Текст поручения, объявление в `source.audio` и событие не меняются.
+`tombstone_clip(id, reason)` трогает только живой клип — надгробие владельца
+сроком хранения не перезаписывается. Пульт показывает
+«клип удалён <дата> (владельцем | по сроку хранения)», `audio.wav` — 404.
+
+**Срок хранения — 30 дней** (`VOICE_CLIP_RETENTION_DAYS`, env дашборда; пусто —
+30; не целое положительное — ERROR в лог и 30; `clip_retention_days`).
+`purge_expired_clips` (`vera_shared/voice_clip_retention.py`) превращает в
+надгробие `'retention'` живые клипы с `created_at` старше срока, одним
+`UPDATE … WHERE content IS NOT NULL AND created_at < cutoff` (частичный индекс
+`ix_voice_command_audio_live_created`), и пишет INFO с числом. Идёт раз в час
+(`CLIP_RETENTION_EVERY` = 60 проходов, первый — при старте) в цикле сторожа
+дашборда (`dashboard/watchdog_loop.py`, `clip_retention_pass`; сбой — в лог, цикл
+живёт): этот цикл уже крутится на проде, а клипы — страница того же дашборда.
+Повторный проход ничего не меняет.
+
+**Бэкапы.** Удалённый или истёкший клип живёт в резервных копиях базы и после
+удаления — дампы целиком, `bytea` в них не вычищается и отдельно не шифруется:
+
+- ночной `pg_dump -Fc` (`/usr/local/bin/vera-backup.sh`) в
+  `/var/backups/vera/<project>/daily` — хранится 2 дня, и `weekly` — 7 дней;
+  чистит их ежечасно `vera-backup-prune.sh`, кроме файлов, закреплённых в
+  `RETAINED.manifest` (те лежат, пока закрепление не снимут);
+- офсайт-копию забирает NAS через `rrsync` — со своим сроком, из этого
+  репозитория он не управляется;
+- ручные дампы перед миграциями в `/var/backups/vera-adhoc` лежат, пока их не
+  удалят руками.
+
+Итого: на сервере удалённый клип переживает удаление до ~7 дней, дольше — если
+дамп закреплён, ручной или на NAS.
 
 **Ссылка в задаче.** `audio_ref` (`vera_shared/voice_help/audio_ref.py`)
 добавляет к refs задачи `{"kind": "url", "ref": voice_command_url(id),
@@ -350,10 +401,21 @@ excerpt ≤ 300 символов, текст уже через `redact_secrets`.
   после ответа — из события), строки фрагмента и `<audio controls>`; клипа нет —
   «клип ещё не загружен». Разметку собирает `voice_command_page`.
 - `GET /voice/commands/{command_id}/audio.wav` — `voice_command_audio`:
-  `audio/wav`, `Cache-Control: private, no-store`; клипа нет — 404.
+  `audio/wav`, `Cache-Control: private, no-store`; клипа нет или он удалён — 404.
+- Кнопка «Удалить клип» (POST-форма) под плеером, когда клип лежит →
+  `POST /voice/commands/{command_id}/audio/delete` — `voice_command_audio_delete`:
+  вход владельца (`owner_or_redirect`, без сессии — 303 на `/login`) и запрос со
+  страницы дашборда (`same_origin_or_403` из `dashboard/csrf.py`: `Sec-Fetch-Site:
+  same-origin` или `Origin` того же хоста, иначе 403) — тот же рубеж, что у
+  POST-форм `/entities/*`; токенов CSRF в дашборде нет, сессионная cookie
+  `SameSite=Lax`. `tombstone_clip(id, "owner")`, INFO в лог (без байтов), 303
+  обратно на страницу.
 
-Тесты: `test_voice_command_audio.py` (объявление, все коды PUT, повтор, ссылка
-в задаче), `test_dashboard_voice_command.py` (вход владельца, плеер, WAV).
+Тесты: `test_voice_command_audio.py` (объявление, все коды PUT, токен слушателя,
+410, повтор, ссылка в задаче), `test_voice_clip_retention.py` (срок, надгробие,
+идемпотентность, разбор env), `test_dashboard_voice_command.py` (вход владельца,
+плеер, WAV, удаление и same-origin), `test_office_janitor_loop.py` (частота
+чистки в цикле).
 
 ## Гарантии
 
