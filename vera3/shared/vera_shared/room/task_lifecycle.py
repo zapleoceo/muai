@@ -127,6 +127,12 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                              "status in_progress needs the owner's resolution first")
         now = utc_naive_now()
         prev_status = row.status
+        metadata_changed = any(value is not None and value != getattr(row, key)
+                               for key, value in (
+                                   ("next_action", next_action), ("responsible", clean_resp),
+                                   ("priority", priority), ("project", clean_project),
+                                   ("refs", clean_refs), ("depends_on", clean_deps),
+                                   ("auto_pickup", auto_pickup)))
         if status is not None:
             row.status = status
         if note is not None:
@@ -149,7 +155,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             row.responsible = clean_resp
         row.updated_at = now
         if status is not None or note is not None:
-            # прогресс — содержательная правка; одно продление аренды (heartbeat) его не двигает
+            # Only substantive progress can clear a wait or advance last_progress_at.
             row.last_progress_at = now
             row.last_progress_text = note if note is not None else f"status: {status}"
             clear_holder_wait(row)
@@ -164,10 +170,13 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                                    fencing_token=fencing_token, data={"status": status})
         else:
             kind = "heartbeat"
+        data: dict[str, Any] | None = {"status": status} if status is not None else None
+        if kind == "heartbeat" and metadata_changed:
+            data = {"metadata_changed": True}
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
-                           data={"status": status} if status is not None else None)
+                           data=data)
         await s.refresh(row)
         return task_dict(row)
 
