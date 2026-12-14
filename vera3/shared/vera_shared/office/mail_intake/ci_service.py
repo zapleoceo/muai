@@ -1,6 +1,7 @@
 """Проход приёма CI: письма после курсора → сверка с GitHub → событие карточки или новая карточка.
 
-Включается `OFFICE_MAIL_INTAKE=on`. Первый проход только ставит курсор на последнее письмо.
+Включается `OFFICE_MAIL_INTAKE=on`; `dry` — сухой прогон: всё то же, но вместо события, побудки
+и карточки только запись в журнал «что сделал бы». Первый проход ставит курсор на последнее письмо.
 Границы доверия (`trust`), по порядку: ящик из `OFFICE_MAIL_ACCOUNTS` — фильтр прямо в SQL;
 отправитель notifications@github.com; репозиторий из `OFFICE_MAIL_REPOS` — до любого запроса к
 GitHub и поиска карточек, чужой репозиторий только пишется в журнал. В комнату идут только
@@ -52,8 +53,10 @@ class Verified:
     jobs: tuple[str, ...] = ()
 
 
-def enabled() -> bool:
-    return os.environ.get("OFFICE_MAIL_INTAKE", "off").strip().lower() == "on"
+def mode() -> str:
+    """off | on | dry; неизвестное значение — off."""
+    value = os.environ.get("OFFICE_MAIL_INTAKE", "off").strip().lower()
+    return value if value in ("on", "dry") else "off"
 
 
 async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
@@ -71,13 +74,16 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
     return Verified(run, prs, None, await ci_github.failed_jobs(http, run))
 
 
-async def _route(s: AsyncSession, v: Verified, key: str, now: datetime,
+async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: bool,
                  ) -> tuple[str, list[str], str | None]:
     text = ci_rules.summary(v.run, v.prs, v.jobs)
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
             "head_sha": v.run.head_sha, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
     hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.refers_to(c.refs, wanted)]
+    if dry:
+        return ("would_notify", hits[:MAX_CARDS], None) if hits else \
+            ("would_open_card", [ci_rules.task_id_for(v.run, v.prs)], None)
     touched: list[str] = []
     for task_id in hits[:MAX_CARDS]:
         row = await repo.lock_card(s, task_id)
@@ -97,7 +103,8 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime,
     return "card_opened", [row.task_id], None
 
 
-async def _record(mail: Mail, key: str, v: Verified | None, reason: str | None) -> str:
+async def _record(mail: Mail, key: str, v: Verified | None, reason: str | None,
+                  dry: bool = False) -> str:
     """v=None — прогон не сверяли (чужой репозиторий) или не смогли: журнал и сдвиг курсора."""
     now = utc_naive_now()
     async with get_session() as s:
@@ -109,7 +116,7 @@ async def _record(mail: Mail, key: str, v: Verified | None, reason: str | None) 
         elif v is None or v.skip:
             decision, tasks, reason = "ignored", [], reason or (v.skip if v else None)
         else:
-            decision, tasks, reason = await _route(s, v, key, now)
+            decision, tasks, reason = await _route(s, v, key, now, dry)
         if decision != "duplicate":
             await repo.add_item(s, key=key, kind="ci", event_id=mail.event_id,
                                 source_key=mail.source_key, decision=decision, reason=reason,
@@ -145,11 +152,12 @@ def _signal(mail: Mail) -> CiMail | None:
 
 
 async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
-    if not enabled():
+    current = mode()
+    if current == "off":
         return {"mode": "off"}
     batch = await _batch()
     if isinstance(batch, int):
-        return {"mode": "on", "cursor_initialized": batch}
+        return {"mode": current, "cursor_initialized": batch}
     done: dict[str, int] = {}
     async with ci_github.client(transport) as http:
         for mail in batch:
@@ -180,6 +188,7 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
             key = f"ci-unverified:{ci.repo}:{ci.run_id}" if verified is None else \
                 ci_rules.ci_key(verified.run)
             decision = await _record(mail, key, verified,
-                                     "run_unavailable" if verified is None else None)
+                                     "run_unavailable" if verified is None else None,
+                                     dry=current == "dry")
             done[decision] = done.get(decision, 0) + 1
-    return {"mode": "on", **done}
+    return {"mode": current, **done}

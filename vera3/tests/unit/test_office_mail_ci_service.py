@@ -193,6 +193,26 @@ async def test_events_query_reads_only_trusted_mailboxes(sqlite_db, github):
         assert await repository.events_after(s, 0, 10, frozenset()) == []
 
 
+async def test_dry_run_journals_what_it_would_do_and_writes_nothing_else(
+        sqlite_db, github, monkeypatch):
+    monkeypatch.setenv("OFFICE_MAIL_INTAKE", "dry")
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    github.runs[22] = run_body(22)
+    github.runs[23] = {**run_body(23), "pull_requests": [{"number": 7}]}
+    await add_mail(sqlite_db, 22, "g22")
+    last = await add_mail(sqlite_db, 23, "g23")
+    result = await ci_service.run_once(github.transport())
+    assert (result["mode"], result["would_notify"], result["would_open_card"]) == ("dry", 1, 1)
+    items = await rows(sqlite_db, OfficeMailItemRow)
+    assert sorted((i.decision, tuple(i.task_ids)) for i in items) == [
+        ("would_notify", ("fix-191",)), ("would_open_card", ("ci-muai-pr7-23",))]
+    assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed") == []
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
+    assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
+    assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == last
+
+
 async def test_ordinary_mail_only_moves_cursor(sqlite_db, github):
     await start(sqlite_db, github)
     event_id = await add_mail(sqlite_db, 0, "hi", meta={"from": "a@b", "subject": "hi"},

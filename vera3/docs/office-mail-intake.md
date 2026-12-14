@@ -10,8 +10,11 @@
 
 ## Включение и границы доверия
 
-`OFFICE_MAIL_INTAKE=on` в `.env` (compose передаёт его в `dashboard`, по умолчанию `off`).
-`enabled()` читает флаг на каждом проходе. Первый проход после включения только ставит курсор
+`OFFICE_MAIL_INTAKE` в `.env` (compose передаёт его в `dashboard`, по умолчанию `off`):
+`off`, `on` или `dry` — сухой прогон: всё как `on` (курсор, сверка с GitHub, поиск карточек),
+но вместо события, побудки и новой карточки только запись в журнал с решением
+`would_notify` (карточки, которые были бы разбужены) или `would_open_card` (карточка, которая
+была бы заведена). `mode()` читает флаг на каждом проходе. Первый проход после включения только ставит курсор
 на последнее письмо Gmail (`cursor_initialized`): старую почту не разбираем, ничего не будим.
 
 Границы (`trust.py`, ревью Dot #9488 и #9502), проверяются строго по порядку:
@@ -100,7 +103,8 @@
 - `office_mail_cursor` (`OfficeMailCursorRow`) — `consumer`, `last_event_id`. Курсор
   двигается только вперёд (`set_cursor`).
 - `office_mail_items` (`OfficeMailItemRow`) — `key` (PK), `kind = ci`, `event_id`,
-  `source_key`, `decision` (`notified` | `card_opened` | `ignored`), `reason` (причина
+  `source_key`, `decision` (`notified` | `card_opened` | `ignored`; в сухом прогоне
+  `would_notify` | `would_open_card`), `reason` (причина
   `ignored`), `task_ids`, `data`. Пишут `repository.seen` / `add_item`.
 - `ck_room_task_events_kind` дополнен видом `ci_failed` (NOT VALID, затем VALIDATE).
 
@@ -114,7 +118,7 @@
   `project_of`, `task_id_for`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `events_after`, `seen`,
   `add_item`, `live_cards`, `lock_card`, `mark_failure`, `open_card`.
-- `ci_service.py` — `Mail`, `Verified`, `enabled`, `run_once`.
+- `ci_service.py` — `Mail`, `Verified`, `mode`, `run_once`.
 - `dashboard/watchdog_loop.py` — `mail_intake_pass`: сбой приёма логируется и не трогает
   сторожа.
 
@@ -130,12 +134,14 @@
 — три попытки и пропуск с журналом; чужой ящик — не сигнал, GitHub не спрашиваем; запрос
 событий не возвращает письма чужих ящиков; чужой репозиторий — только журнал, ни одного
 запроса к GitHub и ни одного события, даже если карточка на него ссылается; обычное письмо
-только двигает курсор.
+только двигает курсор; сухой прогон — только журнал `would_*`, ни событий, ни сообщений, ни
+карточек, курсор идёт.
 
 ## Выкат
 
 Бэкап → `apply_migration.sh infra/migrations/086_office_mail_intake.sql` → мёрж → деплой
-(`OFFICE_MAIL_INTAKE` пуст = `off`) → после приёмки Dot `OFFICE_MAIL_ACCOUNTS` и
-`OFFICE_MAIL_INTAKE=on` в `.env` и пересоздание
+(`OFFICE_MAIL_INTAKE` пуст = `off`) → `OFFICE_MAIL_ACCOUNTS` и `OFFICE_MAIL_INTAKE=dry` в
+`.env` и пересоздание `dashboard` → через пару часов отчёт по журналу → после приёмки Dot
+`OFFICE_MAIL_INTAKE=on` и пересоздание
 `dashboard` → первый проход ставит курсор → дождаться письма о падении и проверить
 `office_mail_items` и событие на карточке.
