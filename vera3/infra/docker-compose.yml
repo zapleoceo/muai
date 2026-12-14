@@ -543,6 +543,7 @@ services:
       OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
       OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
       OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
+      OFFICE_MAIL_ROUTE: ${OFFICE_MAIL_ROUTE:-off}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
