@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from vera_shared.ingest_policy import (
@@ -20,6 +21,7 @@ NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmai
          "claude_chat": "Чаты Claude", "dot": "Dot", "perplexity": "Perplexity"}
 VERA = ("manual", "vera_memory", "vera_chat", "vera")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera")))
+STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
 Row = dict[str, Any]
 
@@ -44,6 +46,10 @@ def visible(row: Row) -> bool:
 
 def work(row: Row, chats: set[str]) -> bool:
     if row["source"] == "slack" or load_rules().is_work_project(row["project"]):
+        return True
+    meta = row["meta"] or {}
+    hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
+    if any(STEP.search(str(v)) for v in (*hints, row.get("content") or "", *signals(row)) if v):
         return True
     account = (row["account"] or "").casefold()
     if any(p.strip("%") in account for p in ACCOUNT_RULES["itstep"]):

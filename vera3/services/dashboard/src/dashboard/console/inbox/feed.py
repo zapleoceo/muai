@@ -70,6 +70,8 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                 count["unclaimed"] += item.state == "unassigned"
                 count["stuck"] += item.state in STUCK
             at = raw.row.created_at
+            if key.startswith("vera-inbox-") and item.state == "cancelled":
+                continue
             if not key.startswith("vera-inbox-"):
                 last["office"] = max(at, last.get("office", at))
                 if at >= now - timedelta(days=1):
@@ -90,7 +92,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     streams = VERA if source == "vera" else (source,) if source else CHANNELS
     out = []
     for _ in range(4):
-        page = await repo.events(before=bound, sources=streams, term=q, limit=175)
+        page = await repo.events(before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
         for row in page:
             bound = (row["at"], row["id"])
             if not visible(row):
@@ -126,9 +128,11 @@ async def _enrich(items: list, lookup: dict) -> None:
         m["context"] = context.get(ident, [])
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
         m["task"] = lookup.get(key) or tasks.get(key)
+        if m["decision"] == "work" or (m["task"] and m["task"]["state"] == "cancelled" and m["decision"] != "action"):
+            m["task"] = None
         if m["task"]:
             m["decision"] = "action"
-        m["can_create"] = not m["task"] and m["decision"] not in ("work", "pending")
+        m["can_create"] = key not in tasks and not m["task"] and m["decision"] not in ("work", "pending")
 
 
 async def inbox(source: str, decision: str, q: str, before: str) -> Row:
@@ -136,7 +140,7 @@ async def inbox(source: str, decision: str, q: str, before: str) -> Row:
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, "open", "stuck", "unclaimed"), 0))
     last = {}
-    for row in await repo.events(since=now - timedelta(days=1), summary=True):
+    for row in await repo.events(since=now - timedelta(days=1)):
         if visible(row):
             name = channel(row["source"])
             last.setdefault(name, row["at"])

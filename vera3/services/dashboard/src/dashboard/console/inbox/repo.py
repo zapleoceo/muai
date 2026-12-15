@@ -31,12 +31,11 @@ async def work_chats() -> set[str]:
 
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
-                 ident: int | None = None, summary: bool = False, dispatch: bool = False) -> list[Row]:
+                 ident: int | None = None, pending_only: bool = False, dispatch: bool = False) -> list[Row]:
     cols = [E.id, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
             E.triage_metadata.label("triage"), Item.body.label("receipt")]
-    if not summary:
-        cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+    cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(
         Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String))
     ).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
@@ -49,6 +48,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
     if ident is not None:
         stmt = stmt.where(E.id == ident)
+    if pending_only:
+        stmt = stmt.where(E.triage_status != "done")
     if dispatch:
         stmt = stmt.where(Item.id.is_(None), E.triage_status == "done",
                           E.triage_metadata["needs_action"].as_boolean().is_(True))
@@ -96,3 +97,40 @@ async def available(now: datetime) -> dict[str, str]:
             Message.room == office_room(), Message.created_at >= now - timedelta(minutes=15),
             func.lower(Message.from_session).in_(["dot", "pm_astra_cloud"])).order_by(Message.id))
         return {session.casefold(): agent for session, agent in rows}
+
+
+async def neighbours(rows: list[Row]) -> list[Row]:
+    """Только диалоги из текущей пачки, включая ответы владельца и уже разобранные реплики."""
+    terms = []
+    for r in rows:
+        m = r["meta"] or {}
+        for key in ("chat_id", "thread_id", "meeting_id", "session_id", "subject"):
+            value = m.get(key)
+            if not value:
+                continue
+            field = E.metadata_[key].as_string()
+            terms.append(and_(E.source == r["source"], E.account == r["account"], cast(field, String) == str(value)))
+            break
+    if not terms:
+        return []
+    start = min(r["at"] for r in rows) - timedelta(days=7)
+    stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
+                   E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
+                   Item.body.label("receipt"))
+            .select_from(E).outerjoin(Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String)))
+            .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
+                   E.id.not_in([r["id"] for r in rows]), or_(*terms))
+            .order_by(E.occurred_at.desc()).limit(1000))
+    async with get_session() as s:
+        return [dict(r) for r in (await s.execute(stmt)).mappings()]
+
+
+async def outstanding() -> dict[str, str]:
+    async with get_session() as s:
+        items = await s.execute(select(Task.task_id, Task.title, Task.project).where(
+            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked")),
+            ~Task.task_id.startswith("vera-inbox-")).order_by(Task.updated_at.desc()).limit(100))
+        from dashboard.console.areas import load_rules
+        rules = load_rules()
+        return {key: redact_view(title or "")[:115] for key, title, project in items
+                if not rules.is_work_project(project)}

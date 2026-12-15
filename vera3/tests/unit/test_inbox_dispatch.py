@@ -54,7 +54,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
         calls.append(kw["resume_job_id"])
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
-        asked = json.loads(kw["messages"][1]["content"])
+        asked = json.loads(kw["messages"][1]["content"])["inputs"]
         return json.dumps({"items": [{"id": r["id"], "route": {2: "noise", 6: "memory"}.get(r["id"], "tech")}
                                       for r in asked]}), {}
 
@@ -132,3 +132,42 @@ async def test_recipient_and_fallback(sqlite_db):
         assert len(requests) == 1 and requests[0].to_agent == "codex"
         assert (await s.get(RoomTaskRow, ("main", "vera-inbox-1"))).responsible == "DOT"
         assert (await s.get(RoomTaskRow, ("main", "vera-inbox-2"))).responsible == "PM_Astra_Acer"
+
+
+async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1, meta={"chat_id": 4}), event(2, meta={"chat_id": 4}),
+              event(3, meta={"chat_id": 4, "direction": "sent"}), event(4, meta={"chat_title": "IT STEP"}),
+              event(5, meta={"chat_id": 9}))
+    original = await dispatch.enqueue(1)
+
+    async def ask(**kw):
+        payload = json.loads(kw["messages"][1]["content"])
+        assert payload["previous"][0]["id"] == 1
+        assert any(m["owner"] for row in payload["inputs"] for m in row["context"])
+        return json.dumps({"items": [{"id": n, "route": "reply", "same": 1, "brief": "Уточнить срок сдачи"}
+                                      for n in (2, 5)]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await worker.configure(True)
+    await worker.tick()
+    assert len(await st.rows(repo.RECEIPT)) == 3
+    assert await dispatch.enqueue(2) == original
+    assert await dispatch.enqueue(5) != original
+    async with sqlite_db() as s:
+        assert "Уточнить срок сдачи" in (await s.get(RoomTaskRow, ("main", "vera-inbox-5"))).title
+    with pytest.raises(HTTPException):
+        await dispatch.enqueue(4)
+
+
+async def test_switch_off_while_waiting(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1))
+
+    async def choose(rows, job):
+        await worker.configure(False)
+        return {1: {"route": "tech"}}
+
+    monkeypatch.setattr(dispatch, "decide", choose)
+    await worker.configure(True)
+    await worker.tick()
+    assert not await st.rows(repo.RECEIPT)
+    assert not (await st.find("inbox", "config"))["enabled"]

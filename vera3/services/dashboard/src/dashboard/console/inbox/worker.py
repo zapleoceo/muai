@@ -9,7 +9,7 @@ from uuid import uuid4
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import dispatch, repo
+from dashboard.console.inbox import context, dispatch, repo
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -22,7 +22,7 @@ async def configure(enabled: bool, days: int = 7) -> Row:
         old = await st.find("inbox", "config") or {}
         if old.get("enabled") == enabled:
             return old
-        since = (utc_naive_now() - timedelta(days=days)).isoformat()
+        since = old.get("since") or (utc_naive_now() - timedelta(days=days)).isoformat()
         return await st.put("inbox", "config", {"enabled": enabled, "since": since,
                                                 "detail": "Разбираю входящие" if enabled else "Автопостановка выключена"})
 
@@ -51,7 +51,11 @@ async def _candidates(cfg: Row) -> list[Row]:
         if all(n in by_id for n in cfg["ids"]):
             return [by_id[n] for n in cfg["ids"]]
         cfg.pop("job", None)
-    return rows[:cfg.get("batch", BATCH)]
+    # Соседние сообщения одного диалога попадают в одну группу при разборе истории.
+    first = {}
+    for i, row in enumerate(rows):
+        first.setdefault(context.thread(row), i)
+    return sorted(rows, key=lambda row: first[context.thread(row)])[:cfg.get("batch", BATCH)]
 
 
 async def tick() -> int:
@@ -63,7 +67,7 @@ async def tick() -> int:
         rows = await _candidates(cfg)
         if rows:
             cfg["ids"] = [r["id"] for r in rows]
-            await dispatch.process(rows, cfg.get("job"))
+            await dispatch.process(rows, cfg.get("job"), cfg["lock"])
             cfg["pending"] -= len(rows)
             delay = 2
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {dispatch.PM}"
