@@ -1,0 +1,93 @@
+"""Typed adapters for existing console operations. No transport or session fields in tool input."""
+from __future__ import annotations
+
+from hashlib import sha256
+from typing import Literal
+
+from pydantic import Field, field_validator
+from vera_shared.office.intake_common import office_room
+
+from dashboard.console import routes, studio_tasks
+from dashboard.console.areas import Area
+from dashboard.console.department import documents
+from dashboard.console.studio_team import state as st
+from dashboard.console.studio_team.plans import Form
+
+# Office listener recognises this namespace without relying on the editable title or goal.
+_CLIENT_PREFIX = "de9a477e"
+TASK_PREFIX = "studio-" + _CLIENT_PREFIX
+
+
+class Queue(Form):
+    tab: Literal["active", "me", "work", "done"] = "active"
+    area: Area | None = None
+    project: str | None = None
+
+
+class Task(Form):
+    task_id: str = Field(min_length=1)
+    room: str = Field(default_factory=office_room, min_length=1)
+
+
+class CreateTask(Form):
+    title: str = Field(min_length=1, max_length=300)
+    goal: str = Field(min_length=1, max_length=1800)
+    project: Literal["Vera", "Office", "AIbroker"]
+    priority: int = Field(ge=0, le=3)
+
+    @field_validator("title", "goal")
+    @classmethod
+    def check_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Укажите название и ожидаемый результат")
+        return value.strip()
+
+
+class Sla(Form):
+    days: int = Field(default=7, ge=1, le=90)
+
+
+class ReadDocument(Form):
+    id: documents.DocumentID
+
+
+class SaveDocument(documents.Edit):
+    id: documents.DocumentID
+
+
+async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
+    data = await routes.get_queue(tab, area=area, project=project)
+    return data.model_dump(mode="json", include={
+        "tab": True, "counts": True, "generated_at": True,
+        "items": {"__all__": {"room", "task_id", "title", "project", "priority", "state",
+                              "responsible", "progress_text", "next_step", "asks_owner"}},
+    })
+
+
+async def task(room: str, task_id: str) -> st.Row:
+    card = await routes.get_task(room, task_id)
+    return card.model_dump(mode="json", exclude={
+        "actions": True,
+        "item": {"holder": {"session", "account"}},
+        "events": {"__all__": {"data"}},
+    })
+
+
+async def create_task(*, request_id: str, **kwargs: object) -> st.Row:
+    ident = _CLIENT_PREFIX + sha256(request_id.encode()).hexdigest()[:24]
+    return await studio_tasks.create_office_task(
+        studio_tasks.NewTask.model_validate({**kwargs, "client_id": ident})
+    )
+
+
+async def list_documents(document_ids: list[str] | None) -> list[st.Row]:
+    rows = await documents.documents() if document_ids is None else await documents.context(document_ids)
+    return [{k: row[k] for k in ("id", "title", "rev", "at")} for row in rows]
+
+
+async def read_document(id: str) -> st.Row:
+    return (await documents.context([id]))[0]
+
+
+async def save_document(id: str, request_id: str, **kwargs: object) -> st.Row:
+    return await documents.write(id, documents.Edit.model_validate(kwargs), request_id)

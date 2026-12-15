@@ -73,8 +73,8 @@ details > summary { cursor: pointer; color: var(--text-2); }
 
 /* исполнители */
 .people { display: flex; flex-direction: column; }
-.person { border-bottom: 1px solid var(--line); padding: 12px 0; }
-.person .row-link { border: 0; padding: 4px 0; color: var(--text-2); }
+.person { overflow-wrap: anywhere; border-bottom: 1px solid var(--line); padding: 12px 0; }
+.ov .person .row-link { align-items: flex-start; text-align: left; min-height: 40px; border: 0; padding: 4px 0; color: var(--text-2); }
 
 /* сайты */
 .counts { width: 100%; border-collapse: collapse; table-layout: fixed; }

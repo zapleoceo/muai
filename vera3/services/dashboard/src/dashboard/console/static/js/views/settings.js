@@ -23,7 +23,8 @@ function lead(items, hits) {
   const blocking = items.filter((g) => g.mode === "enforce").length;
   const title = blocking
     ? `${blocking} ${plural(blocking, "правило блокирует", "правила блокируют", "правил блокируют")} действия`
-    : "Правила наблюдают и ничего не блокируют";
+    : items.some((g) => g.mode === "observe") ? "Правила наблюдают и ничего не блокируют"
+      : items.length ? "Все правила выключены" : "Нет настраиваемых правил";
   const last = hits[0];
   const line = last
     ? h("p", {}, `Последний раз сработало бы ${when(last.at)}: ${items.find((g) => g.guard_key === last.guard_key)?.title ?? last.guard_key}.`)
@@ -70,7 +71,7 @@ function hit(entry, titles, open) {
 }
 
 function change(entry, current, reload) {
-  const rollback = current && entry.version < current.version
+  const rollback = current && entry.mode !== current.mode && entry.version < current.version
     ? h("button", { type: "button", "data-rollback": `${entry.guard_key}:${entry.version}` },
       `Вернуть «${word(entry.mode)}»`)
     : null;
@@ -110,7 +111,8 @@ export function settingsView(root) {
         locked ? h("p", { class: "faint", style: "margin-top:10px" }, LOCKED) : null,
         h("p", { class: "faint", style: "margin-top:6px" }, ALWAYS)),
       h("section", {}, h("h2", {}, "История изменений"),
-        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
+        !data.history.length ? h("p", { class: "muted" }, "Изменений пока нет") :
+          h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
   });
 }
 

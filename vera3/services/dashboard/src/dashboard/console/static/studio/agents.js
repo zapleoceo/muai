@@ -85,8 +85,9 @@ export function run(ctx,a){
   let request_id=crypto.randomUUID();
   prompt.oninput=priority.onchange=()=>request_id=crypto.randomUUID();
   modal("Задание для "+a.name,form("Запустить",async close=>{
-    const job=await api("studio/agents/"+a.agent_def_id+"/run",{prompt:prompt.value,policy_rev:a.policy.rev,version:a.version,priority:priority.value,request_id});
-    if(!close())return;ctx.reload("broker");ctx.job(job.job_id);
+    const event=await api("department/manual",{agent:a.agent_def_id,prompt:prompt.value,version:a.version,priority:priority.value,request_id});
+    if(!close())return;
+    ctx.dispatchFilter="";ctx.dispatchSource="";ctx.dispatchOpen=event.id;ctx.open("team","dispatch");
   },label("Задание",prompt),label("Приоритет",priority),sub(a.model+" · версия "+a.version),
-    box("note",ctx.inputSummary(a)+" Результат останется в журнале. Передачи другим агентам нет.")));
+    box("note",ctx.inputSummary(a)+" Агент сможет вызвать назначенные инструменты. Ход работы и результат появятся в «Событиях».")));
 }

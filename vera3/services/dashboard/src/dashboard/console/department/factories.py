@@ -1,0 +1,117 @@
+"""Department service catalog, input normalization, and typed execution of output actions."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ValidationError
+from vera_shared.redact_view import redact_tree
+
+from dashboard.console import routes, studio, studio_broker
+from dashboard.console.department import adapters as ops
+from dashboard.console.department import reads
+from dashboard.console.studio_team import sources
+from dashboard.console.studio_team.plans import Form
+
+Row = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Tool:
+    title: str
+    run: Callable[..., Awaitable[Any]]
+    form: type[BaseModel] = Form
+    write: bool = False
+
+
+_SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды"}
+_TOOLS = {
+    "office.queue": Tool("Очередь задач", ops.queue, ops.Queue),
+    "office.task": Tool("Карточка задачи", ops.task, ops.Task),
+    "office.create_task": Tool("Создать задачу", ops.create_task, ops.CreateTask, write=True),
+    "office.sla": Tool("Сроки приёма задач", routes.get_sla, ops.Sla),
+    "office.activity": Tool("Активность Офиса", sources.activity),
+    "office.executors": Tool("Сессии исполнителей и задачи", reads.executors),
+    "office.guards": Tool("Правила Офиса, изменения и срабатывания", reads.guards),
+    "office.sites": Tool("Аналитика сайта", reads.analytics, reads.SiteQuery),
+    "office.cloudflare": Tool("Состояние подключения Cloudflare", reads.cloudflare),
+    "vera.sources": Tool("Состояние источников", sources.runtime),
+    "vera.hub": Tool("Подключения хаба", sources.access),
+    "vera.settings": Tool("Параметры обработки", studio.studio_settings),
+    "vera.connections": Tool("Серверы и клиенты хаба MCP", reads.connections),
+    "vera.hublog": Tool("Журнал вызовов хаба MCP", reads.hublog),
+    "broker.usage": Tool("Расходы Веры", studio_broker.usage),
+    "broker.pool": Tool("Состояние пула ключей", studio_broker.pool),
+    "broker.models": Tool("Каталог моделей", studio_broker.models),
+    "broker.jobs": Tool("Запуски агентов", studio_broker.jobs),
+    "broker.job": Tool("Результат запуска Vera Studio", studio.studio_result, reads.JobQuery),
+    "knowledge.list": Tool("Список документов", ops.list_documents),
+    "knowledge.read": Tool("Прочитать документ", ops.read_document, ops.ReadDocument),
+    "knowledge.save": Tool("Сохранить документ", ops.save_document, ops.SaveDocument, write=True),
+}
+_INTERNAL = frozenset({
+    "labels", "headers", "metadata", "internal", "session", "account", "digest", "request_id",
+    "workflow", "fencing_token", "client_id", "authorization", "cookie", "credentials",
+    "password", "api_key", "secret", "token",
+})
+
+
+def catalog() -> list[Row]:
+    return [
+        {"id": source, "title": title, "tools": [
+            {"id": key, "title": tool.title, "write": tool.write,
+             "schema": tool.form.model_json_schema()}
+            for key, tool in _TOOLS.items() if key.startswith(source + ".")
+        ]} for source, title in _SERVICES.items()
+    ]
+
+
+def _public(data: Any) -> Any:
+    if isinstance(data, dict):
+        return {k: _public(v) for k, v in data.items()
+                if not k.startswith("_") and k.lower().replace("-", "_") not in _INTERNAL}
+    if isinstance(data, list):
+        return [_public(v) for v in data]
+    return data
+
+
+def normalize(source: str, kind: str, payload: Row) -> Row:
+    """Use one JSON shape for source events, including manual and scheduled inputs."""
+    if (not isinstance(source, str) or not source.strip() or not isinstance(kind, str)
+            or not kind.strip() or not isinstance(payload, dict)):
+        raise HTTPException(422, "Проверьте источник, вид события и данные")
+    return redact_tree({"source": source.strip(), "kind": kind.strip(),
+                        "payload": _public(jsonable_encoder(payload))})
+
+
+def validate(tool: str, args: Row, *, document_ids: list[str] | None = None) -> Row:
+    spec = _TOOLS.get(tool) if isinstance(tool, str) else None
+    if spec is None:
+        raise HTTPException(422, "Неизвестный инструмент")
+    try:
+        params = spec.form.model_validate(args).model_dump()
+    except ValidationError as error:
+        fields = ", ".join(".".join(map(str, e["loc"])) for e in error.errors())
+        raise HTTPException(422, f"Проверьте аргументы {tool} ({fields})") from error
+    if document_ids is not None and tool in ("knowledge.read", "knowledge.save"):
+        creating = tool == "knowledge.save" and params["rev"] == 0
+        if not creating and params["id"] not in document_ids:
+            raise HTTPException(403, "Документ не назначен сотруднику")
+    return params
+
+
+async def execute(tool: str, args: Row, request_id: str, *, document_ids: list[str] | None = None) -> Row:
+    params = validate(tool, args, document_ids=document_ids)
+    spec = _TOOLS[tool]
+    if spec.write:
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise HTTPException(422, "Укажите идентификатор операции")
+        params["request_id"] = request_id
+    if tool == "knowledge.list":
+        params["document_ids"] = document_ids
+    data = await spec.run(**params)
+    payload = {"items": data} if isinstance(data, list) else jsonable_encoder(data)
+    return normalize(tool.partition(".")[0], tool, payload)["payload"]

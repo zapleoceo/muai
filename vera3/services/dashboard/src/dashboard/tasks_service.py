@@ -14,6 +14,7 @@ from vera_shared.room.attention import (
     RECOVERY_HOLD,
     WAITING,
     Attention,
+    attention,
 )
 from vera_shared.room.intervals import Segment, build_segments
 from vera_shared.room.question_view import load_questions
@@ -137,6 +138,15 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
         closed = await tasks_repo.closed_times(s, list(delivery))
     return split_tabs([_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
                        for r in rows for key in [(r.room, r.task_id)]])
+
+
+async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
+    async with get_session() as s:
+        rows = await tasks_repo.recent_done_rows(s, since)
+        delivery = await load_voice_delivery(s, rows, now)
+        closed = await tasks_repo.closed_times(s, list(delivery))
+    return [_task_item(r, attention(r, now), delivery.get(key), now, closed.get(key))
+            for r in rows for key in [(r.room, r.task_id)]]
 
 
 async def load_detail(room: str, task_id: str, now: datetime | None = None,

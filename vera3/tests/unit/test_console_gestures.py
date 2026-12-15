@@ -47,7 +47,7 @@ async def test_gestures(served, chromium, width):
     errors=[]
     p.on("pageerror",lambda e: errors.append(str(e)))
     try:
-        await p.goto(served+"/console/")
+        await p.goto(served+"/console/#summary")
         win=p.locator(".win:visible")
         ans=win.locator(".ask input").first
         await ans.wait_for()

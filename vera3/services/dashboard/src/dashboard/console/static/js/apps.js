@@ -8,6 +8,7 @@ import { teamView } from "../studio/staff.js";
 import { veraView } from "../studio/vera.js";
 import { cloudflareView } from "./views/cloudflare.js";
 import { executorsView } from "./views/executors.js";
+import { inboxView } from "./views/inbox.js";
 import { homeView } from "./views/home.js";
 import { guardLogView, settingsView } from "./views/settings.js";
 import { sitesView } from "./views/sites.js";
@@ -19,6 +20,7 @@ export const APPS = {
     title: "Офис",
     symbol: "tasks",
     sections: [
+      ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
       ["summary", "Сводка", "overview", homeView],
       ["executors", "Исполнители", "exec", executorsView],
@@ -33,9 +35,12 @@ export const APPS = {
   team: {
     title: "Агенты",
     symbol: "team",
-    render: async (ctx, section) => teamView(ctx, section, await ctx.teamData()),
+    render: teamView,
     sections: [
-      ["people", "Штат", "team"], ["org", "Структура", "zones"], ["flows", "Процессы", "links"],
+      ["department", "Департамент", "overview"], ["people", "Штат", "team"], ["org", "Структура", "zones"],
+      ["dispatch", "События", "jobs"], ["duties", "Обязанности", "links"],
+      ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
+      ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
     ],
@@ -60,9 +65,9 @@ export const APPS = {
   },
 };
 
-/** Без адреса в `#hash` открывается сводка: вопросы владельцу важнее всего остального. */
+/** Без адреса в `#hash` открываются входящие. */
 export const DEFAULT_APP = "office";
-export const DEFAULT_SECTION = "summary";
+export const DEFAULT_SECTION = "inbox";
 
 export const appOf = (section) => Object.keys(APPS).find((id) => APPS[id].sections.some(([key]) => key === section));
 
@@ -70,7 +75,7 @@ export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key 
 
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старый `home` — сводка. */
 export function parseRoute(key) {
-  if (key === "home") return { app: DEFAULT_APP, section: DEFAULT_SECTION };
+  if (key === "home") return { app: DEFAULT_APP, section: "summary" };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

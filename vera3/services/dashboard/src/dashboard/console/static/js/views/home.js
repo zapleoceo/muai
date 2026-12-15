@@ -1,11 +1,11 @@
-/** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, три цифры и один график.
+/** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, четыре цифры и один график.
  * Каждый элемент отвечает на «что мне сделать» или «что идёт не так»; остальное — в разделах. */
 import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
 import { invalidate, snapshot } from "../store.js";
-import { agentName, plural, statusPill } from "../ui.js";
+import { agentName, executorLabels, plural, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
@@ -24,12 +24,12 @@ async function questions(items) {
 
 function headline(asks, groups, sla) {
   const n = asks.length;
-  const title = n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
+  const title = !n && groups.me.length ? `Ждут решения — ${groups.me.length}` : n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
   // застрявшие уже видны крупной цифрой ниже: здесь только то, чего на экране больше нет
   const slow = sla.share_pct !== null && sla.share_pct < sla.target_pct;
   const line = slow
-    ? `За 15 секунд в работу взяли ${Math.round(sla.share_pct)}% задач при цели ${sla.target_pct}%.`
-    : groups.stuck.length ? "Посмотри застрявшие задачи." : "Всё идёт по плану.";
+    ? `По всем задачам за ${sla.target_s} секунд в работу взяли ${sla.share_pct}% при цели ${sla.target_pct}%.`
+    : groups.stuck.length ? "Посмотри застрявшие задачи." : groups.me.length ? "Открой задачи в колонке «Ждёт тебя»." : "Нет застрявших задач.";
   return h("header", { class: "lead" }, h("h1", {}, title), h("p", {}, line));
 }
 
@@ -52,8 +52,9 @@ const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
 /** Заголовок графика — вывод, а не повтор цифры над ним. */
 function flowFinding(flow) {
   const gap = total(flow, "created") - total(flow, "done");
+  if (!total(flow, "created") && !total(flow, "done")) return "За 24 ч нет новых задач и закрытий";
   if (gap > 0) return `Задач ставят больше, чем закрывают: за 24 ч на ${gap} больше`;
-  if (gap < 0) return `Закрывают быстрее, чем ставят: за 24 ч очередь меньше на ${-gap}`;
+  if (gap < 0) return `За 24 ч закрытий больше, чем новых задач, на ${-gap}`;
   return "Сколько поставили, столько и закрыли";
 }
 
@@ -62,7 +63,9 @@ function flow(overview) {
     h("h2", {}, flowFinding(overview.flow)),
     columns({
       caption: "Задачи по часам за 24 ч",
-      labels: overview.flow.map((f) => hourLabel(f.hour)),
+      labels: overview.flow.map((f) => new Date(`${f.hour}Z`).toLocaleString("ru-RU", {
+        day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+      })),
       tick: (i) => (i % 6 === 0 ? hourLabel(overview.flow[i].hour) : null),
       height: 200,
       series: [
@@ -83,9 +86,10 @@ function wrong(groups, open) {
 }
 
 function people(overview) {
-  const busy = overview.executors.filter((e) => e.state === "busy")
-    .map((e) => `${agentName(e.agent)} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
-  const away = overview.executors.filter((e) => e.state === "offline").map((e) => agentName(e.agent));
+  const executors = executorLabels(overview.executors);
+  const busy = executors.filter((e) => e.state === "busy")
+    .map((e) => `${e.label} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
+  const away = executors.filter((e) => !e.online && e.last_seen_at).map((e) => e.label);
   const parts = [busy.length ? `Задачи в аренде: ${busy.join(", ")}` : "Нет задач с активной арендой"];
   if (away.length) parts.push(`без событий больше 15 минут: ${away.join(", ")}`);
   return h("p", { class: "muted" }, `${parts.join("; ")}.`);
@@ -109,9 +113,10 @@ export function homeView(root, ctx) {
       h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
       headline(asks, groups, sla),
       asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
-      h("div", { class: "figures3" },
-        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
+      h("div", { class: "figures" },
+        figure(groups.new.length, "новые", "", go("new")),
         figure(groups.work.length, "в работе", "", go("work")),
+        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
         figure(closed, "закрыто за 24 ч", "", go("done"))),
       wrong(groups, ctx.open),
       area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },

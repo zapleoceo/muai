@@ -78,10 +78,13 @@ async def catalog() -> tuple[ModelInfo, ...]:
 
 async def pool() -> dict[str, int]:
     rows = (await request("health")).get("providers", [])
-    if not rows:
+    metrics = ("alive", "cooldown", "dead", "total")
+    if not isinstance(rows, list) or not rows or any(
+        not isinstance(row, dict) or any(type(row.get(k)) is not int or row[k] < 0 for k in metrics)
+        for row in rows
+    ):
         raise HTTPException(502, "Нет данных о состоянии ключей")
-    return {key: sum(int(row[key]) for row in rows)
-            for key in ("alive", "cooldown", "dead", "total")}
+    return {key: sum(row[key] for row in rows) for key in metrics}
 
 
 async def usage() -> dict[str, Any]:
@@ -133,6 +136,11 @@ def brief(job: dict[str, Any]) -> dict[str, Any]:
 
 async def jobs() -> dict[str, Any]:
     data = await request("jobs", **{"label.source": SOURCE, "limit": "40"})
+    if not isinstance(data.get("jobs"), list) or any(
+        not isinstance(j, dict) or not isinstance(j.get("labels") or {}, dict)
+        or not isinstance(j.get("job_id"), int) for j in data["jobs"]
+    ):
+        raise HTTPException(502, "Нет данных о запусках Брокера")
     return {"jobs": [brief(j) for j in data["jobs"] if (j.get("labels") or {}).get("source") == SOURCE],
             "more": bool(data.get("next_cursor"))}
 

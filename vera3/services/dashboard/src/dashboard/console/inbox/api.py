@@ -1,0 +1,24 @@
+"""Приватная лента владельца."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from dashboard.console import actions, session
+from dashboard.console.inbox import feed
+from dashboard.console.inbox.policy import NAMES
+
+router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
+
+
+@router.get("")
+async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
+                    before: str = Query("", max_length=512)) -> dict:
+    if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, "unclaimed", "stuck"):
+        raise HTTPException(422, "Неизвестный фильтр")
+    return await feed.inbox(source, decision, q.strip(), before)
+
+
+@router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])
+async def create(event_id: int) -> dict:
+    from dashboard.console.inbox.dispatch import enqueue
+    return await enqueue(event_id)

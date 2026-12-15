@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from functools import partial
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ForceReply, Message
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import shadow_router
@@ -23,6 +25,7 @@ from bot_telegram import (
     dispatcher,
     duet_approval,
     office_notice_worker,
+    office_questions,
     react_loop,
     stall_worker,
     voice_worker,
@@ -108,6 +111,9 @@ async def on_message(message: Message):
     if not query.strip():
         return
 
+    if message.reply_to_message and await office_questions.handle_reply(message, OWNER_ID, bot.id):
+        return
+
     chat_id = message.chat.id
     user_id = message.from_user.id
 
@@ -149,15 +155,18 @@ async def on_message(message: Message):
             log.exception("Failed to deliver error message to Telegram")
 
 
-async def send_to_owner(html: str, plain: str) -> int:
+async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
+    options: dict[str, Any] = {}
+    if question:
+        options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
-        sent = await bot.send_message(OWNER_ID, html)
+        sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
         log.warning("HTML message rejected by Telegram (%s) — plain fallback", e)
-        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None)
+        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
 
 
@@ -211,6 +220,10 @@ async def main():
     dispatch_worker = asyncio.create_task(dispatcher.run_forever(OWNER_ID),
                                           name="office-dispatcher")
     workers = [worker, dispatch_worker]
+    if OWNER_ID:
+        sender = partial(send_to_owner, question=True)
+        workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
+                                           name="office-questions"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))

@@ -13,7 +13,7 @@ from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
 # does the same across connections and processes.
 LOCK_KEY = 0x5653_5455_4449_4F
-FIELDS = frozenset({"at", "agent", "state"})
+FIELDS = frozenset({"at", "agent", "state", "plan"})
 
 
 def field(name: str) -> ColumnElement[Any]:
@@ -52,6 +52,15 @@ async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,
     if limit is not None:
         query = query.limit(limit)
     return list((await s.execute(query)).scalars())
+
+
+async def studio_usage(s: AsyncSession) -> tuple[set[str], set[str]]:
+    # Include older activity outside the bounded UI history. Never fetch prompts or results.
+    async def keys(kind: str, name: str) -> set[str]:
+        query = select(field(name)).select_from(Item).where(Item.kind == kind).distinct()
+        return {key for key in (await s.execute(query)).scalars() if key}
+
+    return await keys("attempt", "agent"), await keys("run", "plan")
 
 
 async def count_attempts(s: AsyncSession, agent_id: str, since: str) -> int:

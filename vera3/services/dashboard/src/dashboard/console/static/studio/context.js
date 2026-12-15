@@ -8,7 +8,7 @@ import { inputSummary, profile, titles } from "./staff.js";
 import { api, span } from "./ui.js";
 
 const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows"];
+const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department"];
 const STILL_SECTIONS = ["models", "hublog", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).
@@ -40,9 +40,14 @@ export function studioContext(desk, { task }) {
   }
 
   async function teamData() {
-    const [data, settings] = await Promise.all([load("studio/team"), load("studio/settings").catch(() => null)]);
-    ctx.agents = data.agents.map(splitAgent);
-    ctx.team = { ...data, agents: ctx.agents, scheduler_enabled: schedulerEnabled(data, settings) };
+    const data = await load("studio/team");
+    const settings = data.scheduler_enabled === undefined ? await load("studio/settings").catch(() => null) : null;
+    const catalog = data.agents.map(splitAgent);
+    const hidden = data.templates || { agents: [], plans: [] };
+    ctx.agents = catalog.filter(a => !hidden.agents.includes(a.agent_def_id));
+    const plans = data.plans.filter(p => !hidden.plans.includes(p.id));
+    ctx.team = { ...data, agents: ctx.agents, plans, catalog, allPlans: data.plans,
+      scheduler_enabled: schedulerEnabled(data, settings) };
     const item = ctx.windows.get("team")?.side.querySelector('[data-section="approvals"]');
     if (item) {
       item.querySelector(".counter")?.remove();
@@ -72,7 +77,11 @@ export function studioContext(desk, { task }) {
       || w.body.contains(document.activeElement) || w.body.querySelector("details[open]")) return;
     const live = LIVE_SECTIONS.includes(w.section);
     if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
-    if (id === "team") cache.delete("studio/team");
+    if (id === "team") {
+      cache.delete("studio/team");
+      if (w.section === "people") cache.delete("overview");
+      if (w.section === "org") cache.delete("queue?tab=active");
+    }
     if (id === "broker") cache.delete("studio/jobs");
     ctx.refresh(id, true);
   }, POLL_MS);

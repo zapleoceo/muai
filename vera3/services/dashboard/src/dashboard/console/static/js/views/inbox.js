@@ -1,0 +1,181 @@
+/** Входящие Офиса. Поиск, фильтры и раскрытые строки живут между обновлениями потока. */
+import { api } from "../api.js";
+import { h } from "../dom.js";
+import { when } from "../format.js";
+import { icon } from "../../studio/ui.js";
+import { decisions, inboxItem } from "./inbox-item.js";
+
+const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
+const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
+
+function sourceTile(source, select, active) {
+  const state = source.connected === null ? "unknown" : source.connected ? "online" : "offline";
+  const status = {online:"Подключён", offline:"Отключён", unknown:"Статус неизвестен"}[state];
+  const b = button(h("span", {class:"inbox-source-name"}, source.title), () => select(active ? "" : source.id),
+    {"aria-pressed":String(active), class:"inbox-source", "data-state":state});
+  b.append(h("strong", {title:"Входящих за 24 часа"}, String(source.count_24h)),
+    h("span", {class:"inbox-state"}, status),
+    h("span", {}, source.last_at ? when(source.last_at) : "За сутки нет"));
+  return b;
+}
+
+function sourceInfo(source) {
+  const path = source.link;
+  // Внешние адреса и ссылки из текста сообщения здесь не используются.
+  const link = path && /^(?:\/(?!\/)|#|\.\/)/.test(path) && !path.includes("\\")
+    && new URL(path, location.href).origin === location.origin;
+  return div("info", h("span", {}, source.detail),
+    link && h("a", {href:path}, "Открыть источник", icon("external", 14)));
+}
+
+export function inboxView(root, ctx) {
+  let source = "", decision = "", sequence = 0, timer, data, quiet;
+  const cursors = [""];
+  const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
+    oninput:() => reset(280)});
+  const sources = div("sources");
+  const sourceDetail = div("source-detail");
+  const toggle = button("Показать все", () => {
+    const expanded = sources.classList.toggle("expanded");
+    toggle.textContent = expanded ? "Свернуть" : "Показать все";
+    toggle.setAttribute("aria-expanded", String(expanded));
+  }, {class:"ghost", "aria-expanded":"false"});
+  function checkWidth() {
+    toggle.hidden = !sources.classList.contains("expanded") && sources.scrollWidth <= sources.clientWidth;
+  }
+  new ResizeObserver(checkWidth).observe(sources);
+  const automation = h("details", {class:"inbox-automation"});
+  const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
+  const notice = h("div", {class:"error", role:"alert"});
+  const resetAll = button("Сбросить", () => {
+    source = decision = search.value = "";
+    sources.scrollLeft = filters.scrollLeft = 0;
+    reset();
+  }, {class:"ghost", hidden:true});
+  const header = div("header", h("h1", {}, "Входящие"),
+    h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
+  root.replaceChildren(div("screen", header, notice, totals, div("channels",
+    div("heading", h("h2", {}, "Источники"), h("span", {}, "За 24 часа"), toggle), sources, sourceDetail),
+    automation, div("search", icon("search", 17), search, resetAll), filters, list, pager));
+  list.append(h("p", {class:"muted"}, "Загрузка…"));
+
+  const creating = new Set();
+  const open = task => ctx.open("task", {room:task.room, taskId:task.task_id});
+  async function enqueue(id) {
+    if (creating.has(id)) return;
+    creating.add(id);
+    try {
+      const task = await api.inboxTask(id);
+      // Открытие карточки само обновляет окно Офиса. Не перекрываем другой открытый диалог.
+      if (root.getClientRects().length) open(task);
+      else await refresh();
+    } finally { creating.delete(id); }
+  }
+
+  function reset(delay = 0) {
+    cursors.length = 1;
+    clearTimeout(timer);
+    clearTimeout(quiet);
+    sequence++;
+    resetAll.hidden = !(source || decision || search.value);
+    if (delay) timer = setTimeout(() => refresh(), delay);
+    else refresh();
+  }
+
+  function selectSource(id) {
+    source = id;
+    if (id && id !== "office" && ["stuck", "unclaimed"].includes(decision)) decision = "";
+    reset();
+  }
+
+  function selectDecision(id) {
+    decision = decision === id ? "" : id;
+    // Проблемные задачи ищутся среди всех активных карточек Офиса, вне источника сообщения.
+    if (["stuck", "unclaimed"].includes(decision)) source = "";
+    reset();
+  }
+
+  function step(next) {
+    if (next) cursors.push(next);
+    else cursors.pop();
+    pager.querySelectorAll("button").forEach(b => b.disabled = true);
+    refresh().then(() => search.scrollIntoView({block:"nearest"}));
+  }
+
+  function draw() {
+    const {counts, automation:mode} = data;
+    const active = data.sources.find(s => s.id === source);
+    const titles = new Map(data.sources.map(s => [s.id, s.title]));
+    const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key])), title),
+      () => key === "open" ? ctx.open("tasks") : selectDecision(key), {
+        "aria-pressed":key === "open" ? null : String(decision === key), "data-filter":key,
+      });
+    totals.replaceChildren(total("Открыто", "open"), total("Не приняты", "unclaimed"),
+      total("Застряли", "stuck"));
+    const left = sources.scrollLeft;
+    sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id)));
+    sources.scrollLeft = left;
+    checkWidth();
+    sourceDetail.replaceChildren(...(active ? [sourceInfo(active)] : []));
+    automation.replaceChildren(h("summary", {}, icon("settings", 15),
+      mode.enabled ? "Автоматическая постановка включена" : "Автоматическая постановка выключена"), h("p", {}, mode.detail));
+    const offset = filters.scrollLeft;
+    filters.replaceChildren(...Object.entries(decisions).map(([id, label]) =>
+      button(label + " · " + counts[id], () => selectDecision(id),
+        {"aria-pressed":String(decision === id), title:"Входящих за 24 часа", "data-filter":id})));
+    filters.scrollLeft = offset;
+    const previous = new Map([...list.querySelectorAll(".inbox-item")].map(el => [el.dataset.id, el]));
+    const rows = data.items.map(row => {
+      const old = previous.get(row.id);
+      const name = titles.get(row.source) || row.source;
+      const key = JSON.stringify([row, name]);
+      if (old?.key === key || (old && creating.has(row.id) && !row.task)) return old;
+      const item = inboxItem(row, name, {open, enqueue});
+      item.open = !!old?.open;
+      item.key = key;
+      return item;
+    });
+    if (rows.length !== list.childElementCount || rows.some((row, i) => row !== list.children[i])) {
+      list.replaceChildren(...rows);
+    }
+    if (!rows.length) list.replaceChildren(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
+    pager.replaceChildren();
+    if (decision === "stuck" || decision === "unclaimed") {
+      const group = decision === "stuck" ? "stuck" : "new";
+      pager.append(button("Открыть на доске", () => ctx.open("tasks", {group})));
+    }
+    if (cursors.length > 1) pager.append(button("Новее", () => step(null)));
+    if (data.next) pager.append(button("Старее", () => step(data.next)));
+  }
+
+  async function refresh() {
+    clearTimeout(timer);
+    clearTimeout(quiet);
+    const current = ++sequence;
+    list.setAttribute("aria-busy", "true");
+    try {
+      const result = await api.inbox({source, decision, q:search.value.trim(), before:cursors.at(-1)});
+      if (current !== sequence) return;
+      data = result;
+      notice.replaceChildren();
+      draw();
+    } catch (err) {
+      if (current !== sequence) return;
+      if (!data) list.replaceChildren();
+      notice.replaceChildren(err.message, button("Повторить", refresh));
+    } finally {
+      if (current === sequence) {
+        list.removeAttribute("aria-busy");
+        quiet = setTimeout(checkConnectors, 60000);
+      }
+    }
+  }
+  // Поток Офиса сообщает об изменениях задач. Новые письма могут поступать и без задач.
+  function checkConnectors() {
+    if (!root.isConnected) return;
+    if (document.hidden || !root.getClientRects().length) quiet = setTimeout(checkConnectors, 60000);
+    else refresh();
+  }
+  refresh();
+  return {refresh};
+}

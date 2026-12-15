@@ -10,22 +10,23 @@ export const STATUS = {
   recovery_hold: { word: "ждёт твоего решения", tone: "accent", group: "me" },
   stale_progress: { word: "нет движения", tone: "serious", group: "stuck", since: true },
   lease_expired: { word: "исполнитель пропал", tone: "serious", group: "stuck", since: true },
-  unassigned: { word: "никто не взял", tone: "warning", group: "stuck", since: true },
+  unassigned: { word: "никто не взял", tone: "warning", group: "new", since: true },
   in_progress: { word: "в работе", tone: "good", group: "work" },
   answered: { word: "ответ получен", tone: "neutral", group: "work" },
   handoff_pending: { word: "передаётся", tone: "neutral", group: "work" },
   waiting: { word: "ждёт", tone: "neutral", group: "work" },
   paused: { word: "на паузе", tone: "neutral", group: "work" },
-  blocked: { word: "заблокирована", tone: "critical", group: "work" },
+  blocked: { word: "заблокирована", tone: "critical", group: "stuck" },
   done: { word: "готово", tone: "good", group: "done" },
   cancelled: { word: "отменена", tone: "neutral", group: "done" },
 };
 
 export const GROUPS = [
   ["me", "Ждёт тебя"],
+  ["new", "Новые"],
+  ["work", "В работе"],
   ["stuck", "Застряло"],
-  ["work", "Идёт"],
-  ["done", "Сделано за 24 ч"],
+  ["done", "Готово за 24 ч"],
 ];
 
 const NAMES = { claude: "Claude", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
@@ -39,6 +40,15 @@ export function statusOf(item) {
   return STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
 export const agentName = (agent) => NAMES[agent] ?? agent;
+export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
+  ? `${session} (${agentName(agent)})` : agentName(agent);
+
+export function executorLabels(executors) {
+  const shared = new Set(executors.filter((e) => e.session).map((e) => e.agent));
+  return executors.map((e) => ({
+    ...e, label: actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
+  }));
+}
 
 function hash(text) {
   let value = 0;
