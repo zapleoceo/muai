@@ -33,7 +33,8 @@ export function dispatch(ctx, data, send) {
   paint();
   return box("pad department",
     box("row between wrap", h("h1", {}, "События"), button("Отправить событие", send, "primary", "play")),
-    box("row between wrap", h("h2", {}, "Журнал решений"), box("row wrap dept-filters", source, filter,
+    sub("Здесь показаны запуски правил и агентов. Решения по сообщениям и поручениям находятся в разделе «Офис → Входящие»."),
+    box("row between wrap", h("h2", {}, "Журнал запусков"), box("row wrap dept-filters", source, filter,
       button("Обновить", () => ctx.reload(), "plain", "refresh"))), list);
 }
 

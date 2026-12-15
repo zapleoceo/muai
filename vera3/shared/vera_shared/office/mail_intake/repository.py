@@ -7,9 +7,12 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES
@@ -78,8 +81,22 @@ async def mail_text(s: AsyncSession, mail: Mail) -> str | None:
     ))
 
 
-async def seen(s: AsyncSession, key: str) -> bool:
-    return await s.get(OfficeMailItemRow, key) is not None
+async def seen(s: AsyncSession, key: str) -> OfficeMailItemRow | None:
+    """Вернуть ранее принятое решение вместе со ссылками, если сигнал уже проверен."""
+    return await s.get(OfficeMailItemRow, key)
+
+
+async def bind_attempt(s: AsyncSession, event_id: int, key: str, tasks: list[str], now: datetime) -> None:
+    """Фиксируем проверенную попытку и для копии письма. В общий журнал не попадают реквизиты письма."""
+    body = {"decision": "action" if tasks else "memory", "id": str(event_id), "ci_key": key,
+            "task_ids": tasks, "task_id": tasks[0] if tasks else None, "at": now.isoformat() + "Z",
+            "reason": ("CI · попытка проверена, исполнитель указан в карточке" if tasks else
+                       "CI · нет подтверждённого сбоя, требующего отдельного поручения")}
+    insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(Item).values(kind="inbox_receipt", id=str(event_id), body=body)
+    await s.execute(stmt.on_conflict_do_update(
+        index_elements=[Item.kind, Item.id], set_={"body": stmt.excluded.body},
+        where=Item.body["task_id"].as_string().is_(None)))
 
 
 async def add_item(s: AsyncSession, *, key: str, kind: str,

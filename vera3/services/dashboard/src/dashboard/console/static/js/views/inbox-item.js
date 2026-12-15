@@ -21,8 +21,11 @@ function taskFacts(task) {
   return [
     annotation("Задача", task.title || task.task_id),
     annotation("Назначено", person(task.responsible) || "Исполнитель не указан"),
-    annotation("Принял", person(task.holder) || "Нет данных о принятии"),
-    annotation("Состояние", h("strong", {class:"tone-" + status.tone}, status.word || task.state)),
+    annotation("Состояние", h("strong", {class:"tone-" + status.tone}, task.state_label || status.word || task.state)),
+    ...(task.holder ? [annotation("Принял", person(task.holder))]
+      : ["unassigned", "open", "lease_expired"].includes(task.state)
+        ? [annotation("Контроль", "Нет действующего захвата. Назначение ждёт подтверждения.")] : []),
+    ...(task.progress_at ? [annotation("Последний результат", when(task.progress_at))] : []),
   ];
 }
 
@@ -47,6 +50,7 @@ export function inboxItem(row, source, actions) {
     h("strong", {class:"inbox-subject"}, title),
     h("span", {class:"inbox-outcome"},
       h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
+      row.review && h("span", {}, "Нужна сверка"),
       status && h("span", {class:"tone-" + status.tone}, status.word || row.task.state),
       row.task && (row.task.holder || row.task.responsible) &&
         h("span", {}, (row.task.holder ? "Принял " : "Назначено ") + person(row.task.holder || row.task.responsible))),

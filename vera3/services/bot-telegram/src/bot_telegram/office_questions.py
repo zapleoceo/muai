@@ -15,9 +15,10 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
-from vera_shared.room import questions
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
+
+from bot_telegram.office_followup import record_reply
 
 log = logging.getLogger(__name__)
 KIND = "office_tg_question"
@@ -113,20 +114,7 @@ async def _answer(key: str, incoming: int, text: str) -> str | None:
     """None is an ordinary chat reply. Empty text means a replay of an accepted update."""
     async with get_session() as db:
         link = await db.get(Item, (REPLY, key), with_for_update=True)
-        if link is None:
-            return None
-        if link.body.get("answer_message_id") == incoming:
-            return ""
-        room, task_id, qid = (link.body[k] for k in ("room", "task_id", "qid"))
-        task = await db.get(Task, (room, task_id), with_for_update=True)
-        if not task or task.status in CLOSED or room != office_room():
-            return "Карточка больше не доступна для ответов."
-        try:
-            await questions.answer(room=room, task_id=task_id, qid=qid, text=text, s=db, require_open=True)
-        except (questions.QuestionState, questions.QuestionNotFound):
-            return f"Вопрос №{qid} уже закрыт или ответ получен. Запись не изменена."
-        link.body = {**link.body, "answer_message_id": incoming}
-        return f"Ответ на вопрос №{qid} записан в карточку {task_id} и передан исполнителю."
+        return await record_reply(db, link, key, incoming, text)
 
 
 async def handle_reply(message: Message, owner: int, bot: int) -> bool:

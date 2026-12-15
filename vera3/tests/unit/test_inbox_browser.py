@@ -121,6 +121,7 @@ async def test_owner_task_in_real_inbox(served, chromium):
     await view.locator(".inbox-source[aria-pressed=true]").wait_for()
     await view.locator('[data-filter="unclaimed"]').click()
     await row.locator("summary").click()
+    await row.get_by_text("Нет действующего захвата", exact=False).wait_for()
     assert not await view.locator(".inbox-source[aria-pressed=true]").count()
     await row.get_by_role("button", name="Открыть карточку").click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()

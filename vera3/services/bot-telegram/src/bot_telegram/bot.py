@@ -118,8 +118,11 @@ async def on_message(message: Message):
     user_id = message.from_user.id
 
     # Сохраняем вопрос Димы как событие (попадёт в триаж/embed/search)
+    private = message.chat.type == "private" and chat_id == OWNER_ID
+    original = message.reply_to_message
     await save_event(chat_id, message.message_id, "user", query,
-                     sender_id=user_id, occurred_at=message.date)
+                     sender_id=user_id, occurred_at=message.date, private=private,
+                     reply_to_msg_id=original.message_id if original and original.chat.id == chat_id else None)
 
     placeholder = await message.reply("🤔 Думаю…")
 
@@ -146,7 +149,8 @@ async def on_message(message: Message):
 
         # Сохраняем ответ Веры тоже как событие (сырой текст, без escape)
         reply_msg_id = sent.message_id if hasattr(sent, "message_id") else placeholder.message_id
-        await save_event(chat_id, reply_msg_id, "vera", raw_answer)
+        await save_event(chat_id, reply_msg_id, "vera", raw_answer,
+                         private=private, reply_to_msg_id=message.message_id)
     except Exception as e:
         log.exception("Reply failed: %s", e)
         try:
