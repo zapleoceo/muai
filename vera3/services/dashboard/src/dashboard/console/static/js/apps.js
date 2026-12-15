@@ -35,7 +35,10 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["people", "Штат", "team"], ["org", "Структура", "zones"], ["flows", "Процессы", "links"],
+      ["department", "Департамент", "overview"], ["people", "Штат", "team"], ["org", "Структура", "zones"],
+      ["dispatch", "События", "jobs"], ["duties", "Обязанности", "links"],
+      ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
+      ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
     ],

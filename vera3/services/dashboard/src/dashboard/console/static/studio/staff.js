@@ -1,5 +1,7 @@
 /** Агенты: штат, карточка сотрудника, структура, коннекторы и правила департамента. */
 import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "./ui.js";
+import {center,budget,control} from "./center.js";
+import {departmentView,dutyPanel,toolPanel} from "./department.js";
 import {roster,structure} from "./roster.js";
 import {editAgent,run,splitAgent} from "./agents.js";
 import {flowView,editFlow,attemptList,flowLine} from "./flows.js";
@@ -56,15 +58,14 @@ function settings(ctx,a){
   const other=ctx.team.catalog.filter(x=>key(x)!==key(a)&&
     (ctx.agents.includes(x)||p.peers.includes(key(x))||p.lead===key(x)));
   const lead=select([["","Без руководителя"],...other.map(x=>[key(x),x.name])],p.lead||"");
-  const limit=input("Без лимита",{type:"number",min:1,max:100,value:p.limit??""});
   const rules=h("textarea",{rows:3,value:p.rules,maxLength:3000,placeholder:"Например, указывай период и источники в каждом отчёте"});
   const sources=choices(Object.entries(channels).map(([k,v])=>[k,...v]),p.sources);
   const peers=choices(other.map(x=>[key(x),x.name,x.policy.role]),p.peers);
   return form("Сохранить правила",async close=>{
-    const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),limit:limit.value?Number(limit.value):null,rules:rules.value};
+    const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),limit:p.limit,rules:rules.value};
     await api("studio/policy/"+key(a),body);
     if(!close())return;await ctx.reload();toast("Правила сохранены. Проверьте процессы агента.");
-  },box("cols",label("Должность",role),label("Отдел",dept),label("Руководитель",lead),label("Лимит запросов в сутки · UTC+7",limit,"Пусто — без лимита")),
+  },box("cols",label("Должность",role),label("Отдел",dept),label("Руководитель",lead)),
     label("Правила работы для модели",rules),h("h3",{},"Коннекторы · только чтение"),sources.el,
     h("h3",{},"Кому можно передавать результат"),sub("Передача возможна только по шагам процесса. Должность и подчинение сами по себе прав не дают."),
     other.length?peers.el:sub("Сначала создайте других сотрудников."),
@@ -79,7 +80,7 @@ function identity(ctx,a){
   const p=a.policy;
   const incoming=ctx.team.catalog.filter(x=>x.policy.peers.includes(key(a))).map(key);
   return box("stack",box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
-    button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Создать процесс",()=>editFlow(ctx,null,key(a)),"plain","links")),
+    button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",()=>profile(ctx,a,"settings"),"plain","settings")),
     box("dual",box("tile stack",h("h3",{},"Зона ответственности"),h("b",{},a.zone||"Не задана"),box("prose",a.persona||"Нет инструкции")),
       box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+(p.limit?" из "+p.limit:"")+" запросов"),sub("Руководитель · "+(p.lead?name(ctx,p.lead):"нет")))),
     box("tile stack",box("row wrap between",h("h3",{},"Входные данные"),p.sources.length>0&&button("Посмотреть данные",()=>preview(a),"text","overview")),
@@ -91,11 +92,19 @@ export function profile(ctx,a,tab="card"){
   if(!a)return;
   const pane=box("stack");
   function paint(k){
-    const nav=tabs([["card","Карточка"],["settings","Права и связи"],["work","Задания"],["history","Версии"]],k,paint);
+    const nav=tabs([["card","Профиль"],["budget","Бюджет"],["duties","Обязанности"],["tools","Инструменты"],["work","Контроль"]],k,paint);
     pane.replaceChildren(nav);
     if(k==="card")pane.append(identity(ctx,a));
     if(k==="settings")pane.append(settings(ctx,a));
+    if(k==="budget")pane.append(budget(ctx,a));
+    const section={duties:dutyPanel,tools:toolPanel,work:control}[k];
+    if(section){
+      const part=box("stack",empty("Загрузка…"));pane.append(part);
+      section(ctx,a).then(node=>part.replaceChildren(node)).catch(err=>part.replaceChildren(errorPanel(err,()=>paint(k))));
+    }
     if(k==="work"){
+      pane.append(box("row wrap",button("Версии",()=>paint("history"),"plain","clock"),
+        button("Создать процесс",()=>editFlow(ctx,null,key(a)),"plain","links")));
       const flows=ctx.team.plans.filter(p=>p.steps.some(s=>s.agent===key(a)));
       pane.append(h("h3",{},"Процессы"),...(flows.length?flows.map(p=>flowLine(ctx,p)):[sub("Не участвует в процессах")]),
         h("h3",{},"Последние запросы"),attemptList(ctx,ctx.team.attempts.filter(r=>r.agent===key(a))));
@@ -118,7 +127,7 @@ function org(ctx){
 }
 function access(ctx){
   return box("pad",heading("Коннекторы",button("Хаб Веры",()=>ctx.open("hub"),"plain","links")),
-    !ctx.agents.length?empty("Пока нет профилей Studio с настроенными подключениями."):sub("Агент получает сводку при запуске. Нажмите на имя для изменения прав. Прямого вызова инструментов MCP у сотрудников нет."),
+    !ctx.agents.length?empty("Пока нет профилей Studio с настроенными подключениями."):sub("Агент получает сводку при запуске. Нажмите на имя для изменения прав. Действия агента настраиваются в разделе «Инструменты»."),
     ctx.agents.length>0&&box("dual",...Object.entries(channels).map(([k,[title,hint]])=>{
       const ids=ctx.agents.filter(a=>a.policy.sources.includes(k)).map(key);
       const assignee=select([["","Назначить сотрудника…"],...ctx.agents.filter(a=>!ids.includes(key(a))).map(a=>[key(a),a.name])],"");
@@ -141,6 +150,8 @@ function policies(ctx,data){
 }
 
 export async function teamView(ctx,section){
+  if(section==="department")return center(ctx);
+  if(["duties","dispatch","tools","knowledge"].includes(section))return departmentView(ctx,section);
   if(section!=="people"&&section!=="org"){
     const data=await ctx.teamData();
     return ({access,policy:policies})[section]?.(ctx,data)??flowView(ctx,section,data);

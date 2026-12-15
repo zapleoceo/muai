@@ -8,7 +8,7 @@ import { inputSummary, profile, titles } from "./staff.js";
 import { api, span } from "./ui.js";
 
 const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org"];
+const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department"];
 const STILL_SECTIONS = ["models", "hublog", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).

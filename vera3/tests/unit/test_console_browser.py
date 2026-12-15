@@ -871,3 +871,80 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нет проверки", exact=True).wait_for()
                 assert "Снифер" not in await content.inner_text()
     assert not errors
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+async def test_department_console_roundtrip(served, chromium, monkeypatch, width):
+    from dashboard.console.department import api as department_api
+    from studio_kit import install_staff
+
+    await install_staff()
+    await department_api.save_grants("staff-iris", department_api.Grants(rev=0, tools=["office.queue"], documents=[]))
+    monkeypatch.setitem(WIDTHS, width, 830)
+    context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce",
+                                         is_mobile=width < 500, has_touch=width < 500)
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    page = await context.new_page()
+    page.set_default_timeout(5500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{served}/console/#department")
+    team = window(page, "team")
+    body = team.locator(".content")
+    panel = team.locator(".inspector")
+
+    async def check(section):
+        await body.locator(f'[data-studio-section="{section}"] h1').wait_for()
+        assert await body.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
+        await shot(page, f"{width}-dept-{section}")
+
+    await check("department")
+    await body.get_by_text("Ирис", exact=True).click()
+    for tab, content in [("Профиль", "Изменить агента"), ("Бюджет", "Сохранить бюджет"),
+                         ("Обязанности", "Новая обязанность"), ("Инструменты", "Сохранить назначения"),
+                         ("Контроль", "Последние решения")]:
+        await panel.get_by_role("button", name=tab, exact=True).click()
+        await panel.get_by_text(content, exact=True).wait_for()
+        assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), tab
+    await page.keyboard.press("Escape")
+    await go(page, "team", "duties")
+    await check("duties")
+    await body.get_by_role("button", name="Новая обязанность").click()
+    await panel.get_by_placeholder("Название обязанности").fill("Проверка очереди")
+    await panel.get_by_placeholder("Название события").fill("custom")
+    await panel.locator("select").filter(has=page.locator('option[value="staff-iris"]')).select_option("staff-iris")
+    await panel.get_by_placeholder("Что сделать и какой результат вернуть").fill("Проверь очередь и сообщи вывод")
+    await panel.get_by_role("button", name="Сохранить обязанность").click()
+    await body.get_by_text("Проверка очереди", exact=True).wait_for()
+    await check("duties")
+    await go(page, "team", "dispatch")
+    await body.get_by_role("button", name="Отправить событие").click()
+    await panel.get_by_placeholder("Название события").fill("custom")
+    await panel.get_by_role("button", name="Отправить", exact=True).click()
+    await body.get_by_text("Выбор исполнителя", exact=True).wait_for()
+    await check("dispatch")
+    await body.get_by_role("button", name="Остановить").click()
+    await body.locator(".dept-event .tag").filter(has_text="Остановлено").first.wait_for()
+    await go(page, "team", "tools")
+    await check("tools")
+    await go(page, "team", "knowledge")
+    await body.get_by_role("button", name="Новый документ").click()
+    await panel.get_by_placeholder("Название документа").fill("Инструкция")
+    await panel.locator("textarea").fill("Первая версия")
+    await panel.get_by_role("button", name="Создать документ").click()
+    await body.get_by_role("button", name="Изменить").click()
+    await panel.locator("textarea").fill("Вторая версия")
+    await panel.get_by_role("button", name="Сохранить версию").click()
+    await body.get_by_text("Версия 2", exact=True).wait_for()
+    await check("knowledge")
+    await body.get_by_role("button", name="История").click()
+    await panel.locator("summary").filter(has_text="Версия 1").click()
+    await panel.get_by_text("Первая версия", exact=True).wait_for()
+    await page.keyboard.press("Escape")
+    await context.route(re.compile(r"/console/api/studio/(usage|runtime)"), studio_api)
+    for app in ["office", "broker", "vera"]:
+        await page.locator(f"#dock [data-id='{app}']").click()
+        await window(page, app).locator("aside").get_by_role("button", name="События агентов").click()
+        await body.get_by_label("Источник события", exact=True).locator("option:checked").filter(
+            has_text={"office": "Офис", "broker": "Брокер", "vera": "Вера"}[app]).wait_for(state="attached")
+    assert errors == []

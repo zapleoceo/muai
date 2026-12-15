@@ -123,6 +123,23 @@ export function desktop({ render, mount, onChange }) {
     // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
       ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
+    if (id !== "team") {
+      const showEvents = () => {
+        state.dispatchSource = id;
+        state.dispatchFilter = "";
+        state.dispatchOpen = null;
+        open("team", "dispatch");
+      };
+      const link = button("События агентов", showEvents, "item", "team");
+      w.side.append(link);
+      w.sections.append(h("option", { value: "dispatch" }, "События агентов"));
+      w.sections.onchange = () => {
+        if (w.sections.value === "dispatch") {
+          w.sections.value = w.section;
+          showEvents();
+        } else open(id, w.sections.value);
+      };
+    }
     sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });

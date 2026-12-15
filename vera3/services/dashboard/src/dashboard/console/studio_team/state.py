@@ -77,9 +77,9 @@ async def require(kind: str, key: str) -> Row:
     return data
 
 
-async def rows(kind: str, limit: int | None = None, *, pending: bool = False) -> list[Row]:
+async def rows(kind: str, limit: int | None = None, *, pending: bool = False, states: tuple[str, ...] = ()) -> list[Row]:
     async with _use() as s:
-        return await repo.list_bodies(s, kind, limit, ACTIVE if pending else ())
+        return await repo.list_bodies(s, kind, limit, ACTIVE if pending else states)
 
 
 async def recent_runs() -> list[Row]:
