@@ -29,7 +29,7 @@ async def inputs() -> list[dict[str, Any]]:
                     "title": source.title,
                     "key": source.key,
                     "connected": state.connected,
-                    "how": state.label or source.how,
+                    "how": "Состояние подключения недоступно" if state.broken else source.how,
                     "broken": state.broken,
                 }
             )

@@ -19,12 +19,14 @@ function sourceTile(source, select, active) {
   return b;
 }
 
-function sourceInfo(source) {
+function sourceInfo(source, open) {
   const path = source.link;
   // Внешние адреса и ссылки из текста сообщения здесь не используются.
   const link = path && /^(?:\/(?!\/)|#|\.\/)/.test(path) && !path.includes("\\")
     && new URL(path, location.href).origin === location.origin;
   return div("info", h("span", {}, source.detail),
+    ["gmail","telegram","instagram","trello","slack","whatsapp","zalo"].includes(source.id)
+      && button("Управлять подключением", () => open("connectors", {key:source.id})),
     link && h("a", {href:path}, "Открыть источник", icon("external", 14)));
 }
 
@@ -55,7 +57,7 @@ export function inboxView(root, ctx) {
   const header = div("header", h("h1", {}, "Входящие"),
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
   root.replaceChildren(div("screen", header, notice, totals, div("channels",
-    div("heading", h("h2", {}, "Источники"), h("span", {}, "За 24 часа"), toggle), sources, sourceDetail),
+    div("heading", h("h2", {}, "За 24 часа"), button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"}), toggle), sources, sourceDetail),
     automation, div("search", icon("search", 17), search, resetAll), filters, list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
@@ -116,7 +118,7 @@ export function inboxView(root, ctx) {
     sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id)));
     sources.scrollLeft = left;
     checkWidth();
-    sourceDetail.replaceChildren(...(active ? [sourceInfo(active)] : []));
+    sourceDetail.replaceChildren(...(active ? [sourceInfo(active, ctx.open)] : []));
     automation.replaceChildren(h("summary", {}, icon("settings", 15),
       mode.enabled ? "Автоматическая постановка включена" : "Автоматическая постановка выключена"), h("p", {}, mode.detail));
     const offset = filters.scrollLeft;

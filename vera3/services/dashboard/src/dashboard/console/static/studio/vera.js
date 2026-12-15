@@ -56,6 +56,7 @@ export async function veraView(ctx,section){
         button(data.paused?"Возобновить":"Приостановить",()=>backfill(ctx,data),"plain",data.paused?"play":"pause")),
       box("dual",...data.sources.map(s=>box("tile stack",box("row between",h("h3",{},s.title),span(s.broken?"Сбой":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
       !data.sources.length&&empty("В реестре нет источников с проверкой состояния."),
+      button("Коннекторы",()=>ctx.open("connectors"),"primary","links"),
       button("Все входящие",()=>ctx.open("inbox"),"plain","jobs"),
       button("Открыть хаб MCP",()=>ctx.open("hub"),"text","links"));
   }

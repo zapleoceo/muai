@@ -1,0 +1,105 @@
+"""Сводка пульта без имён, ключей, текстов ошибок и обращений к внешним сервисам."""
+from __future__ import annotations
+
+import os
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, StrictBool
+from sqlalchemy import false, select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_sources import (
+    GmailAccountRow,
+    InstagramSessionRow,
+    SlackAuthRow,
+    TelegramSessionRow,
+    TrelloBoardRow,
+)
+
+from dashboard.console import session
+from dashboard.console.cf_routes import require_console_origin
+from dashboard.console.inbox.sources import whatsapp_signal
+from dashboard.gmail_oauth_service import gmail_oauth_configured
+from dashboard.source_registry import BY_KEY, CATALOG
+from dashboard.source_state import can_disconnect, disconnect
+from dashboard.stats import drop_detail_cache
+
+router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
+_MODELS = {
+    "telegram": TelegramSessionRow, "gmail": GmailAccountRow, "slack": SlackAuthRow,
+    "instagram": InstagramSessionRow, "trello": TrelloBoardRow,
+}
+
+
+def _ready(key: str) -> bool:
+    if key == "gmail":
+        return gmail_oauth_configured()
+    if key == "telegram":
+        return bool(os.getenv("TELEGRAM_API_ID", "").isdigit() and os.getenv("TELEGRAM_API_HASH"))
+    return True
+
+
+async def _summary(key: str) -> dict:
+    model = _MODELS[key]
+    # Не читаем сами аккаунты, last_error может содержать персональные данные.
+    expired = model.needs_reauth if key == "gmail" else false()
+    failed = model.last_error.is_not(None) if key in {"gmail", "slack", "trello"} else false()
+    async with get_session() as db:
+        rows = (await db.execute(select(model.is_active, expired, failed))).all()
+    active = sum(1 for enabled, _, _ in rows if enabled)
+    usable = sum(1 for enabled, stale, _ in rows if enabled and not stale)
+    if any(enabled and stale for enabled, stale, _ in rows):
+        status = "partial" if usable else "expired"
+    elif any(error and (enabled or (key == "slack" and not active)) for enabled, _, error in rows):
+        status = "error" if usable else "expired"
+    elif key == "trello":
+        status = "boards" if usable else "manual"
+    elif usable:
+        status = "connected"
+    else:
+        status = "inactive" if rows else "new"
+    return {"state": status, "active": active, "usable": usable}
+
+
+@router.get("")
+async def connector_list() -> list[dict]:
+    result = []
+    for source in CATALOG:
+        key = source.key
+        if key not in _MODELS:
+            continue
+        try:
+            state = await _summary(key)
+        except Exception:
+            state = {"state": "unknown", "active": 0, "usable": 0}
+        can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
+        result.append({
+            "key": key, "title": source.title, **state,
+            "connect": f"{session.dashboard_base_url()}/sources/{key}/connect" if can_start else None,
+            "disconnect": can_disconnect(key) and state["active"] > 0,
+        })
+    try:
+        whatsapp, _ = await whatsapp_signal()
+    except Exception:
+        whatsapp = "unknown"
+    result.extend([{"key": "whatsapp", "title": "WhatsApp", "state": whatsapp},
+                   {"key": "zalo", "title": "Zalo", "state": "unsupported"}])
+    return result
+
+
+class DisconnectConfirmation(BaseModel):
+    confirmed: StrictBool
+    active: int
+
+
+@router.post("/{key}/disconnect", dependencies=[Depends(require_console_origin)])
+async def connector_disconnect(key: str, body: DisconnectConfirmation) -> dict:
+    if key not in BY_KEY or not can_disconnect(key):
+        raise HTTPException(404, "Для этого источника отключение в пульте недоступно")
+    if not body.confirmed or body.active < 1:
+        raise HTTPException(400, "Подтвердите отключение")
+    try:
+        count = await disconnect(key, expected=body.active)
+    except ValueError as exc:
+        raise HTTPException(409, "Подключения изменились. Обновите статус и подтвердите снова.") from exc
+    drop_detail_cache(key)
+    return {"stopped": count}

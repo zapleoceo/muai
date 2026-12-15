@@ -7,6 +7,7 @@ import { brokerView } from "../studio/broker.js";
 import { teamView } from "../studio/staff.js";
 import { veraView } from "../studio/vera.js";
 import { cloudflareView } from "./views/cloudflare.js";
+import { connectorsView } from "./views/connectors.js";
 import { executorsView } from "./views/executors.js";
 import { inboxView } from "./views/inbox.js";
 import { homeView } from "./views/home.js";
@@ -22,6 +23,7 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
+      ["connectors", "Коннекторы", "links", connectorsView],
       ["summary", "Сводка", "overview", homeView],
       ["executors", "Исполнители", "exec", executorsView],
       ["sla", "Скорость захвата", "gauge", slaView],
@@ -42,7 +44,7 @@ export const APPS = {
       ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
       ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
-      ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
+      ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
     ],
   },
   broker: {

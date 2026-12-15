@@ -127,8 +127,9 @@ function org(ctx){
 }
 async function access(ctx){
   const runtime=await ctx.load("studio/runtime");
-  return box("pad",heading("Коннекторы",button("Хаб Веры",()=>ctx.open("hub"),"plain","links")),
-    box("row wrap",button("Все входящие",()=>ctx.open("inbox"),"primary","jobs"),
+  return box("pad",heading("Доступ агентов",button("Хаб Веры",()=>ctx.open("hub"),"plain","links")),
+    box("row wrap",button("Коннекторы",()=>ctx.open("connectors"),"primary","links"),
+      button("Все входящие",()=>ctx.open("inbox"),"plain","jobs"),
       button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
     box("dual",...runtime.sources.map(s=>box("tile stack",
       box("row between",h("h3",{},s.title),span(s.broken?"Нет связи":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
