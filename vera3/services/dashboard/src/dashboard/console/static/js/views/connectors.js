@@ -191,6 +191,7 @@ export function connectorsView(root, ctx) {
     view.confirming = null;
     filter = "all";
     last = 0;
+    return refresh();
   }};
 }
 
