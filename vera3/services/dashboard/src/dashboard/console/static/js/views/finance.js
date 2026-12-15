@@ -245,7 +245,7 @@ export function financeView(root,ctx) {
     for (const r of items) bySource.set(r.source,(bySource.get(r.source)||0)+1);
     const expense=items.filter(r=>r.kind==="expense");
     const sum=expense.reduce((s,r)=>s+Number(r.amount),0);
-    return div("block",bold("Предварительно · "+items.length+(next?" +":"")+" операций в "+code),
+    return div("block",bold("Предварительно · "+code+" · операций "+items.length+(next?"+":"")),
       expense.length>0 && div("metric total",h("span",{},"Возможные расходы"),bold(money(sum,code))),
       ...[...bySource].sort((a,b)=>b[1]-a[1]).map(([key,n])=>
         div("category",pair(key,bold(String(n))),bar(n,items.length,key))),

@@ -75,4 +75,3 @@ def closure_report(task: RoomTaskRow, event: RoomTaskEventRow, first: datetime |
     link = "https://dima.veranda.my/office/hourly/detail/main/" + quote(task.task_id, safe="")
     return (f"✅ {title}\n\n{result}\n\n{actor}\n{timing}\n"
             f"{_expense(event.text)}\n\nПодробности в карточке\n{link}")
-
