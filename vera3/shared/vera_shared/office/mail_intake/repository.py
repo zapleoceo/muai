@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -45,24 +46,46 @@ async def newest_event_id(s: AsyncSession) -> int:
     return (await s.scalar(select(func.max(EventRow.id)).where(EventRow.source == SOURCE))) or 0
 
 
+@dataclass(frozen=True)
+class Mail:
+    id: int
+    account: str
+    sender: str | None
+    subject: str | None
+
+
+_sender = EventRow.metadata_["from"].as_string()
+_subject = EventRow.metadata_["subject"].as_string()
+
+
 async def events_after(s: AsyncSession, after_id: int, limit: int,
-                       accounts: frozenset[str]) -> list[EventRow]:
-    """Только письма доверенных ящиков: чужие строки и их тела даже не читаются."""
+                       accounts: frozenset[str]) -> list[Mail]:
+    """Только поля предварительного отбора. Не загружаем всю строку или весь JSON."""
     if not accounts:
         return []
-    return list((await s.execute(select(EventRow).where(
+    headers = select(EventRow.id, EventRow.account, _sender, _subject).where(
         EventRow.source == SOURCE, EventRow.id > after_id,
         func.lower(EventRow.account).in_(sorted(accounts)),
-    ).order_by(EventRow.id).limit(limit))).scalars())
+    ).order_by(EventRow.id).limit(limit)
+    return [Mail(*row) for row in await s.execute(headers)]
+
+
+async def mail_text(s: AsyncSession, mail: Mail) -> str | None:
+    """Между отбором и чтением строка могла измениться."""
+    return await s.scalar(select(EventRow.content_text).where(
+        EventRow.source == SOURCE, EventRow.id == mail.id, EventRow.account == mail.account,
+        _sender == mail.sender, _subject == mail.subject,
+    ))
 
 
 async def seen(s: AsyncSession, key: str) -> bool:
     return await s.get(OfficeMailItemRow, key) is not None
 
 
-async def add_item(s: AsyncSession, *, key: str, kind: str, event_id: int, source_key: str,
+async def add_item(s: AsyncSession, *, key: str, kind: str,
                    decision: str, reason: str | None, task_ids: list[str],
-                   data: dict[str, Any] | None, now: datetime) -> None:
+                   now: datetime, event_id: int | None = None, source_key: str | None = None,
+                   data: dict[str, Any] | None = None) -> None:
     s.add(OfficeMailItemRow(key=key, kind=kind, event_id=event_id, source_key=source_key,
                               decision=decision, reason=reason, task_ids=task_ids, data=data,
                               created_at=now))
