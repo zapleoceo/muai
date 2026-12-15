@@ -55,7 +55,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["people", "org", "flows", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "executors", "sla", "settings", "events", "sites"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "executors", "sla", "settings", "events", "sites"]
 
 
 @pytest_asyncio.fixture
@@ -146,6 +146,74 @@ async def go(page, app: str, section: str) -> None:
     if parent != section:
         await pane.locator(f"[data-tab='{section}']").click()
     assert await page.locator(".win:visible").count() == 1
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_connectors_from_inbox_and_queue(served, chromium, sqlite_db, monkeypatch, width):
+    """Форма вне пульта всегда подменена. API списка и отключения работает с SQLite."""
+    from dashboard.console import connectors
+    from sqlalchemy import update
+    from vera_shared.db.models_sources import GmailAccountRow
+
+    monkeypatch.setattr(connectors, "gmail_oauth_configured", lambda: True)
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://dashboard.invalid")
+    page, errors = await open_console(chromium, served, width, "#inbox")
+    page.set_default_timeout(7000)
+    forms, writes = [], []
+
+    async def fake_form(route):
+        forms.append(route.request.url)
+        await route.fulfill(content_type="text/html", body="Access denied")
+
+    await page.context.route("https://dashboard.invalid/**", fake_form)
+    page.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
+    await view(page, "inbox").get_by_role("button", name="Коннекторы").click()
+    section = view(page, "connectors")
+    gmail = section.locator('[data-connector="gmail"]')
+    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    assert not forms and not writes
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not await section.locator('[data-connector="zalo"] a, [data-connector="whatsapp"] a').count()
+    await shot(page, f"{width}-connectors")
+    jump = section.get_by_role("combobox", name="Перейти к коннектору")
+    for key in ("whatsapp", "zalo", "gmail"):
+        await jump.select_option(key)
+        await section.locator(f'[data-connector="{key}"].chosen').wait_for()
+        if key == "whatsapp":
+            await shot(page, f"{width}-device")
+    async with page.expect_popup() as popup:
+        await gmail.get_by_role("link", name="Подключить", exact=True).click()
+    await (await popup.value).close()
+    assert forms == ["https://dashboard.invalid/sources/gmail/connect"]
+    await gmail.get_by_text("Продолжить проверку").click()
+    await section.get_by_role("status").wait_for()
+    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    async with sqlite_db() as db:
+        db.add(GmailAccountRow(email="fixture", refresh_token_enc="fixture", needs_reauth=True))
+    await go(page, "office", "tasks")
+    alerts = view(page, "tasks").locator(".connector-alerts button")
+    await alerts.filter(has_text="Gmail").click()
+    assert await alerts.count() == 1
+    await section.locator('[data-connector="gmail"].chosen').wait_for()
+    await gmail.get_by_text("Нужен повторный вход").wait_for()
+    await shot(page, f"{width}-reauth")
+    async with page.expect_popup() as popup:
+        await gmail.get_by_role("link", name="Переподключить").click()
+    await (await popup.value).close()
+    async with sqlite_db() as db:
+        await db.execute(update(GmailAccountRow).values(needs_reauth=False))
+    await gmail.get_by_text("Продолжить проверку").click()
+    await gmail.get_by_text("Подключён", exact=True).wait_for()
+    await gmail.get_by_text("Отключить", exact=True).click()
+    await gmail.get_by_text("Отмена").click()
+    assert not writes
+    await gmail.get_by_text("Отключить", exact=True).click()
+    await shot(page, f"{width}-disconnect")
+    await gmail.get_by_text("Подтвердить отключение").click()
+    await gmail.get_by_text("Отключён", exact=True).wait_for()
+    assert len(writes) == 1 and writes[0].endswith("/connectors/gmail/disconnect")
+    assert len(forms) == 2 and not errors
+    await page.context.close()
 
 
 @pytest.mark.parametrize("width", list(WIDTHS))

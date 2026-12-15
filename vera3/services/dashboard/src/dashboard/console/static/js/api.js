@@ -24,6 +24,8 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
+  connectors: () => request("api/connectors"),
+  disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
   inbox: (options = {}) => {
     const query = new URLSearchParams();
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);

@@ -8,6 +8,7 @@ from dashboard.console import (
     actions,
     auth_routes,
     cf_routes,
+    connectors,
     routes,
     studio,
     studio_tasks,
@@ -24,6 +25,6 @@ def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     for router in (auth_routes.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router,
-                   department.router, documents.router, inbox.router):
+                   department.router, documents.router, inbox.router, connectors.router):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")

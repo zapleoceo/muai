@@ -6,6 +6,7 @@
 import { brokerView } from "../studio/broker.js";
 import { teamView } from "../studio/staff.js";
 import { veraView } from "../studio/vera.js";
+import { connectorsView } from "./views/connectors.js";
 import { executorsView } from "./views/executors.js";
 import { inboxView } from "./views/inbox.js";
 import { guardLogView, settingsView } from "./views/settings.js";
@@ -20,6 +21,7 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
+      ["connectors", "Коннекторы", "links", connectorsView],
       ["executors", "Исполнители", "exec", executorsView],
       ["sla", "SLA", "gauge", slaView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда

@@ -3,6 +3,7 @@ import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
 import { patchChildren } from "../patch.js";
 import { duration } from "../format.js";
+import { connectorAlerts } from "./connectors.js";
 import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill } from "../ui.js";
 
 const ALL_PROJECTS = "";
@@ -181,6 +182,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
+      prefs.area !== "work" && [ALL_PROJECTS, "Vera"].includes(prefs.project) && connectorAlerts(open),
       navigation(board), board)];
   }
 

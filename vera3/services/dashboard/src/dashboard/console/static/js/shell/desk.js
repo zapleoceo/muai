@@ -171,7 +171,7 @@ export function desktop({ render, mount, onChange }) {
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
     const slot = w.mounted.get(w.section);
     if (slot) {
-      if ((params?.group || params?.search) && slot.view.aim) slot.view.aim(params);
+      if ((params?.group || params?.search !== undefined || params?.key) && slot.view.aim) slot.view.aim(params);
       else slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });
