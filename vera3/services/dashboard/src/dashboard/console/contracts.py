@@ -58,6 +58,8 @@ class QueueView(BaseModel):
     counts: dict[str, int]
     # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
     done_day: dict[str, int] = {}
+    # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
+    done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
 
 

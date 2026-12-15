@@ -40,14 +40,14 @@ function weekChart(executors) {
   const items = executors.filter((e) => e.done_7d > 0).sort((a, b) => b.done_7d - a.done_7d)
     .map((e) => ({ label: e.label, value: e.done_7d, hint: "сделано за неделю", color: agentColor(e.label) }));
   if (!items.length) return null;
-  return h("section", {}, h("h2", {}, `Больше всех за неделю сделал ${items[0].label}`),
+  return h("section", {}, h("h2", {}, "Закрытия за неделю"),
     bars({ caption: "Сделано задач за неделю по исполнителям", items }));
 }
 
 export function executorsView(root, { open }) {
   return liveView(root, () => snapshot(), ({ overview }) => {
     const people = executorLabels(overview.executors);
-    if (!people.length) return [h("div", { class: "page" }, h("p", { class: "muted" }, "За неделю никто не работал."))];
+    if (!people.length) return [h("div", { class: "page" }, h("p", { class: "muted" }, "За неделю нет данных об активности исполнителей."))];
     return [h("div", { class: "page" }, lead(people),
       h("ul", { class: "bare people" }, ...people.map((e) => person(e, open))),
       weekChart(people))];

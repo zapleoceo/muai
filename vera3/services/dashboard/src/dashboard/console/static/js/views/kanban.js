@@ -17,7 +17,15 @@ function loadProject() {
   }
 }
 
-const projectOf = (item) => item.project || NO_PROJECT;
+// У «без проекта» собственный ключ даже при существующем проекте "__none__".
+const projectKey = (name) => !name ? NO_PROJECT : name.startsWith("__") ? `__p:${name}` : name;
+const projectOf = (item) => projectKey(item.project);
+function projectName(key) {
+  if (key === ALL_PROJECTS) return null;
+  if (key === NO_PROJECT) return "";
+  return key.startsWith("__p:") ? key.slice(4) : key;
+}
+export const selectedProject = () => projectName(loadProject());
 
 /** Вердикт сторожа карточек: «сделал бы» в observe, «сделал» в enforce. */
 function janitorLine(item) {
@@ -55,12 +63,13 @@ function column([id, title], items, open, total = items.length) {
       : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
 }
 
-function projectFilter(items, prefs, change) {
-  const names = [...new Set(items.map(projectOf))].sort((a, b) => a.localeCompare(b, "ru"));
+function projectFilter(items, prefs, change, projects) {
+  const keys = [...items.map(projectOf), ...Object.keys(projects).map(projectKey)];
+  const names = [...new Set(keys)].sort((a, b) => a.localeCompare(b, "ru"));
   if (prefs.project !== ALL_PROJECTS && !names.includes(prefs.project)) names.push(prefs.project);
   const select = h("select", { "aria-label": "Проект", onchange: () => change({ project: select.value }) },
     h("option", { value: ALL_PROJECTS }, "Все проекты"),
-    ...names.map((name) => h("option", { value: name }, name === NO_PROJECT ? "без проекта" : name)));
+    ...names.map((name) => h("option", { value: name }, projectName(name) || "без проекта")));
   select.value = prefs.project;
   return select;
 }
@@ -121,7 +130,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     reload();
   }
 
-  function draw(groups, open, reload, doneDay = null) {
+  function draw(groups, open, reload, doneCount, projects = {}) {
     // область общая со сводкой: перечитывается на каждой перерисовке
     prefs = { area: loadArea(), project: loadProject() };
     const every = Object.values(groups).flat();
@@ -131,9 +140,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
       ...COLUMNS.map((col) => {
         const items = shown.filter((item) => statusOf(item).group === col[0]);
-        // полный счёт сервера знает только область; с фильтром проекта — то, что видно
-        const total = col[0] === "done" && prefs.project === ALL_PROJECTS && doneDay
-          ? Math.max(doneDay[prefs.area] ?? items.length, items.length) : items.length;
+        const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
         return column(col, items, open, total);
       }));
     queueMicrotask(() => {
@@ -151,7 +158,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       scrollLeft = board.scrollLeft;
     });
     return [h("div", { class: "kanban" },
-      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set),
+      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
       navigation(board), board)];

@@ -24,7 +24,12 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
-  queue: (tab, area = null) => request(`api/queue?tab=${enc(tab)}${area ? `&area=${enc(area)}` : ""}`),
+  queue: (tab, area = null, project = null) => {
+    const query = new URLSearchParams({ tab });
+    if (area) query.set("area", area);
+    if (project !== null) query.set("project", project);
+    return request(`api/queue?${query}`);
+  },
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),

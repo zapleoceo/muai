@@ -11,7 +11,7 @@ from vera_shared import control
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
-from dashboard.console.studio_team import engine, plans, scheduler, sources
+from dashboard.console.studio_team import catalog, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -40,10 +40,13 @@ class Revision(plans.Form):
 @router.get("/team")
 async def team() -> st.Row:
     agents = await plans.roster()
+    profiles = [{**a, "policy": await st.policy(k), "used": await st.used_today(k)}
+                for k, a in agents.items()]
+    flows = [p for p in await st.rows("plan") if not p.get("archived")]
     return {
-        "agents": [{**a, "policy": await st.policy(k), "used": await st.used_today(k)}
-                   for k, a in agents.items()],
-        "plans": [p for p in await st.rows("plan") if not p.get("archived")],
+        "agents": profiles,
+        "plans": flows,
+        "templates": catalog.templates(profiles, flows, *await st.studio_usage()),
         "runs": await st.recent_runs(),
         "attempts": [{k: v for k, v in row.items() if k != "digest"}
                      for row in await st.rows("attempt", 150)],

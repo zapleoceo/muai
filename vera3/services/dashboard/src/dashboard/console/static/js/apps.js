@@ -33,7 +33,7 @@ export const APPS = {
   team: {
     title: "Агенты",
     symbol: "team",
-    render: async (ctx, section) => teamView(ctx, section, await ctx.teamData()),
+    render: teamView,
     sections: [
       ["people", "Штат", "team"], ["org", "Структура", "zones"], ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],

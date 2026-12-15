@@ -120,7 +120,6 @@ export function desktop({ render, mount, onChange }) {
       item.dataset.section = key;
       w.side.append(item);
     }
-    w.side.append(span("", "space"), box("side-foot", icon("lock", 14), span("Пульт владельца")));
     // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
       ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
@@ -191,6 +190,7 @@ export function desktop({ render, mount, onChange }) {
     try {
       const node = await render(id, section);
       if (version !== w.version) return;
+      node.dataset.studioSection = section;
       w.rendered.replaceChildren(node);
       w.body.scrollTop = quiet ? scroll : 0;
       w.updated = Date.now();

@@ -20,7 +20,8 @@ from dashboard.console.overview_repo import Actor, actor
 from dashboard.console.sla import TARGET_S
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
-HOURS = 24
+WINDOW = timedelta(hours=24)
+HOURS = 25  # 23 полных часа и два края окна, включая текущий час.
 SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
 
@@ -30,8 +31,10 @@ def _hour(at: datetime) -> datetime:
 
 
 def flow(created: list[datetime], done: list[datetime], now: datetime) -> list[HourFlow]:
-    start = _hour(now) - timedelta(hours=HOURS - 1)
-    made, closed = Counter(map(_hour, created)), Counter(map(_hour, done))
+    since = now - WINDOW
+    start = _hour(since)
+    made = Counter(_hour(at) for at in created if since <= at <= now)
+    closed = Counter(_hour(at) for at in done if since <= at <= now)
     hours = [start + timedelta(hours=i) for i in range(HOURS)]
     return [HourFlow(hour=h, created=made[h], done=closed[h]) for h in hours]
 
@@ -65,7 +68,7 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
     for key, task in leases:
         held[key].append(task)
     week = now - timedelta(days=7)
-    done_7d = Counter(key for key, at in done if key and at >= week)
+    done_7d = Counter(key for key, at in done if key and week <= at <= now)
     actors = {k for k in set(held) | set(done_7d) | set(seen)
               if is_executor(_names(k)[0], kinds.get(_names(k)[0]))}
     # responsible — свободная метка. Не создавать по ней фиктивную сессию
@@ -88,7 +91,7 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
     for key in actors:
         agent, session = _names(key)
         last = seen.get(key)
-        online = last is not None and now - last <= ONLINE
+        online = last is not None and now - ONLINE <= last <= now
         state = "busy" if key in held else "online" if online else "offline"
         result.append(Executor(agent=agent, session=session, state=state, online=online,
                                last_seen_at=last, tasks=held[key], assigned=assigned[key],
@@ -99,7 +102,7 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
 
 async def overview() -> Overview:
     now = utc_naive_now()
-    day = now - timedelta(hours=HOURS)
+    day = now - WINDOW
     async with get_session() as s:
         created = await overview_repo.created_since(s, day)
         done = await overview_repo.done_since(s, now - timedelta(days=7))

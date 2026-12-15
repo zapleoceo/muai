@@ -66,38 +66,58 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
 
 
 async def queue_view(tab: str, now: datetime | None = None,
-                     area: Area | None = None) -> QueueView:
-    """С `area` и список, и счётчики вкладок — только этой области."""
+                     area: Area | None = None, project: str | None = None) -> QueueView:
+    """Оба фильтра применяются до обрезки. active объединяет me и work из одного чтения."""
     now = now or utc_naive_now()
-    tab = tab if tab in TABS else "work"
+    tab = tab if tab in (*TABS, "active") else "work"
     rules = load_rules()
+
+    def matches(item: TaskItem) -> bool:
+        return ((project is None or (item.row.project or "") == project)
+                and (area is None or area_of(item.row, rules) == area))
+
     tabs = await load_tabs(now)
-    if area is not None:
-        tabs = {k: [i for i in v if area_of(i.row, rules) == area] for k, v in tabs.items()}
     recent_done = await load_recent_done(now, now - DONE_DAY)
-    if area is not None:
-        recent_done = [i for i in recent_done if area_of(i.row, rules) == area]
-    items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
+    if area is not None or project is not None:
+        tabs = {k: [i for i in v if matches(i)] for k, v in tabs.items()}
+        recent_done = [i for i in recent_done if matches(i)]
+    items = tabs["me"] + tabs["work"] if tab == "active" else tabs[tab]
+    if tab == "done":
+        # Доска показывает свежие закрытия. Приоритет старых и отменённых задач
+        # не должен вытеснять их до применения фильтра в браузере.
+        today = [i for i in recent_done if is_closed_24h(i, now)]
+        today.sort(key=lambda i: (i.row.room, i.row.task_id))
+        today.sort(key=lambda i: i.row.updated_at, reverse=True)
+        archive = [i for i in items if not is_closed_24h(i, now)]
+        items = (today + archive)[:DONE_LIMIT]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
+    projects = done_projects(recent_done, now, rules)
     return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
-                     done_day=done_day(recent_done, now, rules),
+                     done_day=done_day(projects),
+                     done_projects=projects,
                      items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
                             for i in items])
 
 
 def is_closed_24h(item: TaskItem, now: datetime) -> bool:
     at = item.attention.since
-    return item.attention.state == DONE and at is not None and now - at <= DONE_DAY
+    return item.attention.state == DONE and at is not None and now - DONE_DAY <= at <= now
 
 
-def done_day(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict[str, int]:
-    """Закрыто за последние 24 ч по областям — по всей вкладке, до обрезки списка по DONE_LIMIT."""
-    out = {"all": 0, "work": 0, "personal": 0}
+def done_day(projects: dict[str, dict[str, int]]) -> dict[str, int]:
+    """Use the same project totals for the overview and each area of the board."""
+    return {key: sum(values.values()) for key, values in projects.items()}
+
+
+def done_projects(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict[str, dict[str, int]]:
+    """Полное окно, включая проекты за пределами списка DONE_LIMIT и архива."""
+    out: dict[str, dict[str, int]] = {"all": {}, "work": {}, "personal": {}}
     for item in done:
         if not is_closed_24h(item, now):
             continue
-        out["all"] += 1
-        out[area_of(item.row, rules)] += 1
+        project = item.row.project or ""
+        for key in ("all", area_of(item.row, rules)):
+            out[key][project] = out[key].get(project, 0) + 1
     return out
 
 

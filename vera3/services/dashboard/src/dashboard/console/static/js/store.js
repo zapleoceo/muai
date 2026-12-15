@@ -17,10 +17,15 @@ function groups(items) {
 }
 
 async function load() {
-  const [work, me, done, overview, sla] = await Promise.all([
-    api.queue("work"), api.queue("me"), api.queue("done"), api.overview(), api.sla(1),
+  const [active, done, overview, sla] = await Promise.all([
+    api.queue("active"), api.queue("done"), api.overview(), api.sla(1),
   ]);
-  return { groups: groups([...me.items, ...work.items, ...done.items]), overview, sla, doneDay: done.done_day };
+  // A card can change state between reads. Use the newer observation of each room/task pair.
+  const records = new Map();
+  for (const batch of [active, done].sort((a, b) => Date.parse(a.generated_at) - Date.parse(b.generated_at))) {
+    for (const item of batch.items) records.set(JSON.stringify([item.room, item.task_id]), item);
+  }
+  return { groups: groups(records.values()), overview, sla, doneDay: done.done_day, doneProjects: done.done_projects };
 }
 
 /** Несколько экранов в одном цикле получают один ответ, а не по запросу каждый. */

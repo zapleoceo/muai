@@ -1,25 +1,32 @@
 /** Все задачи доской: ждёт тебя → новые → в работе → застряло → готово за 24 ч. */
 import { api } from "../api.js";
-import { loadArea } from "../area.js";
+import { inArea, loadArea } from "../area.js";
 import { snapshot } from "../store.js";
 import { liveView } from "../view.js";
-import { kanbanBoard } from "./kanban.js";
+import { kanbanBoard, selectedProject } from "./kanban.js";
 
 export function tasksView(root, ctx) {
   const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null });
-  // Список «Готово» ограничен до фильтрации клиентом. В выбранной области
-  // сервер применяет фильтр до лимита, иначе задачи другой области вытесняют нужные.
+  // Сервер фильтрует до лимита. Второй запрос нужен, только когда выбранный
+  // проект или область частично (или целиком) вытеснены из общего списка.
   async function loadBoard() {
-    const data = await snapshot();
+    const { groups, doneDay, doneProjects } = await snapshot();
     const area = loadArea();
-    if (area === "all" || !data.doneDay?.[area]) return data;
-    const listed = data.groups.done.filter((item) => item.area === area).length;
-    if (listed >= data.doneDay[area]) return data;
-    const done = await api.queue("done", area);
-    return { ...data, groups: { ...data.groups, done: done.items.filter((item) => item.closed_24h) } };
+    const project = selectedProject();
+    const projects = doneProjects?.[area] ?? {};
+    const doneCount = project === null ? doneDay?.[area]
+      : Object.hasOwn(projects, project) ? projects[project] : 0;
+    const base = { groups, projects, doneCount };
+    if (!doneCount || (area === "all" && project === null)) return base;
+    const listed = groups.done.filter((item) => inArea(item, area)
+      && (project === null || (item.project || "") === project)).length;
+    if (listed >= doneCount) return base;
+    const page = await api.queue("done", area === "all" ? null : area, project);
+    const done = page.items.filter((item) => item.closed_24h);
+    return { groups: { ...groups, done }, projects, doneCount: page.done_day[area] };
   }
-  const view = liveView(root, loadBoard, ({ groups, doneDay }, reload) =>
-    board.draw(groups, ctx.open, reload, doneDay));
+  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload) =>
+    board.draw(groups, ctx.open, reload, doneCount, projects));
   return {
     ...view,
     aim: (params) => {

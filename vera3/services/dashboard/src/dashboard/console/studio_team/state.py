@@ -110,6 +110,11 @@ def day_start(now: datetime | None = None) -> str:
     return start.astimezone(UTC).isoformat()
 
 
+async def studio_usage() -> tuple[set[str], set[str]]:
+    async with _use() as s:
+        return await repo.studio_usage(s)
+
+
 async def used_today(agent_id: str) -> int:
     async with _use() as s:
         return await repo.count_attempts(s, agent_id, day_start())

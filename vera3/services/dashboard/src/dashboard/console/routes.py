@@ -45,8 +45,9 @@ async def console_index(request: Request) -> HTMLResponse:
 
 
 @api.get("/queue", response_model=QueueView)
-async def get_queue(tab: str = "work", area: Area | None = None) -> QueueView:
-    return await queue_view(tab, area=area)
+async def get_queue(tab: str = "work", area: Area | None = None,
+                    project: str | None = None) -> QueueView:
+    return await queue_view(tab, area=area, project=project)
 
 
 @api.get("/tasks/{room}/{task_id}", response_model=TaskCard)

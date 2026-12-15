@@ -5,6 +5,7 @@ import { newTask } from "../../studio/office.js";
 import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../../studio/ui.js";
 import { APPS } from "../apps.js";
 import { paintStatus } from "../live.js";
+import { executorLabels } from "../ui.js";
 import { signOut } from "../signout.js";
 
 const CLOCK_MS = 15000;
@@ -31,12 +32,16 @@ export function topBar(ctx) {
     modal("Быстрый поиск", box("stack", q, results));
     q.focus();
     let tasks = [];
-    let agents = [];
+    let agents = [], sessions = [];
     function filter() {
       const term = q.value.toLowerCase().trim();
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
         app.sections.map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
       const matches = [...appItems(), ...sections,
+        ...sessions.map(({ label }) => [label, "exec", () => {
+          ctx.staffSearch = label;
+          ctx.open("team", "people");
+        }]),
         ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
         .filter(([title]) => title.toLowerCase().includes(term));
@@ -46,9 +51,10 @@ export function topBar(ctx) {
     q.oninput = filter;
     q.onkeydown = (e) => { if (e.key === "Enter") results.querySelector("button")?.click(); };
     filter();
-    Promise.allSettled([ctx.teamData(), ctx.load("queue?tab=me"), ctx.load("queue?tab=work")]).then(([roster, mine, work]) => {
+    Promise.allSettled([ctx.teamData(), ctx.load("overview"), ctx.load("queue?tab=active")]).then(([roster, office, active]) => {
       agents = roster.value?.agents || [];
-      tasks = [...(mine.value?.items || []), ...(work.value?.items || [])];
+      sessions = executorLabels(office.value?.executors || []);
+      tasks = active.value?.items || [];
       if (q.isConnected) filter();
     });
   }

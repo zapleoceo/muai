@@ -11,6 +11,7 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,9 @@ import pytest_asyncio
 import uvicorn
 from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
+from vera_shared.timeutil import utc_naive_now
 
 playwright = pytest.importorskip("playwright.async_api")
 pytestmark = pytest.mark.asyncio
@@ -483,7 +486,7 @@ async def test_sign_out_closes_the_stream_here_and_in_other_tabs(served, chromiu
     other = await page.context.new_page()
     await other.goto(f"{served}/console/")
     for tab in (page, other):
-        await tab.wait_for_function("document.documentElement.dataset.live === 'online'")
+        await tab.locator('html[data-live="online"]').wait_for(state="attached")
     await page.locator("#bar .brand").click()
     await page.locator("#popover").get_by_role("button", name="Выйти").click()
     # другая вкладка узнаёт о выходе сама, без действий пользователя
@@ -664,7 +667,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     ]
 
     async def queue(route):
-        rows = items if "tab=work" in route.request.url else []
+        rows = items if "tab=active" in route.request.url else []
         await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
 
     await context.route("**/api/queue?*", queue)
@@ -762,3 +765,109 @@ async def test_phone_section_menu_reserves_its_own_space(served, chromium, width
         if key == "executors":
             await shot(page, f"{width}-sections")
     assert problems == []
+
+
+@pytest.mark.parametrize("width", list(WIDTHS))
+async def test_office_people_structure_and_studio_templates(served, chromium, width):
+    await tasks.claim(room="main", task_id="shared", title="Проверить отчёт",
+                      agent="dot", session="Local", lease_seconds=900)
+    await tasks.update(room="main", task_id="shared", agent="dot",
+                       fencing_token=1, responsible="Remote")
+    page, problems = await open_console(chromium, served, width)
+    team = {**STUDIO["team"], "templates": {"agents": ["atlas"], "plans": ["morning"]}}
+    await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(json=team))
+    await go(page, "team", "people")
+    content = window(page, "team").locator(".content")
+    await content.get_by_text("Штат Офиса").wait_for(timeout=5000)
+    assert "Local" in await content.inner_text()
+    assert "Атлас" not in await content.inner_text()
+    await content.get_by_placeholder("Найти исполнителя или задачу").fill("Local")
+    await content.locator("summary").filter(has_text="Local").click()
+    await content.get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
+    await shot(page, f"{width}-office-staff")
+    await go(page, "team", "org")
+    await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
+    row = content.get_by_role("button").filter(has_text="Проверить отчёт")
+    assert "Ответственный · Remote" in await row.inner_text(timeout=4000)
+    assert "Исполнитель · Local" in await row.inner_text()
+    assert "Атлас" not in await content.inner_text()
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-office-projects")
+    await row.click()
+    await page.wait_for_url("**/#task:main:shared", timeout=5000)
+    await page.keyboard.press("Escape")
+    for section in ("flows", "schedule", "approvals", "log", "access", "assignment"):
+        app = "broker" if section == "assignment" else "team"
+        await go(page, app, section)
+        node = window(page, app).locator(".content")
+        await node.locator(f'[data-studio-section="{section}"] h1').first.wait_for(timeout=5000)
+        assert "Атлас" not in await node.inner_text()
+        assert "Утренняя планёрка" not in await node.inner_text()
+    await go(page, "team", "policy")
+    await content.get_by_text("Стартовые шаблоны Studio").click(timeout=5000)
+    assert "Утренняя планёрка" in await content.inner_text()
+    assert "Атлас" in await content.inner_text()
+    assert problems == []
+
+
+async def test_people_keeps_office_when_studio_is_down(served, chromium):
+    page, _ = await open_console(chromium, served, 375)
+    await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(status=503, json={}))
+    await go(page, "team", "people")
+    content = window(page, "team").locator(".content")
+    await content.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
+    assert "За 7 дней" in await content.inner_text()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_project_picker_reaches_omitted_closures(served, chromium, sqlite_db, monkeypatch, width):
+    monkeypatch.setattr("dashboard.console.queue_view.DONE_LIMIT", 2)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        for n, name in enumerate(["Other", "Other", "A & B", "A & B", "A & B", None, "__none__"]):
+            db.add(RoomTaskRow(room="main", task_id=f"arch-{n}", created_by="dot", project=name,
+                               status="done", updated_at=now - timedelta(minutes=n + 1)))
+    page, errors = await open_console(chromium, served, width, "#tasks")
+    page.set_default_timeout(5000)
+    board = view(page, "tasks")
+    choice = board.get_by_label("Проект", exact=True)
+    done = board.locator("[data-column='done']")
+    await choice.select_option(label="A & B")
+    await done.locator("[data-task='arch-2']").wait_for()
+    assert await done.locator("[data-shown]").inner_text() == "показано 2 из 3"
+    await choice.select_option(label="без проекта")
+    await done.locator("[data-task='arch-5']").wait_for()
+    assert await done.locator(".count").inner_text() == "1"
+    await choice.select_option(label="__none__")
+    await done.locator("[data-task='arch-6']").wait_for()
+    await choice.select_option(label="Все проекты")
+    await done.locator("[data-task='arch-0']").wait_for()
+    assert await done.locator(".count").inner_text() == "7"
+    assert not errors
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(STUDIO["runtime"], "hourly", 0)
+    monkeypatch.setitem(STUDIO["hub"], "endpoints", [
+        {"project": "Demo-Site", "title": "Endpoint X", "slug": "demo",
+         "transport": "http", "enabled": True, "health": "unknown"},
+    ])
+    page, errors = await open_console(chromium, served, width)
+    page.set_default_timeout(4000)
+    for app in ("broker", "vera"):
+        content = window(page, app).locator(".content")
+        for section in STUDIO_SECTIONS[app]:
+            await go(page, app, section)
+            await content.locator("h1").first.wait_for()
+            assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
+            if section == "usage":
+                await content.get_by_text("Нет разбивки по операциям").wait_for()
+                assert await content.locator(".chart").count() == 0
+            if section == "sources":
+                await content.get_by_text("Без лимита").wait_for()
+            if section == "connected":
+                await content.get_by_text("Demo-Site", exact=True).wait_for()
+                await content.get_by_text("Нет проверки", exact=True).wait_for()
+                assert "Снифер" not in await content.inner_text()
+    assert not errors
