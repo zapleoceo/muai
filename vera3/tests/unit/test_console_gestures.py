@@ -49,7 +49,7 @@ async def test_gestures(served, chromium, width):
     try:
         await p.goto(served+"/console/#summary")
         win=p.locator(".win:visible")
-        ans=win.locator(".ask input").first
+        ans=p.locator("#launcher").locator(".ask input").first
         await ans.wait_for()
         assert await p.locator("#bar").evaluate("el => el.scrollWidth <= el.clientWidth")
         await p.screenshot(path=folder/f"{width}-home.png")
@@ -65,7 +65,9 @@ async def test_gestures(served, chromium, width):
         await p.keyboard.press("Shift+Tab")
         assert await ans.evaluate("e=>e===document.activeElement")
         await go(p,"team","people")
-        await p.locator("#dock [data-id=office]").click()
+        await go(p,"office","summary")
+        await ans.wait_for()
+        await go(p,"office","inbox")
         assert await ans.input_value()=="Мой черновик"
         if touch:
             side=win.locator("aside")
@@ -101,7 +103,8 @@ async def test_gestures(served, chromium, width):
             assert (await win.bounding_box())["width"]==1280
             await title.dblclick()
             assert (await win.bounding_box())==dragged
-            await ans.hover()
+            await go(p,"office","settings")
+            await win.locator(".content").hover()
             await p.mouse.wheel(0,570)
             for _ in range(40):
                 if await win.locator(".content").evaluate("el => el.scrollTop>0"):
@@ -134,9 +137,9 @@ async def test_gestures(served, chromium, width):
         await p.wait_for_url("**/#tasks")
         await p.keyboard.press('Control+k')
         search=win.locator("input[type=search]:visible")
-        await search.fill("Сводка")
+        await search.fill("Рабочий стол")
         await search.press("Enter")
-        await p.wait_for_url("**/#summary")
+        await p.locator("#launcher").wait_for()
         await p.get_by_role("button",name="Сменить тему").click()
         assert await p.locator("body.dark").count()==1
         await p.screenshot(path=folder/f"{width}-dark.png")

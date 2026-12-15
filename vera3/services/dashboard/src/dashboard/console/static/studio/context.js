@@ -74,7 +74,6 @@ export function studioContext(desk, { task }) {
     if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
     if (id === "team") {
       cache.delete("studio/team");
-      if (w.section === "people") cache.delete("overview");
       if (w.section === "org") cache.delete("queue?tab=active");
     }
     if (id === "broker") cache.delete("studio/jobs");

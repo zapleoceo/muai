@@ -37,10 +37,9 @@ export function topBar(ctx) {
       const term = q.value.toLowerCase().trim();
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
         app.sections.map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
-      const matches = [...appItems(), ...sections,
+      const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
         ...sessions.map(({ label }) => [label, "exec", () => {
-          ctx.staffSearch = label;
-          ctx.open("team", "people");
+          ctx.open("office", "executors", { search: label });
         }]),
         ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
@@ -88,7 +87,7 @@ export function topBar(ctx) {
   const create = (e) => popup(e, [
     ["Новая задача", "tasks", () => { ctx.open("office", "tasks"); newTask(ctx); }],
     ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
-  bar.append(logo, button("Приложения", apps, "wide"), button("Окна", windows), button("Создать", create, "wide"),
+  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), button("Окна", windows), button("Создать", create, "wide"),
     span("", "space"), h("span", { "data-live-status": "" }),
     tool("Поиск · Ctrl + K", "search", search), tool("Сменить тему", "moon", toggleTheme), tool("Справка", "help", help), clock);
   paintStatus(bar);

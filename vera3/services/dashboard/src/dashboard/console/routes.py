@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
+from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
@@ -42,6 +43,11 @@ async def console_index(request: Request) -> HTMLResponse:
     except session.SessionCheckUnavailable:
         return HTMLResponse(UNAVAILABLE_PAGE, status_code=503, headers=SECURITY_HEADERS)
     return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
+
+
+@api.get("/activity", response_model=ActivityView)
+async def get_activity() -> ActivityView:
+    return await activity_view()
 
 
 @api.get("/queue", response_model=QueueView)
