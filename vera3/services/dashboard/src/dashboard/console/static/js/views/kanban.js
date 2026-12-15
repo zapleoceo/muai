@@ -44,7 +44,7 @@ function card(item, open) {
     item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     item.age_s !== null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
-  return h("li", {}, h("div", {
+  return h("li", { "data-key": JSON.stringify([item.room, item.task_id]) }, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
@@ -67,7 +67,8 @@ function projectFilter(items, prefs, change, projects) {
   const keys = [...items.map(projectOf), ...Object.keys(projects).map(projectKey)];
   const names = [...new Set(keys)].sort((a, b) => a.localeCompare(b, "ru"));
   if (prefs.project !== ALL_PROJECTS && !names.includes(prefs.project)) names.push(prefs.project);
-  const select = h("select", { "aria-label": "Проект", onchange: () => change({ project: select.value }) },
+  const select = h("select", { "aria-label": "Проект", "data-value": prefs.project,
+    onchange: () => change({ project: select.value }) },
     h("option", { value: ALL_PROJECTS }, "Все проекты"),
     ...names.map((name) => h("option", { value: name }, projectName(name) || "без проекта")));
   select.value = prefs.project;
@@ -107,7 +108,7 @@ function navigation(board) {
     if (!board.isConnected) observer.disconnect();
     else sync();
   });
-  observer.observe(board);
+  queueMicrotask(() => { if (board.isConnected) observer.observe(board); });
   return nav;
 }
 
@@ -116,13 +117,14 @@ export function kanbanBoard({ firstColumn = null } = {}) {
   let prefs = { area: loadArea(), project: loadProject() };
   let scrollLeft = 0;
   let scrolled = false;
+  let currentBoard;
+  let currentNav;
 
   function change(next, reload) {
     scrolled = false;
     firstColumn = null;
     if (next.area) {
       saveArea(next.area);
-      reload();
       return;
     }
     prefs = { ...prefs, ...next };
@@ -143,8 +145,17 @@ export function kanbanBoard({ firstColumn = null } = {}) {
         const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
         return column(col, items, open, total);
       }));
+    const nav = navigation(board);
+    if (currentBoard?.isConnected) {
+      // Выбор колонки и доступность стрелок определяет прокрутка, не ответ сервера.
+      [...board.children].forEach((col, i) => col.classList.toggle("current", currentBoard.children[i].classList.contains("current")));
+      nav.hidden = currentNav.hidden;
+      nav.querySelectorAll("button").forEach((b, i) => { b.disabled = currentNav.querySelectorAll("button")[i].disabled; });
+    }
     queueMicrotask(() => {
       if (!board.isConnected) return;
+      currentBoard = board;
+      currentNav = nav;
       if (!scrolled && firstColumn) {
         board.querySelector(`[data-column="${firstColumn}"]`)?.scrollIntoView({ block: "nearest", inline: "start" });
       } else if (!scrolled && getComputedStyle(board).scrollSnapType !== "none") {
@@ -161,7 +172,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-      navigation(board), board)];
+      nav, board)];
   }
 
   /** Открыть доску на колонке (ссылка «и ещё N» со сводки): прокрутка — при следующей перерисовке. */

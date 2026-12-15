@@ -64,7 +64,7 @@ function responsive(host, draw) {
       draw(width);
     }
   });
-  observer.observe(host);
+  queueMicrotask(() => { if (host.isConnected) observer.observe(host); });
   return host;
 }
 
@@ -134,6 +134,7 @@ export function columns(spec) {
   const rows = spec.labels.map((label, i) => [label, ...spec.series.map((s) => s.values[i])]);
   const wrap = h("div", {}, host, table(spec.caption, ["", ...spec.series.map((s) => s.label)], rows));
   if (spec.series.length > 1) wrap.append(legend(spec.series));
+  wrap.renderKey = JSON.stringify(spec);
   return wrap;
 }
 
@@ -162,5 +163,7 @@ export function bars({ items, caption }) {
     });
     host.replaceChildren(svg);
   });
-  return h("div", {}, host, table(caption, ["", "задач"], items.map((i) => [i.label, i.value])));
+  const wrap = h("div", {}, host, table(caption, ["", "задач"], items.map((i) => [i.label, i.value])));
+  wrap.renderKey = JSON.stringify([caption, items]);
+  return wrap;
 }

@@ -8,7 +8,7 @@ import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
 import { desktop } from "./shell/desk.js";
 import { watchSignOut } from "./signout.js";
-import { invalidate, snapshot } from "./store.js";
+import { activeQueue, invalidate } from "./store.js";
 import { taskView } from "./views/task.js";
 
 let card = null;
@@ -47,7 +47,8 @@ function openTask(room, taskId) {
 }
 
 function refreshCard() {
-  if (card && desk.windows.get("office")?.panel.contains(card.root)) card.view.refresh({ keepInput: true });
+  const panel = desk.windows.get("office")?.panel;
+  if (card && panel?.open && panel.contains(card.root)) return card.view.refresh({ keepInput: true });
 }
 
 /** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старый `#home` — сводка. */
@@ -66,9 +67,14 @@ function route(hash) {
 }
 
 /** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на разделе «Сводка». */
+let badgeVersion = 0;
 async function badge() {
-  const { groups } = await snapshot().catch(() => ({ groups: null }));
-  if (groups) desk.badge("office", "summary", groups.me.filter((item) => item.asks_owner).length);
+  const version = ++badgeVersion;
+  const queue = await activeQueue().catch(() => null);
+  if (queue && version === badgeVersion) {
+    desk.badge("office", "summary", queue.items.filter((item) => item.asks_owner).length);
+  }
+  return Boolean(queue);
 }
 
 const desk = desktop({
@@ -83,10 +89,11 @@ addEventListener("hashchange", () => route(location.hash));
 badge();
 watchSignOut();
 // выбор «Работа / Личное» общий у сводки и доски: перерисовываются оба экрана, и скрытый тоже
-addEventListener(AREA_EVENT, () => { for (const view of desk.views("office")) view.refresh({ keepInput: true }); });
+addEventListener(AREA_EVENT, () => {
+  const views = desk.windows.get("office")?.mounted;
+  for (const id of ["summary", "tasks"]) views?.get(id)?.view.refresh({ keepInput: true });
+});
 startLive(() => {
   invalidate();
-  desk.refreshVisible();
-  refreshCard();
-  badge();
+  return Promise.all([desk.refreshVisible(), refreshCard(), badge()]).then((results) => !results.includes(false));
 });

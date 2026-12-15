@@ -4,6 +4,7 @@
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
 import { box, button, empty, errorPanel, getStored, h, hide, icon, mark, remember, span, tool } from "../../studio/ui.js";
 import { APPS, appOf, sectionOf } from "../apps.js";
+import { patchChildren } from "../patch.js";
 
 const NARROW = 851;
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
@@ -88,10 +89,13 @@ export function desktop({ render, mount, onChange }) {
   function paintBadges() {
     for (const [key, n] of counters) {
       const [id, section] = key.split(":");
-      for (const slot of [dock.querySelector(`[data-id="${id}"]`), wins.get(id)?.side.querySelector(`[data-section="${section}"]`)]) {
+      const app = id === "office" && dock.querySelector(`[data-id="${id}"]`);
+      for (const slot of [app, wins.get(id)?.side.querySelector(`[data-section="${section}"]`)]) {
         if (!slot) continue;
-        slot.querySelector(".counter")?.remove();
-        if (n) slot.append(span(String(n), "counter"));
+        const counter = slot.querySelector(".counter");
+        if (!n) counter?.remove();
+        else if (!counter) slot.append(span(String(n), "counter"));
+        else if (counter.textContent !== String(n)) counter.textContent = String(n);
       }
     }
   }
@@ -179,8 +183,8 @@ export function desktop({ render, mount, onChange }) {
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
     const slot = w.mounted.get(w.section);
     if (slot) {
-      if (params) slot.view.aim?.(params);
-      slot.view.refresh({ keepInput: !force });
+      if (params?.group && slot.view.aim) slot.view.aim(params);
+      else slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });
       w.body.append(node);
@@ -190,29 +194,52 @@ export function desktop({ render, mount, onChange }) {
     w.updated = Date.now();
   }
 
+  function updateStudio(w, current, next) {
+    // Во время запроса могли открыть диалог или начать редактирование.
+    if (active !== w.id || document.hidden || w.panel.open || w.body.contains(document.activeElement)
+      || current.querySelector("details[open]") || !document.getElementById("popover").hidden) return;
+    const fields = "input, select, textarea";
+    if (current.querySelector(fields) || next.querySelector(fields)) {
+      // В Studio фильтры и их списки связаны замыканиями. Сохраняем виджет,
+      // если он не изменился или содержит локальные значения.
+      if (current.isEqualNode(next)) return;
+      const controls = [...next.querySelectorAll(fields)];
+      if ([...current.querySelectorAll(fields)].some((f, i) =>
+        f.value !== controls[i]?.value || f.checked !== controls[i]?.checked)) return;
+      current.replaceChildren(...next.childNodes);
+    } else {
+      patchChildren(w.rendered, [next], true);
+    }
+  }
+
   async function refresh(id = active, quiet = false, params = null, force = false) {
     const w = wins.get(id);
     if (!w) return;
     const version = ++w.version;
     const section = w.section;
-    w.sections.value = section;
-    w.side.querySelectorAll("button").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === section));
+    if (w.sections.value !== section) w.sections.value = section;
+    w.side.querySelectorAll("button[data-section]").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === section));
     if (!quiet) w.side.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const view = sectionOf(id, section)[3];
     if (view) return showMounted(w, view, quiet, params, force);
     for (const slot of w.mounted.values()) slot.node.hidden = true;
-    w.rendered.hidden = false;
+    if (w.rendered.hidden) w.rendered.hidden = false;
+    const current = w.rendered.firstElementChild;
+    const background = quiet && !force && current?.dataset.studioSection === section;
     const scroll = w.body.scrollTop;
     const timer = setTimeout(() => { if (version === w.version && !quiet) w.rendered.replaceChildren(empty("Загрузка…")); }, 180);
     try {
       const node = await render(id, section);
       if (version !== w.version) return;
       node.dataset.studioSection = section;
-      w.rendered.replaceChildren(node);
-      w.body.scrollTop = quiet ? scroll : 0;
+      if (background) updateStudio(w, current, node);
+      else {
+        w.rendered.replaceChildren(node);
+        w.body.scrollTop = quiet ? scroll : 0;
+      }
       w.updated = Date.now();
     } catch (err) {
-      if (version === w.version) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
+      if (version === w.version && !background) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
     } finally {
       clearTimeout(timer);
     }
@@ -226,7 +253,8 @@ export function desktop({ render, mount, onChange }) {
   /** Живое событие очереди: видимый экран Офиса, без потери набранного. */
   function refreshVisible() {
     const w = wins.get(active);
-    w?.mounted.get(w.section)?.view.refresh({ keepInput: true });
+    if (!w || !["inbox", "tasks", "summary", "executors", "sla"].includes(w.section)) return;
+    return w.mounted.get(w.section)?.view.refresh({ keepInput: true });
   }
 
   addEventListener("resize", () => { for (const w of wins.values()) bounds(w); });

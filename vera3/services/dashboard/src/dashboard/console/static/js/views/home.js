@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
-import { invalidate, snapshot } from "../store.js";
+import { daySla, invalidate, overviewData, snapshot, taskData } from "../store.js";
 import { agentName, executorLabels, plural, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
@@ -18,7 +18,7 @@ function hourLabel(iso) {
 }
 
 async function questions(items) {
-  const cards = await Promise.all(items.filter((i) => i.asks_owner).map((i) => api.task(i.room, i.task_id)));
+  const cards = await Promise.all(items.filter((i) => i.asks_owner).map((i) => taskData(i.room, i.task_id)));
   return cards.flatMap((card) => card.questions.filter((q) => ANSWERABLE.includes(q.status)).map((q) => ({ card, q })));
 }
 
@@ -39,7 +39,7 @@ function ask({ card, q }, reload) {
     invalidate();
     await reload();
   }, { caption: `${agentName(q.asked_by)} · ${card.item.title}`, hint: "Твой ответ" });
-  return h("li", { class: "ask" }, h("p", { class: "question" }, q.question), form);
+  return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
 function figure(value, caption, tone, onclick) {
@@ -77,11 +77,11 @@ function flow(overview) {
 
 function wrong(groups, open) {
   if (!groups.stuck.length) return null;
-  const rows = groups.stuck.slice(0, WRONG_LIMIT).map((item) => h("li", {},
+  const rows = groups.stuck.slice(0, WRONG_LIMIT).map((item) => h("li", { "data-key": JSON.stringify([item.room, item.task_id]) },
     h("button", { type: "button", class: "row-link", onclick: () => open("task", { room: item.room, taskId: item.task_id }) },
       h("span", { class: "row-title" }, item.title), statusPill(item))));
   const more = groups.stuck.length - WRONG_LIMIT;
-  return h("section", {}, h("h2", {}, "Что идёт не так"), h("ul", { class: "bare" }, ...rows),
+  return h("section", { "data-key": "stuck" }, h("h2", {}, "Что идёт не так"), h("ul", { class: "bare" }, ...rows),
     more > 0 ? h("button", { type: "button", class: "ghost", onclick: () => open("tasks", { group: "stuck" }) }, `и ещё ${more}`) : null);
 }
 
@@ -101,16 +101,17 @@ function only(groups, area) {
 
 export function homeView(root, ctx) {
   return liveView(root, async () => {
-    const data = await snapshot();
+    const [data, overview, sla] = await Promise.all([snapshot(), overviewData(), daySla()]);
     const area = loadArea();
-    return { ...data, area, groups: only(data.groups, area), asks: await questions(only(data.groups, area).me) };
+    const groups = only(data.groups, area);
+    return { ...data, overview, sla, area, groups, asks: await questions(groups.me) };
   }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
     const go = (group) => () => ctx.open("tasks", { group });
     const s = groups.stuck.length;
     // тот же счёт, что в шапке колонки «Готово за 24 ч» на доске: сервер, вся вкладка done, до обрезки
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
-      h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
+      h("div", { class: "toolbar" }, areaSwitch(area, saveArea)),
       headline(asks, groups, sla),
       asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
       h("div", { class: "figures" },
