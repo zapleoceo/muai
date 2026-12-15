@@ -91,7 +91,8 @@ watchSignOut();
 // выбор «Работа / Личное» общий у сводки и доски: перерисовываются оба экрана, и скрытый тоже
 addEventListener(AREA_EVENT, () => {
   const views = desk.windows.get("office")?.mounted;
-  for (const id of ["summary", "tasks"]) views?.get(id)?.view.refresh({ keepInput: true });
+  views?.get("summary")?.view.refresh({ keepInput: true });
+  views?.get("tasks")?.view.refresh();
 });
 startLive(() => {
   invalidate();

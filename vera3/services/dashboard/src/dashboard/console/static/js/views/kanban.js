@@ -1,6 +1,7 @@
 /** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
+import { patchChildren } from "../patch.js";
 import { duration } from "../format.js";
 import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill } from "../ui.js";
 
@@ -120,8 +121,6 @@ export function kanbanBoard({ firstColumn = null } = {}) {
   let prefs = { area: loadArea(), project: loadProject() };
   let scrollLeft = 0;
   let scrolled = false;
-  let currentBoard;
-  let currentNav;
 
   function change(next, reload) {
     scrolled = false;
@@ -135,30 +134,37 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     reload();
   }
 
-  function draw(groups, open, reload, doneCount, projects = {}) {
+  function draw(groups, open, reload, doneCount, projects = {}, mounted = null) {
     // область общая со сводкой: перечитывается на каждой перерисовке
     prefs = { area: loadArea(), project: loadProject() };
     const every = Object.values(groups).flat();
     const inChosen = every.filter((item) => inArea(item, prefs.area));
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
-    const board = h("div", { class: "board", onscroll: () => { if (board.clientWidth) scrollLeft = board.scrollLeft; } },
-      ...COLUMNS.map((col) => {
-        const items = shown.filter((item) => statusOf(item).group === col[0]);
-        const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
-        return column(col, items, open, total);
-      }));
-    const nav = navigation(board);
-    if (currentBoard?.isConnected) {
-      // Выбор колонки и доступность стрелок определяет прокрутка, не ответ сервера.
-      [...board.children].forEach((col, i) => col.classList.toggle("current", currentBoard.children[i].classList.contains("current")));
-      nav.hidden = currentNav.hidden;
-      nav.querySelectorAll("button").forEach((b, i) => { b.disabled = currentNav.querySelectorAll("button")[i].disabled; });
+    const columns = COLUMNS.map((col) => {
+      const items = shown.filter((item) => statusOf(item).group === col[0]);
+      const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
+      return column(col, items, open, total);
+    });
+    if (mounted) {
+      // Обновляем только данные очереди. Соседние виджеты со своими запросами
+      // и наблюдатель прокрутки доски остаются на месте.
+      const toolbar = mounted.querySelector(".kbar");
+      patchChildren(toolbar, [areaSwitch(prefs.area, (area) => set({ area })),
+        projectFilter(inChosen, prefs, set, projects), toolbar.querySelector("[data-new-task]")]);
+      const board = mounted.querySelector(".board");
+      const options = mounted.querySelector(".kjump select").options;
+      columns.forEach((col, i) => {
+        const label = COLUMNS[i][1] + " · " + col.querySelector(".count").textContent;
+        if (options[i].textContent !== label) options[i].textContent = label;
+        patchChildren(board.children[i], [...col.childNodes]);
+      });
+      return [mounted.firstElementChild];
     }
+    const board = h("div", { class: "board", onscroll: () => { if (board.clientWidth) scrollLeft = board.scrollLeft; } },
+      ...columns);
     queueMicrotask(() => {
       if (!board.isConnected) return;
-      currentBoard = board;
-      currentNav = nav;
       if (!scrolled && firstColumn) {
         board.querySelector(`[data-column="${firstColumn}"]`)?.scrollIntoView({ block: "nearest", inline: "start" });
       } else if (!scrolled && getComputedStyle(board).scrollSnapType !== "none") {
@@ -175,7 +181,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-      nav, board)];
+      navigation(board), board)];
   }
 
   /** Открыть доску на колонке (ссылка «и ещё N» со сводки): прокрутка — при следующей перерисовке. */

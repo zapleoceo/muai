@@ -25,8 +25,8 @@ export function tasksView(root, ctx) {
     const done = page.items.filter((item) => item.closed_24h);
     return { ...base, groups: { ...groups, done }, doneCount: page.done_day[area] };
   }
-  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload) =>
-    board.draw(groups, ctx.open, reload, doneCount, projects));
+  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload, mounted) =>
+    board.draw(groups, ctx.open, reload, doneCount, projects, mounted));
   return {
     ...view,
     aim: (params) => {

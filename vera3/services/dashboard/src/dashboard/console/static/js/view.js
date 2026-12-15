@@ -51,7 +51,7 @@ function keepDrafts(root, page) {
 /**
  * @param {HTMLElement} root
  * @param {() => Promise<any>} load
- * @param {(data: any, reload: () => Promise<void>) => Node[]} draw
+ * @param {(data: any, reload: () => Promise<void>, mounted: HTMLElement|null) => Node[]} draw
  */
 export function liveView(root, load, draw) {
   let sequence = 0;
@@ -67,10 +67,12 @@ export function liveView(root, load, draw) {
       const version = JSON.stringify(data);
       root.querySelector(":scope > .load-error")?.remove();
       if (background && previous === version) return;
-      const nodes = draw(data, () => refresh());
+      const nodes = draw(data, () => refresh(), background ? root : null);
       if (background && !editable) {
-        keepDrafts(root, nodes[0]);
-        patchChildren(root, nodes);
+        if (nodes[0] !== root.firstElementChild) {
+          keepDrafts(root, nodes[0]);
+          patchChildren(root, nodes);
+        }
       } else {
         const scroll = root.scrollTop;
         root.replaceChildren(...nodes);
