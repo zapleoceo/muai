@@ -60,11 +60,12 @@ function menu(name,entries,value="") {
   return control;
 }
 
+let selectedOperation = "";
 function modelList(ctx,models) {
   const q = input("Название или ID",{type:"search","aria-label":"Поиск моделей"});
   const options = (label,values) => [["",label], ...[...new Set(values.filter(Boolean))].sort().map(v=>[v,v])];
   const provider = menu("Провайдер",options("Все провайдеры",models.map(m=>m.owned_by)));
-  const capability = menu("Возможность",options("Все возможности",models.flatMap(m=>m.capabilities||[])));
+  const capability = menu("Возможность",options("Все возможности",[selectedOperation,...models.flatMap(m=>m.capabilities||[])]),selectedOperation);
   const filter = menu("Тип модели",[["","Все модели"],["yes","Для агентов"],["subscription","Подписка"],["api","API"],["local","Локальные"]]);
   const list = box(""), count = sub(""), switcher = box("");
   let view = "models";
@@ -100,11 +101,12 @@ function modelList(ctx,models) {
       icon("next",14))));
     if (!matches.length) list.append(empty("Нет моделей по этим условиям"));
   }
-  controls.forEach(c=>c.oninput=refresh);
+  controls.forEach(c=>c.oninput=()=>{selectedOperation=capability.value;refresh();});
   refresh();
   return box("stack",box("row between wrap",switcher,admin("/dashboard/providers","Квоты и ключи")),
     box("br-tools",...controls),box("row between wrap",count,
-    button("Сбросить",()=>{controls.forEach(c=>c.value="");refresh();},"text","refresh")),list);
+    button("Сбросить",()=>{controls.forEach(c=>c.value="");selectedOperation="";refresh();},"text","refresh")),
+    sub("Каталог показывает возможности моделей. Доступность проверяется только для подписок."),list);
 }
 
 function jobInfo(j,row) {
@@ -218,7 +220,10 @@ function poolCard(ctx,pool) {
 
 export async function brokerView(ctx,current) {
   if (current==="assignment") return assignments(ctx);
-  if (current==="usage") return usageView(ctx,chart);
+  if (current==="usage") return usageView(ctx,chart,operation=>{
+    selectedOperation = operation;
+    ctx.open("broker","models");
+  });
   const titles = {models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
   const root = box("pad br", h("h1",{},titles[current]));
   if (current==="jobs") root.append(await jobList(ctx));

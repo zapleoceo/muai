@@ -7,7 +7,7 @@ const short = day => new Date(day).toLocaleString("ru", {day:"numeric", month:"s
 const percent = n => n == null ? "—" : number(Math.round(n * 1000) / 10) + "%";
 const periods = [["month","Месяц"], ["7","7 дней"], ["30","30 дней"], ["custom","Даты"]];
 const groups = [["capability","Операции"], ["workflow","Сценарии"], ["day","Дни"]];
-const metrics = [["cost_usd","Расходы",usd], ["calls","Запросы",number],
+const metrics = [["cost_usd","Расходы",usd], ["calls","Попытки",number],
   ["tokens_in","Вход",number], ["tokens_out","Выход",number]];
 let range = "month", custom, metric = "cost_usd", group = "capability";
 
@@ -52,24 +52,26 @@ function limit(name, amount, cap) {
     sub(usd(amount) + (cap > 0 ? " из " + usd(cap) : "")));
 }
 
-function details(title, r) {
+function details(title, r, openModels) {
   const row = (label, val) => box("row between", sub(label), h("b",{},val));
-  modal(title, box("stack", row("Расходы", usd(r.cost_usd)), row("Запросы", number(r.calls)),
+  modal(title, box("stack", row("Расходы", usd(r.cost_usd)), row("Попытки у провайдеров", number(r.calls)),
     row("Входящие токены", number(r.tokens_in)), row("Исходящие токены", number(r.tokens_out)),
-    row("Из кэша", number(r.cache_read_tokens)), row("Доля кэша на входе", percent(r.cache_hit_ratio))));
+    row("Из кэша", number(r.cache_read_tokens)), row("Доля кэша на входе", percent(r.cache_hit_ratio)),
+    r.capability && box("tile stack",sub("Одна операция может использоваться в разных сценариях Веры. Каталог показывает поддержку операции. Фактический маршрут виден в цепочке попыток."),
+      button("Модели для "+r.capability,()=>openModels(r.capability),"plain","zones"))));
 }
 
 function exportDays(days) {
   // Only ISO days and numeric cells. Never export labels, prompts or response bodies.
   const fields = ["calls","cost_usd","tokens_in","tokens_out","cache_read_tokens","cache_hit_ratio"];
-  const csv = [["day_utc", ...fields], ...days.map(r => [iso(r.day),
+  const csv = [["day_utc", "provider_attempts", ...fields.slice(1)], ...days.map(r => [iso(r.day),
     ...fields.map(k => Number.isFinite(r[k]) ? r[k] : "")])].map(r => r.join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
   h("a",{download:"vera-"+days[0].day+"-"+days.at(-1).day+".csv",href:url}).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function usageView(ctx, chart) {
+export async function usageView(ctx, chart, openModels) {
   const data = await ctx.load(usagePath());
   const {total:t, limits:l} = data, days = daysFor(data);
   const root = box("pad br", box("row between wrap", h("h1",{},"Расходы Веры"),
@@ -93,14 +95,14 @@ export async function usageView(ctx, chart) {
       plot.append(chart(points,"var(--br-color)"),
         box("row between",sub("Пик · "+ short(best.day)), h("b",{},fmt(peak))));
     } else plot.append(sub(!available ? "Нет полной разбивки по дням" :
-      t.calls ? fmt(points[0]) : "За период запросов не было"));
+      t.calls ? fmt(points[0]) : "За период попыток не было"));
     const rows = group === "day" ? [...days].reverse() :
       [...(data["by_"+group] || [])].sort((a,b) => b[metric]-a[metric] || b.calls-a.calls);
     const list = box("");
     for (const row of rows) {
       const name = group === "day" ? row.day : row[group] || "Без сценария";
-      const detail = metric === "calls" ? usd(row.cost_usd) : "Запросы · "+number(row.calls);
-      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row)},
+      const detail = metric === "calls" ? usd(row.cost_usd) : "Попытки · "+number(row.calls);
+      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row,openModels)},
         box("copy", h("b",{title:name},name),sub(detail)),
         box("br-amount", h("b",{},fmt(row[metric])),
           h("progress",{max:t[metric] || 1,value:row[metric] ?? 0,"aria-label":title}))));
@@ -110,11 +112,13 @@ export async function usageView(ctx, chart) {
     breakdown.replaceChildren(tabs(groups,group,k => {group=k; draw();}),list);
   }
   draw();
-  root.append(stats, box("dual", box("stack",box("tile stack",plot,
+  root.append(sub("Только проект Веры. Попытки у провайдеров включают повторы. Запуски по подписке учитываются отдельно."),
+    stats, box("dual", box("stack",box("tile stack",plot,
     box("row between wrap",sub("Из кэша · "+number(t.cache_read_tokens)+" токенов"),span(percent(t.cache_hit_ratio),"tag"))),
     box("tile stack",h("h3",{},"Текущие лимиты"),limit("Сегодня",l.today_usd,l.daily_cap_usd),
       limit("Этот месяц",l.month_usd,l.monthly_cap_usd)),
-    box("row between wrap",sub("Без стоимости подписок"),days.length > 0 && button("Дни в CSV",()=>exportDays(days),"text"))),
+    box("row between wrap",button("Нагрузка Веры",()=>ctx.open("vera","processing"),"text","settings"),
+      days.length > 0 && button("Дни в CSV",()=>exportDays(days),"text"))),
     box("tile",breakdown)));
   return root;
 }

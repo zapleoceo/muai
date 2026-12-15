@@ -894,8 +894,16 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     async with page.expect_download() as download:
         await content.get_by_text("Дни в CSV").click()
     path = await (await download.value).path()
-    assert len(path.read_text().splitlines()) == 8 and "daily-report" not in path.read_text()
-    await app.locator("[data-section=models]").click()
+    assert len(path.read_text().splitlines()) == 8 and "provider_attempts" in path.read_text()
+    assert "daily-report" not in path.read_text()
+    await content.get_by_text("Операции", exact=True).click()
+    await content.get_by_text("chat:fast", exact=True).click()
+    await panel.get_by_text("Попытки у провайдеров", exact=True).wait_for()
+    await panel.get_by_text("Модели для chat:fast").click()
+    await content.get_by_text("Atlas", exact=True).wait_for()
+    assert await content.get_by_label("Возможность").input_value() == "chat:fast"
+    assert await content.locator(".record").count() == 1
+    await content.get_by_text("Сбросить").click()
     await content.get_by_text("Orion", exact=True).wait_for()
     await shot(page, f"{width}-broker-models")
     await content.get_by_text("Провайдеры", exact=True).click()
