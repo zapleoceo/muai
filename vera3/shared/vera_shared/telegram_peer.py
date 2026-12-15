@@ -49,7 +49,8 @@ def chat_filter(chat_id: int | str) -> tuple[str, dict[str, str]]:
     if marked >= 0:
         # A raw group/channel id can have the same digits as a private conversation.
         return (
-            f"({direct} AND {kind} NOT IN ('chat','chatfull') AND {kind} NOT LIKE 'channel%')",
+            f"({direct} AND ({kind} = 'user' OR events.metadata->>'chat_kind' = 'private') "
+            f"AND {kind} NOT IN ('chat','chatfull') AND {kind} NOT LIKE 'channel%')",
             params,
         )
     params["legacy"] = stored_chat_ids(marked)[1]
@@ -70,5 +71,7 @@ def peer_sql(*, aliased: bool = False) -> str:
         THEN CASE
             WHEN {kind} IN ('chat', 'chatfull') THEN '-' || {cid}
             WHEN {kind} LIKE 'channel%' THEN CAST(-{_CHANNEL_SHIFT} - CAST({cid} AS BIGINT) AS TEXT)
-            ELSE {cid} END
-        ELSE {cid} END)"""
+            WHEN {kind} = 'user' OR {md}->>'chat_kind' = 'private' THEN {cid}
+            ELSE NULL END
+        WHEN substr({cid}, 1, 1) = '-' THEN {cid}
+        ELSE NULL END)"""

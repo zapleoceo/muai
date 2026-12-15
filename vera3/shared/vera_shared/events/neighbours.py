@@ -48,7 +48,9 @@ def _chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None
     """Условия «тот же чат» для события; None — у источника нет понятия чата."""
     if source == "telegram" and meta.get("chat_id") is not None:
         key = marked_chat_id(meta)
-        sql, params = chat_filter(meta["chat_id"] if key is None else key)
+        if key is None:
+            return None
+        sql, params = chat_filter(key)
         return [_TG_SOURCE, text(sql).bindparams(**params)]
     if source != "slack" or not meta.get("channel_id"):
         return None

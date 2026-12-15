@@ -95,6 +95,8 @@ async def check_equal_raw_ids_do_not_mix_before_or_after():
                 sample(21, 3, "channel"),
                 sample(-21, 4, ""),
                 sample(-1000000000021, 5, ""),
+                sample(21, 6, "other"),
+                sample(21, 7, None),
             ]
         )
     for run in range(2):
