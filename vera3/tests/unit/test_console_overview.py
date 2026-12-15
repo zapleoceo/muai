@@ -121,15 +121,24 @@ async def test_named_dot_is_not_a_sessionless_event_or_another_pm(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_active_task_behind_500_newer_closures_remains_in_queue(sqlite_db):
+async def test_active_task_behind_500_newer_closures_remains_in_queue(sqlite_db, monkeypatch):
     from vera_shared.db.models_room import RoomTaskRow
 
+    monkeypatch.setattr("dashboard.console.queue_view.utc_naive_now", lambda: NOW)
     async with sqlite_db() as db:
         db.add(RoomTaskRow(room="main", task_id="active", created_by="dot", status="open",
                            updated_at=NOW - timedelta(days=7)))
         db.add_all(RoomTaskRow(room="main", task_id=f"closed-{i}", created_by="dot",
-                               status="done", updated_at=NOW) for i in range(500))
+                                   project="IT STEP" if i < 251 else "Fixture",
+                                   status="done", updated_at=NOW) for i in range(501))
+        db.add(RoomTaskRow(room="main", task_id="old-done", created_by="dot", status="done",
+                           updated_at=NOW - timedelta(hours=25)))
     async with client(console_app()) as c:
         queue = (await c.get("/console/api/queue?tab=work")).json()
+        archive = (await c.get("/console/api/queue?tab=done")).json()
+        work = (await c.get("/console/api/queue?tab=done&area=work")).json()
+    assert queue["done_day"] == {"all": 501, "work": 251, "personal": 250}
+    assert work["done_day"] == {"all": 251, "work": 251, "personal": 0}
+    assert len(archive["items"]) == 100
     assert [item["task_id"] for item in queue["items"]] == ["active"]
     assert queue["counts"] == {"work": 1, "me": 0, "done": 500}

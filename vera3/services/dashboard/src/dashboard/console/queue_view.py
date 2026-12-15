@@ -24,7 +24,7 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.tasks_questions_view import Questions
-from dashboard.tasks_service import TABS, TaskItem, load_detail, load_tabs
+from dashboard.tasks_service import TABS, TaskItem, load_detail, load_recent_done, load_tabs
 
 DONE_LIMIT = 100
 # «закрыто за сутки» на сводке: то же окно, что у клиента (state done, state_since за 24 ч)
@@ -68,10 +68,13 @@ async def queue_view(tab: str, now: datetime | None = None,
     tabs = await load_tabs(now)
     if area is not None:
         tabs = {k: [i for i in v if area_of(i.row, rules) == area] for k, v in tabs.items()}
+    recent_done = await load_recent_done(now, now - DONE_DAY)
+    if area is not None:
+        recent_done = [i for i in recent_done if area_of(i.row, rules) == area]
     items = tabs[tab][:DONE_LIMIT] if tab == "done" else tabs[tab]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
-                     done_day=done_day(tabs["done"], now, rules),
+                     done_day=done_day(recent_done, now, rules),
                      items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
                             for i in items])
 

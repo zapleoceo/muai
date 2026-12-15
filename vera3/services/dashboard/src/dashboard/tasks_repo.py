@@ -22,6 +22,13 @@ async def all_tasks(s: AsyncSession) -> list[RoomTaskRow]:
     return list((await s.execute(q)).scalars().all())
 
 
+async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
+    # Terminal attention uses updated_at for its state_since.
+    t = RoomTaskRow
+    q = select(t).where(t.status == "done", t.updated_at >= since)
+    return list((await s.execute(q)).scalars().all())
+
+
 async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:
     return await s.get(RoomTaskRow, (room, task_id))
 
