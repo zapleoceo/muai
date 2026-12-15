@@ -1,5 +1,10 @@
 # Vera — single source of truth (top level)
 
+**Release policy.** Publish assigned changes, run CI, merge and verify the
+production rollout automatically. The owner has already authorized these
+steps. Follow the [release procedure](vera3/docs/coordination-protocol.md#выпуск-порученных-изменений)
+and record the result in the original task.
+
 > **Detailed docs live in [`vera3/docs/`](vera3/docs/).** This file is the
 > orientation layer: what is live, what is dead, and where to look next.
 > The v2-era spec that used to live here is archived at
