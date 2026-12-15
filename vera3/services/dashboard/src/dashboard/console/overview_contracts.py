@@ -30,6 +30,8 @@ class Executor(BaseModel):
     last_seen_at: datetime | None
     tasks: list[ActiveTask]
     done_7d: int
+    runtime: str | None = None
+    machine: str | None = None
 
 
 class SlaDay(BaseModel):

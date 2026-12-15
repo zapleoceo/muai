@@ -22,23 +22,45 @@ function connectedProjects(endpoints){
     !projects.size&&empty("В хабе MCP нет серверов проектов."));
 }
 const hourlyLimit=n=>n==null?"Лимит неизвестен":Number(n)===0?"Без лимита":"До "+n+" в час";
-const settingNames={monitor_throttle_min:"Повтор уведомлений",monitor_fail_streak:"Ошибок подряд до уведомления",
-  monitor_ok_streak:"Успешных проверок до восстановления",monitor_tg_silence_h:"Допустимая тишина в Telegram",
-  monitor_backlog_enabled:"Оповещения об очереди разбора",backfill_max_per_hour:"Лимит разбора событий в час",
-  no_provider_cooldown_min:"Пауза при недоступности модели",budget_cap_cooldown_min:"Пауза при исчерпании бюджета"};
+const controls = {
+  monitor_throttle_min: ["Напомнить о сбое", "Как часто повторять предупреждение, пока проблема остаётся."],
+  monitor_fail_streak: ["Сообщить о сбое", "После скольких неудачных проверок отправить предупреждение."],
+  monitor_ok_streak: ["Сообщить о восстановлении", "Сколько успешных проверок нужно для отбоя тревоги."],
+  monitor_tg_silence_h: ["Проверить приём Telegram", "Если за это время нет ни одного события Telegram, Вера проверит связь. На скорость разбора этот срок не влияет."],
+  monitor_backlog_enabled: ["Очередь растёт", "Уведомлять, если Вера не успевает разбирать входящие."],
+  backfill_max_per_hour: ["Лимит разбора", "Сколько запросов к моделям можно делать за час. За один запрос Вера может разобрать несколько сообщений. Ноль снимает лимит."],
+  no_provider_cooldown_min: ["Нет доступной модели", "Через сколько повторить запрос, если все провайдеры недоступны."],
+  budget_cap_cooldown_min: ["Достигнут лимит расходов", "Через сколько снова проверить доступность операции у Брокера."],
+};
+const titleOf = s => controls[s.key]?.[0] || s.label;
+const explain = s => controls[s.key]?.[1] || s.description || "";
+function settingValue(s) {
+  if (s.key === "backfill_max_per_hour") return hourlyLimit(s.value);
+  if (s.kind === "bool") return Number(s.value) ? "Вкл" : "Выкл";
+  if (s.key.endsWith("_streak")) return s.value + " подряд";
+  const n = Number(s.value);
+  return s.key.endsWith("_min") && n && !(n % 60) ? n / 60 + " ч" : s.value + " " + s.unit;
+}
 function change(ctx,s){
   const bool=s.kind==="bool";
   const field=bool?select([["0","Выключены"],["1","Включены"]],s.value):input("",{type:"number",min:0,max:1000000,step:1,value:s.value,required:true});
-  modal("Настройка Веры",form("Применить",async close=>{
+  modal(titleOf(s),form("Применить",async close=>{
     await api("studio/settings/"+s.key,{value:Number(field.value)});if(!close())return;ctx.reload();toast("Настройка изменена");
-  },label(settingNames[s.key]||s.label,field,bool?null:"Единица · "+s.unit+" · По умолчанию "+s.default),
-    box("note",s.key==="backfill_max_per_hour"?"0 снимает ограничение запросов. Значение влияет на нагрузку Брокера.":"Изменение действует для работающей Веры.")));
+  },label(bool?"Уведомления":"Значение · "+s.unit,field,bool?null:"По умолчанию "+s.default),
+    box("note",explain(s))));
 }
 async function processing(ctx){
   const options=await ctx.load("studio/settings");
-  return box("pad",h("h1",{},"Параметры обработки"),...options.map(s=>h("button",{class:"record",onclick:()=>change(ctx,s)},
-    box("copy",h("b",{},settingNames[s.key]||s.label)),span(s.key==="backfill_max_per_hour"?hourlyLimit(s.value):s.kind==="bool"?(s.value==="1"?"Вкл":"Выкл"):s.value+" "+s.unit,"tag"),icon("next",16))),
-    !options.length&&empty("Нет доступных параметров обработки."));
+  function group(title,sym,rows) {
+    return rows.length > 0 && box("control-group",h("h2",{},icon(sym,18),title),
+      ...rows.map(s=>h("button",{class:"control-row",onclick:()=>change(ctx,s)},
+        box("copy",h("b",{},titleOf(s)),sub(explain(s))),span(settingValue(s),"tag"),icon("next",15))));
+  }
+  const alert = s => s.key.startsWith("monitor_");
+  return box("pad control-page",h("h1",{},"Правила работы Веры"),
+    box("control-grid",group("Когда предупредить","broker",options.filter(alert)),
+      group("Обработка и повторы","clock",options.filter(s=>!alert(s)))),
+    !options.length&&empty("Нет доступных настроек."));
 }
 function backfill(ctx,data){
   const action=data.paused?"Возобновить":"Приостановить";

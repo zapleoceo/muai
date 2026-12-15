@@ -28,10 +28,12 @@ export async function libraryView(ctx, section) {
       }));
   }
   const data = await api("department");
+  const services = { office: "tasks", broker: "usage", vera: "sources", knowledge: "knowledge" };
   return box("pad department", h("h1", {}, "Фабрики и инструменты"),
     !data.factories.length && empty("Фабрики пока не подключены."),
     box("dual", ...data.factories.map(f => box("tile stack",
-      box("row", box("metric-icon", icon("zones")), h("h3", {}, f.title), span(String(f.tools.length), "tag")),
+      box("row wrap", box("metric-icon", icon("zones")), h("h3", {}, f.title), span(String(f.tools.length), "tag"),
+        services[f.id] && button("Открыть", () => ctx.open(services[f.id]), "text", "next")),
       data.subscriptions[f.id]?.length > 0 && h("details", {}, h("summary", {}, "События · " + data.subscriptions[f.id].length),
         ...data.subscriptions[f.id].map(k => box("row between wrap", span(eventName(k)), sub(k)))),
       ...f.tools.map(t => {
@@ -42,8 +44,8 @@ export async function libraryView(ctx, section) {
             h("pre", {class:"note"}, JSON.stringify(t.schema, null, 2))));
       })))),
     h("h2", {}, "Назначения агентам"),
-    !data.agents.length && box("note", "Сначала создайте агента в разделе «Штат».",
-      button("Перейти в штат", () => ctx.open("team", "people"), "text", "team")),
+    !data.agents.length && box("note", "Сначала создайте агента в разделе «Участники».",
+      button("К участникам", () => ctx.open("team", "people"), "text", "team")),
     box("", ...data.agents.map(a => {
       const g = grantFor(data, a);
       return button(box("row", face(a.agent_def_id),

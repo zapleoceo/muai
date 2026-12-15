@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.redact import redact_secrets
+from vera_shared.room.office_report import closure_report
 
 
 def _report(title: str, result: str, check: str, start: str, end: datetime, spent: str) -> str:
@@ -44,27 +44,8 @@ async def queue_closure_report(db: AsyncSession, task: RoomTaskRow, event: RoomT
         RoomTaskEventRow.room == event.room, RoomTaskEventRow.task_id == event.task_id,
         RoomTaskEventRow.kind == "claimed", RoomTaskEventRow.id < event.id,
     ))
-    body = _automatic_report(task, event, first)
+    body = closure_report(task, event, first)
     await prepare_automatic_notice(db, event_id=event.id, task_id=event.task_id, body=body)
-
-
-def _automatic_report(task: RoomTaskRow, event: RoomTaskEventRow, first: datetime | None) -> str:
-    title = redact_secrets((task.title or task.task_id).strip())[:200]
-    summary = (event.text or "").strip() or (task.last_progress_text or "").strip()
-    if not summary or summary.startswith("status:"):
-        summary = "Завдання закрито. Деталі в картці."
-    summary = redact_secrets(summary)
-    if len(summary) > 1200:
-        summary = summary[:1199].rstrip() + "…"
-    timing = "Початок та інтервал невідомі"
-    if first is not None and first <= event.at:
-        minutes, seconds = divmod(int((event.at - first).total_seconds()), 60)
-        hours, minutes = divmod(minutes, 60)
-        timing = (f"Взято в роботу {first:%Y-%m-%d %H:%M:%S} UTC · "
-                  f"Інтервал {hours:02}:{minutes:02}:{seconds:02}")
-    link = "https://dima.veranda.my/office/hourly/detail/main/" + quote(task.task_id, safe="")
-    return (f"✅ {title}\n{summary}\n{timing}\n"
-            f"Готово {event.at:%Y-%m-%d %H:%M:%S} UTC\n{link}")
 
 
 async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,

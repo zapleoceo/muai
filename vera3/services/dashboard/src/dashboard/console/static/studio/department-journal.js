@@ -117,9 +117,9 @@ function report(ctx, data, e) {
         action.error && box("error", text(action.error)));
     }),
     e.answer && box("note", text(e.answer)), e.error && box("error", text(e.error)),
-    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки в разделе «Штат»."),
+    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки в разделе «Участники»."),
     box("row wrap",
-      unmatched && button(missing ? "Перейти в штат" : "Обязанности",
+      unmatched && button(missing ? "К участникам" : "Обязанности",
         () => ctx.open("team", missing ? "people" : "duties"), "plain", missing ? "team" : "links"),
       unmatched && !["schedule", "owner"].includes(e.source) && control(ctx, e, "retry", "Назначить повторно", "refresh"),
       ["queued", "running"].includes(e.state) && control(ctx, e, "stop", "Остановить", "pause"),

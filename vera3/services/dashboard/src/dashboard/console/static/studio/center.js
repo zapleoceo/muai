@@ -1,54 +1,5 @@
-/** Единый экран отдела. Назначение, решение и операция имеют разные источники. */
-import { api, box, button, empty, face, form, h, icon, input, label, stamp, sub, toast } from "./ui.js";
-import { editAgent } from "./agents.js";
-
-export async function center(ctx) {
-  const data = await api("department");
-  async function openAgent(id) {
-    try {
-      const team = await ctx.teamData();
-      const agent = team.agents.find(a => a.agent_def_id === id);
-      if (!agent) return toast("Обновите список агентов");
-      if (ctx.focus() === "team" && ctx.windows.get("team")?.section === "department") ctx.profile(agent);
-    } catch (err) { toast(err.message); }
-  }
-  const waiting = data.events.filter(e => e.state === "unmatched").length;
-  const busy = data.events.filter(e => ["queued", "sending", "running", "executing"].includes(e.state)).length;
-  const navigate = section => {
-    if (section === "dispatch") {
-      ctx.dispatchSource = "";
-      ctx.dispatchFilter = "";
-      ctx.dispatchOpen = null;
-    }
-    ctx.open(section);
-  };
-  const route = (section, name, symbol, note) => button(
-    box("row wrap", icon(symbol, 16), h("b", {}, name), sub(note)), () => navigate(section), "plain");
-  const agents = data.agents.map(agent => {
-    const id = agent.agent_def_id;
-    const duties = data.duties.filter(d => d.agent === id && d.enabled);
-    const tools = data.grants.find(g => g.id === id)?.tools || [];
-    return button(box("row", face(id), box("copy", h("b", {}, agent.name),
-      sub((agent.active ? "" : "Черновик · ") + "Обязанности · " + duties.length + " · Инструменты · " + tools.length)),
-      icon("next", 17)), () => openAgent(id), "record");
-  });
-  const services = { office: "tasks", broker: "usage", vera: "sources", knowledge: "knowledge" };
-  return box("pad center", box("row between wrap", h("h1", {}, "ИИ-департамент"),
-    button("Новый агент", () => editAgent(ctx), "primary", "plus")),
-    box("row wrap team-totals",
-      route("dispatch", "События", "jobs", "В работе · " + busy),
-      route("duties", "Обязанности", "links", "Включено · " + data.duties.filter(d => d.enabled).length),
-      route("tools", "Инструменты", "settings", "Операций · " + data.factories.flatMap(f => f.tools).length)),
-    waiting > 0 && button("Без исполнителя · " + waiting, () => {
-      ctx.dispatchSource = ""; ctx.dispatchFilter = "unmatched"; ctx.open("dispatch");
-    }, "plain", "jobs"),
-    box("dual", box("tile", h("h2", {}, "Агенты · включено " + data.agents.filter(a => a.active).length + " из " + data.agents.length),
-      ...agents, !agents.length && empty("Создайте агента, задайте инструкцию и назначьте обязанности.")),
-    box("tile", h("h2", {}, "Подключённые системы · " + data.factories.length),
-      ...data.factories.map(f => button(box("row", icon("links", 18), box("copy", h("b", {}, f.title),
-        sub("Типы событий · " + (data.subscriptions[f.id] || []).length + "   Операции · " + f.tools.length)),
-        icon("next", 16)), () => ctx.open(services[f.id] || "tools"), "record")))));
-}
+/** Условия запуска и журнал отдельного профиля. */
+import { api, box, button, form, h, input, label, stamp, sub, toast } from "./ui.js";
 
 export function budget(ctx, a) {
   const p = a.policy;

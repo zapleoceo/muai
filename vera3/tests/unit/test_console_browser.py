@@ -55,7 +55,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["people", "org", "flows", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "executors", "sla", "settings", "events", "sites"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "sla", "settings", "events", "sites"]
 
 
 @pytest_asyncio.fixture
@@ -110,6 +110,7 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
     problems: list[str] = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: problems.append(str(e)))
+    page.set_default_timeout(11000)
     await page.goto(f"{base}/console/{fragment}")
     return page, problems
 
@@ -142,8 +143,9 @@ async def go(page, app: str, section: str) -> None:
     await page.locator(f"#dock [data-id='{app}']").click()
     pane = window(page, app)
     parent = await page.evaluate("async key => (await import('./static/js/apps.js')).parentOf(key)", section)
-    await pane.locator(f"aside [data-section='{parent}']").click()
-    if parent != section:
+    mobile = await page.evaluate("innerWidth < 851")
+    await pane.locator(f"aside [data-section='{section if mobile else parent}']").click()
+    if not mobile and parent != section:
         await pane.locator(f"[data-tab='{section}']").click()
     assert await page.locator(".win:visible").count() == 1
 
@@ -222,7 +224,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     summary = view(page, "summary")
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     await summary.get_by_text("Какой домен?").wait_for()
-    assert await page.locator("#dock button").count() == 4
+    assert await page.locator("#dock button").count() == 5
     assert await page.locator(".win:visible").count() == 0
     assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
     assert await page.locator("#bar [data-live-status]").count() == 1
@@ -266,8 +268,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await card.count() == 0
     assert page.url.endswith("#tasks")
 
-    await go(page, "office", "executors")
-    await view(page, "executors").locator("[data-agent='claude'][data-session='s-1']").wait_for()
+    await go(page, "team", "people")
+    await window(page, "team").locator('[data-studio-section="people"]').locator("[data-agent='claude'][data-session='s-1']").wait_for()
     await shot(page, f"{width}-executors")
 
     await go(page, "office", "sla")
@@ -332,7 +334,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
     await go(page, "broker", "pool")
     await page.get_by_text("Пул ключей · 24").wait_for()
     await go(page, "team", "people")
-    await window(page, "team").get_by_text("Атлас", exact=True).click()
+    await window(page, "team").locator("[data-profile=atlas]").click()
     await window(page, "team").locator(".inspector").get_by_text("Права и связи", exact=True).wait_for()
     await page.keyboard.press("Escape")
 
@@ -395,7 +397,7 @@ async def test_summary_area_switch_is_shared_with_the_board(served, chromium, wi
     # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
     await switch.get_by_role("button", name="Работа").click()
     await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
-    await summary.locator("details[data-key=history] > summary").click()
+    await summary.locator("details[data-key=history]").evaluate("el => el.open=true")
     await summary.locator("[data-area-note]").wait_for()
     assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
     await go(page, "office", "tasks")
@@ -556,7 +558,7 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
     # разделы — строкой над экраном, прокручиваются вбок; сама страница вбок не едет
     assert (await side.bounding_box())["height"] < 70
     assert await side.evaluate("e => e.scrollWidth > e.clientWidth")
-    for app in ["office", "team", "broker", "vera"]:
+    for app in ["office", "team", "broker", "finance", "vera"]:
         assert await page.locator(f"#dock [data-id='{app}']").is_visible()
     await side.locator("[data-section='sites']").click()
     await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
@@ -653,7 +655,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
 async def open_atlas_editor(page):
     await go(page, "team", "people")
     team = window(page, "team")
-    await team.locator(".staff-row").get_by_text("Атлас", exact=True).click()
+    await team.locator("[data-profile=atlas]").click()
     panel = team.locator(".inspector")
     await panel.get_by_role("button", name="Изменить агента").click()
     return panel
@@ -790,7 +792,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     await go(page, "office", "summary")
     figures = view(page, "summary").locator("[data-figure] b")
     await figures.first.wait_for()
-    assert await figures.all_text_contents() == ["8", "1", "9", "0"]
+    assert await figures.all_text_contents() == ["8", "1", "0", "9", "0"]
     await shot(page, "390-summary")
     await context.close()
 
@@ -809,29 +811,35 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await tasks.open_task(room="main", task_id="explicit-dot", agent="dot", paths=None,
                           title="Задача Dot", responsible="DOT")
     page, problems = await open_console(chromium, served, 375, "#executors")
-    people = view(page, "executors")
+    people = window(page, "team").locator('[data-studio-section="people"]')
     holder = people.locator("[data-agent='dot'][data-session='Fixture_Local']")
     assigned = people.locator("[data-agent='dot'][data-session='Fixture_Remote']")
-    root = people.locator("[data-agent='dot']:not([data-session])")
-    await holder.locator("summary").click()
-    await assigned.locator("summary").click()
-    assert "Держит" in await holder.inner_text()
-    assert "Отвечает" in await assigned.inner_text()
+    root = people.locator("[data-agent='dot'][data-session='']")
+    panel = window(page, "team").locator(".inspector")
     named = people.locator("[data-agent='dot'][data-session='Dot']")
+    await holder.wait_for()
+    assert page.url.endswith("#people")
     assert await people.locator("[data-agent='dot']").count() == 4
-    await named.locator("summary").click()
-    assert "Задача Dot" in await named.inner_text()
-    assert "Отвечает" in await named.inner_text()
-    assert "без сессии" not in await named.inner_text()
-    assert "без сессии" in await root.text_content()
-    assert await root.locator(".row-link").count() == 0
-    assert "Общая задача" not in await root.inner_text()
-    assert "без задач" not in await assigned.inner_text()
+    await holder.click()
+    assert "В работе" in await panel.locator(".ag-work").inner_text()
+    assert "Общая задача" in await panel.inner_text()
+    assert "Устройство или облако" in await panel.inner_text()
+    await page.keyboard.press("Escape")
+    await named.click()
+    assert "Задача Dot" in await panel.locator(".ag-work").inner_text()
+    assert "Отвечает" in await panel.inner_text()
+    assert "без сессии" not in await panel.inner_text()
+    await shot(page, "375-explicit-dot")
+    await page.keyboard.press("Escape")
+    await root.click()
+    assert "Общая задача" not in await panel.inner_text()
+    assert await panel.locator(".ag-work").count() == 0
+    await page.keyboard.press("Escape")
+    await assigned.click()
+    assert "Отвечает" in await panel.locator(".ag-work").inner_text()
     assert await no_sideways_scroll(page)
     await shot(page, "375-sessions")
-    await named.scroll_into_view_if_needed()
-    await shot(page, "375-explicit-dot")
-    await assigned.get_by_text("Общая задача").click()
+    await panel.get_by_text("Общая задача").click()
     detail = page.locator("[data-card='task:main:session-live']")
     assert "Держит Fixture_Local (Dot)" in await detail.locator(".meta").inner_text()
     assert "Fixture_Remote" in await detail.locator(".facts").first.inner_text()
@@ -855,10 +863,10 @@ async def test_phone_section_menu_reserves_its_own_space(served, chromium, width
             const menu = win.querySelector(".sections-menu").getBoundingClientRect();
             const tab = win.querySelector("aside .selected");
             const active = tab.getBoundingClientRect();
-            return tab.dataset.section === ({sla:"executors",events:"settings"}[key] || key) && side.right <= menu.left && menu.right <= innerWidth &&
+            return tab.dataset.section === key && side.right <= menu.left && menu.right <= innerWidth &&
                 active.left >= side.left - 1 && active.right <= side.right + 1;
         }""", arg=key, timeout=2000)
-        if key == "executors":
+        if key == "sla":
             await shot(page, f"{width}-sections")
     assert problems == []
 
@@ -874,16 +882,16 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(json=team))
     await go(page, "team", "people")
     content = window(page, "team").locator(".content")
-    await content.get_by_text("Профили Studio", exact=True).first.wait_for(timeout=5000)
+    await content.get_by_role("heading", name="Участники", exact=True).first.wait_for(timeout=5000)
     assert "Атлас" not in await content.inner_text()
-    await content.get_by_role("button", name="Исполнители Офиса").click()
-    executors = view(page, "executors")
+    executors = window(page, "team").locator('[data-studio-section="people"]')
     await executors.get_by_placeholder("Найти исполнителя или задачу").wait_for()
     assert "Атлас" not in await content.inner_text()
     await executors.get_by_placeholder("Найти исполнителя или задачу").fill("Local")
-    await executors.locator("summary").filter(has_text="Local").click()
-    await executors.get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
+    await executors.locator("[data-session=Local]").click()
+    await window(page, "team").locator(".inspector").get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
     await shot(page, f"{width}-office-staff")
+    await page.keyboard.press("Escape")
     await go(page, "team", "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
@@ -915,8 +923,7 @@ async def test_people_keeps_office_when_studio_is_down(served, chromium):
     await go(page, "team", "people")
     content = window(page, "team").locator(".content")
     await content.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
-    await content.get_by_role("button", name="Исполнители Офиса").click()
-    await view(page, "executors").get_by_text("За 7 дней", exact=False).first.wait_for()
+    await window(page, "team").locator('[data-studio-section="people"]').locator("[data-session=s-1]").first.wait_for()
 
 
 @pytest.mark.parametrize("width", [375, 1280])

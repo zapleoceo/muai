@@ -4,12 +4,12 @@ import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
 import { invalidate, overviewData, snapshot, taskData } from "../store.js";
-import { agentName, plural, statusPill } from "../ui.js";
+import { agentName, actorName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
 const ANSWERABLE = ["open"];
-const WRONG_LIMIT = 3;
+
 
 function hourLabel(iso) {
   const at = new Date(`${iso}Z`);
@@ -36,9 +36,34 @@ function ask({ card, q }, reload) {
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
-function figure(value, caption, tone, onclick) {
-  return h("button", { type: "button", class: "bigfig", onclick, "data-figure": caption },
-    h("b", { class: tone ? `tone-${tone}` : "" }, String(value)), h("span", {}, caption));
+function board(groups, closed, open, area) {
+  const lanes = [
+    ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"], ["stuck", "Застряли"], ["done", "За 24 ч"],
+  ];
+  function lane([group, title]) {
+    const cards = groups[group];
+    const total = group === "done" ? closed : cards.length;
+    const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
+    const go = () => { saveArea(loadArea()); open("tasks", { group }); };
+    return h("section", { class: "lane", "data-key": group, "data-lane": group },
+      h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
+        h("span", {}, title), h("b", {}, String(total))),
+      ...cards.slice(0, 2).map(item => {
+        const owner = item.holder ? actorName(item.holder) : item.responsible;
+        return h("button", { class: "ticket", type: "button", title: item.title,
+          "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
+            open("task", { room: item.room, taskId: item.task_id }) },
+          h("small", {}, [item.project, owner].filter(Boolean).join(" · ") || "Без исполнителя"),
+          h("span", {}, item.title || item.task_id));
+      }),
+      total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
+      total === 0 && h("span", { class: "lane-empty" }, "Свободно"));
+  }
+  return h("section", { class: "desk-kanban" },
+    h("div", { class: "desk-toolbar" },
+      h("button", { class: "all-tasks", onclick: () => open("tasks") }, "Все задачи ↗"),
+      areaSwitch(area, saveArea)),
+    h("div", { class: "lane-grid", "aria-label": "Доска задач" }, ...lanes.map(lane)));
 }
 
 const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
@@ -69,16 +94,6 @@ function flow(overview) {
     }));
 }
 
-function wrong(groups, open) {
-  if (!groups.stuck.length) return null;
-  const rows = groups.stuck.slice(0, WRONG_LIMIT).map((item) => h("li", { "data-key": JSON.stringify([item.room, item.task_id]) },
-    h("button", { type: "button", class: "row-link", onclick: () => open("task", { room: item.room, taskId: item.task_id }) },
-      h("span", { class: "row-title" }, item.title), statusPill(item))));
-  const more = groups.stuck.length - WRONG_LIMIT;
-  return h("section", { "data-key": "stuck" }, h("h2", {}, "Что идёт не так"), h("ul", { class: "bare" }, ...rows),
-    more > 0 ? h("button", { type: "button", class: "ghost", onclick: () => open("tasks", { group: "stuck" }) }, `и ещё ${more}`) : null);
-}
-
 function only(groups, area) {
   return Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.filter((i) => inArea(i, area))]));
 }
@@ -90,23 +105,15 @@ export function homeView(root, ctx) {
     const groups = only(data.groups, area);
     return { ...data, overview, area, groups, asks: await questions(groups.me) };
   }, ({ groups, overview, asks, area, doneDay }, reload) => {
-    const go = (group) => () => ctx.open("tasks", { group });
-    const s = groups.stuck.length;
-    // тот же счёт, что в шапке колонки «Готово за 24 ч» на доске: сервер, вся вкладка done, до обрезки
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
-      h("div", { class: "toolbar" }, areaSwitch(area, saveArea)),
-      headline(asks, groups),
-      asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
-      h("div", { class: "figures" },
-        figure(groups.new.length, "новые", "", go("new")),
-        figure(groups.work.length, "в работе", "", go("work")),
-        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
-        figure(closed, "закрыто за 24 ч", "", go("done"))),
-      h("details", { "data-key": "history" }, h("summary", {}, "Задачи за 24 часа"),
-      wrong(groups, ctx.open),
-      area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },
-        "График по всем задачам."),
-      overview ? flow(overview) : h("p", {}, "Нет данных о потоке задач")))];
+      board(groups, closed, ctx.open, area),
+      h("section", { class: "desk-actions" },
+        headline(asks, groups),
+        asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
+        h("details", { "data-key": "history", open: !asks.length },
+          h("summary", {}, "Задачи за 24 часа"),
+          area === "all" ? null : h("p", { class: "faint", "data-area-note": "" }, "График по всем задачам."),
+          overview ? flow(overview) : h("p", {}, "Нет данных о потоке задач"))))];
   });
 }

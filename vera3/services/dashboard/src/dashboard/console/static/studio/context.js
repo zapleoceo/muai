@@ -1,11 +1,9 @@
 /** Связка модулей Vera Studio со столом: кэш запросов `api/studio/*`, штат, карточка запуска,
  * черновик задачи и тихое обновление окон Брокера, Веры и Агентов (Офис обновляет поток `live.js`). */
+import { style } from "../js/apps.js";
 import { invalidate } from "../js/store.js";
-import { splitAgent } from "./agents.js";
-import { jobCard } from "./broker.js";
-import { newTask } from "./office.js";
-import { inputSummary, profile, titles } from "./staff.js";
-import { api } from "./ui.js";
+import { inputSummary, splitAgent, titles } from "./agent-fields.js";
+import { api, toast } from "./ui.js";
 
 const POLL_MS = 4000;
 const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department"];
@@ -52,11 +50,31 @@ export function studioContext(desk, { task }) {
     return ctx.team;
   }
 
+  // Не открывать поздний ответ импорта в другом окне.
+  async function show(module, render) {
+    const id = desk.focus(), panel = desk.windows.get(id);
+    const section = panel?.section;
+    try {
+      const [view] = await Promise.all([module, id === "team" && style("agents")]);
+      if (panel && desk.focus() === id && panel.section === section) await render(view);
+    } catch (err) { toast(err.message); }
+  }
+
   const ctx = Object.assign(desk, {
     load, teamData, task, inputSummary, titles, agents: [],
-    job: (id, attempt) => jobCard(ctx, id, attempt),
-    draft: (title, text) => { ctx.open("office", "tasks"); newTask(ctx, { title, text }); },
-    profile: (a, tab) => profile(ctx, a, tab),
+    job: (id, attempt) => show(import("./broker.js"), m => m.jobCard(ctx, id, attempt)),
+    draft: (title, text) => {
+      ctx.open("office", "tasks");
+      return show(import("./office.js"), m => m.newTask(ctx, { title, text }));
+    },
+    profile: (a, tab) => show(import("./staff.js"), m => m.profile(ctx, a, tab)),
+    openExecutor(person) {
+      ctx.directory = { term: typeof person === "string" ? person : person.label || person.session || person.agent };
+      ctx.open("team", "people");
+      if (typeof person !== "string" && person.tasks) {
+        return show(import("../js/views/executors.js"), m => m.passport(ctx, person));
+      }
+    },
     reload: async () => {
       cache.clear();
       invalidate();
