@@ -95,6 +95,9 @@ function navigation(board) {
     onclick: () => jump(select.selectedIndex + 1) }, "›");
   const nav = h("div", { class: "kjump" }, prev, select, next);
   function sync() {
+    // При открытой карточке контейнер доски скрыт. Нулевая ширина не означает
+    // переход к первой колонке или исчезновение панели навигации.
+    if (!board.clientWidth) return;
     const range = board.scrollWidth - board.clientWidth;
     nav.hidden = range < 2;
     const index = nav.hidden ? 0 : Math.round((cols.length - 1) * board.scrollLeft / range);
@@ -139,7 +142,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const inChosen = every.filter((item) => inArea(item, prefs.area));
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
-    const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
+    const board = h("div", { class: "board", onscroll: () => { if (board.clientWidth) scrollLeft = board.scrollLeft; } },
       ...COLUMNS.map((col) => {
         const items = shown.filter((item) => statusOf(item).group === col[0]);
         const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;

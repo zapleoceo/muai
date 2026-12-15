@@ -538,6 +538,13 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     assert await status.get_attribute("title") == "на связи"
     await page.evaluate("window.__marker = 1")
     await summary.get_by_label("Ответ").fill("my.zap")
+
+    async def renamed_task(route):
+        card = await (await route.fetch()).json()
+        card["item"]["title"] = "Новое название"
+        await route.fulfill(json=card)
+
+    await page.route("**/api/tasks/main/T-held", renamed_task)
     await go(page, "office", "tasks")
     board = view(page, "tasks")
     await board.locator("[data-task='T-free']").wait_for()
@@ -547,6 +554,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     await board.locator("[data-task='T-live']").wait_for(timeout=15000)
     # сводка не пересоздавалась при переключении разделов: набранный ответ на месте
     await go(page, "office", "summary")
+    await summary.locator(".ask label").get_by_text("Новое название", exact=False).wait_for()
     assert await summary.get_by_label("Ответ").input_value() == "my.zap"
 
     await summary.get_by_label("Ответ").fill("")
@@ -1003,6 +1011,9 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     await page.evaluate("emit('hello', 10)")
     project = board.get_by_label("Проект", exact=True)
     await project.select_option("P")
+    await board.locator("select[data-value=P]").wait_for()
+    # Дожидаемся первичного расчёта стрелок навигации через ResizeObserver.
+    await page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
     await project.focus()
     await page.evaluate("""() => {
       window.board = elFor('.board');
@@ -1017,8 +1028,13 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     await page.wait_for_load_state("networkidle")
     assert sorted(calls) == ["queue?tab=active", "queue?tab=done"]
     assert await project.evaluate("el => document.activeElement === el && changes === 0 && board.isConnected")
+    if width == 375:
+        await board.get_by_label("Колонка доски").select_option("done")
+        await board.locator("[data-column=done].current").wait_for()
+        await page.evaluate("window.leftBefore = board.scrollLeft")
+        assert await page.evaluate("leftBefore > 0")
     await page.evaluate("elFor('.content').scrollTop = 150")
-    assert await page.evaluate("elFor('.content').scrollTop === 150")
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
     await row.evaluate("el => el.click()")
     card = page.locator("[data-card='task:main:T-held']")
     field = card.get_by_label("Ответ", exact=True)
@@ -1063,6 +1079,9 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     assert await card.get_by_role("button", name="Ответить", exact=True).is_disabled()
     await page.get_by_role("button", name="Назад", exact=True).click()
     await row.wait_for()
-    assert await page.evaluate("elFor('.content').scrollTop === 150")
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
+    if width == 375:
+        assert await page.evaluate("board.scrollLeft === leftBefore")
+        assert await board.get_by_label("Колонка доски").input_value() == "done"
     assert errors == []
     await context.close()

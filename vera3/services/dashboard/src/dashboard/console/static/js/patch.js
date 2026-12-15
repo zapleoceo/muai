@@ -25,7 +25,7 @@ function sync(node, next, studio) {
   if (studio) {
     // Кнопки Studio замыкают свежие данные даже при неизменном тексте.
     if (node.onclick || next.onclick) node.onclick = next.onclick;
-  } else if (node.matches("form, input, textarea") || node.isEqualNode(next)) return;
+  } else if (node.matches("input, textarea, form button, form .error") || node.isEqualNode(next)) return;
   const local = (name) => name === "open" && node.tagName === "DETAILS";
   for (const name of node.getAttributeNames()) {
     if (!local(name) && !next.hasAttribute(name)) node.removeAttribute(name);

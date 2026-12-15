@@ -15,11 +15,18 @@ function keepDrafts(root, page) {
   for (const field of root.querySelectorAll("form input")) {
     if (!field.value && field !== document.activeElement) continue;
     const question = field.closest(".ask");
-    if (question && questions.has(question.dataset.key)) continue;
     const actions = field.closest("[data-key=actions]");
-    const fresh = page.querySelector("[data-key=actions]");
-    if (actions && actions.dataset.local === fresh?.dataset.local) continue;
     if (!question && !actions) continue;
+    const fresh = page.querySelector("[data-key=actions]");
+    if (question ? questions.has(question.dataset.key) : actions.dataset.local === fresh?.dataset.local) {
+      if (field.readOnly) {
+        field.readOnly = false;
+        field.form.querySelector("button").disabled = false;
+        field.form.querySelector(".error").textContent = "";
+        actions?.querySelectorAll(".toolbar button").forEach((button) => { button.disabled = false; });
+      }
+      continue;
+    }
     if (!field.readOnly) {
       field.readOnly = true;
       field.form.querySelector("button").disabled = true;
