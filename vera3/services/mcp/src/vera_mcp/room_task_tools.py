@@ -9,6 +9,7 @@ from pydantic import Field
 from vera_shared.room import (
     office_notice,
     task_cancel,
+    task_changes,
     task_inventory,
     task_metadata,
     task_progress,
@@ -217,3 +218,14 @@ async def room_task_inventory(
     complete=true; if inconsistent=true, restart from the first page. Read-only."""
     result = await task_inventory.page(room=_room(room), limit=limit, cursor=cursor)
     return {"room": room, **result, "tasks": tasks_view(result["tasks"])}
+
+
+async def room_task_changes(
+    room: Room = "main",
+    after_id: Annotated[int | None, Field(ge=0, lt=2**63)] = None,
+    limit: Annotated[int, Field(ge=1, le=200)] = 100,
+) -> dict[str, Any]:
+    """Read task events without heartbeats. Omit after_id to start at the current
+    tail, use 0 for replay. Store next_after_id per room after processing a page.
+    Drain has_more pages. On retry, back off and repeat with the same cursor."""
+    return await task_changes.page(room=_room(room), after_id=after_id, limit=limit)

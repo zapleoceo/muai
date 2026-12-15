@@ -47,6 +47,7 @@ from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
     room_task_cancel,
+    room_task_changes,
     room_task_claim,
     room_task_history,
     room_task_inventory,
@@ -230,4 +231,4 @@ ROOM_TOOLS = (room_post, room_inbox, room_ack, room_history,
               room_task_state,
               room_task_history, room_task_wait, room_task_next, room_task_release,
               room_tasks, room_message_get, room_task_cancel, room_task_inventory,
-              room_task_image)
+              room_task_image, room_task_changes)
