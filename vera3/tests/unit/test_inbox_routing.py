@@ -118,14 +118,15 @@ async def test_payment_match_and_discrepancy_stay_in_one_card(sqlite_db):
               telegram(4, "Оплатил 100 USD", reply_to_msg_id=1),
               telegram(5, "Оплатил 1200 руб", chat_id=18),
               telegram(6, "Оплачено 1200 руб", chat_type="chat", sender_id=23),
-              telegram(7, "Оплатил 1200 руб", chat_type=None))
+              telegram(7, "Оплатил 1200 руб", chat_type=None),
+              telegram(8, "Оплатил 1200 руб", external_reply=True))
     await worker.tick()
     await worker.tick()
     data = {r["id"]: r for r in (await feed.inbox("telegram", "", "", ""))["items"]}
     assert data["2"]["task"]["task_id"] == key and not data["2"]["review"]
     assert "совпали" in data["2"]["reason"]
     assert data["3"]["task"]["task_id"] == key and data["3"]["review"]
-    assert all(data[n]["review"] and not data[n]["task"] for n in ("5", "6", "7"))
+    assert all(data[n]["review"] and not data[n]["task"] for n in ("5", "6", "7", "8"))
     async with sqlite_db() as db:
         task = (await db.scalars(select(Task))).one()
         assert task.status == "open" and task.lease_holder is None

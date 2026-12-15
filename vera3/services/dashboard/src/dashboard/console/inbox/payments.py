@@ -44,7 +44,7 @@ def _amount(body: str) -> tuple[Decimal, str] | None:
 async def _matching(row: Row, chats: set[str]) -> dict[str, Row]:
     meta = row["meta"] or {}
     peer = marked_chat_id(meta)
-    if peer is None or (peer < 0 and not meta.get("sender_id")):
+    if peer is None or meta.get("external_reply") or (peer < 0 and not meta.get("sender_id")):
         return {}
     # Сравниваем только сообщения одного аккаунта, конкретного диалога и автора.
     earlier = [r for r in await repo.neighbours([row], days=90)
