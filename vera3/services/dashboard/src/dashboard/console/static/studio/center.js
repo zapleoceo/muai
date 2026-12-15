@@ -23,31 +23,28 @@ export async function center(ctx) {
     ctx.open(section);
   };
   const route = (section, name, symbol, note) => button(
-    box("stack", icon(symbol, 20), h("b", {}, name), sub(note)), () => navigate(section), "tile station");
+    box("row wrap", icon(symbol, 16), h("b", {}, name), sub(note)), () => navigate(section), "plain");
   const agents = data.agents.map(agent => {
     const id = agent.agent_def_id;
     const duties = data.duties.filter(d => d.agent === id && d.enabled);
     const tools = data.grants.find(g => g.id === id)?.tools || [];
     return button(box("row", face(id), box("copy", h("b", {}, agent.name),
-      sub(agent.role + " · " + (agent.active ? "включён" : "черновик")),
-      sub("Обязанности · " + duties.length + "   Инструменты · " + tools.length)),
+      sub((agent.active ? "" : "Черновик · ") + "Обязанности · " + duties.length + " · Инструменты · " + tools.length)),
       icon("next", 17)), () => openAgent(id), "record");
   });
-  const services = { office: "summary", broker: "usage", vera: "sources", knowledge: "knowledge" };
+  const services = { office: "tasks", broker: "usage", vera: "sources", knowledge: "knowledge" };
   return box("pad center", box("row between wrap", h("h1", {}, "ИИ-департамент"),
     button("Новый агент", () => editAgent(ctx), "primary", "plus")),
-    box("stations",
+    box("row wrap team-totals",
       route("dispatch", "События", "jobs", "В работе · " + busy),
-      route("tools", "Фабрики", "zones", "Систем · " + data.factories.length),
-      route("duties", "Назначение", "links", "Правил · " + data.duties.filter(d => d.enabled).length),
-      route("people", "Агенты", "team", "Включено · " + data.agents.filter(a => a.active).length),
+      route("duties", "Обязанности", "links", "Включено · " + data.duties.filter(d => d.enabled).length),
       route("tools", "Инструменты", "settings", "Операций · " + data.factories.flatMap(f => f.tools).length)),
     waiting > 0 && button("Без исполнителя · " + waiting, () => {
       ctx.dispatchSource = ""; ctx.dispatchFilter = "unmatched"; ctx.open("dispatch");
     }, "plain", "jobs"),
-    box("dual", box("tile", h("h2", {}, "Профили агентов"),
+    box("dual", box("tile", h("h2", {}, "Агенты · включено " + data.agents.filter(a => a.active).length + " из " + data.agents.length),
       ...agents, !agents.length && empty("Создайте агента, задайте инструкцию и назначьте обязанности.")),
-    box("tile", h("h2", {}, "Подключённые системы"),
+    box("tile", h("h2", {}, "Подключённые системы · " + data.factories.length),
       ...data.factories.map(f => button(box("row", icon("links", 18), box("copy", h("b", {}, f.title),
         sub("Типы событий · " + (data.subscriptions[f.id] || []).length + "   Операции · " + f.tools.length)),
         icon("next", 16)), () => ctx.open(services[f.id] || "tools"), "record")))));

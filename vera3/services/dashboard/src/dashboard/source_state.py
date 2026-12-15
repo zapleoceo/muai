@@ -177,7 +177,7 @@ def can_disconnect(key: str) -> bool:
     return key in _DEACTIVATE
 
 
-async def disconnect(key: str) -> int:
+async def disconnect(key: str, *, expected: int | None = None) -> int:
     """Погасить все активные строки источника. → сколько погасили."""
     entry = _DEACTIVATE.get(key)
     if entry is None:
@@ -187,4 +187,7 @@ async def disconnect(key: str) -> int:
         result = await s.execute(
             update(model).where(active_col.is_(True)).values(is_active=False)
         )
+        if expected is not None and result.rowcount != expected:
+            # Новое подключение между просмотром и подтверждением. Откатываем всю запись.
+            raise ValueError("active count changed")
     return result.rowcount or 0

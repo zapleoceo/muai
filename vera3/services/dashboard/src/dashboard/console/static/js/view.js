@@ -1,5 +1,6 @@
 /** Общий жизненный цикл экрана: загрузка, ошибка, перерисовка без потери набранного. */
 import { h } from "./dom.js";
+import { patchChildren } from "./patch.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
 function isEditing(root) {
@@ -7,26 +8,84 @@ function isEditing(root) {
   return fields.some((f) => f.value !== "" || f === document.activeElement);
 }
 
+// Если вопрос закрыли на другом устройстве, не переносим ввод в соседнюю
+// форму. Оставляем текст доступным для копирования без повторной отправки.
+function keepDrafts(root, page) {
+  const questions = new Set([...page.querySelectorAll(".ask")].map((row) => row.dataset.key));
+  for (const field of root.querySelectorAll("form input")) {
+    if (!field.value && field !== document.activeElement) continue;
+    const question = field.closest(".ask");
+    const actions = field.closest("[data-key=actions]");
+    if (!question && !actions) continue;
+    const fresh = page.querySelector("[data-key=actions]");
+    if (question ? questions.has(question.dataset.key) : actions.dataset.local === fresh?.dataset.local) {
+      if (field.readOnly) {
+        field.readOnly = false;
+        field.form.querySelector("button").disabled = false;
+        field.form.querySelector(".error").textContent = "";
+        actions?.querySelectorAll(".toolbar button").forEach((button) => { button.disabled = false; });
+      }
+      continue;
+    }
+    if (!field.readOnly) {
+      field.readOnly = true;
+      field.form.querySelector("button").disabled = true;
+      field.form.querySelector(".error").textContent = "Данные изменились. Черновик можно скопировать.";
+      actions?.querySelectorAll(".toolbar button").forEach((button) => { button.disabled = true; });
+    }
+    if (question) {
+      let list = page.querySelector(".asks");
+      if (!list) {
+        list = h("ul", { class: "bare asks" });
+        page.querySelector("header").after(list);
+      }
+      list.append(h("li", { "data-key": question.dataset.key, "data-draft": "" }));
+    } else {
+      const placeholder = h("section", { "data-key": "actions", "data-draft": "" });
+      if (fresh) fresh.replaceWith(placeholder);
+      else page.querySelector(".facts").after(placeholder);
+    }
+  }
+}
+
 /**
  * @param {HTMLElement} root
  * @param {() => Promise<any>} load
- * @param {(data: any, reload: () => Promise<void>) => Node[]} draw
+ * @param {(data: any, reload: () => Promise<void>, mounted: HTMLElement|null) => Node[]} draw
  */
 export function liveView(root, load, draw) {
   let sequence = 0;
+  let previous;
   async function refresh({ keepInput = false } = {}) {
-    if (keepInput && isEditing(root)) return;
+    const background = keepInput && previous !== undefined;
+    const editable = root.matches("[data-view=settings], [data-view=events], [data-view=sites]");
+    if (background && editable && isEditing(root)) return;
     const current = ++sequence;
     try {
       const data = await load();
-      if (current !== sequence || (keepInput && isEditing(root))) return;
-      const scroll = root.scrollTop;
-      root.replaceChildren(...draw(data, () => refresh()));
-      root.scrollTop = scroll;
+      if (current !== sequence || (background && editable && isEditing(root))) return;
+      const version = JSON.stringify(data);
+      root.querySelector(":scope > .load-error")?.remove();
+      if (background && previous === version) return;
+      const nodes = draw(data, () => refresh(), background ? root : null);
+      if (background && !editable) {
+        if (nodes[0] !== root.firstElementChild) {
+          keepDrafts(root, nodes[0]);
+          patchChildren(root, nodes);
+        }
+      } else {
+        const scroll = root.scrollTop;
+        root.replaceChildren(...nodes);
+        root.scrollTop = scroll;
+      }
+      previous = version;
     } catch (error) {
       if (current !== sequence) return;
-      root.querySelector(":scope > .load-error")?.remove();
-      root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
+      if (!background) {
+        root.querySelector(":scope > .load-error")?.remove();
+        root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
+      }
+      return false;
     }
   }
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
@@ -44,6 +103,7 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
   const form = h("form", { class: "form" }, field, button, error);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (input.readOnly || button.disabled) return;
     button.disabled = true;
     error.textContent = "";
     try {
@@ -51,7 +111,7 @@ export function reasonForm(label, placeholder, submit, { danger = false, caption
     } catch (failure) {
       error.textContent = failure.message;
     } finally {
-      button.disabled = false;
+      button.disabled = input.readOnly;
     }
   });
   return form;

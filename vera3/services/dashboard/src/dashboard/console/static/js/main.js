@@ -2,13 +2,14 @@
 import { studioContext } from "../studio/context.js";
 import { newTask } from "../studio/office.js";
 import { modal } from "../studio/ui.js";
-import { APPS, DEFAULT_APP, DEFAULT_SECTION, parseRoute } from "./apps.js";
+import { APPS, parseRoute } from "./apps.js";
 import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
+import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
 import { watchSignOut } from "./signout.js";
-import { invalidate, snapshot } from "./store.js";
+import { activeQueue, invalidate } from "./store.js";
 import { taskView } from "./views/task.js";
 
 let card = null;
@@ -47,10 +48,11 @@ function openTask(room, taskId) {
 }
 
 function refreshCard() {
-  if (card && desk.windows.get("office")?.panel.contains(card.root)) card.view.refresh({ keepInput: true });
+  const panel = desk.windows.get("office")?.panel;
+  if (card && panel?.open && panel.contains(card.root)) return card.view.refresh({ keepInput: true });
 }
 
-/** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старый `#home` — сводка. */
+/** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
 function route(hash) {
   let key;
   try {
@@ -60,15 +62,21 @@ function route(hash) {
   }
   const target = key ? parseRoute(key) : null;
   if (!target) return false;
-  if (target.task) openTask(target.task.room, target.task.taskId);
+  if (target.desktop) desk.reveal();
+  else if (target.task) openTask(target.task.room, target.task.taskId);
   else desk.open(target.app, target.section ?? undefined);
   return true;
 }
 
-/** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на разделе «Сводка». */
+/** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на рабочем столе. */
+let badgeVersion = 0;
 async function badge() {
-  const { groups } = await snapshot().catch(() => ({ groups: null }));
-  if (groups) desk.badge("office", "summary", groups.me.filter((item) => item.asks_owner).length);
+  const version = ++badgeVersion;
+  const queue = await activeQueue().catch(() => null);
+  if (queue && version === badgeVersion) {
+    desk.badge("office", "tasks", queue.items.filter((item) => item.asks_owner).length);
+  }
+  return Boolean(queue);
 }
 
 const desk = desktop({
@@ -78,15 +86,19 @@ const desk = desktop({
 });
 const ctx = studioContext(desk, { task: openTask });
 topBar(ctx);
-if (!route(location.hash)) desk.open(DEFAULT_APP, DEFAULT_SECTION);
-addEventListener("hashchange", () => route(location.hash));
+const board = widgets(ctx, officeOpen);
+desk.onReveal = board.show;
+if (!route(location.hash)) desk.reveal();
+addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 badge();
 watchSignOut();
-// выбор «Работа / Личное» общий у сводки и доски: перерисовываются оба экрана, и скрытый тоже
-addEventListener(AREA_EVENT, () => { for (const view of desk.views("office")) view.refresh({ keepInput: true }); });
+// Выбор области общий у стола и доски.
+addEventListener(AREA_EVENT, () => {
+  const views = desk.windows.get("office")?.mounted;
+  board.areaChanged();
+  views?.get("tasks")?.view.refresh();
+});
 startLive(() => {
   invalidate();
-  desk.refreshVisible();
-  refreshCard();
-  badge();
+  return Promise.all([desk.refreshVisible(), refreshCard(), badge(), board.changed()]).then((results) => !results.includes(false));
 });

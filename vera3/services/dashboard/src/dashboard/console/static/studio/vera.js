@@ -7,7 +7,7 @@ function connectionStatus(server){
   const ok=["healthy","ok"].includes(server.health);
   return span(ok?"Доступен":server.health,"tag "+(ok?"ok":"warn"));
 }
-function connectedProjects(ctx,endpoints){
+function connectedProjects(endpoints){
   const projects=new Map();
   for(const server of endpoints){
     if(!projects.has(server.project))projects.set(server.project,[]);
@@ -15,12 +15,11 @@ function connectedProjects(ctx,endpoints){
   }
   return box("pad",h("h1",{},"Подключения проектов"),
     sub("Серверы из хаба MCP. Состояние указано на момент последней проверки."),
-    ...[...projects].map(([project,servers])=>box("tile stack",
+    projects.size>0&&box("source-grid",...[...projects].map(([project,servers])=>box("tile stack",
       box("row between",h("h3",{},project),sub("Включено "+servers.filter(s=>s.enabled).length+" из "+servers.length)),
       ...servers.map(s=>box("row between wrap",box("copy",h("b",{},s.title||s.slug),
-        sub([s.transport,stamp(s.health_at)].join(" · "))),connectionStatus(s))))),
-    !projects.size&&empty("В хабе MCP нет серверов проектов."),
-    button("Открыть хаб MCP",()=>ctx.open("hub"),"text","links"));
+        sub([s.transport,stamp(s.health_at)].join(" · "))),connectionStatus(s)))))),
+    !projects.size&&empty("В хабе MCP нет серверов проектов."));
 }
 const hourlyLimit=n=>n==null?"Лимит неизвестен":Number(n)===0?"Без лимита":"До "+n+" в час";
 const settingNames={monitor_throttle_min:"Повтор уведомлений",monitor_fail_streak:"Ошибок подряд до уведомления",
@@ -51,16 +50,17 @@ export async function veraView(ctx,section){
   if(section==="processing")return processing(ctx);
   if(section==="sources"){
     const data=await ctx.load("studio/runtime");
-    return box("pad",box("row between wrap",h("h1",{},"Источники Веры"),button("Параметры обработки",()=>ctx.open("processing"),"plain","settings")),
+    return box("pad",h("h1",{},"Источники Веры"),
       box("tile row wrap",span(icon("clock",22),"app-symbol vera"),box("copy",h("b",{},"Загрузка истории"),sub((data.paused?"На паузе":"Включена")+" · "+hourlyLimit(data.hourly))),
         button(data.paused?"Возобновить":"Приостановить",()=>backfill(ctx,data),"plain",data.paused?"play":"pause")),
-      box("dual",...data.sources.map(s=>box("tile stack",box("row between",h("h3",{},s.title),span(s.broken?"Сбой":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
+      data.sources.length>0&&box("source-grid",...data.sources.map(s=>box("tile stack",box("row between",h("h3",{},s.title),span(s.broken?"Сбой":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
       !data.sources.length&&empty("В реестре нет источников с проверкой состояния."),
+      button("Коннекторы",()=>ctx.open("connectors"),"primary","links"),
       button("Все входящие",()=>ctx.open("inbox"),"plain","jobs"),
       button("Открыть хаб MCP",()=>ctx.open("hub"),"text","links"));
   }
   const {endpoints,members,events}=await ctx.load("studio/hub");
-  if(section==="connected")return connectedProjects(ctx,endpoints);
+  if(section==="connected")return connectedProjects(endpoints);
   const log=section==="hublog",q=input(log?"Клиент, метод, инструмент":"Проект, сервер или протокол",{type:"search"}),list=box("stack");
   function paint(){
     const rows=(log?events:endpoints).filter(x=>JSON.stringify(x).toLowerCase().includes(q.value.trim().toLowerCase()));
@@ -70,7 +70,7 @@ export async function veraView(ctx,section){
   }
   q.oninput=paint;paint();
   return box("pad",h("h1",{},log?"Вызовы хаба":"Хаб MCP"),
-    !log&&box("metrics",...[["Серверы",endpoints.length],["Включены",endpoints.filter(x=>x.enabled).length],["Клиенты",members.length]].map(([n,v])=>box("tile",sub(n),h("h2",{},v)))),
+    !log&&sub("Серверов включено · "+endpoints.filter(x=>x.enabled).length+" из "+endpoints.length+" · Клиентов · "+members.length),
     !log&&h("details",{class:"tile"},h("summary",{},"Клиенты и разрешённые подключения"),...members.map(m=>box("record",box("copy",h("b",{},m.name),sub((m.allow||[]).join?.(", ")||"Нет подключений"),sub(stamp(m.last_seen_at))),span(m.enabled?"Включён":"Выключен","tag")))),
     sub(log?"Последние 150 вызовов без аргументов и ответов":"Инвентаризация хаба Веры. У сотрудников департамента отдельные настройки доступа."),q,list);
 }

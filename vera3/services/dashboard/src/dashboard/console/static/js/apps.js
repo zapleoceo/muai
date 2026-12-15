@@ -6,10 +6,9 @@
 import { brokerView } from "../studio/broker.js";
 import { teamView } from "../studio/staff.js";
 import { veraView } from "../studio/vera.js";
-import { cloudflareView } from "./views/cloudflare.js";
+import { connectorsView } from "./views/connectors.js";
 import { executorsView } from "./views/executors.js";
 import { inboxView } from "./views/inbox.js";
-import { homeView } from "./views/home.js";
 import { guardLogView, settingsView } from "./views/settings.js";
 import { sitesView } from "./views/sites.js";
 import { slaView } from "./views/sla.js";
@@ -22,14 +21,13 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
-      ["summary", "Сводка", "overview", homeView],
+      ["connectors", "Коннекторы", "links", connectorsView],
       ["executors", "Исполнители", "exec", executorsView],
-      ["sla", "Скорость захвата", "gauge", slaView],
+      ["sla", "SLA", "gauge", slaView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
       ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
-      ["cloudflare", "Настройки", "cloud", cloudflareView],
     ],
   },
   team: {
@@ -37,12 +35,12 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["department", "Департамент", "overview"], ["people", "Штат", "team"], ["org", "Структура", "zones"],
-      ["dispatch", "События", "jobs"], ["duties", "Обязанности", "links"],
+      ["department", "Команда", "overview"], ["people", "Штат", "team"], ["org", "Структура", "zones"],
+      ["dispatch", "Журнал агентов", "jobs"], ["duties", "Обязанности", "links"],
       ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
       ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
-      ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
+      ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
   },
   broker: {
@@ -65,17 +63,23 @@ export const APPS = {
   },
 };
 
-/** Без адреса в `#hash` открываются входящие. */
-export const DEFAULT_APP = "office";
-export const DEFAULT_SECTION = "inbox";
+// В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
+const PARENT = {
+  sla: "executors", events: "settings",
+  people: "department", org: "department", policy: "department", access: "tools",
+  schedule: "flows", approvals: "flows", log: "flows", assignment: "models",
+  processing: "sources", hublog: "hub", connected: "hub",
+};
+export const parentOf = key => PARENT[key] ?? key;
 
 export const appOf = (section) => Object.keys(APPS).find((id) => APPS[id].sections.some(([key]) => key === section));
 
 export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section);
 
-/** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старый `home` — сводка. */
+/** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
-  if (key === "home") return { app: DEFAULT_APP, section: "summary" };
+  if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
+  if (key === "cloudflare") key = "sites";
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

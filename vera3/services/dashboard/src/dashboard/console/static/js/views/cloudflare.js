@@ -60,17 +60,25 @@ function body(state, render, onChange) {
 /** Секция «Cloudflare»; onChange — перерисовать окно после подключения или отключения. */
 export function cloudflareSection(onChange) {
   const section = h("section", { "data-section": "cloudflare" }, h("h2", {}, "Cloudflare"));
-  const render = (state) => section.replaceChildren(h("h2", {}, "Cloudflare"), ...body(state, render, onChange).filter(Boolean));
-  api.cloudflare().then(render, (failure) => section.append(h("p", { class: "error" }, failure.message)));
+  let version = 0;
+  function render(state) {
+    version++;
+    section.replaceChildren(h("h2", {}, "Cloudflare"), ...body(state, render, onChange).filter(Boolean));
+  }
+  section.refresh = async ({ keepInput } = {}) => {
+    const current = ++version;
+    const busy = () => section.querySelector("button:disabled") ||
+      (keepInput && (section.querySelector("input")?.value || section.querySelector("input:focus")));
+    if (busy()) return;
+    try {
+      const state = await api.cloudflare();
+      if (version === current && !busy()) render(state);
+    } catch (failure) {
+      if (version !== current) return;
+      section.querySelector(":scope > .error")?.remove();
+      section.append(h("p", { class: "error" }, failure.message));
+    }
+  };
+  section.refresh();
   return section;
-}
-
-/** Раздел «Настройки» Офиса. Поток событий очереди статус Cloudflare не меняет: перерисовка — только по «Обновить». */
-export function cloudflareView(root) {
-  const draw = () => root.replaceChildren(h("div", { class: "page" },
-    h("header", { class: "lead small" }, h("h1", {}, "Настройки пульта"),
-      h("p", {}, "Вход и разграничение доступа включены всегда. Здесь — подключения, которые пульт хранит сам.")),
-    cloudflareSection()));
-  draw();
-  return { refresh: ({ keepInput = false } = {}) => { if (!keepInput) draw(); } };
 }

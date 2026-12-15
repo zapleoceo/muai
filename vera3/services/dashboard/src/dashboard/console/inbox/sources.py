@@ -8,16 +8,28 @@ from dashboard.console.studio_team import state as st
 from dashboard.source_state import PROVIDERS, state_of
 
 
-async def whatsapp_state() -> tuple[bool | None, str]:
+async def whatsapp_signal() -> tuple[str, int]:
     status = await st.find("connector", "whatsapp")
     if not status:
-        return False, "На Acer откройте WhatsApp Веры и отсканируйте QR в «Связанных устройствах»"
+        return "new", 0
     lag = (datetime.now(UTC) - datetime.fromisoformat(status["updated_at"])).total_seconds()
-    if lag > 300:
-        return None, "Acer не подтверждал соединение более 5 минут"
-    if status["state"] == "connected":
-        return True, f"Личный WhatsApp · к доставке {status['pending']}"
-    return False, "На Acer ожидается привязка" if status["state"] == "pairing" else "Проверьте связь с Acer"
+    if lag > 300 or lag < -60:
+        return "stale", 0
+    return status["state"], status.get("pending", 0)
+
+
+async def whatsapp_state() -> tuple[bool | None, str]:
+    try:
+        state, pending = await whatsapp_signal()
+    except Exception:
+        return None, "Статус Acer недоступен"
+    if state == "new":
+        return False, "Откройте WhatsApp Веры на Acer для привязки устройства"
+    if state == "stale":
+        return None, "Нет свежего подтверждения от Acer"
+    if state == "connected":
+        return True, f"Личный WhatsApp · к доставке {pending}"
+    return False, "На Acer ожидается привязка" if state == "pairing" else "Проверьте связь с Acer"
 
 
 async def tiles(last: dict, counts: dict) -> list:
@@ -27,7 +39,7 @@ async def tiles(last: dict, counts: dict) -> list:
         if key in PROVIDERS:
             state = await state_of(key)
             flag = None if state.broken else state.connected
-            detail = state.label or "Состояние подключения недоступно"
+            detail = "Состояние подключения недоступно" if state.broken else NAMES[key]
         elif key == "whatsapp":
             flag, detail = await whatsapp_state()
         elif key in ("office", "vera"):

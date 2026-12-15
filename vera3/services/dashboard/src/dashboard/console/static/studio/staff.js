@@ -2,7 +2,7 @@
 import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "./ui.js";
 import {center,budget,control} from "./center.js";
 import {departmentView,dutyPanel,toolPanel} from "./department.js";
-import {roster,structure} from "./roster.js";
+import {structure} from "./roster.js";
 import {editAgent,run,splitAgent} from "./agents.js";
 import {flowView,editFlow,attemptList,flowLine} from "./flows.js";
 
@@ -25,7 +25,7 @@ const name=(ctx,k)=>find(ctx,k)?.name||k;
 const badge=a=>span(a.active?"Включён":"Черновик","tag "+(a.active?"ok":""));
 const heading=(a,b)=>box("row between wrap",h("h1",{},a),b);
 const chips=(ctx,ids)=>box("row wrap",...ids.map(k=>button(name(ctx,k),()=>profile(ctx,find(ctx,k)),"chip")));
-function profiles(ctx,data){
+function profiles(ctx){
   const q=input("Имя, роль, зона или модель",{type:"search","aria-label":"Поиск агентов",value:ctx.query||""});
   const groups=[...new Set(ctx.agents.map(a=>a.policy.department))];
   const group=select([["","Все отделы"],...groups.map(s=>[s,s])],groups.includes(ctx.dept)?ctx.dept:"");
@@ -40,10 +40,10 @@ function profiles(ctx,data){
       ...visible.map(a=>h("button",{class:"staff-row",onclick:()=>profile(ctx,a)},box("row",face(key(a)),box("copy",h("b",{},a.name),sub(a.policy.role))),
       box("copy",span(a.zone||"Без зоны"),sub(a.policy.department)),span(box("row",icon("links",15),String(a.policy.sources.length)),"connect"),
       span(quota(a),"quota"),badge(a),icon("next",15))));
-    if(!visible.length)list.append(empty(data.agents.length?"Нет совпадений":"Создайте своего первого агента. Доступы можно настроить после создания."));
+    if(!visible.length)list.append(empty("Нет совпадений"));
   };
   group.onchange=filter.onchange=q.oninput=paint;paint();
-  return box("stack",h("h2",{},"Профили Studio"),box("filters",box("find",icon("search",16),q),group,filter),list);
+  return box("stack",box("filters",box("find",icon("search",16),q),group,filter),list);
 }
 function choices(data,selected){
   const inputs=data.map(([id,title,hint])=>{
@@ -125,20 +125,17 @@ function org(ctx){
   return box("stack",h("h2",{},"Связи профилей Studio"),
     box("tree",...tree(null)),h("h3",{},"Разрешённые передачи"),...ctx.agents.map(a=>box("row wrap",button(a.name,()=>profile(ctx,a,"settings"),"text"),icon("next",15),a.policy.peers.length?chips(ctx,a.policy.peers):sub("Только владельцу"))));
 }
-async function access(ctx){
-  const runtime=await ctx.load("studio/runtime");
-  return box("pad",heading("Коннекторы",button("Хаб Веры",()=>ctx.open("hub"),"plain","links")),
-    box("row wrap",button("Все входящие",()=>ctx.open("inbox"),"primary","jobs"),
-      button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
-    box("dual",...runtime.sources.map(s=>box("tile stack",
-      box("row between",h("h3",{},s.title),span(s.broken?"Нет связи":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
-    h("h3",{},"Данные для агентов"),
-    !ctx.agents.length?empty("Пока нет профилей Studio с настроенными подключениями."):sub("Агент получает сводку при запуске. Нажмите на имя для изменения прав. Действия агента настраиваются в разделе «Инструменты»."),
-    ctx.agents.length>0&&box("dual",...Object.entries(channels).map(([k,[title,hint]])=>{
+function access(ctx){
+  return box("pad",heading("Доступ агентов",button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
+    !ctx.agents.length?empty("Создайте профиль, чтобы назначить источники данных."):sub("Эти данные агент получит при запуске. Выберите агента для изменения доступа."),
+    ctx.agents.length>0&&box("source-access",...Object.entries(channels).map(([k,[title,hint]])=>{
       const ids=ctx.agents.filter(a=>a.policy.sources.includes(k)).map(key);
       const assignee=select([["","Назначить сотрудника…"],...ctx.agents.filter(a=>!ids.includes(key(a))).map(a=>[key(a),a.name])],"");
+      assignee.setAttribute("aria-label","Назначить сотрудника · "+title);
       assignee.onchange=()=>{const a=find(ctx,assignee.value);assignee.value="";if(a)profile(ctx,{...a,policy:{...a.policy,sources:[...a.policy.sources,k]}},"settings");};
-      return box("tile stack",box("row",icon("links",18),h("h3",{},title)),sub(hint),box("row wrap",...ids.map(id=>button(name(ctx,id),()=>profile(ctx,find(ctx,id),"settings"),"chip")),!ids.length&&sub("Нет доступа у сотрудников")),ids.length<ctx.agents.length&&assignee);
+      return box("source-row",box("copy",h("b",{},title),sub(hint)),
+        ids.length>0&&box("row wrap",...ids.map(id=>button(name(ctx,id),()=>profile(ctx,find(ctx,id),"settings"),"chip"))),
+        ids.length<ctx.agents.length&&assignee);
     })));
 }
 function policies(ctx,data){
@@ -162,13 +159,18 @@ export async function teamView(ctx,section){
     const data=await ctx.teamData();
     return ({access,policy:policies})[section]?.(ctx,data)??flowView(ctx,section,data);
   }
-  const staff=section==="people";
-  const [office,studio]=await Promise.allSettled([ctx.load(staff?"overview":"queue?tab=active"),ctx.teamData()]);
-  const actions=staff&&studio.value&&box("row wrap",
-    studio.value.agents.length>0&&button("Новый процесс",()=>editFlow(ctx),"plain","links"),
-    button("Новый агент",()=>editAgent(ctx),"primary","plus"));
   const retry=name=>errorPanel(new Error(name+" не отвечает. Данные недоступны."),()=>ctx.reload());
-  return box("pad staff",heading(staff?"Штат Офиса":"Структура по проектам",actions),
-    office.value?(staff?roster:structure)(ctx,office.value):retry("Офис"),
-    studio.value?studio.value.agents.length>0&&(staff?profiles:org)(ctx,studio.value):retry("Studio"));
+  if(section==="people"){
+    const data=await ctx.teamData().catch(()=>null);
+    const actions=box("row wrap",
+      button("Исполнители Офиса",()=>ctx.open("executors"),"plain","exec"),
+      data?.agents.length>0&&button("Новый процесс",()=>editFlow(ctx),"plain","links"),
+      data&&button("Новый агент",()=>editAgent(ctx),"primary","plus"));
+    return box("pad staff",heading("Профили Studio",actions),
+      !data?retry("Studio"):data.agents.length?profiles(ctx):empty("Создайте первого агента или выберите шаблон в правилах."));
+  }
+  const [office,studio]=await Promise.allSettled([ctx.load("queue?tab=active"),ctx.teamData()]);
+  return box("pad staff",heading("Структура по проектам"),
+    office.value?structure(ctx,office.value):retry("Офис"),
+    studio.value?studio.value.agents.length>0&&org(ctx):retry("Studio"));
 }

@@ -5,7 +5,7 @@ import { splitAgent } from "./agents.js";
 import { jobCard } from "./broker.js";
 import { newTask } from "./office.js";
 import { inputSummary, profile, titles } from "./staff.js";
-import { api, span } from "./ui.js";
+import { api } from "./ui.js";
 
 const POLL_MS = 4000;
 const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department"];
@@ -48,12 +48,7 @@ export function studioContext(desk, { task }) {
     const plans = data.plans.filter(p => !hidden.plans.includes(p.id));
     ctx.team = { ...data, agents: ctx.agents, plans, catalog, allPlans: data.plans,
       scheduler_enabled: schedulerEnabled(data, settings) };
-    const item = ctx.windows.get("team")?.side.querySelector('[data-section="approvals"]');
-    if (item) {
-      item.querySelector(".counter")?.remove();
-      const n = data.runs.filter((r) => r.state === "review").length;
-      if (n) item.append(span(n, "counter"));
-    }
+    ctx.badge("team", "approvals", data.runs.filter((r) => r.state === "review").length);
     return ctx.team;
   }
 
@@ -73,17 +68,17 @@ export function studioContext(desk, { task }) {
   setInterval(() => {
     const id = ctx.focus();
     const w = ctx.windows.get(id);
-    if (!w || id === "office" || document.hidden || w.panel.open || !document.getElementById("popover").hidden
+    if (!w || w.refreshing || id === "office" || document.hidden || w.panel.open || !document.getElementById("popover").hidden
       || w.body.contains(document.activeElement) || w.body.querySelector("details[open]")) return;
     const live = LIVE_SECTIONS.includes(w.section);
     if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
     if (id === "team") {
       cache.delete("studio/team");
-      if (w.section === "people") cache.delete("overview");
       if (w.section === "org") cache.delete("queue?tab=active");
     }
     if (id === "broker") cache.delete("studio/jobs");
-    ctx.refresh(id, true);
+    w.refreshing = true;
+    ctx.refresh(id, true).finally(() => { w.refreshing = false; });
   }, POLL_MS);
   return ctx;
 }

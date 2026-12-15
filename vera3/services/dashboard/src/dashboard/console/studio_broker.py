@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from datetime import date
+from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from vera_shared.office.ports.model_gateway import ModelInfo
 from vera_shared.redact_view import redact_view
 
@@ -66,8 +67,13 @@ async def models() -> list[dict[str, Any]]:
         cap = next((c for c in CHAT if isinstance(caps, list) and c in caps), None)
         usable = (m.get("billing_type") == "subscription" and m.get("available") is True
                   and cap is not None and len(m["id"]) <= 64)
+        price = m.get("price")
         out.append({**fields(m, ("id", "name", "owned_by", "capabilities", "billing_type",
-                                "available", "supports_tools")), "eligible": usable, "chat": cap})
+                                "available", "supports_tools", "modalities", "output_modalities",
+                                "intelligence_index", "also_served_by")),
+                    "price": fields(price, ("kind", "input_usd_per_mtok", "output_usd_per_mtok",
+                                            "usd_per_minute")) if isinstance(price, dict) else {},
+                    "eligible": usable, "chat": cap})
     return out
 
 
@@ -87,20 +93,45 @@ async def pool() -> dict[str, int]:
     return {key: sum(row[key] for row in rows) for key in metrics}
 
 
-async def usage() -> dict[str, Any]:
-    data = await request("usage")
+async def usage(*, start: date | None = None, end: date | None = None,
+                workflows: bool = False) -> dict[str, Any]:
+    # Broker uses a half-open UTC range. Its default is month-to-date.
+    params = {}
+    if start or end:
+        if not start or not end or not 1 <= (end - start).days <= 366:
+            raise HTTPException(422, "Выберите период от 1 до 366 дней")
+        params = {"from": start.isoformat(), "to": end.isoformat()}
+    data = await request("usage", **params)
     if not isinstance(data.get("total"), dict) or not isinstance(data.get("limits"), dict):
         raise HTTPException(502, "Нет данных о расходах")
-    metrics = ("cost_usd", "calls", "tokens_in", "tokens_out")
-    return {
+    metrics = ("cost_usd", "calls", "tokens_in", "tokens_out", "cache_read_tokens", "cache_hit_ratio")
+
+    def breakdown(key: str) -> list[dict[str, Any]]:
+        rows = data.get("by_" + key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise HTTPException(502, "Брокер вернул неверную разбивку расходов")
+        return [fields(row, (key, *metrics)) for row in rows]
+
+    result = {
         **fields(data, ("from", "to")),
         "total": fields(data["total"], metrics),
         "limits": fields(data["limits"], ("daily_cap_usd", "monthly_cap_usd",
                                           "today_usd", "month_usd")),
-        "by_day": [fields(d, ("day", *metrics)) for d in data.get("by_day", [])],
-        "by_capability": [fields(d, ("capability", *metrics))
-                          for d in data.get("by_capability", [])],
+        "by_day": breakdown("day"),
+        "by_capability": breakdown("capability"),
     }
+    if workflows:
+        rows = breakdown("workflow")
+        for row in rows:
+            name = row.get("workflow")
+            row["workflow"] = redact_view(name) if isinstance(name, str) else None
+        result["by_workflow"] = rows
+    return result
+
+
+async def console_usage(start: date | None = None, end: date | None = None) -> dict[str, Any]:
+    """Keep user-defined workflow names out of agent tools and scheduled sources."""
+    return await usage(start=start, end=end, workflows=True)
 
 
 async def resolve_model(model_id: str) -> dict[str, Any]:
@@ -134,15 +165,22 @@ def brief(job: dict[str, Any]) -> dict[str, Any]:
     return {**fields(job, JOB_FIELDS), "agent": labels.get("agent"), "version": labels.get("version")}
 
 
-async def jobs() -> dict[str, Any]:
-    data = await request("jobs", **{"label.source": SOURCE, "limit": "40"})
+async def jobs(status: Literal["pending", "running", "done", "error", "cancelled"] | None = None,
+               cursor: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,256}$")] = None) -> dict[str, Any]:
+    params = {"label.source": SOURCE, "limit": "40"}
+    if status:
+        params["status"] = status
+    if cursor:
+        params["cursor"] = cursor
+    data = await request("jobs", **params)
     if not isinstance(data.get("jobs"), list) or any(
         not isinstance(j, dict) or not isinstance(j.get("labels") or {}, dict)
         or not isinstance(j.get("job_id"), int) for j in data["jobs"]
     ):
         raise HTTPException(502, "Нет данных о запусках Брокера")
-    return {"jobs": [brief(j) for j in data["jobs"] if (j.get("labels") or {}).get("source") == SOURCE],
-            "more": bool(data.get("next_cursor"))}
+    rows = [{**brief(j), **fields(j, ("started_at", "capability", "model", "retry_count"))}
+            for j in data["jobs"] if (j.get("labels") or {}).get("source") == SOURCE]
+    return {"jobs": rows, "more": bool(data.get("next_cursor")), "next_cursor": data.get("next_cursor")}
 
 
 async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
@@ -151,4 +189,7 @@ async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
         raise HTTPException(404, "Запуск студии не найден")
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
-    return {**brief(row), "text": redact_view(row["text"]) if row.get("text") else None}
+    return {**brief(row), **fields(row, ("provider", "model", "tokens_in", "tokens_out", "latency_ms",
+                                        "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
+                                        "billing_type", "cost_usd")),
+            "text": redact_view(row["text"]) if row.get("text") else None}

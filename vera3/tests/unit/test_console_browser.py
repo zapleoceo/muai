@@ -55,7 +55,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["people", "org", "flows", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "summary", "executors", "sla", "settings", "events", "sites", "cloudflare"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "executors", "sla", "settings", "events", "sites"]
 
 
 @pytest_asyncio.fixture
@@ -128,14 +128,92 @@ def window(page, app: str):
 
 
 def view(page, section: str):
+    if section == "summary":
+        return page.locator("#launcher [data-view=summary]")
     return page.locator(f".win[data-win='office'] [data-view='{section}']")
 
 
 async def go(page, app: str, section: str) -> None:
     """Кнопка приложения в доке, затем раздел в боковой панели окна."""
+    if section == "summary":
+        await page.get_by_role("button", name="Рабочий стол", exact=True).click()
+        await page.locator("#launcher").wait_for()
+        return
     await page.locator(f"#dock [data-id='{app}']").click()
-    await window(page, app).locator(f"aside [data-section='{section}']").click()
+    pane = window(page, app)
+    parent = await page.evaluate("async key => (await import('./static/js/apps.js')).parentOf(key)", section)
+    await pane.locator(f"aside [data-section='{parent}']").click()
+    if parent != section:
+        await pane.locator(f"[data-tab='{section}']").click()
     assert await page.locator(".win:visible").count() == 1
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_connectors_from_inbox_and_queue(served, chromium, sqlite_db, monkeypatch, width):
+    """Форма вне пульта всегда подменена. API списка и отключения работает с SQLite."""
+    from dashboard.console import connectors
+    from sqlalchemy import update
+    from vera_shared.db.models_sources import GmailAccountRow
+
+    monkeypatch.setattr(connectors, "gmail_oauth_configured", lambda: True)
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://dashboard.invalid")
+    page, errors = await open_console(chromium, served, width, "#inbox")
+    page.set_default_timeout(7000)
+    forms, writes = [], []
+
+    async def fake_form(route):
+        forms.append(route.request.url)
+        await route.fulfill(content_type="text/html", body="Access denied")
+
+    await page.context.route("https://dashboard.invalid/**", fake_form)
+    page.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
+    await view(page, "inbox").get_by_role("button", name="Коннекторы").click()
+    section = view(page, "connectors")
+    gmail = section.locator('[data-connector="gmail"]')
+    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    assert not forms and not writes
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not await section.locator('[data-connector="zalo"] a, [data-connector="whatsapp"] a').count()
+    await shot(page, f"{width}-connectors")
+    jump = section.get_by_role("combobox", name="Перейти к коннектору")
+    for key in ("whatsapp", "zalo", "gmail"):
+        await jump.select_option(key)
+        await section.locator(f'[data-connector="{key}"].chosen').wait_for()
+        if key == "whatsapp":
+            await shot(page, f"{width}-device")
+    async with page.expect_popup() as popup:
+        await gmail.get_by_role("link", name="Подключить", exact=True).click()
+    await (await popup.value).close()
+    assert forms == ["https://dashboard.invalid/sources/gmail/connect"]
+    await gmail.get_by_text("Продолжить проверку").click()
+    await section.get_by_role("status").wait_for()
+    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    async with sqlite_db() as db:
+        db.add(GmailAccountRow(email="fixture", refresh_token_enc="fixture", needs_reauth=True))
+    await go(page, "office", "tasks")
+    alerts = view(page, "tasks").locator(".connector-alerts button")
+    await alerts.filter(has_text="Gmail").click()
+    assert await alerts.count() == 1
+    await section.locator('[data-connector="gmail"].chosen').wait_for()
+    await gmail.get_by_text("Нужен повторный вход").wait_for()
+    await shot(page, f"{width}-reauth")
+    async with page.expect_popup() as popup:
+        await gmail.get_by_role("link", name="Переподключить").click()
+    await (await popup.value).close()
+    async with sqlite_db() as db:
+        await db.execute(update(GmailAccountRow).values(needs_reauth=False))
+    await gmail.get_by_text("Продолжить проверку").click()
+    await gmail.get_by_text("Подключён", exact=True).wait_for()
+    await gmail.get_by_text("Отключить", exact=True).click()
+    await gmail.get_by_text("Отмена").click()
+    assert not writes
+    await gmail.get_by_text("Отключить", exact=True).click()
+    await shot(page, f"{width}-disconnect")
+    await gmail.get_by_text("Подтвердить отключение").click()
+    await gmail.get_by_text("Отключён", exact=True).wait_for()
+    assert len(writes) == 1 and writes[0].endswith("/connectors/gmail/disconnect")
+    assert len(forms) == 2 and not errors
+    await page.context.close()
 
 
 @pytest.mark.parametrize("width", list(WIDTHS))
@@ -145,11 +223,13 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     await summary.get_by_text("Какой домен?").wait_for()
     assert await page.locator("#dock button").count() == 4
-    assert await page.locator(".win:visible").count() == 1
+    assert await page.locator(".win:visible").count() == 0
     assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
-    await summary.get_by_text("Задачи в аренде:").wait_for()
+    await page.locator("#launcher .desk-metrics").get_by_text("Онлайн", exact=True).wait_for()
+    await page.locator("#launcher .desk-metrics").get_by_text("$1", exact=True).wait_for()
+    assert await page.locator("#launcher .desk-metric").count() == 5
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
     assert await summary.get_by_text("Какой порт?").count() == 0
@@ -208,8 +288,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     problems[:] = [p for p in problems if "status of 422" not in p]
     await shot(page, f"{width}-sites")
 
-    await go(page, "office", "cloudflare")
-    await view(page, "cloudflare").locator("form[data-cloudflare='connect']").wait_for()
+    await page.evaluate("location.hash = 'cloudflare'")
+    await page.wait_for_url("**/#sites")
+    await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
 
     await go(page, "office", "settings")
     rules = view(page, "settings")
@@ -232,7 +313,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await view(page, "events").locator("[data-hit='money_and_secrets']").wait_for()
 
     for section in OFFICE_SECTIONS:
-        assert await window(page, "office").locator(f"aside [data-section='{section}']").count() == 1
+        assert await window(page, "office").locator(f".sections-menu option[value='{section}']").count() == 1
     assert await no_sideways_scroll(page)
     assert problems == []
 
@@ -314,6 +395,7 @@ async def test_summary_area_switch_is_shared_with_the_board(served, chromium, wi
     # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
     await switch.get_by_role("button", name="Работа").click()
     await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary.locator("details[data-key=history] > summary").click()
     await summary.locator("[data-area-note]").wait_for()
     assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
     await go(page, "office", "tasks")
@@ -393,6 +475,7 @@ async def test_answer_in_the_summary_clears_the_question(served, chromium):
 async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await go(page, "office", "tasks")
     office = window(page, "office")
     dock = page.locator("#dock [data-id='office']")
     assert await dock.get_attribute("aria-pressed") == "true"
@@ -428,7 +511,7 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     moved = await office.bounding_box()
     assert moved["x"] < before["x"]
     await page.reload()
-    await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await view(page, "tasks").wait_for()
     assert abs((await office.bounding_box())["x"] - moved["x"]) < 2
 
     await page.keyboard.press("Control+k")
@@ -466,6 +549,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
 async def test_phone_layout_full_screen_window_and_scrolling_sections(served, chromium):
     page, problems = await open_console(chromium, served, 375)
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await go(page, "office", "tasks")
     office = window(page, "office")
     assert (await office.bounding_box())["width"] >= 360
     side = office.locator("aside")
@@ -474,8 +558,8 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
     assert await side.evaluate("e => e.scrollWidth > e.clientWidth")
     for app in ["office", "team", "broker", "vera"]:
         assert await page.locator(f"#dock [data-id='{app}']").is_visible()
-    await side.locator("[data-section='cloudflare']").click()
-    await view(page, "cloudflare").locator("form[data-cloudflare='connect']").wait_for()
+    await side.locator("[data-section='sites']").click()
+    await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
     assert await no_sideways_scroll(page)
     await shot(page, "375-phone")
     assert problems == []
@@ -517,8 +601,8 @@ async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chr
     page = await context.new_page()
     page.on("request", lambda r: requested.append(r.url))
     await page.goto(f"{served}/console/auth/callback#code={code}")
-    await view(page, "inbox").get_by_role("heading", name="Входящие").wait_for()
-    assert page.url.endswith("#inbox")
+    await page.locator("#launcher").wait_for()
+    assert "#" not in page.url
     assert page.url.split("#")[0] == f"{served}/console/"
     assert "code=" not in page.url
     assert not any("code=" in url.split("#")[0] for url in requested)
@@ -538,6 +622,13 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     assert await status.get_attribute("title") == "на связи"
     await page.evaluate("window.__marker = 1")
     await summary.get_by_label("Ответ").fill("my.zap")
+
+    async def renamed_task(route):
+        card = await (await route.fetch()).json()
+        card["item"]["title"] = "Новое название"
+        await route.fulfill(json=card)
+
+    await page.route("**/api/tasks/main/T-held", renamed_task)
     await go(page, "office", "tasks")
     board = view(page, "tasks")
     await board.locator("[data-task='T-free']").wait_for()
@@ -547,6 +638,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     await board.locator("[data-task='T-live']").wait_for(timeout=15000)
     # сводка не пересоздавалась при переключении разделов: набранный ответ на месте
     await go(page, "office", "summary")
+    await summary.locator(".ask label").get_by_text("Новое название", exact=False).wait_for()
     assert await summary.get_by_label("Ответ").input_value() == "my.zap"
 
     await summary.get_by_label("Ответ").fill("")
@@ -721,14 +813,17 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     holder = people.locator("[data-agent='dot'][data-session='Fixture_Local']")
     assigned = people.locator("[data-agent='dot'][data-session='Fixture_Remote']")
     root = people.locator("[data-agent='dot']:not([data-session])")
+    await holder.locator("summary").click()
+    await assigned.locator("summary").click()
     assert "Держит" in await holder.inner_text()
     assert "Отвечает" in await assigned.inner_text()
     named = people.locator("[data-agent='dot'][data-session='Dot']")
     assert await people.locator("[data-agent='dot']").count() == 4
+    await named.locator("summary").click()
     assert "Задача Dot" in await named.inner_text()
     assert "Отвечает" in await named.inner_text()
     assert "без сессии" not in await named.inner_text()
-    assert "без сессии" in await root.inner_text()
+    assert "без сессии" in await root.text_content()
     assert await root.locator(".row-link").count() == 0
     assert "Общая задача" not in await root.inner_text()
     assert "без задач" not in await assigned.inner_text()
@@ -760,7 +855,7 @@ async def test_phone_section_menu_reserves_its_own_space(served, chromium, width
             const menu = win.querySelector(".sections-menu").getBoundingClientRect();
             const tab = win.querySelector("aside .selected");
             const active = tab.getBoundingClientRect();
-            return tab.dataset.section === key && side.right <= menu.left && menu.right <= innerWidth &&
+            return tab.dataset.section === ({sla:"executors",events:"settings"}[key] || key) && side.right <= menu.left && menu.right <= innerWidth &&
                 active.left >= side.left - 1 && active.right <= side.right + 1;
         }""", arg=key, timeout=2000)
         if key == "executors":
@@ -779,12 +874,15 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(json=team))
     await go(page, "team", "people")
     content = window(page, "team").locator(".content")
-    await content.get_by_text("Штат Офиса").wait_for(timeout=5000)
-    assert "Local" in await content.inner_text()
+    await content.get_by_text("Профили Studio", exact=True).first.wait_for(timeout=5000)
     assert "Атлас" not in await content.inner_text()
-    await content.get_by_placeholder("Найти исполнителя или задачу").fill("Local")
-    await content.locator("summary").filter(has_text="Local").click()
-    await content.get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
+    await content.get_by_role("button", name="Исполнители Офиса").click()
+    executors = view(page, "executors")
+    await executors.get_by_placeholder("Найти исполнителя или задачу").wait_for()
+    assert "Атлас" not in await content.inner_text()
+    await executors.get_by_placeholder("Найти исполнителя или задачу").fill("Local")
+    await executors.locator("summary").filter(has_text="Local").click()
+    await executors.get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
     await shot(page, f"{width}-office-staff")
     await go(page, "team", "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
@@ -817,7 +915,8 @@ async def test_people_keeps_office_when_studio_is_down(served, chromium):
     await go(page, "team", "people")
     content = window(page, "team").locator(".content")
     await content.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
-    assert "За 7 дней" in await content.inner_text()
+    await content.get_by_role("button", name="Исполнители Офиса").click()
+    await view(page, "executors").get_by_text("За 7 дней", exact=False).first.wait_for()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -844,6 +943,95 @@ async def test_project_picker_reaches_omitted_closures(served, chromium, sqlite_
     await choice.select_option(label="Все проекты")
     await done.locator("[data-task='arch-0']").wait_for()
     assert await done.locator(".count").inner_text() == "7"
+    assert not errors
+
+
+@pytest.mark.parametrize("width", [320, 375, 1280])
+async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(WIDTHS, width, 830)
+    calls = [60, 145, 85, 210, 120, 160, 260]
+    daily = [{"day": f"2026-12-0{i}", "calls": n, "tokens_in": n*120, "tokens_out": n*42,
+              "cost_usd": n/50, "cache_read_tokens": n*48, "cache_hit_ratio": 0.4}
+             for i, n in enumerate(calls, 1)]
+    total = {k: sum(day[k] for day in daily) for k in ("calls", "cost_usd", "tokens_in", "tokens_out", "cache_read_tokens")}
+    monkeypatch.setitem(STUDIO, "usage", {
+        "from": "2026-12-01", "to": "2026-12-08", "total": {**total, "cache_hit_ratio": 0.4},
+        "limits": {"today_usd": 5.2, "daily_cap_usd": 12, "month_usd": 20.8, "monthly_cap_usd": 60},
+        "by_day": daily, "by_workflow": [{"workflow": "daily-report", **total}],
+        "by_capability": [{"capability": name, "calls": n, "cost_usd": n/50, "tokens_in": n*120, "tokens_out": n*42}
+                          for name, n in [("chat:smart", 480), ("chat:fast", 265), ("embedding", 137),
+                                          ("transcription", 90), ("speech", 68)]],
+    })
+    models = [{**STUDIO["models"][0], "name": "Atlas", "id": "codex-sub/atlas"},
+              {"name": "Orion", "id": "cloud/orion", "owned_by": "cloud", "capabilities": ["vision"],
+               "billing_type": "api", "price": {"input_usd_per_mtok": 1, "output_usd_per_mtok": 3}},
+              {"name": "Whisper", "id": "local/whisper", "owned_by": "local", "billing_type": "local",
+               "capabilities": ["transcription"]}]
+    monkeypatch.setitem(STUDIO, "models", models)
+    job = {"agent": "atlas", "version": 2, "job_id": 45, "status": "done", "model": "Atlas",
+           "created_at": "2026-12-07T08:15:00Z", "started_at": "2026-12-07T08:15:02Z",
+           "completed_at": "2026-12-07T08:15:08Z", "retry_count": 1}
+    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [job, {**job, "job_id": 44, "status": "error"},
+                                                {**job, "job_id": 43, "status": "done"}], "next_cursor": "abc_2"})
+    monkeypatch.setitem(STUDIO, "jobs/45", {**job, "tokens_in": 145, "tokens_out": 31, "latency_ms": 6000})
+    page, errors = await open_console(chromium, served, width, "#broker")
+    page.set_default_timeout(6000)
+    app = window(page, "broker")
+    content = app.locator(".content")
+    panel = app.locator(".inspector")
+    await content.locator(".chart").wait_for()
+    await shot(page, f"{width}-broker-usage")
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await content.get_by_text("Сценарии").click()
+    await content.get_by_text("daily-report").wait_for()
+    async with page.expect_request("**/studio/usage?start=*&end=*"):
+        await content.get_by_text("7 дней", exact=True).click()
+    await content.get_by_text("Даты", exact=True).click()
+    await panel.locator("input").first.fill("2026-12-03")
+    async with page.expect_request("**/usage?start=2026-12-03&end=2026-12-08"):
+        await panel.get_by_text("Применить").click()
+    async with page.expect_download() as download:
+        await content.get_by_text("Дни в CSV").click()
+    path = await (await download.value).path()
+    assert len(path.read_text().splitlines()) == 8 and "provider_attempts" in path.read_text()
+    assert "daily-report" not in path.read_text()
+    await content.get_by_text("Операции", exact=True).click()
+    await content.get_by_text("chat:fast", exact=True).click()
+    await panel.get_by_text("Попытки у провайдеров", exact=True).wait_for()
+    await panel.get_by_text("Модели для chat:fast").click()
+    await content.get_by_text("Atlas", exact=True).wait_for()
+    assert await content.get_by_label("Возможность").input_value() == "chat:fast"
+    assert await content.locator(".record").count() == 1
+    await content.get_by_text("Сбросить").click()
+    await content.get_by_text("Orion", exact=True).wait_for()
+    await shot(page, f"{width}-broker-models")
+    await content.get_by_text("Провайдеры", exact=True).click()
+    await content.get_by_role("button", name="cloud API").click()
+    assert await content.get_by_label("Провайдер", exact=True).input_value() == "cloud"
+    await content.get_by_text("Сбросить").click()
+    await content.get_by_label("Возможность").select_option("vision")
+    assert await content.locator(".record").count() == 1
+    await content.get_by_text("Orion", exact=True).click()
+    await panel.get_by_text("Копировать ID").wait_for()
+    await panel.get_by_label("Закрыть карточку").click()
+    await app.locator("[data-section=jobs]").click()
+    await content.get_by_text("№45 · atlas").wait_for()
+    await shot(page, f"{width}-broker-jobs")
+    await content.get_by_text("№45 · atlas").click()
+    await panel.get_by_text("145 / 31").wait_for()
+    await panel.get_by_text("Ожидание", exact=True).wait_for()
+    await panel.get_by_label("Закрыть карточку").click()
+    async with page.expect_request("**/jobs?cursor=abc_2"):
+        await content.get_by_text("Дальше").click()
+    await content.get_by_text("Страница 2").wait_for()
+    async with page.expect_request("**/jobs?status=error"):
+        await content.get_by_label("Статус запуска").select_option("error")
+    await content.get_by_text("Страница 1").wait_for()
+    await app.locator("[data-section=pool]").click()
+    await content.get_by_text("Подписки", exact=True).wait_for()
+    await shot(page, f"{width}-broker-pool")
+    assert await content.locator("a[rel='noopener noreferrer']").count() == 8
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert not errors
 
 
@@ -945,7 +1133,160 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await context.route(re.compile(r"/console/api/studio/(usage|runtime)"), studio_api)
     for app in ["office", "broker", "vera"]:
         await page.locator(f"#dock [data-id='{app}']").click()
-        await window(page, app).locator("aside").get_by_role("button", name="События агентов").click()
-        await body.get_by_label("Источник события", exact=True).locator("option:checked").filter(
-            has_text={"office": "Офис", "broker": "Брокер", "vera": "Вера"}[app]).wait_for(state="attached")
+        assert await window(page, app).locator("aside").get_by_role("button", name="События агентов").count() == 0
+    await go(page, "team", "dispatch")
+    await body.get_by_label("Источник события", exact=True).wait_for()
     assert errors == []
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_background_patch_keeps_board_card_and_cursor(served, chromium, width):
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]},
+                                         is_mobile=width == 375, has_touch=width == 375, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    page = await context.new_page()
+    page.set_default_timeout(10000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.add_init_script("""window.streams = [];
+      window.EventSource = class extends EventTarget {
+        constructor(url) { super(); this.url = url; streams.push(this); document.body.dataset.streams = streams.length; }
+        emit(type, id) { this.dispatchEvent(new MessageEvent(type, {lastEventId: String(id)})); }
+        close() { this.closed = true; }
+      };
+      window.emit = (type, id) => streams.at(-1).emit(type, id);
+      window.elFor = selector => document.querySelector(selector);
+    """)
+    calls = []
+    title = "До"
+    paused = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def queue(route):
+        active = "tab=active" in route.request.url
+        rows = [{"room": "main", "task_id": f"T-{i}", "state": "needs_owner", "asks_owner": True,
+                 "project": "P", "area": "personal", "title": f"Задача {i}", "age_s": 60} for i in range(40)]
+        rows[0]["task_id"] = "T-held"
+        rows[1]["title"] = title
+        if active and title == "Устарело":
+            paused.set()
+            await asyncio.wait_for(resume.wait(), 20)
+        await route.fulfill(json={"items": rows if active else [], "done_day": {"all": 0}})
+
+    async def detail(route):
+        card = await (await route.fetch()).json()
+        card["item"]["title"] = title
+        card["events"] = [dict(card["events"][0], id=i, kind="progress", text=f"Шаг {i}") for i in range(25)]
+        if title == "Закрыто":
+            card["questions"] = []
+        await route.fulfill(json=card)
+
+    await page.route("**/api/queue?*", queue)
+    await page.route("**/api/tasks/main/T-held", detail)
+    page.on("request", lambda req: calls.append(req.url.split("/api/")[1]) if "/api/" in req.url else None)
+    await page.goto(f"{served}/console/#tasks")
+    board = view(page, "tasks")
+    row = board.locator("[data-task=T-held]")
+    await row.wait_for()
+    await page.evaluate("emit('hello', 10)")
+    project = board.get_by_label("Проект", exact=True)
+    await project.select_option("P")
+    await board.locator("select[data-value=P]").wait_for()
+    # Дожидаемся первичного расчёта стрелок навигации через ResizeObserver.
+    await page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+    await project.focus()
+    await page.evaluate("""() => {
+      window.board = elFor('.board');
+      window.item = elFor('[data-task=T-held]');
+      window.changes = 0;
+      new MutationObserver(records => { window.changes += records.length; })
+        .observe(elFor('[data-view=tasks]'), {subtree:true, attributes:true, childList:true, characterData:true});
+    }""")
+    calls.clear()
+    async with page.expect_response("**/api/queue?tab=done"):
+        await page.evaluate("emit('change', 11); emit('change', 11)")
+    await page.wait_for_load_state("networkidle")
+    assert sorted(calls) == ["queue?tab=active", "queue?tab=done"]
+    assert await project.evaluate("el => document.activeElement === el && changes === 0 && board.isConnected")
+    if width == 375:
+        await board.get_by_label("Колонка доски").select_option("done")
+        await board.locator("[data-column=done].current").wait_for()
+        await page.evaluate("window.leftBefore = board.scrollLeft")
+        assert await page.evaluate("leftBefore > 0")
+    await page.evaluate("elFor('.content').scrollTop = 150")
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
+    await row.evaluate("el => el.click()")
+    card = page.locator("[data-card='task:main:T-held']")
+    field = card.get_by_label("Ответ", exact=True)
+    await field.fill("Черновик")
+    await field.evaluate("""el => {
+      window.field = el;
+      el.setSelectionRange(2, 4);
+      window.content = elFor('.inspector');
+      content.scrollTop = 150;
+      window.topBefore = content.scrollTop;
+      elFor('[data-card] details').open = true;
+    }""")
+    assert await page.evaluate("topBefore > 0")
+    title = "Устарело"
+    await page.evaluate("emit('change', 12)")
+    await asyncio.wait_for(paused.wait(), 8)
+    title = "После"
+    await page.evaluate("streams[0].onerror(); streams[0].onerror()")
+    await page.locator("body[data-streams='2']").wait_for(state="attached")
+    assert await page.evaluate("streams[0].closed && streams[1].url === 'api/stream?after=12'")
+    async with page.expect_response("**/api/queue?tab=active"):
+        await page.evaluate("emit('hello', 12); emit('resync', 14); emit('change', 14)")
+    await board.locator("[data-task=T-1]").get_by_text("После", exact=True).wait_for(state="attached")
+    async with page.expect_response("**/api/queue?tab=active"):
+        resume.set()
+    await page.wait_for_load_state("networkidle")
+    assert await board.locator("[data-task=T-1] .title").inner_text() == "После"
+    assert await card.locator("h1").inner_text() == "После"
+    assert await field.input_value() == "Черновик"
+    assert await field.evaluate("""el => el === field && document.activeElement === el &&
+      el.selectionStart === 2 && el.selectionEnd === 4 && elFor('[data-card] details').open &&
+      board.isConnected && item.isConnected && content.scrollTop === topBefore""")
+    assert await project.input_value() == "P"
+    assert page.url.endswith("#task:main:T-held")
+    assert await board.locator("[data-task]").count() == 40
+    assert await page.evaluate("streams.length") == 2
+    # Поздний коммит с тем же курсором. Закрытый вопрос оставляет черновик для копирования.
+    title = "Закрыто"
+    await page.evaluate("emit('change', 14)")
+    await card.get_by_role("heading", name="Закрыто", exact=True).wait_for()
+    assert await field.evaluate("el => el === field && el.readOnly && el.value === 'Черновик'")
+    assert await card.get_by_role("button", name="Ответить", exact=True).is_disabled()
+    await page.get_by_role("button", name="Назад", exact=True).click()
+    await row.wait_for()
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
+    if width == 375:
+        assert await page.evaluate("board.scrollLeft === leftBefore")
+        assert await board.get_by_label("Колонка доски").input_value() == "done"
+    assert errors == []
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium, width):
+    page, problems = await open_console(chromium, served, width, "")
+    page.set_default_timeout(9000)
+    desk = page.locator("#launcher")
+    await page.locator("html[data-live=online]").wait_for(state="attached")
+    await desk.get_by_label("Ответ", exact=True).fill("Черновик")
+    await tasks.claim(room="main", task_id="fresh", agent="dot", session="Acer", lease_seconds=900,
+                      title="Новое поручение")
+    feed = desk.get_by_role("list", name="События задач")
+    recent = feed.get_by_role("button").filter(has_text="Задача принята").filter(has_text="Новое поручение")
+    await recent.wait_for()
+    assert await recent.count() == 1
+    assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
+    await recent.click()
+    await page.wait_for_url("**/#task:main:fresh")
+    await page.keyboard.press("Escape")
+    await go(page, "office", "summary")
+    assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
+    await desk.get_by_role("button").filter(has_text="SLA за 24 ч").click()
+    await view(page, "sla").wait_for()
+    assert await window(page, "office").locator("[data-section=summary]").count() == 0
+    assert problems == []
