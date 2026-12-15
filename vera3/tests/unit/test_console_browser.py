@@ -384,6 +384,39 @@ async def test_kanban_area_switch_filters_and_remembers(served, chromium, width)
     assert problems == []
 
 
+async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, chromium):
+    page, problems = await open_console(chromium, served, 375)
+    result = await page.evaluate("""async () => {
+      const {kanbanBoard} = await import("./static/js/views/kanban.js");
+      const {draw} = kanbanBoard();
+      const root = document.createElement("div");
+      const selected = [];
+      const open = (_, p) => selected.push(p.taskId);
+      const items = Array.from({length:200}, (_, i) => ({
+        task_id:String(i), room:"main", title:"Задача " + i, area:"personal",
+        state:"in_progress", age_s:30, responsible:"Acer"
+      }));
+      root.append(...draw({items}, open, () => {}));
+      const first = root.querySelector(".kcard");
+      const refresh = () => draw({items}, open, () => {}, 0, {}, root);
+      items.forEach(item => { item.title += " готова"; item.age_s = 120; });
+      refresh();
+      first.click();
+      const count = [...root.querySelectorAll(".kcard")].filter(el =>
+        el.querySelector(".title").textContent.endsWith(" готова") &&
+        el.querySelector(".age").textContent === "2 мин").length;
+      items.reverse();
+      items[0].responsible = "Cloud";
+      refresh();
+      const top = root.querySelector(".kcard");
+      top.click();
+      return [count, root.querySelectorAll(".kcard")[199] === first,
+        top.textContent.includes("Cloud"), selected];
+    }""")
+    assert result == [200, True, True, ["0", "199"]]
+    assert problems == []
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_summary_area_switch_is_shared_with_the_board(served, chromium, width):
     await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,

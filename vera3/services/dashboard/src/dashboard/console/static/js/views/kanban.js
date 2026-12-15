@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 import { patchChildren } from "../patch.js";
 import { duration } from "../format.js";
 import { connectorAlerts } from "./connectors.js";
-import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill } from "../ui.js";
+import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill, statusText } from "../ui.js";
 
 const ALL_PROJECTS = "";
 const NO_PROJECT = "__none__";
@@ -65,6 +65,23 @@ function column([id, title], items, open, total = items.length) {
       : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
 }
 
+// Не строим сотни копий карточек при смене только заголовков и времени.
+// Смена порядка, исполнителя или любых других данных идёт через обычную сверку.
+function refreshText(col, items) {
+  const set = (node, value) => {
+    if (node.firstChild?.data !== value) {
+      if (node.firstChild) node.firstChild.data = value;
+      else node.textContent = value;
+    }
+  };
+  const cards = col.querySelectorAll(".kcard");
+  items.forEach((item, i) => {
+    set(cards[i].querySelector(".title"), item.title);
+    set(cards[i].querySelector(".status"), statusText(item));
+    if (item.age_s !== null) set(cards[i].querySelector(".age"), duration(item.age_s));
+  });
+}
+
 function projectFilter(items, prefs, change, projects) {
   const keys = [...items.map(projectOf), ...Object.keys(projects).map(projectKey)];
   const names = [...new Set(keys)].sort((a, b) => a.localeCompare(b, "ru"));
@@ -122,6 +139,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
   let prefs = { area: loadArea(), project: loadProject() };
   let scrollLeft = 0;
   let scrolled = false;
+  const signatures = new WeakMap();
 
   function change(next, reload) {
     scrolled = false;
@@ -142,10 +160,19 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const inChosen = every.filter((item) => inArea(item, prefs.area));
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
-    const columns = COLUMNS.map((col) => {
+    const prior = mounted?.querySelector(".board");
+    const columns = COLUMNS.map((col, i) => {
       const items = shown.filter((item) => statusOf(item).group === col[0]);
       const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
-      return column(col, items, open, total);
+      const signature = JSON.stringify([total, items.map(({ title, age_s, ...rest }) => [age_s !== null, rest])]);
+      const existing = prior?.children[i];
+      if (existing && signatures.get(existing) === signature) {
+        refreshText(existing, items);
+        return null;
+      }
+      const next = column(col, items, open, total);
+      signatures.set(next, signature);
+      return next;
     });
     if (mounted) {
       // Обновляем только данные очереди. Соседние виджеты со своими запросами
@@ -156,9 +183,11 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       const board = mounted.querySelector(".board");
       const options = mounted.querySelector(".kjump select").options;
       columns.forEach((col, i) => {
+        if (!col) return;
         const label = COLUMNS[i][1] + " · " + col.querySelector(".count").textContent;
         if (options[i].textContent !== label) options[i].textContent = label;
         patchChildren(board.children[i], [...col.childNodes]);
+        signatures.set(board.children[i], signatures.get(col));
       });
       return [mounted.firstElementChild];
     }
