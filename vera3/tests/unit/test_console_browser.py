@@ -947,6 +947,92 @@ async def test_project_picker_reaches_omitted_closures(served, chromium, sqlite_
 
 
 @pytest.mark.parametrize("width", [320, 375, 1280])
+async def test_broker_owner_usage(served, chromium, width):
+    """Serve the real shell locally under its HTTPS origin. No requests leave the test."""
+    base, broker = "https://my.zapleo.com", "https://aib.zapleo.com"
+    page = await chromium.new_page(viewport={"width": width, "height": 840}, reduced_motion="reduce")
+    page.set_default_timeout(7500)
+    await page.context.add_cookies([{"name": "synthetic", "value": "only-broker", "url": broker,
+                                     "httpOnly": True, "secure": True, "sameSite": "Lax"}])
+    errors, requests = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    period = {"first": "2026-12-01T09:00:00Z", "last": "2026-12-02T12:00:00Z"}
+    one = {"requests": 5, "jobs": 2, "jobs_done": 2, "calls": 9, "subscription_runs": 2, "subscription_done": 1,
+           "cost_usd": 3, "tokens_in": 9, "tokens_out": 8, "cache_read_tokens": 0}
+    two = {**one, "requests": 3, "calls": 4, "cost_usd": 12}
+    data = {"from": "2026-12-01", "to": "2026-12-03", "scope": "owner", "currency": "USD",
+            "coverage": {"api": period, "jobs": period, "subscriptions": period},
+            "total": {k: one[k] + two[k] for k in one}, "by_capability": [],
+            "by_day": [{"day": "2026-12-01", **one}, {"day": "2026-12-02", **two}],
+            "by_project": [{"project": "Alpha", **one}, {"project": "Beta", **two}]}
+
+    async def intercept(route):
+        url = route.request.url
+        if url.startswith(broker + "/dashboard/usage"):
+            requests.append((url, await route.request.all_headers()))
+            if data:
+                await route.fulfill(json=data, headers={"Access-Control-Allow-Origin": base,
+                                                        "Access-Control-Allow-Credentials": "true"})
+            else:
+                await route.fulfill(status=401)
+        elif not url.startswith(base + "/console/"):
+            await route.abort()
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        elif "/api/stream" in url:
+            await route.fulfill(status=204)
+        else:
+            response = await route.fetch(url=served + url[len(base):], max_redirects=0,
+                                         headers={"cookie": f"{session.CONSOLE_COOKIE}={console_token()}"})
+            await route.fulfill(response=response)
+
+    await page.route("**/*", intercept)
+    await page.goto(base + "/console/")
+    widget = page.locator(".desk-metric").filter(has_text="API · Все проекты")
+    await widget.get_by_text("$12", exact=True).wait_for()
+    assert "$15 за месяц" in await widget.inner_text()
+    assert requests[0][1]["cookie"] == "synthetic=only-broker" and requests[0][1]["origin"] == base
+    assert not {"authorization", "x-admin-key", "referer"} & requests[0][1].keys()
+    await shot(page, f"{width}-owner-widget")
+    await widget.click()
+    app = window(page, "broker")
+    content = app.locator(".content")
+    await content.get_by_text("Beta", exact=True).wait_for()
+    assert await content.evaluate("el => el.scrollWidth <= el.clientWidth + 2")
+    assert await content.locator(".br-stats strong").all_text_contents() == ["15,00 $", "13", "8", "4", "4", "2", "18", "16"]
+    await content.get_by_text("Границы журналов · UTC").wait_for()
+    await shot(page, f"{width}-owner-report")
+    async with page.expect_download() as download:
+        await content.get_by_text("Дни в CSV").click()
+    path = await (await download.value).path()
+    assert "subscription_done" in path.read_text() and "Beta" not in path.read_text()
+    await content.get_by_text("Подписка · успехи", exact=True).click()
+    await content.get_by_text("Beta", exact=True).click()
+    await app.locator(".inspector").get_by_text("Успешно по подписке").wait_for()
+    await app.locator(".inspector").get_by_label("Закрыть карточку").click()
+    async with page.expect_request("**/dashboard/usage?from=*&to=*"):
+        await content.get_by_text("7 дней", exact=True).click()
+    await content.get_by_text("Вера", exact=True).click()
+    await content.get_by_text("Текущие лимиты").wait_for()
+    assert not await content.get_by_text("Beta", exact=True).count()
+    await shot(page, f"{width}-project-report")
+    data["coverage"]["subscriptions"] = {"first": None, "last": None}
+    for row in (data["total"], *data["by_day"], *data["by_project"]):
+        row.update(subscription_runs=0, subscription_done=0)
+    await content.get_by_text("Все проекты", exact=True).click()
+    await content.get_by_text("Beta", exact=True).wait_for()
+    assert (await content.locator(".br-stats strong").all_text_contents())[4:6] == ["—", "—"]
+    data.clear()
+    await content.get_by_text("Все проекты", exact=True).click()
+    await content.get_by_text("Общий отчёт недоступен.").wait_for()
+    await go(page, "office", "summary")
+    await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("$1", exact=True).wait_for()
+    await shot(page, f"{width}-project-widget")
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     monkeypatch.setitem(WIDTHS, width, 830)
     calls = [60, 145, 85, 210, 120, 160, 260]

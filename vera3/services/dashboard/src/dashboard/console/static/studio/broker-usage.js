@@ -1,21 +1,34 @@
-/** Project usage. AIbroker reports calendar days in UTC and excludes the end date. */
+/** Project or owner usage. AIbroker reports calendar days in UTC and excludes the end date. */
 import {h, sub, box, span, button, number, usd, input, label, tabs, modal, form} from "./ui.js";
+
+import {ownerUsage, measured, coveragePanel, ownerDetails} from "./owner-usage.js";
 
 const DAY = 86400000;
 const iso = t => new Date(t).toISOString().slice(0, 10);
 const short = day => new Date(day).toLocaleString("ru", {day:"numeric", month:"short", timeZone:"UTC"});
 const percent = n => n == null ? "—" : number(Math.round(n * 1000) / 10) + "%";
 const periods = [["month","Месяц"], ["7","7 дней"], ["30","30 дней"], ["custom","Даты"]];
-const groups = [["capability","Операции"], ["workflow","Сценарии"], ["day","Дни"]];
-const metrics = [["cost_usd","Расходы",usd], ["calls","Попытки",number],
+const projectGroups = [["capability","Операции"], ["workflow","Сценарии"], ["day","Дни"]];
+const projectMetrics = [["cost_usd","Расходы API",usd], ["calls","Попытки",number],
   ["tokens_in","Вход",number], ["tokens_out","Выход",number]];
+const ownerMetrics = [...projectMetrics.slice(0,2), ["requests","Уникальные запросы",number],
+  ["jobs","Задания",number], ["subscription_runs","Подписка · запуски",number],
+  ["subscription_done","Подписка · успехи",number], ...projectMetrics.slice(2)];
+let preferOwner = true, ownerGroup = "project";
 let range = "month", custom, metric = "cost_usd", group = "capability";
 
-function usagePath() {
-  if (range === "month") return "studio/usage";
+export function openSpending(ctx) {
+  preferOwner = true;
+  range = "month";
+  metric = "cost_usd";
+  ownerGroup = "project";
+  ctx.open("usage");
+}
+
+function selectedPeriod() {
+  if (range === "month") return null;
   const today = Date.parse(iso(Date.now()));
-  const [start, end] = range === "custom" ? custom : [iso(today - (Number(range)-1)*DAY), iso(today+DAY)];
-  return "studio/usage?start=" + start + "&end=" + end;
+  return range === "custom" ? custom : [iso(today - (Number(range)-1)*DAY), iso(today+DAY)];
 }
 
 function dates(data, refresh) {
@@ -52,29 +65,43 @@ function limit(name, amount, cap) {
     sub(usd(amount) + (cap > 0 ? " из " + usd(cap) : "")));
 }
 
-function details(title, r, openModels) {
+function details(title, r, openModels, owner) {
   const row = (label, val) => box("row between", sub(label), h("b",{},val));
-  modal(title, box("stack", row("Расходы", usd(r.cost_usd)), row("Попытки у провайдеров", number(r.calls)),
+  modal(title, box("stack", owner && ownerDetails(r), row("Расходы API", usd(r.cost_usd)), row("Попытки у провайдеров", number(r.calls)),
     row("Входящие токены", number(r.tokens_in)), row("Исходящие токены", number(r.tokens_out)),
     row("Из кэша", number(r.cache_read_tokens)), row("Доля кэша на входе", percent(r.cache_hit_ratio)),
-    r.capability && box("tile stack",sub("Одна операция может использоваться в разных сценариях Веры. Каталог показывает поддержку операции. Фактический маршрут виден в цепочке попыток."),
+    !owner && r.capability && box("tile stack",sub("Одна операция может использоваться в разных сценариях Веры. Каталог показывает поддержку операции. Фактический маршрут виден в цепочке попыток."),
       button("Модели для "+r.capability,()=>openModels(r.capability),"plain","zones"))));
 }
 
-function exportDays(days) {
+function exportDays(days, owner) {
   // Only ISO days and numeric cells. Never export labels, prompts or response bodies.
   const fields = ["calls","cost_usd","tokens_in","tokens_out","cache_read_tokens","cache_hit_ratio"];
+  if (owner) fields.push("requests","jobs","jobs_done","subscription_runs","subscription_done");
   const csv = [["day_utc", "provider_attempts", ...fields.slice(1)], ...days.map(r => [iso(r.day),
     ...fields.map(k => Number.isFinite(r[k]) ? r[k] : "")])].map(r => r.join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
-  h("a",{download:"vera-"+days[0].day+"-"+days.at(-1).day+".csv",href:url}).click();
+  h("a",{download:(owner ? "projects-" : "vera-")+days[0].day+"-"+days.at(-1).day+".csv",href:url}).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function usageView(ctx, chart, openModels) {
-  const data = await ctx.load(usagePath());
-  const {total:t, limits:l} = data, days = daysFor(data);
-  const root = box("pad br", box("row between wrap", h("h1",{},"Расходы Веры"),
+  const period = selectedPeriod();
+  const report = preferOwner && await ownerUsage(period);
+  const owner = Boolean(report);
+  const data = report || await ctx.load(period ? "studio/usage?start="+period[0]+"&end="+period[1] : "studio/usage");
+  const metrics = owner ? ownerMetrics : projectMetrics;
+  const groups = owner ? [["project","Проекты"],["capability","Операции"],["day","Дни"]] : projectGroups;
+  const normalize = r => owner ? {...r, ...Object.fromEntries([...metrics.map(([k]) => k),"jobs_done","cache_read_tokens"]
+    .map(k => [k,measured(data,r,k)]))} : r;
+  const t = normalize(data.total), l = data.limits, days = daysFor(data).map(normalize);
+  if (!metrics.some(([k]) => k === metric)) metric = "cost_usd";
+  const root = box("pad br", box("row between wrap", h("h1",{},"Расходы API"),
+    tabs([["owner","Все проекты"],["vera","Вера"]],owner ? "owner" : "vera",key => {
+      preferOwner = key === "owner";
+      ctx.refresh("broker");
+    })),
+    box("row between wrap",sub(owner ? "Все проекты владельца" : "Только проект Веры"),
     tabs(periods,range,key => {
       const refresh = () => ctx.refresh("broker");
       if (key === "custom") dates(data,refresh);
@@ -82,6 +109,7 @@ export async function usageView(ctx, chart, openModels) {
     })));
   const stats = box("br-stats"), plot = box("br-plot"), breakdown = box("stack");
   function draw() {
+    const selected = owner ? ownerGroup : group;
     const [,title,fmt] = metrics.find(([k]) => k === metric);
     stats.replaceChildren(...metrics.map(([k,name,format]) => h("button",{type:"button",
       "aria-pressed":String(k === metric), onclick:() => {metric=k; draw();}},
@@ -90,35 +118,42 @@ export async function usageView(ctx, chart, openModels) {
     const available = days.length && points.every(Number.isFinite);
     const dates = short(data.from) + " – " + short(Date.parse(data.to)-DAY) + " · UTC";
     plot.replaceChildren(box("row between wrap",h("h3",{},title+" по дням"),sub(dates)));
-    if (available && t.calls > 0 && days.length > 1) {
+    if (available && (t.calls || t.requests) && days.length > 1) {
       const peak = Math.max(...points), best = days[points.indexOf(peak)];
       plot.append(chart(points,"var(--br-color)"),
         box("row between",sub("Пик · "+ short(best.day)), h("b",{},fmt(peak))));
     } else plot.append(sub(!available ? "Нет полной разбивки по дням" :
-      t.calls ? fmt(points[0]) : "За период попыток не было"));
-    const rows = group === "day" ? [...days].reverse() :
-      [...(data["by_"+group] || [])].sort((a,b) => b[metric]-a[metric] || b.calls-a.calls);
+      t.calls || t.requests ? fmt(points[0]) : "Нет записей за период"));
+    const rows = selected === "day" ? [...days].reverse() :
+      [...(data["by_"+selected] || [])].map(normalize).sort((a,b) => b[metric]-a[metric] || b.calls-a.calls);
     const list = box("");
     for (const row of rows) {
-      const name = group === "day" ? row.day : row[group] || "Без сценария";
+      const name = selected === "day" ? row.day : row[selected] || "Без сценария";
       const detail = metric === "calls" ? usd(row.cost_usd) : "Попытки · "+number(row.calls);
-      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row,openModels)},
+      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row,openModels,owner)},
         box("copy", h("b",{title:name},name),sub(detail)),
         box("br-amount", h("b",{},fmt(row[metric])),
-          h("progress",{max:t[metric] || 1,value:row[metric] ?? 0,"aria-label":title}))));
+          row[metric] != null && h("progress",{max:t[metric] || 1,value:row[metric],"aria-label":title}))));
     }
-    if (!rows.length) list.append(sub(group === "capability" ? "Нет разбивки по операциям" :
-      group === "day" ? "Нет данных по дням" : "Нет данных по сценариям"));
-    breakdown.replaceChildren(tabs(groups,group,k => {group=k; draw();}),list);
+    if (!rows.length) list.append(sub(selected === "project" ? "Нет данных по проектам" : selected === "capability" ? "Нет разбивки по операциям" :
+      selected === "day" ? "Нет данных по дням" : "Нет данных по сценариям"));
+    breakdown.replaceChildren(tabs(groups,selected,k => {if (owner) ownerGroup=k; else group=k; draw();}),list);
   }
   draw();
-  root.append(sub("Только проект Веры. Попытки у провайдеров включают повторы. Запуски по подписке учитываются отдельно."),
+  if (preferOwner && !owner) root.append(box("row wrap", sub("Общий отчёт недоступен."),
+    h("a",{href:"https://aib.zapleo.com/dashboard",target:"_blank",rel:"noopener noreferrer",class:"text"},
+      "Войдите в AIbroker"), sub("и выберите «Все проекты».")));
+  root.append(sub(owner ?
+    "Каждый запрос учтён один раз. В попытки API входят повторы, в запросы — задания из очереди. Абонентская плата неизвестна и в расходы API не входит." :
+    "Попытки у провайдеров включают повторы. Запуски по подписке учитываются отдельно."),
+    owner && Object.values(data.coverage).some(b => !b.first || b.first.slice(0,10) > data.from) &&
+      sub("Журналы охватывают часть периода. Для каждого источника ниже указаны границы доступных записей."),
     stats, box("dual", box("stack",box("tile stack",plot,
     box("row between wrap",sub("Из кэша · "+number(t.cache_read_tokens)+" токенов"),span(percent(t.cache_hit_ratio),"tag"))),
-    box("tile stack",h("h3",{},"Текущие лимиты"),limit("Сегодня",l.today_usd,l.daily_cap_usd),
+    owner ? coveragePanel(data) : box("tile stack",h("h3",{},"Текущие лимиты"),limit("Сегодня",l.today_usd,l.daily_cap_usd),
       limit("Этот месяц",l.month_usd,l.monthly_cap_usd)),
     box("row between wrap",button("Нагрузка Веры",()=>ctx.open("vera","processing"),"text","settings"),
-      days.length > 0 && button("Дни в CSV",()=>exportDays(days),"text"))),
+      days.length > 0 && button("Дни в CSV",()=>exportDays(days,owner),"text"))),
     box("tile",breakdown)));
   return root;
 }
