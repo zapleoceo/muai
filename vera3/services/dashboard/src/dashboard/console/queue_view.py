@@ -24,7 +24,13 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.tasks_questions_view import Questions
-from dashboard.tasks_service import TABS, TaskItem, load_detail, load_recent_done, load_tabs
+from dashboard.tasks_service import (
+    TABS,
+    TaskItem,
+    load_detail,
+    load_recent_done,
+    load_tabs,
+)
 
 DONE_LIMIT = 100
 # «закрыто за сутки» на сводке: то же окно, что у клиента (state done, state_since за 24 ч)
