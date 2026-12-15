@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,6 +31,8 @@ Upload = Callable[[str, bytes], tuple[bool, bool, str]]
 POISON_CODES = frozenset({400, 409, 410, 413, 422})
 
 PENDING = ".audio-pending"
+# Same lifetime as Office attachments, measured from the original local write.
+CLIP_KEEP_S = 24 * 3600
 
 
 class AudioUploads:
@@ -80,11 +83,30 @@ class AudioUploads:
         self.marker(command_id).unlink(missing_ok=True)
         self._retry.pop(command_id, None)
 
+    def available(self, command_id: str) -> bool:
+        """Expiry also blocks transmission when Windows won't unlink a locked WAV."""
+        wav = self.wav(command_id)
+        try:
+            if wav.stat().st_mtime > time.time() - CLIP_KEEP_S:
+                return True
+            wav.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("клип %s недоступен (%s)", command_id, type(exc).__name__)
+        return False
+
+    def prune_expired(self) -> None:
+        for wav in self.ready_dir.glob("*.wav"):
+            self.available(wav.stem)
+
     def recover(self) -> None:
         for part in self.ready_dir.glob("*.wav.part"):
             part.unlink(missing_ok=True)
         for wav in self.ready_dir.glob("*.wav"):
             command_id = wav.stem
+            if not self.available(command_id):
+                continue
             if not ((self.ready_dir / f"{command_id}.json").exists()
                     or self.marker(command_id).exists()):
                 log.warning("клип %s без поручения — удаляю", command_id)
@@ -93,10 +115,17 @@ class AudioUploads:
     def flush(self, now: float) -> list[float]:
         """Догрузить клипы, которым подошёл срок. → сроки оставшихся."""
         dues: list[float] = []
-        if self.upload is None:
-            return dues
         for marker in sorted(self.ready_dir.glob(f"*{PENDING}")):
             command_id = marker.name[:-len(PENDING)]
+            # Keep proof of POST until the corresponding JSON has been removed.
+            if (self.ready_dir / f"{command_id}.json").exists():
+                continue
+            if not self.wav(command_id).exists():
+                marker.unlink(missing_ok=True)
+                self._retry.pop(command_id, None)
+                continue
+            if self.upload is None:
+                continue
             due, _ = self._retry.get(command_id, (0.0, 0.0))
             if due <= now:
                 self._upload_one(command_id, now)
@@ -105,6 +134,9 @@ class AudioUploads:
         return dues
 
     def _upload_one(self, command_id: str, now: float) -> None:
+        if not self.available(command_id):
+            self._retry_later(command_id, now, "unavailable")
+            return
         try:
             body = self.wav(command_id).read_bytes()
         except FileNotFoundError as e:

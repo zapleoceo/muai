@@ -86,9 +86,13 @@ def test_audio_token_turns_the_ring_on():
     assert isinstance(mic_ring_for(Config(audio_token="t")), MicRing)
 
 
-@pytest.mark.parametrize("over", [{"command_audio": False}, {"voice_commands": False}])
-def test_clips_off_means_no_ring_even_with_token(over):
-    assert mic_ring_for(Config(audio_token="t", **over)) is None
+def test_commands_off_means_no_ring_even_with_token():
+    assert mic_ring_for(Config(audio_token="t", voice_commands=False)) is None
+
+
+def test_reprompt_never_carries_recording():
+    prompt = {**COMMAND, "kind": "reprompt"}
+    assert with_audio(prompt, _ring(), ZERO) == (prompt, None)
 
 
 def test_token_comes_from_listener_env(tmp_path, monkeypatch):

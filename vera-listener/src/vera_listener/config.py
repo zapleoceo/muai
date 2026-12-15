@@ -132,9 +132,6 @@ class Config:
     #: заставляет сервер действовать.
     codeword: str = DEFAULT_PHRASE
     voice_commands: bool = True
-    #: Прикладывать ли к поручению звук самой просьбы (`VERA_COMMAND_AUDIO=0`
-    #: выключает): исполнитель перепроверяет по нему распознанное.
-    command_audio: bool = True
 
     @property
     def queue_dir(self) -> Path:
@@ -224,5 +221,4 @@ def load_config() -> Config:
                                 Config.voiceprint_journal),
         codeword=get("VERA_CODEWORD", Config.codeword).strip() or Config.codeword,
         voice_commands=flag("VERA_VOICE_COMMANDS", Config.voice_commands),
-        command_audio=flag("VERA_COMMAND_AUDIO", Config.command_audio),
     )

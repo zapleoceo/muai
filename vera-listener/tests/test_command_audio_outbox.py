@@ -221,3 +221,87 @@ def test_command_without_clip_behaves_as_before(tmp_path):
     box = _box(tmp_path, server)
     box.put({k: v for k, v in CMD.items() if k != "audio"})
     assert box.flush() == 0 and server.uploaded == []
+
+
+@pytest.mark.parametrize("state", ["json", "marker", "orphan", "failed", "marker-and-json"])
+def test_old_clip_expires_on_restart_and_network_failure(tmp_path, state):
+    offline = (False, True, "URLError: offline")
+    server = _Server(posts=[offline], uploads=[offline])
+    box = _box(tmp_path, server)
+    path = box.put(CMD, WAV)
+    wav = box.audio.wav("vc-1")
+    if state.startswith("marker"):
+        box.audio.delivered("vc-1")
+    if state not in {"json", "marker-and-json"}:
+        path.unlink()
+    if state == "failed":
+        box.audio.park("vc-1", "HTTP 410")
+        wav = box.failed_dir / wav.name
+    old = time.time() - 8 * 24 * 3600
+    os.utime(wav, (old, old))
+    again = _box(tmp_path, server)
+    again.flush()
+    assert not wav.exists() and not again.audio.marker("vc-1").exists()
+    assert not server.uploaded
+    if state == "json":
+        assert json.loads(path.read_text(encoding="utf-8"))["instruction"] == CMD["instruction"]
+        assert server.posted == [{k: v for k, v in CMD.items() if k != "audio"}]
+        after = _Server()
+        assert _box(tmp_path, after).flush() == 0
+        assert after.posted == server.posted and not after.uploaded
+    else:
+        assert not server.posted and not path.exists()
+
+
+def test_expiry_in_backoff_and_with_upload_disabled(tmp_path):
+    server = _Server(uploads=[(False, True, "URLError: down")])
+    box = _box(tmp_path, server)
+    box.put(CMD, WAV)
+    box.flush()
+    assert box.backoff_s and len(server.uploaded) == 1
+    wav = box.audio.wav("vc-1")
+    old = time.time() - 24 * 3600
+    os.utime(wav, (old, old))
+    box.flush()
+    assert not list(box.ready_dir.iterdir())
+    assert not box.backoff_s and len(server.uploaded) == 1
+    wav.write_bytes(WAV)
+    box.audio.delivered("vc-1")
+    os.utime(wav, (old, old))
+    CommandOutbox(tmp_path / "queue", server.post).flush()
+    assert not list(box.ready_dir.iterdir())
+
+
+def test_locked_expired_clip_cannot_be_uploaded(tmp_path, monkeypatch):
+    server = _Server()
+    box = _box(tmp_path, server)
+    box.put(CMD, WAV)
+    wav = box.audio.wav("vc-1")
+    old = time.time() - 24 * 3600
+    os.utime(wav, (old, old))
+    unlink = Path.unlink
+
+    def locked(path, **kwargs):
+        if path == wav:
+            raise PermissionError("temporary lock")
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        box.flush()
+        assert "audio" not in server.posted[0]
+        assert not server.uploaded
+    box.flush()
+    assert len(server.posted) == 1 and not server.uploaded
+    assert not list(box.ready_dir.iterdir())
+
+
+def test_parked_clip_expires_before_failed_text(tmp_path):
+    box = _box(tmp_path, _Server(posts=[(False, False, "HTTP 422")]))
+    box.put(CMD, WAV)
+    box.flush()
+    old = time.time() - 24 * 3600
+    for path in box.failed_dir.iterdir():
+        os.utime(path, (old, old))
+    assert box.prune_failed() == 1
+    assert [p.name for p in box.failed_dir.iterdir()] == ["vc-1.json"]

@@ -126,9 +126,10 @@ class _Transcriber:
         return [Segment(at=0.0, end=4.0, text=self.text)]
 
 
-def _listener(tmp_path, text: str, audio_token: str = "") -> Listener:
+def _listener(tmp_path, text: str, audio_token: str = "",
+              codeword: str = Config.codeword) -> Listener:
     listener = Listener(replace(Config(root=tmp_path, internal_secret="x"),
-                                audio_token=audio_token))
+                                audio_token=audio_token, codeword=codeword))
     listener.transcriber = _Transcriber(text)
     listener.segmenter.feed(0.0, MIC, True, app="zoom.exe", window_title="Созвон")
     listener._ensure_open()
@@ -169,9 +170,21 @@ def test_command_without_mic_audio_goes_as_before(tmp_path):
     assert "audio" not in json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_audio_switch_off_keeps_no_ring(tmp_path):
-    config = replace(Config(root=tmp_path, internal_secret="x"), command_audio=False)
-    assert Listener(config).mic_ring is None
+def test_no_audio_token_keeps_no_ring(tmp_path):
+    assert Listener(Config(root=tmp_path, internal_secret="x")).mic_ring is None
+
+
+def test_configured_wake_phrase_carries_the_recording(tmp_path):
+    listener = _listener(tmp_path, "Вера, проснись, проверь статус задачи",
+                         audio_token="t", codeword="Вера, проснись")
+    for i in range(200):
+        listener.mic_ring.push(listener._session_zero + i * 0.032, b"\x01\x00" * 512)
+    listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
+    [path] = listener.commands.ready()
+    command = json.loads(path.read_text(encoding="utf-8"))
+    assert command["instruction"] == "проверь статус задачи"
+    wav = listener.commands.audio.wav(command["command_id"]).read_bytes()
+    assert hashlib.sha256(wav).hexdigest() == command["audio"]["sha256"]
 
 
 def test_system_phrase_never_reaches_the_command_queue(tmp_path):

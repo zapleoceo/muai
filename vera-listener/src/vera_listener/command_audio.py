@@ -29,7 +29,7 @@ SAMPLE_RATE = BYTES_PER_S // 2
 
 def mic_ring_for(config: Config) -> MicRing | None:
     """Без токена слушателя сервер клип не примет — незачем его резать и объявлять."""
-    if not (config.voice_commands and config.command_audio):
+    if not config.voice_commands:
         return None
     if not config.audio_token:
         log.info("VERA_LISTENER_AUDIO_TOKEN не задан — поручения уходят без клипа")
@@ -62,6 +62,8 @@ def declare(wav: bytes, clip: Clip) -> dict[str, Any]:
 def with_audio(command: dict[str, Any], ring: MicRing,
                session_zero: float) -> tuple[dict[str, Any], bytes | None]:
     """→ (поручение, WAV). Без клипа — исходное поручение и None."""
+    if command.get("kind") != "command":
+        return command, None
     try:
         clip = ring.cut(session_zero + float(command["start"]),
                         session_zero + float(command["end"]),

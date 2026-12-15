@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from vera_listener.command_audio_outbox import AudioUploads, Upload
+from vera_listener.command_audio_outbox import CLIP_KEEP_S, AudioUploads, Upload
 from vera_listener.sender import post_json, put_bytes
 
 log = logging.getLogger("listener.command_outbox")
@@ -86,6 +86,7 @@ class CommandOutbox:
     def flush(self) -> int:
         """Отправить всё, чему подошёл срок. → сколько осталось."""
         now = self.clock()
+        self.audio.prune_expired()
         for path in self.ready():
             due, _ = self._retry.get(path.stem, (0.0, 0.0))
             if due > now:
@@ -113,9 +114,12 @@ class CommandOutbox:
         except (OSError, json.JSONDecodeError) as e:
             self._park(path, f"файл нечитаем: {type(e).__name__}")
             return
+        if "audio" in command and not self.audio.available(path.stem):
+            command.pop("audio")
         ok, _retryable, info = self.post(command)
         if ok:
-            self.audio.delivered(path.stem)
+            if "audio" in command:
+                self.audio.delivered(path.stem)
             path.unlink(missing_ok=True)
             self._retry.pop(path.stem, None)
             queued = self._queued.pop(path.stem, None)
@@ -134,10 +138,11 @@ class CommandOutbox:
         log.debug("поручение %s: ответ сервера %s", path.stem, info)
 
     def prune_failed(self) -> int:
-        cutoff = time.time() - FAILED_KEEP_S
+        now = time.time()
         removed = 0
         for path in [*self.failed_dir.glob("*.json"), *self.failed_dir.glob("*.wav")]:
-            if path.stat().st_mtime < cutoff:
+            keep_s = CLIP_KEEP_S if path.suffix == ".wav" else FAILED_KEEP_S
+            if path.stat().st_mtime <= now - keep_s:
                 path.unlink(missing_ok=True)
                 removed += 1
         return removed
