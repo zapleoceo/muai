@@ -113,8 +113,8 @@ async def proposal(key: str) -> dict | None:
 
 async def collect(month: str, before: str = "") -> dict:
     start, end = period(month)
-    left, right = [datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None)
-                   for d in (start, end)]
+    left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None)
+                   for d in (start, end))
     chats = await repo.work_chats()
     rows = await st.rows(STORE)
     seen = {r["id"] for r in rows}
