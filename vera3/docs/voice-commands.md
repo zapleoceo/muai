@@ -283,7 +283,7 @@ ack от другого агента или ack на другое сообщен
 ```
 слушатель ─POST /v1/voice/command {…, audio:{format,bytes,duration_ms,sha256,lead_ms,tail_ms}}─▶ 200
           ─PUT /v1/voice/command/{command_id}/audio (тело — WAV)─▶ voice_command_audio
-бот: open_help_task ─▶ ref {kind:"url", ref:"https://dima.veranda.my/voice/commands/<id>"}
+бот: open_help_task → mark_opened → room_message_get → WAV в attachments держателя
 пульт (вход владельца): /voice/commands/<id> ─▶ текст, фрагмент, <audio> ─▶ /voice/commands/<id>/audio.wav
 ```
 
@@ -311,8 +311,7 @@ WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
 не принимается (401). Токен на сервере не задан — 503
 `{"detail":"voice clip upload disabled"}`: fail-closed, без запасного пути через
 внутренний секрет. `POST /v1/voice/command` — по-прежнему `X-Internal-Secret`.
-Доступа к клипу у исполнителя карточки и агентов нет (отложено до решения
-владельца): слушать — только в пульте под входом владельца.
+Токен PUT нужен только для загрузки. Для чтения действуют права вложений Офиса.
 
 | Код | Когда |
 |---|---|
@@ -357,16 +356,13 @@ WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
 сроком хранения не перезаписывается. Пульт показывает
 «клип удалён <дата> (владельцем | по сроку хранения)», `audio.wav` — 404.
 
-**Срок хранения — 30 дней** (`VOICE_CLIP_RETENTION_DAYS`, env дашборда; пусто —
-30; не целое положительное — ERROR в лог и 30; `clip_retention_days`).
-`purge_expired_clips` (`vera_shared/voice_clip_retention.py`) превращает в
-надгробие `'retention'` живые клипы с `created_at` старше срока, одним
-`UPDATE … WHERE content IS NOT NULL AND created_at < cutoff` (частичный индекс
-`ix_voice_command_audio_live_created`), и пишет INFO с числом. Идёт раз в час
-(`CLIP_RETENTION_EVERY` = 60 проходов, первый — при старте) в цикле сторожа
-дашборда (`dashboard/watchdog_loop.py`, `clip_retention_pass`; сбой — в лог, цикл
-живёт): этот цикл уже крутится на проде, а клипы — страница того же дашборда.
-Повторный проход ничего не меняет.
+**Срок хранения** совпадает со сроком файлов Офиса (`file_repository.RETENTION`, 24 часа).
+Отсчёт идёт от первой успешной записи WAV. На границе срока пульт и Офис
+перестают отдавать байты, повторный PUT получает 410 ещё до физической очистки.
+`purge_expired_clips` в `vera_shared/voice_clip_retention.py` стирает содержимое
+истёкших клипов (условие `created_at <= cutoff`, индекс `ix_voice_command_audio_live_created`).
+`clip_retention_pass` выполняется при старте и раз в час в цикле сторожа
+(`dashboard/watchdog_loop.py`, `CLIP_RETENTION_EVERY`).
 
 **Бэкапы.** Удалённый или истёкший клип живёт в резервных копиях базы и после
 удаления — дампы целиком, `bytea` в них не вычищается и отдельно не шифруется:
@@ -383,14 +379,17 @@ WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
 Итого: на сервере удалённый клип переживает удаление до ~7 дней, дольше — если
 дамп закреплён, ручной или на NAS.
 
-**Ссылка в задаче.** `audio_ref` (`vera_shared/voice_help/audio_ref.py`)
-добавляет к refs задачи `{"kind": "url", "ref": voice_command_url(id),
-"excerpt": "Аудио просьбы (N с) — прослушать в пульте; распознано: …"}`;
-excerpt ≤ 300 символов, текст уже через `redact_secrets`. Ставится по
-объявлению, даже если байты ещё в пути; при 20 refs (`MAX_REFS`) не
-добавляется. Адрес — `DASHBOARD_BASE_URL` (по умолчанию
-`https://dima.veranda.my`, `DEFAULT_DASHBOARD_BASE_URL`) + `/voice/commands/`.
-В карточке задачи `url` рендерится ссылкой.
+**Файл в задаче.** После успешного PUT и привязки команды к задаче через
+`mark_opened` исполнитель читает сообщение через `room_message_get`.
+`message_files` добавляет WAV после обычных файлов. `read_attachment`
+проверяет действующую аренду и права ровно как для остальных вложений.
+Связь задают комната голосовых просьб, создатель задачи Вера и идентификаторы
+команды и задачи в очереди. Правка refs не позволяет подставить другую запись.
+Исполнитель получает `audio/wav`, размер, SHA-256 и `mcp-resource` с байтами.
+Источник байтов один. Общих URL, выдержек из записи и постоянных индексов
+аудио в карточке нет. После сдачи аренды прежний исполнитель теряет доступ.
+Удаление и истечение срока убирают только клип. Остальные файлы сохраняют индексы.
+Владелец открывает плеер из карточки события голосовой команды в пульте.
 
 **Пульт** (`dashboard/voice_command_routes.py`, разметка —
 `dashboard/voice_command_view.py`), вход тот же, что у `/events/{id}`
@@ -412,8 +411,8 @@ excerpt ≤ 300 символов, текст уже через `redact_secrets`.
   обратно на страницу.
 
 Тесты: `test_voice_command_audio.py` (объявление, все коды PUT, токен слушателя,
-410, повтор, ссылка в задаче), `test_voice_clip_retention.py` (срок, надгробие,
-идемпотентность, разбор env), `test_dashboard_voice_command.py` (вход владельца,
+410, повтор), `test_voice_office_attachment.py` (аренда, отзыв, соседний файл), `test_voice_clip_retention.py` (срок, надгробие,
+идемпотентность), `test_dashboard_voice_command.py` (вход владельца,
 плеер, WAV, удаление и same-origin), `test_office_janitor_loop.py` (частота
 чистки в цикле).
 

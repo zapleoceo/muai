@@ -553,8 +553,6 @@ services:
       TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
-      # срок хранения клипов голосовых просьб, дней; пусто = 30 (docs/voice-commands.md)
-      VOICE_CLIP_RETENTION_DAYS: ${VOICE_CLIP_RETENTION_DAYS:-}
     ports:
       - "127.0.0.1:8003:8000"
     # htmx-рендер + кэш статистики

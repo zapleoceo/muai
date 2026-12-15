@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandAudioRow, VoiceCommandRow
+from vera_shared.office.file_repository import RETENTION
 from vera_shared.timeutil import utc_naive_now
 
 AUDIO_KEY = "audio"
@@ -85,10 +86,15 @@ async def stored_clip(command_id: str) -> StoredClip | None:
         row = (await s.execute(
             select(VoiceCommandAudioRow.size_bytes, VoiceCommandAudioRow.duration_ms,
                    VoiceCommandAudioRow.sha256, VoiceCommandAudioRow.deleted_at,
-                   VoiceCommandAudioRow.deleted_reason)
+                   VoiceCommandAudioRow.deleted_reason, VoiceCommandAudioRow.created_at)
             .where(VoiceCommandAudioRow.command_id == command_id)
         )).first()
-    return None if row is None else StoredClip(*row)
+    if row is None:
+        return None
+    expiry = row.created_at + RETENTION
+    if row.deleted_at is None and expiry <= utc_naive_now():
+        return StoredClip(row.size_bytes, row.duration_ms, row.sha256, expiry, "retention")
+    return StoredClip(*row[:-1])
 
 
 async def save_clip(command_id: str, content: bytes, *, duration_ms: int,
@@ -124,7 +130,7 @@ async def purge_clips_created_before(cutoff: datetime) -> int:
         result = await s.execute(
             update(VoiceCommandAudioRow)
             .where(VoiceCommandAudioRow.content.is_not(None),
-                   VoiceCommandAudioRow.created_at < cutoff)
+                   VoiceCommandAudioRow.created_at <= cutoff)
             .values(content=None, deleted_at=utc_naive_now(), deleted_reason="retention"))
         await s.commit()
     return result.rowcount
@@ -134,7 +140,8 @@ async def clip_content(command_id: str) -> bytes | None:
     async with get_session() as s:
         return (await s.execute(
             select(VoiceCommandAudioRow.content)
-            .where(VoiceCommandAudioRow.command_id == command_id)
+            .where(VoiceCommandAudioRow.command_id == command_id,
+                   VoiceCommandAudioRow.created_at > utc_naive_now() - RETENTION)
         )).scalar_one_or_none()
 
 

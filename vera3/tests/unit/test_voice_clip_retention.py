@@ -1,10 +1,4 @@
-"""Срок хранения клипа голосовой просьбы и надгробие.
-
-Старше VOICE_CLIP_RETENTION_DAYS (30 по умолчанию) — байты стираются, строка
-остаётся надгробием 'retention'; свежий клип и текст поручения не трогаются;
-повторный проход ничего не меняет. Кривой срок — ERROR в лог и 30 дней.
-Клип, удалённый между проверкой и записью, тоже не пишется заново (410).
-"""
+"""Expired files disappear without erasing the command or reviving deleted audio."""
 from __future__ import annotations
 
 import hashlib
@@ -19,12 +13,7 @@ from test_voice_command_audio import CLIP, INSTRUCTION, SECRET, command, declara
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandAudioRow
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_clip_retention import (
-    DEFAULT_RETENTION_DAYS,
-    RETENTION_ENV,
-    clip_retention_days,
-    purge_expired_clips,
-)
+from vera_shared.voice_clip_retention import purge_expired_clips
 from vera_shared.voice_command_audio import (
     clip_content,
     load_command_view,
@@ -47,31 +36,12 @@ async def _clip(command_id: str, age_days: float) -> None:
         await s.commit()
 
 
-class TestRetentionDays:
-    @pytest.mark.parametrize("raw, days", [(None, 30), ("", 30), ("  ", 30), ("7", 7),
-                                           (" 45 ", 45)])
-    def test_valid_or_unset(self, monkeypatch, raw, days):
-        if raw is None:
-            monkeypatch.delenv(RETENTION_ENV, raising=False)
-        else:
-            monkeypatch.setenv(RETENTION_ENV, raw)
-        assert clip_retention_days() == days
-
-    @pytest.mark.parametrize("raw", ["0", "-3", "abc", "1.5"])
-    def test_invalid_is_error_and_default(self, raw, caplog):
-        with caplog.at_level(logging.ERROR, logger="vera_shared.voice_clip_retention"):
-            assert clip_retention_days(raw) == DEFAULT_RETENTION_DAYS
-        assert any(r.levelno == logging.ERROR and RETENTION_ENV in r.getMessage()
-                   for r in caplog.records)
-
-
 class TestPurge:
     @pytest.mark.asyncio
     async def test_old_purged_fresh_kept_text_intact_idempotent(self, sqlite_db,
-                                                                monkeypatch, caplog):
-        monkeypatch.delenv(RETENTION_ENV, raising=False)
+                                                                caplog):
         await _clip("vc-old", 31)
-        await _clip("vc-new", 29)
+        await _clip("vc-new", 0.9)
         with caplog.at_level(logging.INFO, logger="vera_shared.voice_clip_retention"):
             assert await purge_expired_clips() == 1
         assert "purged: 1" in caplog.text
@@ -93,13 +63,6 @@ class TestPurge:
         assert await tombstone_clip("vc-own", "owner") is False
         assert await purge_expired_clips() == 0
         assert (await stored_clip("vc-own")).deleted_reason == "owner"
-
-    @pytest.mark.asyncio
-    async def test_custom_retention(self, sqlite_db, monkeypatch):
-        monkeypatch.setenv(RETENTION_ENV, "3")
-        await _clip("vc-4d", 4)
-        assert await purge_expired_clips() == 1
-
 
 @pytest.mark.asyncio
 async def test_clip_deleted_before_write_is_410(sqlite_db):

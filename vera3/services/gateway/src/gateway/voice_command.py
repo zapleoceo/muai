@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Header
@@ -96,7 +96,7 @@ async def accept_voice_command(
     x_internal_secret: str | None = Header(default=None),
 ) -> VoiceCommandResult:
     check_internal_secret(x_internal_secret)
-    spoken = body.spoken_at.astimezone(timezone.utc).replace(tzinfo=None)
+    spoken = body.spoken_at.astimezone(UTC).replace(tzinfo=None)
     event_id, deduped = await create_command(
         body.command_id, body.instruction.strip(), spoken,
         app=body.app, window_title=body.window_title, kind=body.kind,

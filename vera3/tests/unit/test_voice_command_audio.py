@@ -1,12 +1,4 @@
-"""Клип голосовой просьбы: объявление в поручении, PUT в шлюз, ссылка в задаче.
-
-Закрепляем контракт со слушателем: PUT только с `Authorization: Bearer`
-токена слушателя (не X-Internal-Secret; токена на сервере нет — 503), 404 пока
-поручения нет, 413 больше 16 MiB (не читая тело целиком), 422 не RIFF/WAVE,
-409 не сходится с объявлением, 410 клип уже удалён, повтор того же клипа — 200.
-Задача из просьбы с объявленным клипом несёт ссылку на страницу пульта, без
-клипа — нет.
-"""
+"""Listener uploads and private Office attachments for voice commands."""
 from __future__ import annotations
 
 import asyncio
@@ -26,15 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandAudioRow
-from vera_shared.room.task_refs import validate_refs
 from vera_shared.voice_command_audio import (
     AUDIO_MAX_BYTES,
     clip_content,
     load_command_view,
     tombstone_clip,
 )
-from vera_shared.voice_help.room_intake import open_help_task
-from voice_help_kit import ROOM, queue_row, tasks_in
+from voice_help_kit import queue_row
 
 SECRET = "test-internal-secret"
 TOKEN = "test-voice-listener-token"
@@ -254,36 +244,9 @@ class TestUpload:
         assert r.status_code == 413
 
 
-class TestTaskRef:
-    @pytest.fixture(autouse=True)
-    def _room(self, monkeypatch):
-        monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
-        monkeypatch.delenv("DASHBOARD_BASE_URL", raising=False)
-
     @pytest.mark.asyncio
-    async def test_declared_clip_becomes_url_ref(self, sqlite_db):
-        await open_help_task(command_id="vc-audio1", event_id=7, instruction=INSTRUCTION,
-                             source={"session_id": "s", "audio": declaration()})
-        [task] = await tasks_in(ROOM)
-        [ref] = [r for r in task.refs if r["kind"] == "url"]
-        assert ref["ref"] == "https://dima.veranda.my/voice/commands/vc-audio1"
-        assert ref["excerpt"].startswith("Аудио просьбы (4 с) — прослушать в пульте; распознано: ")
-        assert INSTRUCTION in ref["excerpt"]
-        assert {r["kind"] for r in task.refs} >= {"voice_event", "voice_command", "source"}
-
-    @pytest.mark.asyncio
-    async def test_long_instruction_is_cut_to_excerpt_limit(self, sqlite_db):
-        long_text = "проверь " * 100
-        await open_help_task(command_id="vc-audio2", event_id=None, instruction=long_text,
-                             source={"audio": declaration()})
-        [task] = await tasks_in(ROOM)
-        [ref] = [r for r in task.refs if r["kind"] == "url"]
-        assert len(ref["excerpt"]) <= 300 and ref["excerpt"].endswith("…")
-        validate_refs(task.refs)
-
-    @pytest.mark.asyncio
-    async def test_no_declaration_no_url_ref(self, sqlite_db):
-        await open_help_task(command_id="vc-audio3", event_id=7, instruction=INSTRUCTION,
-                             source={"session_id": "s"})
-        [task] = await tasks_in(ROOM)
-        assert all(r["kind"] != "url" for r in task.refs)
+    async def test_rotation_invalidates_old_token(self, sqlite_db, monkeypatch):
+        await accept_voice_command(command(audio=declaration()), x_internal_secret=SECRET)
+        monkeypatch.setattr(get_settings(), "voice_listener_token", "replacement")
+        assert (await put("vc-audio1", CLIP)).status_code == 401
+        assert (await put("vc-audio1", CLIP, "replacement")).status_code == 200
