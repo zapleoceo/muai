@@ -138,7 +138,7 @@ export function inboxView(root, ctx) {
     if (rows.length !== list.childElementCount || rows.some((row, i) => row !== list.children[i])) {
       list.replaceChildren(...rows);
     }
-    if (!rows.length) list.replaceChildren(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : "Нет входящих по выбранным условиям."));
+    if (!rows.length) list.replaceChildren(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
     pager.replaceChildren();
     if (decision === "stuck" || decision === "unclaimed") {
       const group = decision === "stuck" ? "stuck" : "new";

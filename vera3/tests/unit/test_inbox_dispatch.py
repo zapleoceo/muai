@@ -83,7 +83,8 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
     assert data["counts"]["unclaimed"] == 2
     assert data["counts"]["memory"] == 2
     assert data["counts"]["noise"] == 1
-    assert len(data["items"]) == 6
+    assert len(data["items"]) == 5
+    assert [r["id"] for r in (await feed.inbox("", "", "", data["next"]))["items"]] == ["3"]
     assert (await feed.inbox("whatsapp", "", "", ""))["items"][0]["task"]["task_id"] == task["task_id"]
     assert len((await feed.inbox("", "unclaimed", "", ""))["items"]) == 2
     await worker.configure(False)
@@ -171,3 +172,13 @@ async def test_switch_off_while_waiting(sqlite_db, monkeypatch):
     await worker.tick()
     assert not await st.rows(repo.RECEIPT)
     assert not (await st.find("inbox", "config"))["enabled"]
+
+
+async def test_sparse_status_across_weeks(sqlite_db):
+    await add(sqlite_db, event(1, status="pending", at=utc_naive_now()-timedelta(days=9)),
+              event(2, status="archived"))
+    data = await feed.inbox("", "pending", "", "")
+    assert not data["items"] and data["next"]
+    older = await feed.inbox("", "pending", "", data["next"])
+    assert [row["id"] for row in older["items"]] == ["1"]
+    assert not older["next"]

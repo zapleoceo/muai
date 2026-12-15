@@ -91,8 +91,9 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
         return [], None
     streams = VERA if source == "vera" else (source,) if source else CHANNELS
     out = []
+    start = (bound[0] if bound else utc_naive_now()) - timedelta(days=7)
     for _ in range(4):
-        page = await repo.events(before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
+        page = await repo.events(since=start, before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
         for row in page:
             bound = (row["at"], row["id"])
             if not visible(row):
@@ -109,6 +110,9 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             if len(out) > PAGE:
                 return out, None
         if len(page) < 175:
+            # Ограничиваем и редкие фильтры, иначе поиск одного статуса читает весь архив.
+            if await repo.earlier(start):
+                return out, f"{_iso(start)}|0000000000000000000"
             return out, None
     return out, f"{_iso(bound[0])}|{bound[1]:019}"
 

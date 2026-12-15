@@ -49,7 +49,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     if ident is not None:
         stmt = stmt.where(E.id == ident)
     if pending_only:
-        stmt = stmt.where(E.triage_status != "done")
+        stmt = stmt.where(E.triage_status.in_(("pending", "processing", "error")))
     if dispatch:
         stmt = stmt.where(Item.id.is_(None), E.triage_status == "done",
                           E.triage_metadata["needs_action"].as_boolean().is_(True))
@@ -134,3 +134,9 @@ async def outstanding() -> dict[str, str]:
         rules = load_rules()
         return {key: redact_view(title or "")[:115] for key, title, project in items
                 if not rules.is_work_project(project)}
+
+
+async def earlier(when: datetime) -> bool:
+    async with get_session() as s:
+        return (await s.scalar(select(E.id).where(E.occurred_at < when)
+                               .order_by(E.occurred_at.desc()).limit(1))) is not None

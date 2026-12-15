@@ -70,8 +70,10 @@ def signals(row: Row) -> list[Row]:
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
-    if row["status"] != "done":
+    if row["status"] in ("pending", "processing", "error"):
         return "pending", "Ошибка разбора" if row["status"] == "error" else "Вера разбирает сообщение"
+    if row["status"] != "done":
+        return "memory", "Оригинал сохранён в Вере · без активного разбора"
     if row.get("receipt"):
         receipt = row["receipt"]
         return receipt["decision"], receipt["reason"]
