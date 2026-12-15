@@ -47,9 +47,13 @@ def test_push_run_subject_and_foreign_or_spoofed_mail():
     assert parse_ci_mail({**META, "from": "someone@example.com"}, TEXT) is None
     for spoof in ("x <notifications@github.com.evil.example>",
                   "notifications@github.com <attacker@evil.example>",
-                  "evil-notifications@github.com"):
+                  "evil-notifications@github.com",
+                  "someone@example.com, GitHub <notifications@github.com>",
+                  "GitHub <notifications@github.com"):
         assert parse_ci_mail({**META, "from": spoof}, TEXT) is None, spoof
     assert parse_ci_mail({**META, "subject": "Re: lunch"}, TEXT) is None
+    assert parse_ci_mail({**META, "from": "notifications@github.com"}, TEXT)
+    assert parse_ci_mail({**META, "from": '"Last, First" <notifications@github.com>'}, TEXT)
     assert parse_ci_mail(META, "no link here") is None
     other_repo = "https://github.com/evil/repo/actions/runs/1"
     assert parse_ci_mail(META, other_repo) is None
