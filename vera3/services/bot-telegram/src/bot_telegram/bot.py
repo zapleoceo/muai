@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 from functools import partial
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -158,12 +159,14 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
-    markup = ForceReply(input_field_placeholder="Ответ исполнителю Офиса") if question else None
+    options: dict[str, Any] = {}
+    if question:
+        options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
-        sent = await bot.send_message(OWNER_ID, html, reply_markup=markup)
+        sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
         log.warning("HTML message rejected by Telegram (%s) — plain fallback", e)
-        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, reply_markup=markup)
+        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
 
 
