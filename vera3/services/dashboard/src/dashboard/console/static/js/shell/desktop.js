@@ -1,5 +1,7 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
 import { api, h, icon } from "../../studio/ui.js";
+import { spending } from "../../studio/owner-usage.js";
+import { openSpending } from "../../studio/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
@@ -42,7 +44,8 @@ function entry(event, ctx) {
 
 export function widgets(ctx, open) {
   const root = document.getElementById("launcher");
-  const cost = metric("Траты Веры", "broker", () => ctx.open("usage"));
+  const scope = document.createTextNode("Расходы API");
+  const cost = metric(scope, "broker", () => openSpending(ctx));
   const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
   const people = metric("В офисе", "team", () => ctx.open("team", "people"));
   const health = metric("Здоровье", "links", () => ctx.open("sources"));
@@ -76,9 +79,11 @@ export function widgets(ctx, open) {
   let serviceVersion = 0;
   function services() {
     const current = ++serviceVersion;
-    ctx.load("studio/usage").then(({ limits }) => {
+    spending(ctx).then(([area, today, month]) => {
       if (current !== serviceVersion) return;
-      cost.set(dollars(limits.today_usd), "Сегодня UTC · " + dollars(limits.month_usd) + " за месяц");
+      scope.data = "API · " + area;
+      if (![today, month].some(Number.isFinite)) return cost.fail();
+      cost.set(dollars(today), "Сегодня UTC · " + dollars(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     ctx.load("studio/runtime").then(({ sources, paused }) => {
       if (current !== serviceVersion) return;
