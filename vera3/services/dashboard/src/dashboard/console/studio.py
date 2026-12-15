@@ -111,7 +111,7 @@ async def studio_cancel(job_id: JobId) -> dict[str, Any]:
 
 
 api.add_api_route("/models", studio_broker.models, methods=["GET"])
-api.add_api_route("/usage", studio_broker.usage, methods=["GET"])
+api.add_api_route("/usage", studio_broker.console_usage, methods=["GET"])
 api.add_api_route("/jobs", studio_broker.jobs, methods=["GET"])
 api.add_api_route("/pool", studio_broker.pool, methods=["GET"])
 

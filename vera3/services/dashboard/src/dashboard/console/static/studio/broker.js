@@ -1,9 +1,10 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников, запуски и пул ключей. */
-import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast} from "./ui.js";
+import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "./ui.js";
+import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 
 export function chart(values,color="var(--accent)"){
-  const max=Math.max(1,...values);
+  const max=Math.max(...values)||1;
   const coords=values.map((v,i)=>[i*300/Math.max(values.length-1,1),76-70*v/max]);
   let d="M"+coords[0];
   for(let i=1;i<coords.length;i++){
@@ -18,40 +19,120 @@ export function chart(values,color="var(--accent)"){
     svg("path",{d:d+"L300 80H0Z",fill:"url(#"+id+")"}),
     svg("path",{d,stroke:color,"stroke-width":2.5,fill:"none","vector-effect":"non-scaling-stroke"}));
 }
-function usageCard(data){
-  const map=new Map(data.by_day.map(d=>[d.day,d.calls])),start=Date.parse(data.from),end=Date.parse(data.to);
-  const days=[];
-  const complete=map.size===data.by_day.length&&data.by_day.every(row=>Number.isFinite(row.calls))
-    &&data.by_day.reduce((sum,row)=>sum+row.calls,0)===data.total.calls;
-  for(let t=start;complete&&t<=Date.now()&&t<end&&days.length<32;t+=86400000){
-    days.push([new Date(t).toISOString().slice(0,10),map.get(new Date(t).toISOString().slice(0,10))??0]);
-  }
-  const {limits:l,total}=data;
-  const info=(k,v)=>box("row between",sub(k),h("b",{},v));
-  return box("usage",box("row between",sub("Запросы за месяц"),span("Вера","tag ok")),
-    box("big",number(total.calls)),days.length>1&&chart(days.map(x=>x[1]),"#7661ed"),
-    days.length>1&&box("row between",sub(days[0][0]),sub(days.at(-1)[0])),
-    box("stats",info("Сегодня",usd(l.today_usd)),info("За месяц",usd(l.month_usd)),info("Лимит в месяц",l.monthly_cap_usd===null?"Не задан":usd(l.monthly_cap_usd))),
-    button("Разбивка расходов",()=>modal("Расходы Веры",box("stack",sub("С начала месяца по UTC, без стоимости подписок."),
-      info("Дневной лимит",l.daily_cap_usd===null?"Не задан":usd(l.daily_cap_usd)),info("Входящие токены",number(total.tokens_in)),info("Исходящие токены",number(total.tokens_out)),
-      h("h3",{},"По операциям"),!data.by_capability.length&&sub("Нет разбивки по операциям"),...data.by_capability.map(d=>info(d.capability,number(d.calls)+" · "+usd(d.cost_usd))),
-      h("h3",{},"Запросы по дням"),!days.length&&sub("Нет полной разбивки по дням"),...[...days].reverse().map(([d,n])=>info(d,number(n))))),"text","next"));
+function admin(path, title, detail) {
+  return h("a", {href:"https://aib.zapleo.com"+path, class:detail ? "record br-link" : "text",
+    target:"_blank", rel:"noopener noreferrer"},
+    detail ? box("copy", h("b",{},title), sub(detail)) : title, icon("external",15));
 }
-function modelList(ctx,models){
-  const q=input("Модель или провайдер",{type:"search","aria-label":"Поиск моделей"});
-  const list=box(""),filter=select([["","Все модели · "+models.length],["yes","Для агентов · "+models.filter(m=>m.eligible).length],["api","API"],["local","Локальные"]],"");
-  function refresh(){
-    const matches=models.filter(m=>!filter.value||(filter.value==="yes"?m.eligible:m.billing_type===filter.value)).filter(m=>(m.id+" "+m.name+" "+m.owned_by).toLowerCase().includes(q.value.toLowerCase())).sort((a,b)=>Number(b.eligible)-Number(a.eligible));
-    list.replaceChildren(...matches.map(m=>h("button",{class:"record",onclick:()=>modal(m.name||m.id,box("stack",
-      sub(m.id),box("note",(m.capabilities||[]).join(", ")),m.eligible?button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus"):sub("Для ручного запуска нужна доступная подписочная модель.")))},
-      box("copy",h("b",{},m.name||m.id),sub(m.owned_by)),span(m.eligible?"Подписка":m.billing_type==="subscription"?"Недоступна":m.billing_type==="local"?"Локальная":m.billing_type==="api"?"API":"Тип неизвестен","tag "+(m.eligible?"ok":"")),icon("next",14))));
-    if(!matches.length)list.append(empty("Нет моделей"));
+const billing = {api:"API", local:"Локальная", subscription:"Подписка"};
+function price(m) {
+  const p = m.price || {};
+  if (m.billing_type === "subscription") return "Входит в подписку";
+  if (m.billing_type === "local") return "Локальный запуск";
+  if (p.usd_per_minute != null) return number(p.usd_per_minute)+" $ за минуту";
+  if (p.input_usd_per_mtok == null && p.output_usd_per_mtok == null) return "Цена не указана";
+  return number(p.input_usd_per_mtok)+" / "+number(p.output_usd_per_mtok)+" $ за 1 млн · вход / выход";
+}
+
+function showModel(ctx,m) {
+  async function copy() {
+    try { await navigator.clipboard.writeText(m.id); toast("ID скопирован"); }
+    catch { toast("Выделите ID и скопируйте вручную"); }
   }
-  filter.onchange=q.oninput=refresh;refresh();return box("stack",box("cols",q,filter),list);
+  const line = (name,value) => box("row between wrap",sub(name),h("b",{},value));
+  modal(m.name||m.id, box("stack br",box("tile stack",h("code",{},m.id),button("Копировать ID",copy,"plain","links")),
+    line("Провайдер", m.owned_by), line("Стоимость",price(m)),
+    m.available != null && line("Подписка",m.available ? "Доступна" : "Недоступна"),
+    m.intelligence_index != null && line("Intelligence Index",number(m.intelligence_index)),
+    m.supports_tools != null && line("Инструменты",m.supports_tools ? "Да" : "Нет"),
+    m.modalities?.length > 0 && line("Вход",m.modalities.join(", ")),
+    m.output_modalities?.length > 0 && line("Выход",m.output_modalities.join(", ")),
+    box("row wrap",...(m.capabilities||[]).map(c=>span(c,"tag"))),
+    m.also_served_by?.length > 0 && box("tile stack",sub("Другие маршруты"),...m.also_served_by.map(id=>h("code",{},id))),
+    m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
+      sub("Для ручного запуска нужна доступная подписочная модель чата."),
+    admin("/dashboard/providers","Провайдеры и ключи")));
+}
+
+function menu(name,entries,value="") {
+  const control = select(entries,value);
+  control.setAttribute("aria-label",name);
+  return control;
+}
+
+let selectedOperation = "";
+function modelList(ctx,models) {
+  const q = input("Название или ID",{type:"search","aria-label":"Поиск моделей"});
+  const options = (label,values) => [["",label], ...[...new Set(values.filter(Boolean))].sort().map(v=>[v,v])];
+  const provider = menu("Провайдер",options("Все провайдеры",models.map(m=>m.owned_by)));
+  const capability = menu("Возможность",options("Все возможности",[selectedOperation,...models.flatMap(m=>m.capabilities||[])]),selectedOperation);
+  const filter = menu("Тип модели",[["","Все модели"],["yes","Для агентов"],["subscription","Подписка"],["api","API"],["local","Локальные"]]);
+  const list = box(""), count = sub(""), switcher = box("");
+  let view = "models";
+  const controls = [q,provider,capability,filter];
+  function refresh() {
+    const matches = models.filter(m=>
+      (!provider.value || m.owned_by===provider.value) &&
+      (!capability.value || m.capabilities?.includes(capability.value)) &&
+      (!filter.value || (filter.value==="yes" ? m.eligible : m.billing_type===filter.value)) &&
+      [m.id,m.name,m.owned_by].join(" ").toLowerCase().includes(q.value.trim().toLowerCase()))
+      .sort((a,b)=>Number(b.eligible)-Number(a.eligible));
+    switcher.replaceChildren(tabs([["models","Модели"],["providers","Провайдеры"]],view,v=>{view=v;refresh();}));
+    const groups = new Map();
+    for (const m of matches) {
+      if (!groups.has(m.owned_by)) groups.set(m.owned_by,[]);
+      groups.get(m.owned_by).push(m);
+    }
+    count.textContent = "Модели · "+matches.length+" из "+models.length+"   /   Провайдеры · "+groups.size;
+    if (view === "providers" && matches.length) {
+      list.replaceChildren(...Array.from(groups,([name,rows])=>{
+        const caps = new Set(rows.flatMap(m=>m.capabilities||[]));
+        const types = [...new Set(rows.map(m=>billing[m.billing_type]).filter(Boolean))];
+        const ready = rows.filter(m=>m.eligible).length;
+        return h("button",{class:"record",onclick:()=>{provider.value=name;view="models";refresh();}},
+          box("copy",h("b",{},name),sub(types.join(" · ")+" · возможностей "+caps.size),
+            ready>0 && sub("Для агентов · "+ready)),span("Модели · "+rows.length,"tag"),icon("next",14));
+      }));
+      return;
+    }
+    list.replaceChildren(...matches.map(m=>h("button",{class:"record",onclick:()=>showModel(ctx,m)},
+      box("copy",h("b",{},m.name||m.id),sub(m.owned_by+" · "+price(m))),
+      span(m.eligible ? "Для агентов" : m.available===false ? "Недоступна" : billing[m.billing_type]||"—","tag "+(m.eligible?"ok":"")),
+      icon("next",14))));
+    if (!matches.length) list.append(empty("Нет моделей по этим условиям"));
+  }
+  controls.forEach(c=>c.oninput=()=>{selectedOperation=capability.value;refresh();});
+  refresh();
+  return box("stack",box("row between wrap",switcher,admin("/dashboard/providers","Квоты и ключи")),
+    box("br-tools",...controls),box("row between wrap",count,
+    button("Сбросить",()=>{controls.forEach(c=>c.value="");selectedOperation="";refresh();},"text","refresh")),
+    sub("Каталог показывает возможности моделей. Доступность проверяется только для подписок."),list);
+}
+
+function jobInfo(j,row) {
+  const facts = [
+    ["Провайдер", j.provider],["Модель ответа", j.model],["Режим",billing[j.billing_type]],
+    ["Время ответа, мс",number(j.latency_ms)],["Стоимость",usd(j.cost_usd)],
+    ["Вход / выход",j.tokens_in!=null || j.tokens_out!=null ? number(j.tokens_in)+" / "+number(j.tokens_out) : null],
+    ["Кэш · чтение / запись",j.cache_read_tokens!=null || j.cache_write_tokens!=null ?
+      number(j.cache_read_tokens)+" / "+number(j.cache_write_tokens) : null],
+    ["Рассуждение, токены",number(j.reasoning_tokens)],
+    ["Операция",row?.capability],["Поставлен",row && stamp(row.created_at)],
+    ["Ожидание",elapsed(row?.created_at,row?.started_at)],["Выполнение",elapsed(row?.started_at,row?.completed_at)],
+    ["Повторы",number(row?.retry_count)]
+  ].filter(([,v])=>v!=null && v!=="—");
+  return box("stack br",facts.length > 0 && box("tile stack",...facts.map(([k,v])=>box("row between wrap",sub(k),h("b",{},v)))),
+    admin("/dashboard/requests?range=all&q=job-"+j.job_id,"Цепочка попыток в AIbroker"));
+}
+
+function elapsed(start,end) {
+  if (!start || !end) return null;
+  const ms = Date.parse(end) - Date.parse(start);
+  return ms>=0 ? number(Math.round(ms/100)/10)+" с" : null;
 }
 const statuses={done:"Готово",pending:"В очереди",running:"В работе",cancelled:"Отменён",error:"Ошибка"};
 const jobStatus=j=>j.cancel_requested&&["pending","running"].includes(j.status)?"Отмена запрошена":statuses[j.status]||j.status;
-export async function jobCard(ctx,id,attempt){
+export async function jobCard(ctx,id,attempt,row){
   const slot=modal("Запуск №"+id,empty("Получаем статус…"));
   slot.addEventListener("resume",()=>poll());
   const poll=async()=>{
@@ -62,6 +143,7 @@ export async function jobCard(ctx,id,attempt){
       const pending=["pending","running"].includes(j.status);
       slot.replaceChildren(box("stack",box("row between",h("b",{},j.agent+" · v"+j.version),span(jobStatus(j),"tag")),
         sub("Запрошена модель "+(j.requested_model||"—")),sub("Подтверждённая модель · "+(j.model_served||"нет данных")),
+        jobInfo(j,row),
         attempt&&box("tile stack",h("b",{},attempt.run?"Этап "+(attempt.index+1):"Разовое задание"),
           sub(stamp(attempt.at)+" · "+(attempt.priority==="batch"?"Общая очередь":"Сразу")),
           span("Источники · "+(ctx.titles(attempt.sources)||"Нет")),attempt.previous&&button("Входящий результат №"+attempt.previous,()=>ctx.job(attempt.previous),"text","links")),
@@ -75,38 +157,83 @@ export async function jobCard(ctx,id,attempt){
   };
   await poll();
 }
-function jobList(ctx,data){
-  return box("",sub("Последние запуски из Vera OS"),...data.jobs.map(j=>h("button",{class:"record",onclick:()=>ctx.job(j.job_id)},
-    box("copy",h("b",{},j.agent+" · "+j.job_id),sub(stamp(j.created_at))),span(jobStatus(j),"tag"),icon("next",15))),
-    !data.jobs.length&&empty("Нет запусков агентов Vera OS."),data.more&&sub("Показано запусков · "+data.jobs.length));
-}
-function poolCard(ctx,pool){
-  const items=[["alive","Доступны"],["cooldown","На паузе"],["dead","Отключены"]];
-  const links=[["providers","Провайдеры и ключи"],["subscriptions","Подписки"],["projects","Лимиты проектов"]];
-  return box("stack",h("h3",{},"Пул ключей · "+number(pool.total)),
-    ...items.map(([key,title])=>box("row between",span(title),h("b",{},number(pool[key])))),
-    button("Настроить нагрузку Веры",()=>{ctx.open("vera","processing");},"plain","settings"),
-    h("details",{},h("summary",{},"В админке Брокера"),
-      ...links.map(([url,title])=>h("a",{class:"item",rel:"noopener noreferrer",href:"https://aib.zapleo.com/dashboard/"+url},title,icon("external",13)))));
-}
-export async function brokerView(ctx,current){
-  if(current==="assignment")return assignments(ctx);
-  const data=await ctx.load("studio/"+current);
-  const titles={usage:"Расходы Веры",models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
-  const root=box("pad",h("h1",{},titles[current]));
-  if(current==="usage"){
-    const metric=(name,val)=>box("tile",sub(name),h("h2",{},number(val)));
-    const {total:t,limits:l}=data;
-    const cap=(label,v,max)=>box("stack",box("row between",h("b",{},label),sub(usd(v)+" / "+(max===null?"без лимита":usd(max)))),max>0&&v!=null?h("progress",{max,value:v}):null);
-    root.append(box("metrics",metric("Запросы",t.calls),metric("Входящие токены",t.tokens_in),metric("Исходящие",t.tokens_out)),
-      box("dual",box("tile",usageCard(data)),box("tile stack",h("h3",{},"Операции за месяц"),
-        !data.by_capability.length&&sub("Нет разбивки по операциям"),
-        ...data.by_capability.map(d=>box("row between",box("copy",h("b",{},d.capability),sub(number(d.calls)+" запросов")),span(usd(d.cost_usd)))),
-        sub("Расходы без стоимости подписок · UTC"))),box("tile dual",cap("Сегодня",l.today_usd,l.daily_cap_usd),cap("Этот месяц",l.month_usd,l.monthly_cap_usd)));
-  }else root.append(current==="models"?modelList(ctx,data):current==="pool"?box("tile",poolCard(ctx,data)):jobList(ctx,data));
-  return root;
+
+let status = "", cursors = [""], term = "";
+async function jobList(ctx) {
+  const params = new URLSearchParams();
+  if (status) params.set("status",status);
+  if (cursors.at(-1)) params.set("cursor",cursors.at(-1));
+  const path = "studio/jobs"+(params.size ? "?"+params : "");
+  const data = params.size ? await api(path) : await ctx.load(path);
+  const q = input("№, агент или модель",{type:"search","aria-label":"Поиск запусков на странице",value:term});
+  const filter = menu("Статус запуска",[["","Все статусы"], ...Object.entries(statuses)],status);
+  function change(value) {
+    status = value;
+    cursors = [""];
+    term = "";
+    ctx.refresh("broker");
+  }
+  filter.onchange = () => change(filter.value);
+  const list = box(""), total = sub(""), summary = box("br-stats");
+  function render() {
+    term = q.value;
+    const jobs = data.jobs.filter(j=>[j.job_id,j.agent,j.requested_model,j.model,j.capability].join(" ")
+      .toLowerCase().includes(term.trim().toLowerCase()));
+    const finished = jobs.filter(j=>["done","error"].includes(j.status));
+    const success = finished.filter(j=>j.status==="done").length;
+    total.textContent = "На странице · "+jobs.length+(finished.length ? "   /   Успех · "+Math.round(100*success/finished.length)+"%" : "");
+    summary.replaceChildren(...["pending","running","done","error"].map(key=>h("button",{
+      "aria-pressed":String(status===key), onclick:()=>change(status===key ? "" : key)},
+      sub(statuses[key]), h("strong",{},number(jobs.filter(j=>j.status===key).length)))));
+    list.replaceChildren(...jobs.map(j=>h("button",{class:"record",onclick:()=>jobCard(ctx,j.job_id,null,j)},
+      box("copy",h("b",{},"№"+j.job_id+" · "+(j.agent||"Агент")),sub(j.model||j.requested_model||j.capability||"—"),
+        sub([stamp(j.created_at),elapsed(j.started_at,j.completed_at),j.retry_count ? "повторы · "+j.retry_count : null].filter(Boolean).join(" · "))),
+      span(jobStatus(j),"tag "+(j.status==="done"?"ok":j.status==="error"?"warn":"")),icon("next",15))));
+    if (!jobs.length) list.append(empty("Нет запусков по этим условиям"));
+  }
+  q.oninput = render;
+  render();
+  return box("stack",box("row between wrap",sub("Только Vera Studio"),admin("/dashboard/requests?type=job&range=all","Вся очередь AIbroker")),
+    box("cols",q,filter), box("row between wrap",total,button("Сбросить",()=>change(""),"text","refresh")),summary,list,
+    box("row between wrap",cursors.length>1 && button("Назад",()=>{cursors.pop();ctx.refresh("broker");},"plain"),
+      sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
 }
 
+function poolCard(ctx,pool) {
+  const items = [["alive","Доступны"],["cooldown","На паузе"],["dead","Отключены"]];
+  const links = [
+    ["providers","Провайдеры и ключи","Квоты, ошибки, проверка и настройка ключей"],
+    ["subscriptions","Подписки","Состояние воркеров и повторный вход"],
+    ["projects","Проекты и лимиты","Расходы, доступы и бюджеты проектов"],
+    ["requests","Запросы","Попытки, задержки, ошибки и экспорт CSV"],
+    ["audit","Аудит","История изменений"],
+    ["settings","Настройки","Версия, сроки хранения и права"]
+  ];
+  return box("dual",box("stack",box("tile stack",h("h3",{},"Пул ключей · "+number(pool.total)),
+    ...items.map(([k,title])=>box("br-limit "+k,box("row between",span(title),h("b",{},number(pool[k]))),
+      h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
+    admin("/v1/health","Статус AIbroker")),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings"),
+    admin("/dashboard","Обзор всех проектов")),
+    box("tile",h("h3",{},"Управление в AIbroker"),sub("Откроется в новой вкладке с отдельным входом"),
+      ...links.map(([path,title,detail])=>admin("/dashboard/"+path,title,detail))));
+}
+
+export async function brokerView(ctx,current) {
+  if (current==="assignment") return assignments(ctx);
+  if (current==="usage") return usageView(ctx,chart,operation=>{
+    selectedOperation = operation;
+    ctx.open("broker","models");
+  });
+  const titles = {models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
+  const root = box("pad br", h("h1",{},titles[current]));
+  if (current==="jobs") root.append(await jobList(ctx));
+  if (current==="models") root.append(modelList(ctx,await ctx.load("studio/models")));
+  if (current==="pool") {
+    try { root.append(poolCard(ctx,await ctx.load("studio/pool"))); }
+    catch(err) { root.append(errorPanel(err,()=>ctx.reload()),admin("/dashboard","Открыть AIbroker")); }
+  }
+  return root;
+}
 
 async function assignments(ctx){
   const [data,models]=await Promise.all([ctx.teamData(),ctx.load("studio/models")]);
