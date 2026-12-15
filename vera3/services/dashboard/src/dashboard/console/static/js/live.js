@@ -4,7 +4,7 @@ const POLL_MS = 10000;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30000;
 const FAILS_BEFORE_POLL = 3;
-const SETTLE_MS = 250;
+const SETTLE_MS = 100;
 const TITLES = {
   online: "на связи",
   reconnecting: "переподключение…",
@@ -23,14 +23,12 @@ export function paintStatus(root = document) {
 }
 
 function setState(next) {
+  if (document.documentElement.dataset.live === next) return;
   state = next;
   document.documentElement.dataset.live = next;
   paintStatus();
 }
 
-/**
- * @param {() => void} onChange перечитать видимые экраны; вызывается не чаще раза в SETTLE_MS
- */
 let stop = () => {};
 
 /** Выход: закрыть поток и опрос в этой вкладке сразу, без переподключения. */
@@ -38,7 +36,9 @@ export function stopLive() {
   stop();
 }
 
+/** @param {() => Promise<boolean>} onChange false — повторить чтение даже без нового события. */
 export function startLive(onChange) {
+  stopLive();
   let stopped = false;
   let source = null;
   let cursor = null;
@@ -46,15 +46,28 @@ export function startLive(onChange) {
   let poller = null;
   let settle = null;
   let missed = false;
+  let reconnect;
+  let retry;
+  let revision = 0;
 
-  const changed = () => {
-    if (document.hidden) {
-      missed = true;
-      return;
+  async function flush() {
+    settle = null;
+    if (stopped || document.hidden) return;
+    missed = false;
+    const current = ++revision;
+    const ok = await onChange();
+    // Курсор потока уже продвинулся. При сбое GET следующий сигнал может не прийти.
+    if (ok === false && !stopped && current === revision && !missed) {
+      retry = setTimeout(changed, POLL_MS);
     }
-    clearTimeout(settle);
-    settle = setTimeout(onChange, SETTLE_MS);
-  };
+  }
+
+  function changed() {
+    if (stopped) return;
+    missed = true;
+    clearTimeout(retry);
+    if (!document.hidden && settle === null) settle = setTimeout(flush, SETTLE_MS);
+  }
 
   const polling = (on) => {
     if (on && !poller) poller = setInterval(changed, POLL_MS);
@@ -66,6 +79,8 @@ export function startLive(onChange) {
   };
 
   function receive(event) {
+    if (event.currentTarget !== source) return;
+    // Поздний коммит внутри LOOKBACK даёт ещё один change с тем же id.
     if (event.lastEventId) cursor = event.lastEventId;
     if (event.type !== "hello") changed();
   }
@@ -74,7 +89,9 @@ export function startLive(onChange) {
     if (stopped) return;
     const url = cursor === null ? "api/stream" : `api/stream?after=${encodeURIComponent(cursor)}`;
     source = new EventSource(url);
+    const stream = source;
     source.addEventListener("hello", (event) => {
+      if (stream !== source) return;
       const resumed = fails > 0 || poller !== null;
       fails = 0;
       polling(false);
@@ -85,28 +102,31 @@ export function startLive(onChange) {
     source.addEventListener("change", receive);
     source.addEventListener("resync", receive);
     source.onerror = () => {
-      source.close();
+      if (stream !== source) return;
+      source = null;
+      stream.close();
       fails += 1;
       if (fails >= FAILS_BEFORE_POLL) polling(true);
       else setState("reconnecting");
       const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** (fails - 1));
-      setTimeout(connect, delay * (0.5 + Math.random() / 2));
+      reconnect = setTimeout(connect, delay * (0.5 + Math.random() / 2));
     };
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && missed) {
-      missed = false;
-      changed();
-    }
-  });
+  const resume = () => { if (!document.hidden && missed) changed(); };
+  document.addEventListener("visibilitychange", resume);
   stop = () => {
     stopped = true;
-    source?.close();
+    const stream = source;
+    source = null;
+    stream?.close();
+    document.removeEventListener("visibilitychange", resume);
+    clearTimeout(reconnect);
+    clearTimeout(retry);
     polling(false);
     clearTimeout(settle);
   };
-  setState(state);
+  setState("reconnecting");
   if (typeof EventSource === "function") connect();
   else polling(true);
 }

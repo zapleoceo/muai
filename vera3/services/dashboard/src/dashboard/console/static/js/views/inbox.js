@@ -1,6 +1,7 @@
 /** Входящие Офиса. Поиск, фильтры и раскрытые строки живут между обновлениями потока. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { patchChildren } from "../patch.js";
 import { when } from "../format.js";
 import { icon } from "../../studio/ui.js";
 import { decisions, inboxItem } from "./inbox-item.js";
@@ -102,16 +103,25 @@ export function inboxView(root, ctx) {
     refresh().then(() => search.scrollIntoView({block:"nearest"}));
   }
 
-  function draw() {
-    const {counts, automation:mode} = data;
-    const active = data.sources.find(s => s.id === source);
+  function draw(updateSources) {
+    const {counts} = data;
     const titles = new Map(data.sources.map(s => [s.id, s.title]));
     const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key])), title),
       () => key === "open" ? ctx.open("tasks") : selectDecision(key), {
         "aria-pressed":key === "open" ? null : String(decision === key), "data-filter":key,
       });
-    totals.replaceChildren(total("Открыто", "open"), total("Не приняты", "unclaimed"),
-      total("Застряли", "stuck"));
+    patchChildren(totals, [total("Открыто", "open"), total("Не приняты", "unclaimed"),
+      total("Застряли", "stuck")]);
+    if (updateSources) drawSources();
+    patchChildren(filters, Object.entries(decisions).map(([id, label]) =>
+      button(label + " · " + counts[id], () => selectDecision(id),
+        {"aria-pressed":String(decision === id), title:"Входящих за 24 часа", "data-filter":id})));
+    drawRows(titles);
+  }
+
+  function drawSources() {
+    const active = data.sources.find(s => s.id === source);
+    const mode = data.automation;
     const left = sources.scrollLeft;
     sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id)));
     sources.scrollLeft = left;
@@ -119,48 +129,55 @@ export function inboxView(root, ctx) {
     sourceDetail.replaceChildren(...(active ? [sourceInfo(active)] : []));
     automation.replaceChildren(h("summary", {}, icon("settings", 15),
       mode.enabled ? "Автоматическая постановка включена" : "Автоматическая постановка выключена"), h("p", {}, mode.detail));
-    const offset = filters.scrollLeft;
-    filters.replaceChildren(...Object.entries(decisions).map(([id, label]) =>
-      button(label + " · " + counts[id], () => selectDecision(id),
-        {"aria-pressed":String(decision === id), title:"Входящих за 24 часа", "data-filter":id})));
-    filters.scrollLeft = offset;
+  }
+
+  function drawRows(titles) {
     const previous = new Map([...list.querySelectorAll(".inbox-item")].map(el => [el.dataset.id, el]));
     const rows = data.items.map(row => {
       const old = previous.get(row.id);
       const name = titles.get(row.source) || row.source;
       const key = JSON.stringify([row, name]);
-      if (old?.key === key || (old && creating.has(row.id) && !row.task)) return old;
+      if (old?.renderKey === key || (old && creating.has(row.id) && !row.task)) return old;
       const item = inboxItem(row, name, {open, enqueue});
       item.open = !!old?.open;
-      item.key = key;
+      item.dataset.key = row.id;
+      item.renderKey = key;
       return item;
     });
-    if (rows.length !== list.childElementCount || rows.some((row, i) => row !== list.children[i])) {
-      list.replaceChildren(...rows);
-    }
-    if (!rows.length) list.replaceChildren(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
-    pager.replaceChildren();
+    if (!rows.length) rows.push(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
+    patchChildren(list, rows);
+    const pages = [];
     if (decision === "stuck" || decision === "unclaimed") {
       const group = decision === "stuck" ? "stuck" : "new";
-      pager.append(button("Открыть на доске", () => ctx.open("tasks", {group})));
+      pages.push(button("Открыть на доске", () => ctx.open("tasks", {group}), {"data-key":group}));
     }
-    if (cursors.length > 1) pager.append(button("Новее", () => step(null)));
-    if (data.next) pager.append(button("Старее", () => step(data.next)));
+    if (cursors.length > 1) pages.push(button("Новее", () => step(null), {"data-key":"newer"}));
+    if (data.next) pages.push(button("Старее", () => step(data.next), {"data-key":"older"}));
+    patchChildren(pager, pages);
   }
 
-  async function refresh() {
+  let renderedQuery;
+  async function refresh({keepInput = false} = {}) {
     clearTimeout(timer);
     clearTimeout(quiet);
     const current = ++sequence;
-    list.setAttribute("aria-busy", "true");
+    const params = {source, decision, q:search.value.trim(), before:cursors.at(-1)};
+    const query = JSON.stringify(params);
+    const background = keepInput && query === renderedQuery;
+    if (!background) list.setAttribute("aria-busy", "true");
     try {
-      const result = await api.inbox({source, decision, q:search.value.trim(), before:cursors.at(-1)});
+      const result = await api.inbox(params);
       if (current !== sequence) return;
+      if (notice.firstChild) notice.replaceChildren();
+      if (background && JSON.stringify(data) === JSON.stringify(result)) return;
+      const updateSources = !background || JSON.stringify([data.sources, data.automation])
+        !== JSON.stringify([result.sources, result.automation]);
       data = result;
-      notice.replaceChildren();
-      draw();
+      renderedQuery = query;
+      draw(updateSources);
     } catch (err) {
       if (current !== sequence) return;
+      if (background) return false;
       if (!data) list.replaceChildren();
       notice.replaceChildren(err.message, button("Повторить", refresh));
     } finally {
@@ -174,7 +191,7 @@ export function inboxView(root, ctx) {
   function checkConnectors() {
     if (!root.isConnected) return;
     if (document.hidden || !root.getClientRects().length) quiet = setTimeout(checkConnectors, 60000);
-    else refresh();
+    else refresh({keepInput:true});
   }
   refresh();
   return {refresh};

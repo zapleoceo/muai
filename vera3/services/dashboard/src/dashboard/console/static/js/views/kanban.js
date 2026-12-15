@@ -1,6 +1,7 @@
 /** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
+import { patchChildren } from "../patch.js";
 import { duration } from "../format.js";
 import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill } from "../ui.js";
 
@@ -44,7 +45,7 @@ function card(item, open) {
     item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     item.age_s !== null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
-  return h("li", {}, h("div", {
+  return h("li", { "data-key": JSON.stringify([item.room, item.task_id]) }, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
@@ -67,7 +68,8 @@ function projectFilter(items, prefs, change, projects) {
   const keys = [...items.map(projectOf), ...Object.keys(projects).map(projectKey)];
   const names = [...new Set(keys)].sort((a, b) => a.localeCompare(b, "ru"));
   if (prefs.project !== ALL_PROJECTS && !names.includes(prefs.project)) names.push(prefs.project);
-  const select = h("select", { "aria-label": "Проект", onchange: () => change({ project: select.value }) },
+  const select = h("select", { "aria-label": "Проект", "data-value": prefs.project,
+    onchange: () => change({ project: select.value }) },
     h("option", { value: ALL_PROJECTS }, "Все проекты"),
     ...names.map((name) => h("option", { value: name }, projectName(name) || "без проекта")));
   select.value = prefs.project;
@@ -94,6 +96,9 @@ function navigation(board) {
     onclick: () => jump(select.selectedIndex + 1) }, "›");
   const nav = h("div", { class: "kjump" }, prev, select, next);
   function sync() {
+    // При открытой карточке контейнер доски скрыт. Нулевая ширина не означает
+    // переход к первой колонке или исчезновение панели навигации.
+    if (!board.clientWidth) return;
     const range = board.scrollWidth - board.clientWidth;
     nav.hidden = range < 2;
     const index = nav.hidden ? 0 : Math.round((cols.length - 1) * board.scrollLeft / range);
@@ -107,7 +112,7 @@ function navigation(board) {
     if (!board.isConnected) observer.disconnect();
     else sync();
   });
-  observer.observe(board);
+  queueMicrotask(() => { if (board.isConnected) observer.observe(board); });
   return nav;
 }
 
@@ -122,7 +127,6 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     firstColumn = null;
     if (next.area) {
       saveArea(next.area);
-      reload();
       return;
     }
     prefs = { ...prefs, ...next };
@@ -130,19 +134,35 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     reload();
   }
 
-  function draw(groups, open, reload, doneCount, projects = {}) {
+  function draw(groups, open, reload, doneCount, projects = {}, mounted = null) {
     // область общая со сводкой: перечитывается на каждой перерисовке
     prefs = { area: loadArea(), project: loadProject() };
     const every = Object.values(groups).flat();
     const inChosen = every.filter((item) => inArea(item, prefs.area));
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
-    const board = h("div", { class: "board", onscroll: () => { scrollLeft = board.scrollLeft; } },
-      ...COLUMNS.map((col) => {
-        const items = shown.filter((item) => statusOf(item).group === col[0]);
-        const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
-        return column(col, items, open, total);
-      }));
+    const columns = COLUMNS.map((col) => {
+      const items = shown.filter((item) => statusOf(item).group === col[0]);
+      const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
+      return column(col, items, open, total);
+    });
+    if (mounted) {
+      // Обновляем только данные очереди. Соседние виджеты со своими запросами
+      // и наблюдатель прокрутки доски остаются на месте.
+      const toolbar = mounted.querySelector(".kbar");
+      patchChildren(toolbar, [areaSwitch(prefs.area, (area) => set({ area })),
+        projectFilter(inChosen, prefs, set, projects), toolbar.querySelector("[data-new-task]")]);
+      const board = mounted.querySelector(".board");
+      const options = mounted.querySelector(".kjump select").options;
+      columns.forEach((col, i) => {
+        const label = COLUMNS[i][1] + " · " + col.querySelector(".count").textContent;
+        if (options[i].textContent !== label) options[i].textContent = label;
+        patchChildren(board.children[i], [...col.childNodes]);
+      });
+      return [mounted.firstElementChild];
+    }
+    const board = h("div", { class: "board", onscroll: () => { if (board.clientWidth) scrollLeft = board.scrollLeft; } },
+      ...columns);
     queueMicrotask(() => {
       if (!board.isConnected) return;
       if (!scrolled && firstColumn) {

@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
-import { snapshot } from "../store.js";
+import { daySla, overviewData } from "../store.js";
 import { liveView } from "../view.js";
 
 function dayLabel(iso) {
@@ -30,7 +30,7 @@ function daysFinding(days, target) {
 
 export function slaView(root) {
   return liveView(root, async () => {
-    const [{ overview, sla: day }, week] = await Promise.all([snapshot(), api.sla(7)]);
+    const [overview, day, week] = await Promise.all([overviewData(), daySla(), api.sla(7)]);
     return { overview, day, week };
   },
     ({ overview, day, week }) => {

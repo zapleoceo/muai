@@ -538,6 +538,13 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     assert await status.get_attribute("title") == "на связи"
     await page.evaluate("window.__marker = 1")
     await summary.get_by_label("Ответ").fill("my.zap")
+
+    async def renamed_task(route):
+        card = await (await route.fetch()).json()
+        card["item"]["title"] = "Новое название"
+        await route.fulfill(json=card)
+
+    await page.route("**/api/tasks/main/T-held", renamed_task)
     await go(page, "office", "tasks")
     board = view(page, "tasks")
     await board.locator("[data-task='T-free']").wait_for()
@@ -547,6 +554,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     await board.locator("[data-task='T-live']").wait_for(timeout=15000)
     # сводка не пересоздавалась при переключении разделов: набранный ответ на месте
     await go(page, "office", "summary")
+    await summary.locator(".ask label").get_by_text("Новое название", exact=False).wait_for()
     assert await summary.get_by_label("Ответ").input_value() == "my.zap"
 
     await summary.get_by_label("Ответ").fill("")
@@ -949,3 +957,131 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
         await body.get_by_label("Источник события", exact=True).locator("option:checked").filter(
             has_text={"office": "Офис", "broker": "Брокер", "vera": "Вера"}[app]).wait_for(state="attached")
     assert errors == []
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_background_patch_keeps_board_card_and_cursor(served, chromium, width):
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]},
+                                         is_mobile=width == 375, has_touch=width == 375, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    page = await context.new_page()
+    page.set_default_timeout(10000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.add_init_script("""window.streams = [];
+      window.EventSource = class extends EventTarget {
+        constructor(url) { super(); this.url = url; streams.push(this); document.body.dataset.streams = streams.length; }
+        emit(type, id) { this.dispatchEvent(new MessageEvent(type, {lastEventId: String(id)})); }
+        close() { this.closed = true; }
+      };
+      window.emit = (type, id) => streams.at(-1).emit(type, id);
+      window.elFor = selector => document.querySelector(selector);
+    """)
+    calls = []
+    title = "До"
+    paused = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def queue(route):
+        active = "tab=active" in route.request.url
+        rows = [{"room": "main", "task_id": f"T-{i}", "state": "needs_owner", "asks_owner": True,
+                 "project": "P", "area": "personal", "title": f"Задача {i}", "age_s": 60} for i in range(40)]
+        rows[0]["task_id"] = "T-held"
+        rows[1]["title"] = title
+        if active and title == "Устарело":
+            paused.set()
+            await asyncio.wait_for(resume.wait(), 20)
+        await route.fulfill(json={"items": rows if active else [], "done_day": {"all": 0}})
+
+    async def detail(route):
+        card = await (await route.fetch()).json()
+        card["item"]["title"] = title
+        card["events"] = [dict(card["events"][0], id=i, kind="progress", text=f"Шаг {i}") for i in range(25)]
+        if title == "Закрыто":
+            card["questions"] = []
+        await route.fulfill(json=card)
+
+    await page.route("**/api/queue?*", queue)
+    await page.route("**/api/tasks/main/T-held", detail)
+    page.on("request", lambda req: calls.append(req.url.split("/api/")[1]) if "/api/" in req.url else None)
+    await page.goto(f"{served}/console/#tasks")
+    board = view(page, "tasks")
+    row = board.locator("[data-task=T-held]")
+    await row.wait_for()
+    await page.evaluate("emit('hello', 10)")
+    project = board.get_by_label("Проект", exact=True)
+    await project.select_option("P")
+    await board.locator("select[data-value=P]").wait_for()
+    # Дожидаемся первичного расчёта стрелок навигации через ResizeObserver.
+    await page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+    await project.focus()
+    await page.evaluate("""() => {
+      window.board = elFor('.board');
+      window.item = elFor('[data-task=T-held]');
+      window.changes = 0;
+      new MutationObserver(records => { window.changes += records.length; })
+        .observe(elFor('[data-view=tasks]'), {subtree:true, attributes:true, childList:true, characterData:true});
+    }""")
+    calls.clear()
+    async with page.expect_response("**/api/queue?tab=done"):
+        await page.evaluate("emit('change', 11); emit('change', 11)")
+    await page.wait_for_load_state("networkidle")
+    assert sorted(calls) == ["queue?tab=active", "queue?tab=done"]
+    assert await project.evaluate("el => document.activeElement === el && changes === 0 && board.isConnected")
+    if width == 375:
+        await board.get_by_label("Колонка доски").select_option("done")
+        await board.locator("[data-column=done].current").wait_for()
+        await page.evaluate("window.leftBefore = board.scrollLeft")
+        assert await page.evaluate("leftBefore > 0")
+    await page.evaluate("elFor('.content').scrollTop = 150")
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
+    await row.evaluate("el => el.click()")
+    card = page.locator("[data-card='task:main:T-held']")
+    field = card.get_by_label("Ответ", exact=True)
+    await field.fill("Черновик")
+    await field.evaluate("""el => {
+      window.field = el;
+      el.setSelectionRange(2, 4);
+      window.content = elFor('.inspector');
+      content.scrollTop = 150;
+      window.topBefore = content.scrollTop;
+      elFor('[data-card] details').open = true;
+    }""")
+    assert await page.evaluate("topBefore > 0")
+    title = "Устарело"
+    await page.evaluate("emit('change', 12)")
+    await asyncio.wait_for(paused.wait(), 8)
+    title = "После"
+    await page.evaluate("streams[0].onerror(); streams[0].onerror()")
+    await page.locator("body[data-streams='2']").wait_for(state="attached")
+    assert await page.evaluate("streams[0].closed && streams[1].url === 'api/stream?after=12'")
+    async with page.expect_response("**/api/queue?tab=active"):
+        await page.evaluate("emit('hello', 12); emit('resync', 14); emit('change', 14)")
+    await board.locator("[data-task=T-1]").get_by_text("После", exact=True).wait_for(state="attached")
+    async with page.expect_response("**/api/queue?tab=active"):
+        resume.set()
+    await page.wait_for_load_state("networkidle")
+    assert await board.locator("[data-task=T-1] .title").inner_text() == "После"
+    assert await card.locator("h1").inner_text() == "После"
+    assert await field.input_value() == "Черновик"
+    assert await field.evaluate("""el => el === field && document.activeElement === el &&
+      el.selectionStart === 2 && el.selectionEnd === 4 && elFor('[data-card] details').open &&
+      board.isConnected && item.isConnected && content.scrollTop === topBefore""")
+    assert await project.input_value() == "P"
+    assert page.url.endswith("#task:main:T-held")
+    assert await board.locator("[data-task]").count() == 40
+    assert await page.evaluate("streams.length") == 2
+    # Поздний коммит с тем же курсором. Закрытый вопрос оставляет черновик для копирования.
+    title = "Закрыто"
+    await page.evaluate("emit('change', 14)")
+    await card.get_by_role("heading", name="Закрыто", exact=True).wait_for()
+    assert await field.evaluate("el => el === field && el.readOnly && el.value === 'Черновик'")
+    assert await card.get_by_role("button", name="Ответить", exact=True).is_disabled()
+    await page.get_by_role("button", name="Назад", exact=True).click()
+    await row.wait_for()
+    assert await page.evaluate("elFor('.content').scrollTop") == 150
+    if width == 375:
+        assert await page.evaluate("board.scrollLeft === leftBefore")
+        assert await board.get_by_label("Колонка доски").input_value() == "done"
+    assert errors == []
+    await context.close()

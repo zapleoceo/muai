@@ -16,17 +16,17 @@ export function tasksView(root, ctx) {
     const projects = doneProjects?.[area] ?? {};
     const doneCount = project === null ? doneDay?.[area]
       : Object.hasOwn(projects, project) ? projects[project] : 0;
-    const base = { groups, projects, doneCount };
+    const base = { area, project, groups, projects, doneCount };
     if (!doneCount || (area === "all" && project === null)) return base;
     const listed = groups.done.filter((item) => inArea(item, area)
       && (project === null || (item.project || "") === project)).length;
     if (listed >= doneCount) return base;
     const page = await api.queue("done", area === "all" ? null : area, project);
     const done = page.items.filter((item) => item.closed_24h);
-    return { groups: { ...groups, done }, projects, doneCount: page.done_day[area] };
+    return { ...base, groups: { ...groups, done }, doneCount: page.done_day[area] };
   }
-  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload) =>
-    board.draw(groups, ctx.open, reload, doneCount, projects));
+  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload, mounted) =>
+    board.draw(groups, ctx.open, reload, doneCount, projects, mounted));
   return {
     ...view,
     aim: (params) => {
