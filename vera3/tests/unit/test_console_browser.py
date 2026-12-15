@@ -847,6 +847,87 @@ async def test_project_picker_reaches_omitted_closures(served, chromium, sqlite_
     assert not errors
 
 
+@pytest.mark.parametrize("width", [320, 375, 1280])
+async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(WIDTHS, width, 830)
+    calls = [60, 145, 85, 210, 120, 160, 260]
+    daily = [{"day": f"2026-12-0{i}", "calls": n, "tokens_in": n*120, "tokens_out": n*42,
+              "cost_usd": n/50, "cache_read_tokens": n*48, "cache_hit_ratio": 0.4}
+             for i, n in enumerate(calls, 1)]
+    total = {k: sum(day[k] for day in daily) for k in ("calls", "cost_usd", "tokens_in", "tokens_out", "cache_read_tokens")}
+    monkeypatch.setitem(STUDIO, "usage", {
+        "from": "2026-12-01", "to": "2026-12-08", "total": {**total, "cache_hit_ratio": 0.4},
+        "limits": {"today_usd": 5.2, "daily_cap_usd": 12, "month_usd": 20.8, "monthly_cap_usd": 60},
+        "by_day": daily, "by_workflow": [{"workflow": "daily-report", **total}],
+        "by_capability": [{"capability": name, "calls": n, "cost_usd": n/50, "tokens_in": n*120, "tokens_out": n*42}
+                          for name, n in [("chat:smart", 480), ("chat:fast", 265), ("embedding", 137),
+                                          ("transcription", 90), ("speech", 68)]],
+    })
+    models = [{**STUDIO["models"][0], "name": "Atlas", "id": "codex-sub/atlas"},
+              {"name": "Orion", "id": "cloud/orion", "owned_by": "cloud", "capabilities": ["vision"],
+               "billing_type": "api", "price": {"input_usd_per_mtok": 1, "output_usd_per_mtok": 3}},
+              {"name": "Whisper", "id": "local/whisper", "owned_by": "local", "billing_type": "local",
+               "capabilities": ["transcription"]}]
+    monkeypatch.setitem(STUDIO, "models", models)
+    job = {"agent": "atlas", "version": 2, "job_id": 45, "status": "done", "model": "Atlas",
+           "created_at": "2026-12-07T08:15:00Z", "started_at": "2026-12-07T08:15:02Z",
+           "completed_at": "2026-12-07T08:15:08Z", "retry_count": 1}
+    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [job, {**job, "job_id": 44, "status": "error"},
+                                                {**job, "job_id": 43, "status": "done"}], "next_cursor": "abc_2"})
+    monkeypatch.setitem(STUDIO, "jobs/45", {**job, "tokens_in": 145, "tokens_out": 31, "latency_ms": 6000})
+    page, errors = await open_console(chromium, served, width, "#broker")
+    page.set_default_timeout(6000)
+    app = window(page, "broker")
+    content = app.locator(".content")
+    panel = app.locator(".inspector")
+    await content.locator(".chart").wait_for()
+    await shot(page, f"{width}-broker-usage")
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await content.get_by_text("Сценарии").click()
+    await content.get_by_text("daily-report").wait_for()
+    async with page.expect_request("**/studio/usage?start=*&end=*"):
+        await content.get_by_text("7 дней", exact=True).click()
+    await content.get_by_text("Даты", exact=True).click()
+    await panel.locator("input").first.fill("2026-12-03")
+    async with page.expect_request("**/usage?start=2026-12-03&end=2026-12-08"):
+        await panel.get_by_text("Применить").click()
+    async with page.expect_download() as download:
+        await content.get_by_text("Дни в CSV").click()
+    path = await (await download.value).path()
+    assert len(path.read_text().splitlines()) == 8 and "daily-report" not in path.read_text()
+    await app.locator("[data-section=models]").click()
+    await content.get_by_text("Orion", exact=True).wait_for()
+    await shot(page, f"{width}-broker-models")
+    await content.get_by_text("Провайдеры", exact=True).click()
+    await content.get_by_role("button", name="cloud API").click()
+    assert await content.get_by_label("Провайдер", exact=True).input_value() == "cloud"
+    await content.get_by_text("Сбросить").click()
+    await content.get_by_label("Возможность").select_option("vision")
+    assert await content.locator(".record").count() == 1
+    await content.get_by_text("Orion", exact=True).click()
+    await panel.get_by_text("Копировать ID").wait_for()
+    await panel.get_by_label("Закрыть карточку").click()
+    await app.locator("[data-section=jobs]").click()
+    await content.get_by_text("№45 · atlas").wait_for()
+    await shot(page, f"{width}-broker-jobs")
+    await content.get_by_text("№45 · atlas").click()
+    await panel.get_by_text("145 / 31").wait_for()
+    await panel.get_by_text("Ожидание", exact=True).wait_for()
+    await panel.get_by_label("Закрыть карточку").click()
+    async with page.expect_request("**/jobs?cursor=abc_2"):
+        await content.get_by_text("Дальше").click()
+    await content.get_by_text("Страница 2").wait_for()
+    async with page.expect_request("**/jobs?status=error"):
+        await content.get_by_label("Статус запуска").select_option("error")
+    await content.get_by_text("Страница 1").wait_for()
+    await app.locator("[data-section=pool]").click()
+    await content.get_by_text("Подписки", exact=True).wait_for()
+    await shot(page, f"{width}-broker-pool")
+    assert await content.locator("a[rel='noopener noreferrer']").count() == 8
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    assert not errors
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
     monkeypatch.setitem(STUDIO["runtime"], "hourly", 0)
