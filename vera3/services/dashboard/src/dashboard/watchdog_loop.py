@@ -2,7 +2,8 @@
 
 Сторож карточек (`office.janitor`) идёт в этом же цикле, но раз в JANITOR_EVERY:
 он спрашивает публичный GitHub, а у того без токена 60 запросов в час.
-Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало."""
+Приём почты (`office.mail_intake`: CI за `OFFICE_MAIL_INTAKE=on`, обычные письма за
+`OFFICE_MAIL_ROUTE=on`) — каждый проход: писем мало."""
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +12,7 @@ from contextlib import suppress
 
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
+from vera_shared.office.mail_intake.mail_service import run_once as mail_route_once
 from vera_shared.room.watchdog import run_once
 
 log = logging.getLogger(__name__)
@@ -46,13 +48,15 @@ async def janitor_pass() -> None:
 
 
 async def mail_intake_pass() -> None:
-    """Сбой приёма входящих не останавливает сторожа: курсор стоит, письмо разберётся позже."""
-    try:
-        await mail_intake_once()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("office mail intake pass crashed")
+    """Сбой приёма почты не останавливает сторожа: курсор стоит, письмо разберётся позже.
+    Ветки CI и обычных писем независимы — падение одной не держит другую."""
+    for name, step in (("ci", mail_intake_once), ("mail", mail_route_once)):
+        try:
+            await step()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("office mail intake %s pass crashed", name)
 
 
 def start_watchdog() -> asyncio.Task[None]:
