@@ -55,7 +55,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["people", "org", "flows", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["tasks", "summary", "executors", "sla", "settings", "events", "sites", "cloudflare"]
+OFFICE_SECTIONS = ["inbox", "tasks", "summary", "executors", "sla", "settings", "events", "sites", "cloudflare"]
 
 
 @pytest_asyncio.fixture
@@ -100,7 +100,7 @@ async def studio_api(route) -> None:
     await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
 
-async def open_console(browser, base: str, width: int, fragment: str = ""):
+async def open_console(browser, base: str, width: int, fragment: str = "#summary"):
     context = await browser.new_context(viewport={"width": width, "height": WIDTHS[width]},
                                         reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(),
@@ -517,7 +517,8 @@ async def test_sign_in_code_from_the_fragment_opens_the_console_once(served, chr
     page = await context.new_page()
     page.on("request", lambda r: requested.append(r.url))
     await page.goto(f"{served}/console/auth/callback#code={code}")
-    await page.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    await view(page, "inbox").get_by_role("heading", name="Входящие").wait_for()
+    assert page.url.endswith("#inbox")
     assert page.url.split("#")[0] == f"{served}/console/"
     assert "code=" not in page.url
     assert not any("code=" in url.split("#")[0] for url in requested)
