@@ -23,7 +23,7 @@ async def _put(get_session, chat_id, direction, *, source="telegram", n=1):
                 source_event_id=f"{source}:{chat_id}:{direction}:{i}:{id(s)}",
                 category="message", content_text="привет",
                 occurred_at=_T0,
-                metadata_={"chat_id": chat_id, "direction": direction},
+                metadata_={"chat_id": chat_id, "chat_type": "user", "direction": direction},
             ))
 
 

@@ -144,6 +144,7 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
                 "occurred_at": msg.date.replace(tzinfo=None),
                 "metadata_": {
                     "chat_id": dialog.id,
+                    "chat_type": type(entity).__name__.lower(),
                     "chat_title": chat_title,
                     "chat_kind": chat_kind,
                     "sender_id": sender.id if sender else None,

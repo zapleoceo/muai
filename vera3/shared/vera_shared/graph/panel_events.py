@@ -29,6 +29,7 @@ from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.ingest.envelope import HEADER_SEPARATOR, message_body
 from vera_shared.ingest.quotes import strip_quoted
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_peer import chat_filter
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -88,8 +89,9 @@ def queries_for(source: str, identifier: str, limit: int) -> list[tuple[str, dic
               {"key": key, "n": limit})]
     if source == "telegram":
         since = utc_naive_now() - timedelta(days=DM_WINDOW_DAYS)
-        found.append((_SELECT + "source = 'telegram' AND metadata->>'chat_id' = :key "
-                      "AND occurred_at > :since" + _TAIL, {"key": key, "since": since, "n": limit}))
+        scope, binds = chat_filter(key)
+        found.append((_SELECT + "source = 'telegram' AND " + scope
+                      + " AND occurred_at > :since" + _TAIL, {**binds, "since": since, "n": limit}))
     return found
 
 

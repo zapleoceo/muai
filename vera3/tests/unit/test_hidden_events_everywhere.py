@@ -31,7 +31,7 @@ async def test_chat_activity_ignores_hidden_messages(sqlite_db):
             s.add(EventRow(source="telegram", source_event_id=f"m{i}", category="message",
                            content_text="hi", occurred_at=datetime(2026, 8, 27),
                            triage_status=status,
-                           metadata_={"chat_id": 7, "direction": "sent"}))
+                           metadata_={"chat_id": 7, "chat_type": "user", "direction": "sent"}))
     assert await chat_activity.own_message_count(7) == 2
     chat_activity.forget()
 

@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import importlib.util
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -43,6 +43,8 @@ async def _event(get_session, *, chat_id, chat_kind, media_kind, status,
     from vera_shared.db.models import EventRow
     meta = {"chat_id": chat_id, "chat_kind": chat_kind,
             "media_kind": media_kind, "direction": direction}
+    if chat_kind == "group":
+        meta["chat_type"] = "chat"
     if recognition:
         meta["media_recognition"] = recognition
     if skip_reason:
@@ -96,6 +98,16 @@ class TestSweep:
             _wire(mp, requeue, sqlite_db)
             dropped = await requeue.sweep(min_own=5, dry_run=False)
         assert dropped == {"no_participation": 1}
+
+    @pytest.mark.asyncio
+    async def test_private_activity_does_not_count_for_same_numbered_group(self, sqlite_db, requeue):
+        await _event(sqlite_db, chat_id=21, chat_kind="group",
+                     media_kind="photo", status="media_pending")
+        await _event(sqlite_db, chat_id=21, chat_kind="private", media_kind=None,
+                     status="done", direction="sent")
+        with pytest.MonkeyPatch.context() as mp:
+            _wire(mp, requeue, sqlite_db)
+            assert await requeue.sweep(min_own=1, dry_run=False) == {"no_participation": 1}
 
     @pytest.mark.asyncio
     async def test_keeps_real_correspondence(self, sqlite_db, requeue):
@@ -335,8 +347,6 @@ class TestMeasure:
     @pytest.mark.asyncio
     async def test_writes_both_numbers_for_the_dashboard(self, sqlite_db, requeue):
         # set_control пишет raw-SQL с now() (Postgres) — даём SQLite аналог
-        from datetime import datetime, timezone
-
         import vera_shared.db.engine as engine_mod
         from sqlalchemy import event
         from vera_shared.control import get_control
@@ -344,7 +354,7 @@ class TestMeasure:
         @event.listens_for(engine_mod._engine.sync_engine, "connect")
         def _register_now(dbapi_conn, _rec):
             dbapi_conn.create_function(
-                "now", 0, lambda: datetime.now(timezone.utc).isoformat())
+                "now", 0, lambda: datetime.now(UTC).isoformat())
 
         await engine_mod._engine.dispose()   # пул создан до регистрации
 
