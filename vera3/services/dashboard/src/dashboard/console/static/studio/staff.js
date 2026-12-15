@@ -125,8 +125,14 @@ function org(ctx){
   return box("stack",h("h2",{},"Связи профилей Studio"),
     box("tree",...tree(null)),h("h3",{},"Разрешённые передачи"),...ctx.agents.map(a=>box("row wrap",button(a.name,()=>profile(ctx,a,"settings"),"text"),icon("next",15),a.policy.peers.length?chips(ctx,a.policy.peers):sub("Только владельцу"))));
 }
-function access(ctx){
+async function access(ctx){
+  const runtime=await ctx.load("studio/runtime");
   return box("pad",heading("Коннекторы",button("Хаб Веры",()=>ctx.open("hub"),"plain","links")),
+    box("row wrap",button("Все входящие",()=>ctx.open("inbox"),"primary","jobs"),
+      button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
+    box("dual",...runtime.sources.map(s=>box("tile stack",
+      box("row between",h("h3",{},s.title),span(s.broken?"Нет связи":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
+    h("h3",{},"Данные для агентов"),
     !ctx.agents.length?empty("Пока нет профилей Studio с настроенными подключениями."):sub("Агент получает сводку при запуске. Нажмите на имя для изменения прав. Действия агента настраиваются в разделе «Инструменты»."),
     ctx.agents.length>0&&box("dual",...Object.entries(channels).map(([k,[title,hint]])=>{
       const ids=ctx.agents.filter(a=>a.policy.sources.includes(k)).map(key);

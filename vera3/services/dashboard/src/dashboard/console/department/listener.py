@@ -25,7 +25,7 @@ Accept = Callable[[str, str, str, st.Row], Awaitable[Any]]
 _KINDS = {
     "office": ("created", "claimed", "progress", "blocked", "unblocked", "question", "answered",
                "done", "cancelled", "lease_expired", "ci_failed"),
-    "vera": ("telegram", "gmail", "slack", "instagram", "trello", "voice"),
+    "vera": ("telegram", "gmail", "whatsapp", "slack", "instagram", "trello", "voice"),
     "broker": ("usage",),
 }
 

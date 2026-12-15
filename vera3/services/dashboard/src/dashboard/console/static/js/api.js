@@ -24,6 +24,12 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
+  inbox: (options = {}) => {
+    const query = new URLSearchParams();
+    for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
+    return request("api/inbox?" + query);
+  },
+  inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
   queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);

@@ -1,0 +1,83 @@
+"""Память и действие — разные решения. Факты и оценка уже вычислены brain-triage."""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from vera_shared.ingest_policy import (
+    is_ignored_chat,
+    is_ignored_sender,
+    is_ignored_slack_channel,
+)
+from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
+from vera_shared.redact_view import redact_view
+
+from dashboard.console.areas import load_rules
+
+NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
+         "whatsapp": "WhatsApp", "slack": "Slack", "instagram": "Instagram", "trello": "Trello",
+         "voice": "Голос", "voice_command": "Голосовые команды", "claude": "Claude",
+         "claude_chat": "Чаты Claude", "dot": "Dot", "perplexity": "Perplexity"}
+VERA = ("manual", "vera_memory", "vera_chat", "vera")
+CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera")))
+MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
+Row = dict[str, Any]
+
+
+def channel(source: str) -> str:
+    return "vera" if source in VERA else source
+
+
+def visible(row: Row) -> bool:
+    source, meta = row["source"], row["meta"] or {}
+    if source in MESSENGERS and (meta.get("direction") in ("sent", "outgoing")
+                                 or meta.get("author_role") == "self" or meta.get("from_me")):
+        return False
+    if source == "telegram":
+        return not (is_owner(meta.get("sender_id")) or is_ignored_sender(meta.get("sender_username") or "")
+                    or is_ignored_chat(meta.get("chat_username") or "", meta.get("chat_title") or ""))
+    if source == "slack" and meta.get("channel_kind") != "im":
+        extra = frozenset(x.strip().lower() for x in os.getenv("SLACK_DENY_CHANNELS", "").split(","))
+        return not is_ignored_slack_channel(meta.get("channel_name") or "", extra)
+    return True
+
+
+def work(row: Row, chats: set[str]) -> bool:
+    if row["source"] == "slack" or load_rules().is_work_project(row["project"]):
+        return True
+    account = (row["account"] or "").casefold()
+    if any(p.strip("%") in account for p in ACCOUNT_RULES["itstep"]):
+        return True
+    chat = (row["meta"] or {}).get("chat_id")
+    if row["source"] == "telegram" and chat is not None:
+        try:
+            return str(chat_key(chat)) in chats or str(chat) in chats
+        except (ValueError, TypeError):
+            return True
+    return False
+
+
+def signals(row: Row) -> list[Row]:
+    return [s for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)]
+
+
+def classify(row: Row, chats: set[str]) -> tuple[str, str]:
+    if work(row, chats):
+        return "work", "IT STEP · рабочие поручения ведутся в Jira"
+    if row["status"] != "done":
+        return "pending", "Ошибка разбора" if row["status"] == "error" else "Вера разбирает сообщение"
+    if row.get("receipt"):
+        receipt = row["receipt"]
+        return receipt["decision"], receipt["reason"]
+    if (row["triage"] or {}).get("needs_action") is True:
+        return "action", "Вера отметила необходимость реакции. Ожидает разбора диспетчером"
+    if row["project"] == "news" or (row["importance"] == 0 and not signals(row)):
+        return "noise", "Рассылка или фоновое событие без поручения"
+    return "memory", "Вера сохранила событие. Действий не требуется"
+
+
+def preview(row: Row) -> tuple[str, str]:
+    body = redact_view(row["content"] or "")[:2400].strip()
+    summary = next((s["summary"] for s in signals(row) if isinstance(s.get("summary"), str)), "")
+    title = redact_view(summary).strip() or " ".join(body.split())
+    return title[:145] or NAMES[channel(row["source"])], body

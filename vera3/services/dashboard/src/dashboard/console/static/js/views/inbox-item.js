@@ -61,6 +61,7 @@ export function inboxItem(row, source, actions) {
   }}, icon("plus", 16), "Поставить в очередь");
   const detail = h("div", {class:"inbox-body"}, row.title && h("h3", {}, row.title),
     row.text && row.text !== row.title && note(row.text), path(row),
+    /^[0-9]+$/.test(row.id) && h("a", {href:"https://dima.veranda.my/events/"+row.id, target:"_blank", rel:"noreferrer"}, "Открыть в Вере"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create, error);
   return h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);

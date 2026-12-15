@@ -38,7 +38,7 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
     room = office_room()
     row, created = await open_task(room=room, task_id=task_id, agent="office_dashboard", title=title,
                                    project=body.project, priority=body.priority, paths=None,
-                                   auto_pickup=False, next_action=goal)
+                                   auto_pickup=False, next_action=goal, responsible="PM_Astra_Acer")
     if not created and (row["created_by"], row["title"], row["project"], row["priority"],
                         row["next_action"]) != ("office_dashboard", title, body.project, body.priority, goal):
         raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь")
