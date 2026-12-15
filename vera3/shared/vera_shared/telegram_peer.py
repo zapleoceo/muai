@@ -7,6 +7,17 @@ from typing import Any
 _CHANNEL_SHIFT = 10**12
 
 
+def reply_metadata(message: Any) -> dict[str, int | bool]:
+    """Только ссылка внутри того же диалога. Не сохраняем номер из чужого чата."""
+    header = getattr(message, "reply_to", None)
+    if header is None:
+        return {}
+    if getattr(header, "reply_to_peer_id", None) is not None:
+        return {"external_reply": True}
+    mid = getattr(header, "reply_to_msg_id", None)
+    return {"reply_to_msg_id": mid} if type(mid) is int and mid > 0 else {}
+
+
 def marked_chat_id(meta: dict[str, Any]) -> int | None:
     """One id per chat, as dialog.id: accept old raw IDs with an explicit peer type."""
     raw = meta.get("chat_id")

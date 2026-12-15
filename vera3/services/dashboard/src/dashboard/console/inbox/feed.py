@@ -9,7 +9,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import repo
+from dashboard.console.inbox import ci, repo
 from dashboard.console.inbox.policy import (
     CHANNELS,
     VERA,
@@ -53,6 +53,7 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
 
 async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict]:
     tabs = await load_tabs(now)
+    decisions = await repo.direct_decisions()
     rows, lookup = [], {}
     for tab in ("me", "work", "done"):
         for raw in tabs[tab]:
@@ -62,7 +63,9 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
             key = item.task_id
             task = {"task_id": key, "room": item.room, "title": item.title,
                     "holder": (item.holder.session or item.holder.agent) if item.holder else None,
-                    "state": item.state, "responsible": item.responsible}
+                    "state": item.state, "state_label": item.state_label,
+                    "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
+                    if raw.row.last_progress_at else None}
             if item.room == office_room():
                 lookup[key] = task
             if tab != "done":
@@ -80,7 +83,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
             rows.append({"id": f"office:{item.room}:{key}", "at": _iso(at), "source": "office",
                          "title": item.title, "text": item.progress_text or item.next_step or "",
                          "decision": "action", "importance": None, "project": item.project,
-                         "topics": [], "context": [], "reason": item.state_label,
+                         "topics": [], "context": [], "reason": decisions.get(key, item.state_label),
                          "memory": "Ход работы сохранён в карточке Офиса", "task": task, "can_create": False})
     return rows, lookup
 
@@ -106,7 +109,9 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
                         "title": title, "text": body, "decision": label, "importance": row["importance"],
                         "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
-                        "reason": reason, "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}"})
+                        "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
+                        "ci_notice": ci.ci_notice(row),
+                        "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}"})
             if len(out) > PAGE:
                 return out, None
         if len(page) < 175:
@@ -136,7 +141,8 @@ async def _enrich(items: list, lookup: dict) -> None:
             m["task"] = None
         if m["task"]:
             m["decision"] = "action"
-        m["can_create"] = key not in tasks and not m["task"] and m["decision"] not in ("work", "pending")
+        m["can_create"] = (not m.pop("ci_notice") and key not in tasks and not m["task"]
+                           and m["decision"] not in ("work", "pending"))
 
 
 async def inbox(source: str, decision: str, q: str, before: str) -> Row:

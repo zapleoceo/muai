@@ -102,8 +102,10 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
         at = await repo.lock_cursor(s, CONSUMER)
         if at is not None and at >= event_id:
             return "duplicate"
-        if await repo.seen(s, key):
-            decision, tasks = "duplicate", []
+        prior = await repo.seen(s, key)
+        if prior is not None:
+            decision = "duplicate"
+            tasks = list(prior.task_ids) if prior.decision in ("notified", "card_opened") else []
         elif v is None or v.skip:
             decision, tasks, reason = "ignored", [], reason or (v.skip if v else None)
         else:
@@ -111,6 +113,8 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
         if decision != "duplicate":
             await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
                                 task_ids=tasks, now=now)
+        if not dry:
+            await repo.bind_attempt(s, event_id, key, tasks, now)
         await repo.set_cursor(s, CONSUMER, event_id, now)
     return decision
 
