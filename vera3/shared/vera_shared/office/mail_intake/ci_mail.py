@@ -9,7 +9,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-_SENDER = re.compile(r"(?:^|<)\s*notifications@github\.com\s*>?\s*$", re.I)
+_SENDER = re.compile(
+    r'(?:notifications@github\.com|(?:[^<>,\r\n"]*|"[^"\r\n]*"\s*)<\s*notifications@github\.com\s*>)',
+    re.I)
 _SUBJECT = re.compile(
     r"^\[(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] (?:PR )?[Rr]un failed: .+$")
 _RUN_URL = re.compile(
@@ -23,12 +25,22 @@ class CiMail:
     run_id: int
 
 
-def parse_ci_mail(metadata: dict[str, Any] | None, text: str) -> CiMail | None:
-    """None — не письмо GitHub о падении прогона или в нём нет ссылки на прогон того же репо."""
-    meta = metadata or {}
-    subject = _SUBJECT.match(str(meta.get("subject") or "").strip())
-    if not _SENDER.search(str(meta.get("from") or "").strip()) or subject is None:
+def failure_repo(sender: str | None, subject: str | None) -> str | None:
+    """Репозиторий из заголовков уведомления, до чтения текста."""
+    if not _SENDER.fullmatch(str(sender or "").strip()):
         return None
-    repo = subject["repo"].lower()
+    match = _SUBJECT.match(str(subject or "").strip())
+    return match["repo"].lower() if match else None
+
+
+def parse_ci_mail(metadata: dict[str, Any] | None, text: str) -> CiMail | None:
+    """Разбор уже имеющегося письма."""
+    meta = metadata or {}
+    repo = failure_repo(meta.get("from"), meta.get("subject"))
+    return run_from_text(repo, text) if repo else None
+
+
+def run_from_text(repo: str, text: str) -> CiMail | None:
+    """Ссылка должна вести на прогон того же репозитория, что в теме."""
     run = next((m for m in _RUN_URL.finditer(text) if m["repo"].lower() == repo), None)
     return None if run is None else CiMail(repo=repo, run_id=int(run["run"]))
