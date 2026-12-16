@@ -81,3 +81,19 @@ async def test_hello_includes_rules_only_after_authorized_enrollment(monkeypatch
     assert rules["version"] >= 1 and rules["text"]
     assert rules["sha256"] == sha256(rules["text"].encode("utf-8")).hexdigest()
     assert "in_reply_to" in rules["text"] and "fencing_token" in rules["text"]
+
+
+def test_inbox_policy_precedes_project_work_in_both_entry_points():
+    from vera_mcp import office_rules
+    from vera_mcp.server import ROOM_INSTRUCTIONS
+
+    policy = office_rules.INBOX_POLICY
+    rules = office_rules.snapshot()
+    assert rules["version"] == 2
+    assert f"Версия {rules['version']}." in rules["text"]
+    assert ROOM_INSTRUCTIONS.startswith(policy)
+    assert rules["text"].count(policy) == 1
+    assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
+    assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
+    assert "до вывода текста" in policy and "только в своём курсоре" in policy
+    assert "по прямому поручению владельца" in policy
