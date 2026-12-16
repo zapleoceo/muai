@@ -41,7 +41,7 @@ async def test_registry_and_access(sqlite_db, monkeypatch):
         assert (await c.post(STOP, json=CONFIRM)).status_code == 401
     async with client(app) as c:
         rows = await _rows(c)
-        assert set(rows) == {"slack", "gmail", "telegram", "instagram", "trello", "whatsapp", "zalo"}
+        assert set(rows) == {"slack", "gmail", "telegram", "instagram", "trello", "whatsapp", "zalo", "listener"}
         assert rows["whatsapp"]["state"] == "new" and rows["zalo"]["state"] == "unsupported"
         assert rows["trello"]["state"] == "manual"
         assert all(not rows[key].get("connect") for key in ("trello", "gmail", "telegram", "whatsapp", "zalo"))
@@ -121,6 +121,7 @@ async def test_signal_and_failure_isolation(sqlite_db, monkeypatch):
         rows = await _rows(c)
         assert rows["slack"]["state"] == "unknown" and not rows["slack"]["connect"]
         assert rows["whatsapp"]["state"] == "pairing"
+        assert rows["whatsapp"]["last_seen"] == data["updated_at"]
         assert (await sources.whatsapp_state())[0] is False
         data["state"] = "connected"
         assert (await sources.whatsapp_state())[0] is True

@@ -8,19 +8,20 @@ from dashboard.console.studio_team import state as st
 from dashboard.source_state import PROVIDERS, state_of
 
 
-async def whatsapp_signal() -> tuple[str, int]:
+async def whatsapp_signal() -> tuple[str, int, str | None]:
     status = await st.find("connector", "whatsapp")
     if not status:
-        return "new", 0
-    lag = (datetime.now(UTC) - datetime.fromisoformat(status["updated_at"])).total_seconds()
+        return "new", 0, None
+    seen = datetime.fromisoformat(status["updated_at"])
+    lag = (datetime.now(UTC) - seen).total_seconds()
     if lag > 300 or lag < -60:
-        return "stale", 0
-    return status["state"], status.get("pending", 0)
+        return "stale", 0, seen.isoformat()
+    return status["state"], status.get("pending", 0), seen.isoformat()
 
 
 async def whatsapp_state() -> tuple[bool | None, str]:
     try:
-        state, pending = await whatsapp_signal()
+        state, pending, _ = await whatsapp_signal()
     except Exception:
         return None, "Статус Acer недоступен"
     if state == "new":

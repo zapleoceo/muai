@@ -28,6 +28,8 @@ const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
   connectors: () => request("api/connectors"),
+  listener: (mode, id, data) => post("api/connectors/listener/" +
+    (mode === "approve" ? "approve" : enc(id) + "/" + mode), id && mode === "approve" ? {...data, expected:id} : data),
   disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
   inbox: (options = {}) => {
     const query = new URLSearchParams();

@@ -151,6 +151,64 @@ async def go(page, app: str, section: str) -> None:
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_listener_devices(served, chromium, sqlite_db, width):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from test_console_devices import approval, proof
+
+    page, errors = await open_console(chromium, served, width, "#connectors")
+    page.set_default_timeout(7000)
+    section = view(page, "connectors")
+    await section.get_by_text("Облако · Google API").wait_for()
+    await section.get_by_text("Сервер · Telegram MTProto").wait_for()
+    await section.get_by_text("Нет привязки к пульту", exact=True).wait_for()
+    first, second = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+
+    async def submit(key):
+        form = section.locator(".connector-form")
+        await form.get_by_label("Код установки").fill(approval(key)["code"])
+        await form.get_by_label("Имя устройства").fill("Demo")
+        await form.get_by_label("Модель").fill("Notebook")
+        await form.get_by_text("Подтвердить устройство").click()
+        await form.wait_for(state="detached")
+        await section.get_by_text("Ждём сигнал", exact=True).first.wait_for()
+        reply = await page.request.post(served + "/console/listener/signal", data=proof(key))
+        assert reply.status == 204
+        await section.get_by_text("Обновить статус").click()
+        await section.get_by_text("Ждём сигнал", exact=True).first.wait_for(state="detached")
+
+    for key in (first, second):
+        await section.get_by_text("Добавить Listener").click()
+        await submit(key)
+    cards = section.locator('article[data-connector^="listener-"]')
+    assert await cards.count() == 2
+    assert len(set(await cards.locator("h2").all_text_contents())) == 2
+    selected = await cards.first.get_attribute("data-connector")
+    await section.get_by_role("combobox").select_option(selected)
+    card = section.locator('[data-connector="' + selected + '"].chosen')
+    await card.locator("summary").click()
+    await card.get_by_text("Подтверждено владельцем").wait_for()
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await card.evaluate("el => el.scrollIntoView({block:'start'})")
+    await shot(page, f"{width}-listener-devices")
+    await card.get_by_text("Переименовать").click()
+    await section.get_by_label("Имя устройства").fill("Office")
+    await section.get_by_text("Сохранить название").click()
+    await card.get_by_role("heading", name="Listener · Office").wait_for()
+    await card.get_by_role("button", name="Отключить от пульта").click()
+    await section.locator("form").get_by_role("button", name="Отключить от пульта").click()
+    await card.get_by_text("Отключён", exact=True).wait_for()
+    assert await cards.get_by_text("Подключён", exact=True).count() == 1
+    await card.get_by_text("Переподключить").click()
+    from dashboard.console.listener_devices import device_id
+
+    target = first if selected.endswith(device_id(approval(first)["code"])) else second
+    await submit(target)
+    assert await cards.get_by_text("Подключён", exact=True).count() == 2
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_connectors_from_inbox_and_queue(served, chromium, sqlite_db, monkeypatch, width):
     """Форма вне пульта всегда подменена. API списка и отключения работает с SQLite."""
     from dashboard.console import connectors
