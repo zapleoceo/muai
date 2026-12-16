@@ -137,7 +137,7 @@ jobs:
     # Образ тот же, что в проде (pgvector/pgvector:pg16).
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           POSTGRES_USER: vera
           POSTGRES_PASSWORD: test
