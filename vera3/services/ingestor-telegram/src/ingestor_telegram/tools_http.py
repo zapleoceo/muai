@@ -102,6 +102,15 @@ def build_app(client: TelegramClient) -> FastAPI:
         _check_secret(x_internal_secret)
         return await chat_tools.find_user(client, body["q"])
 
+    @app.post("/media/info")
+    async def media_info(
+        body: dict[str, Any],
+        x_internal_secret: str | None = Header(None, alias="X-Internal-Secret"),
+    ) -> dict[str, Any]:
+        """Read the original filename for the owner without downloading media."""
+        _check_secret(x_internal_secret)
+        return await media_payload(client, int(body["chat_id"]), int(body["msg_id"]), info_only=True)
+
     @app.post("/media/download")
     async def media_download(
         body: dict[str, Any],

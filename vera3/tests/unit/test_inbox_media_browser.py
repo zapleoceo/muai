@@ -1,0 +1,105 @@
+"""Private inbox against synthetic SQLite events, with no external reads."""
+from __future__ import annotations
+
+import base64
+import re
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.inbox import mail_parts, media_source
+from test_inbox_dispatch import add, event
+from test_inbox_message import telegram
+
+served = browser.served
+chromium = browser.chromium
+pytestmark = pytest.mark.asyncio
+
+
+async def sample(page):
+    # A distinctive synthetic landscape makes a broken or cropped preview obvious.
+    return await page.evaluate("""() => {
+      const el = document.createElement("canvas"); el.width = 720; el.height = 360;
+      const c = el.getContext("2d"), sky = c.createLinearGradient(0,0,0,330);
+      sky.addColorStop(0,"#58aaba"); sky.addColorStop(.7,"#fce2b9");
+      c.fillStyle=sky; c.fillRect(0,0,720,360);
+      c.fillStyle="#fff6d8"; c.beginPath(); c.arc(530,108,52,0,7); c.fill();
+      for (let i=0;i<3;i++) {
+        c.fillStyle=["#73a4a0","#3b7881","#154562"][i]; c.beginPath(); c.moveTo(0,360);
+        for (let x=0;x<=720;x++) c.lineTo(x,162+65*i+41*Math.sin(x/74+i)+12*Math.cos(x/23+i));
+        c.lineTo(720,360); c.fill();
+      }
+      return el.toDataURL("image/jpeg").split(",")[1];
+    }""")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_private_inbox_files(served, chromium, sqlite_db, monkeypatch, width):
+    photo = telegram()
+    photo.content_text = "Вид с перевала перед закатом."
+    mail = event(2, source="gmail", account="demo@example.invalid")
+    mail.content_text = "Маршрут на выходные и фотография с обзорной площадки."
+    absent = event(3, source="whatsapp", meta={"files": ["Программа.pdf"]})
+    absent.content_text = "Программа встречи на субботу."
+    denied = telegram(4, msg_id=56)
+    denied.content_text = "Фотография с прогулки."
+    await add(sqlite_db, photo, mail, absent, denied)
+    calls = []
+
+    async def headers(_):
+        return {}
+
+    async def source(method, url, **options):
+        calls.append(url)
+        if url.endswith("/media/download"):
+            if options["json"]["msg_id"] == 56:
+                raise media_source.Unavailable
+            return {"b64": image, "mime": "image/jpeg"}
+        assert url.endswith("/messages/2")
+        return {"id": "2", "payload": {"parts": [
+            {"mimeType": "image/jpeg", "filename": "Перевал.jpg", "body": {"data": image}},
+            {"mimeType": "text/plain", "filename": "Маршрут.txt",
+             "body": {"data": base64.b64encode(b"trail").decode(), "size": 5}},
+        ]}}
+
+    monkeypatch.setattr(media_source, "request_json", source)
+    monkeypatch.setattr(mail_parts, "_headers", headers)
+    page, _ = await browser.open_console(chromium, served, width, "#inbox")
+    image = await sample(page)
+    view = browser.view(page, "inbox")
+    card = view.locator('.inbox-item[data-id="2"]')
+    await card.wait_for()
+    assert not calls and not await view.get_by_text("Открыть в Вере").count()
+    await card.locator("summary").click()
+    await card.locator("img").evaluate("el => el.decode()")
+    assert await card.locator("img").evaluate("el => el.naturalWidth") == 720
+    await card.evaluate("el => el.scrollIntoView({block:'start'})")
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await browser.no_sideways_scroll(page)
+    await browser.shot(page, f"{width}-attachment-gmail")
+    link = card.get_by_role("link", name="Маршрут.txt")
+    assert await link.get_attribute("href") == "api/inbox/2/files/1"
+    async with page.expect_download() as download:
+        await link.click()
+    received = await download.value
+    assert received.suggested_filename == "Маршрут.txt"
+    assert (await received.path()).read_bytes() == b"trail"
+    await page.route(re.compile(r"/inbox/2/files/1$"), lambda r: r.fulfill(status=403))
+    await link.click()
+    await card.get_by_text("Файл недоступен", exact=False).wait_for()
+    await browser.shot(page, f"{width}-attachment-denied")
+    await card.locator("summary").click()
+    await card.locator("img").wait_for(state="detached")
+    for ident in ("1", "3", "4"):
+        item = view.locator(f'.inbox-item[data-id="{ident}"]')
+        await item.locator("summary").click()
+        if ident == "1":
+            await item.locator("img").evaluate("el => el.decode()")
+        elif ident == "3":
+            await item.get_by_text("Программа.pdf").wait_for()
+            assert not await item.locator(".inbox-file a").count()
+        else:
+            await item.get_by_text("Предпросмотр недоступен").wait_for()
+        await item.evaluate("el => el.scrollIntoView({block:'start'})")
+        await browser.shot(page, f"{width}-attachment-{ident}")
+        await item.locator("summary").click()
+    await page.context.close()

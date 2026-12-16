@@ -1,5 +1,6 @@
 /** Одна запись входящих. Текст письма, контекст и объяснение открываются по запросу. */
 import { h } from "../dom.js";
+import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
 import { agentName } from "../ui.js";
 import { icon } from "../../studio/ui.js";
@@ -89,10 +90,12 @@ export function inboxItem(row, source, actions) {
     try { await actions.enqueue(row.id); }
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
+  const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
-    row.source!=="office" && row.text && row.text !== row.title && note(row.text), path(row),
-    /^[0-9]+$/.test(row.id) && h("a", {href:"https://dima.veranda.my/events/"+row.id, target:"_blank", rel:"noreferrer"}, "Открыть в Вере"),
+    row.source!=="office" && message, path(row),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create, error);
-  return h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
+  const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
+  if (row.source !== "office") bindMessage(card, row, message);
+  return card;
 }

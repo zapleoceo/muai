@@ -1,0 +1,83 @@
+"""Private on-demand content for one visible personal inbox event."""
+from __future__ import annotations
+
+import asyncio
+from urllib.parse import quote
+
+import httpx
+from cryptography.fernet import InvalidToken
+from fastapi import HTTPException, Request, Response
+
+from dashboard.console.inbox import mail_parts, repo
+from dashboard.console.inbox import media_source as media
+from dashboard.console.inbox.policy import CHANNELS, SYSTEM, Row, visible, work
+
+_MISSING = "Сообщение недоступно"
+_UNAVAILABLE = "Не удалось получить вложения из источника"
+
+
+async def _event(request: Request, event_id: int) -> Row:
+    if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+        raise HTTPException(403, _MISSING)
+    if not 0 < event_id < 2**63:
+        raise HTTPException(404, _MISSING)
+    rows = await repo.events(ident=event_id, sources=CHANNELS + SYSTEM, detail=True)
+    if not rows or not visible(rows[0]) or work(rows[0], await repo.work_chats()):
+        raise HTTPException(404, _MISSING)
+    return rows[0]
+
+
+async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], bytes | None]:
+    try:
+        async with asyncio.timeout(12 if index is None else 60), media.READ_SLOTS:
+            if row["source"] == "telegram":
+                return await media.telegram(row, index)
+            if row["source"] == "gmail":
+                return await mail_parts.gmail(row, index)
+            return media.stored(row, index)
+    except (httpx.HTTPError, InvalidToken, TimeoutError, KeyError, TypeError, ValueError,
+            AttributeError, RecursionError):
+        raise media.Unavailable from None
+
+
+async def detail(request: Request, event_id: int) -> dict:
+    row = await _event(request, event_id)
+    problem = ""
+    try:
+        files, _ = await _files(row)
+    except media.Unavailable:
+        files, _ = media.stored(row, None)
+        problem = _UNAVAILABLE
+    return {"text": media.display(row["content"] or ""),
+            "transcript": media.display(row["transcript_text"] or ""),
+            "attachments": [file.public() for file in files], "problem": problem}
+
+
+def _image(data: bytes, mime: str) -> bool:
+    return ((mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff"))
+            or (mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "image/gif" and data.startswith((b"GIF87a", b"GIF89a")))
+            or (mime == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"))
+
+
+async def attachment(request: Request, event_id: int, index: int) -> Response:
+    row = await _event(request, event_id)
+    if index < 0:
+        raise HTTPException(404, "Вложение недоступно")
+    try:
+        files, data = await _files(row, index)
+    except media.Unavailable:
+        raise HTTPException(502, _UNAVAILABLE) from None
+    if not data or index >= len(files) or files[index].problem:
+        raise HTTPException(404, "Вложение недоступно")
+    item = files[index]
+    image = _image(data, item.mime)
+    if item.mime in media.IMAGES and not image:
+        raise HTTPException(415, "Неверный формат изображения")
+    disposition = "inline" if image else "attachment"
+    return Response(data, media_type=item.mime if image else "application/octet-stream", headers={
+        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(item.name, safe='')}",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+    })

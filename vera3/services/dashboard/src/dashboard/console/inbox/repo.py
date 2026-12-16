@@ -44,11 +44,15 @@ async def work_chats() -> set[str]:
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
-                 unified_since: datetime | None = None) -> list[Row]:
+                 unified_since: datetime | None = None, detail: bool = False) -> list[Row]:
     cols = [E.id, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
             E.triage_metadata.label("triage"), Item.body.label("receipt")]
-    cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+    if detail and ident is not None:
+        cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
+                     E.content_extra.label("extra")])
+    else:
+        cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(
         Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String))
     ).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))

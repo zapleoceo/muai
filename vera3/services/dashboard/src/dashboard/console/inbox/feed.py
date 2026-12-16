@@ -10,6 +10,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import ci, repo
+from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
     SYSTEM,
@@ -131,7 +132,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             title, body = preview(row)
             topics = (row["triage"] or {}).get("topics") or []
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
-                        "title": title, "text": body, "decision": label, "importance": row["importance"],
+                        "title": display(title), "text": display(body), "decision": label, "importance": row["importance"],
                         "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
                         "ci_notice": row["source"] in SYSTEM or ci.ci_notice(row),
