@@ -1,0 +1,95 @@
+"""Executor registration and acknowledgement bound to a verified instance, never to a label."""
+
+from __future__ import annotations
+
+import os
+from typing import Annotated, Any
+
+from mcp.server.mcpserver import Context
+from pydantic import Field
+from vera_shared.room.lease_instances import instance_profile, register_instance
+
+from vera_mcp import office_rules
+from vera_mcp.auth import client_of
+from vera_mcp.room_common import Instance
+
+Model = Annotated[
+    str,
+    Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:+-]*$"),
+]
+Handle = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+def _strict(actor: str) -> bool:
+    names = {
+        item.strip() for item in os.getenv("ROOM_RULES_REQUIRED_ACTORS", "").split(",")
+    }
+    return actor == "claude-cloud" or actor in names or "*" in names
+
+
+async def room_executor_register(
+    ctx: Context,
+    model: Model,
+    label: Annotated[str | None, Field(max_length=128)] = None,
+    resume: Instance = None,
+) -> dict[str, Any]:
+    """Укажи точную версию модели своего клиента. Сохрани instance, прочти rules и вызови room_rules_ack."""
+    model = model.strip()
+    if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
+        raise ValueError("Provide the actual model ID with its version")
+    issued = await register_instance(
+        principal=client_of(ctx),
+        label=label,
+        resume=resume,
+        client_info={"executor_model": model},
+    )
+    return {
+        "ok": True,
+        **issued,
+        "model": model,
+        "rules": office_rules.snapshot(),
+        "rules_outdated": True,
+    }
+
+
+async def room_rules_ack(
+    ctx: Context, instance: Handle, version: int, sha256: str
+) -> dict[str, Any]:
+    """Подтверди прочтение актуальных правил только для своего instance. Не меняет курсор сообщений."""
+    if version != office_rules.VERSION or sha256 != office_rules.DIGEST:
+        return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot()}
+    await instance_profile(client_of(ctx), instance, acknowledgement=(version, sha256))
+    return {"ok": True, "rules_outdated": False, "version": version}
+
+
+async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
+    """Return an actionable refusal for a missing registration or outdated acknowledgement."""
+    info = await instance_profile(actor, instance) if instance else {}
+    registered = bool(info.get("executor_model"))
+    if not registered and not _strict(actor):
+        return {}
+    if (
+        registered
+        and info.get("rules_version") == office_rules.VERSION
+        and info.get("rules_digest") == office_rules.DIGEST
+        and info.get("rules_epoch") == info["epoch"]
+    ):
+        return {}
+    return {
+        "ok": False,
+        "rules_outdated": True,
+        "rules": office_rules.snapshot(),
+        "required": "room_rules_ack" if registered else "room_executor_register",
+    }
+
+
+def rules_reminder() -> dict[str, Any]:
+    return {
+        "rules_version": office_rules.VERSION,
+        "rules_summary": [
+            "Сверь предыдущие решения и исполнителя.",
+            "Веди прогресс в исходной карточке.",
+            "При блокировке запроси помощь с проверенными фактами.",
+            "Проверь результат перед закрытием.",
+        ],
+    }

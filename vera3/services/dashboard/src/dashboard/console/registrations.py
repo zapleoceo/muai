@@ -71,7 +71,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
     verified = _verified(now)
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
-                    Instance.last_seen_at, Reg, _latest("hello", "reconnect"), _latest("state"),
+                    Instance.last_seen_at, Instance.client_info, Reg, _latest("hello", "reconnect"), _latest("state"),
                     access.project_key, access.principals)
              .select_from(Instance)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
@@ -81,7 +81,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
     result: dict[str, RegisteredExecutor] = {}
-    for ident, label, principal, epoch, seen, reg, hello, report, project, principals in await s.execute(query):
+    for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
@@ -91,6 +91,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             claimed = reg.projects_available if current else []
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
+                configured_model=_display((info or {}).get("executor_model")),
                 label=_display(label) or "Без имени", principal=_display(principal) or "Не указано",
                 account=_display(principal) if checked else None,
                 runtime=_display(reg.runtime) if current else None,

@@ -28,7 +28,7 @@ from vera_shared.room.office_room_attestation import (
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 
-from vera_mcp import room_push, room_wake
+from vera_mcp import office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (  # noqa: F401
     DEFAULT_LEASE_S,
@@ -37,12 +37,14 @@ from vera_mcp.room_common import (  # noqa: F401
     Agent,
     Consumer,
     Ident,
+    Instance,
     Paths,
     Project,
     Room,
     _room,
     check_session,
 )
+from vera_mcp.room_enrollment import onboarding
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
@@ -69,7 +71,7 @@ async def room_post(
     in_reply_to: Ident | int | None = None,
     status: Literal["info", "request", "ack", "question", "in_progress", "done",
                     "blocked"] = "info",
-    message_id: Ident | None = None, session: Ident | None = None,
+    message_id: Ident | None = None, session: Ident | None = None, instance: Instance = None,
 ) -> dict[str, Any]:
     """Post an idempotent shared Room message. to= is routing, not privacy.
 
@@ -81,6 +83,9 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
+    required = await onboarding(client_of(ctx), instance)
+    if status == "request" and required:
+        return required
     me = client_of(ctx)
     if reserved_room_permit(body, to, message_id):
         if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
@@ -115,7 +120,7 @@ async def room_post(
     if not deduped:
         room_push.schedule_push(view)
         await room_wake.bump()
-    return {"ok": True, "deduped": deduped, "message": view}
+    return {**required, "ok": True, "deduped": deduped, "message": view}
 
 
 async def room_inbox(
@@ -127,6 +132,7 @@ async def room_inbox(
     to: Agent | None = None, kind: str | None = None,
     exclude_system: bool = False, task_id: Ident | None = None,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
+    instance: Instance = None, include_rules: bool = False,
 ) -> dict[str, Any]:
     """Unread Room messages. Legacy calls keep full bodies. Compact reads need
     room_message_get for full text. next_cursor is safe only for unfiltered,
@@ -142,7 +148,11 @@ async def room_inbox(
     safe_cursor = (since_id is None and after_id is None and to is None and
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
-    return {"agent": me, "consumer": consumer, "room": room,
+    policy = await onboarding(me, instance)
+    policy.pop("ok", None)
+    if include_rules or (not instance and not cursor and since_id is None and after_id is None):
+        policy["rules"] = office_rules.snapshot()
+    return {"agent": me, "consumer": consumer, "room": room, **policy,
             "messages": viewed,
             "cursor": cursor,
             "next_cursor": (items[-1]["id"] if items else cursor) if safe_cursor else None,

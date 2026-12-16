@@ -12,6 +12,7 @@ from vera_shared.voice_help.fast_receive import receive_state
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance, check_session
+from vera_mcp.room_enrollment import onboarding, rules_reminder
 from vera_mcp.room_redact import task_view
 from vera_mcp.room_tools import MAX_LEASE_S, Agent, Ident, Room, _room
 
@@ -45,6 +46,8 @@ async def room_task_handoff_accept(
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
+    if required := await onboarding(actor, instance):
+        return required
     session = check_session(actor, session)
     # Some installed clients cache the older schema; use an explicit opt-in in an
     # existing supported field. This is a mode selector, never a source of identity.
@@ -70,7 +73,7 @@ async def room_task_handoff_accept(
             if state in {"already_taken", "already_completed", "not_runnable"}:
                 return {"ok": False, "state": state}
         raise
-    return {"ok": True, "task": await assignment_view(task_view(task), actor)}
+    return {"ok": True, "task": await assignment_view(task_view(task), actor), **rules_reminder()}
 
 
 async def room_task_handoff_decline(
