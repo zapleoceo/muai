@@ -1,11 +1,12 @@
-// The SSO round trip replaces the fragment. Keep only the card route in this tab.
+// The SSO round trip replaces the fragment. Keep only known destinations in this tab.
 const storageKey = "office.returnCard";
-const isCard = hash => /^#(?:event:[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
+const canReturn = hash => hash === "#broker-admin" || hash === "#pool" ||
+  /^#(?:event:[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
 
 document.querySelector('a[href="login"]')?.addEventListener("click", () => {
   try {
     sessionStorage.removeItem(storageKey);
-    if (isCard(location.hash)) sessionStorage.setItem(storageKey, location.hash);
+    if (canReturn(location.hash)) sessionStorage.setItem(storageKey, location.hash);
   } catch { /* Storage may be disabled. Login still works. */ }
 });
 
@@ -13,7 +14,7 @@ export function returnCard() {
   try {
     const hash = sessionStorage.getItem(storageKey);
     sessionStorage.removeItem(storageKey);
-    if (hash && isCard(hash)) return hash;
+    if (hash && canReturn(hash)) return hash;
   } catch { /* Continue to the desktop. */ }
   return "";
 }

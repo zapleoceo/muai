@@ -136,6 +136,40 @@ async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
         await page.context.close()
 
 
+@pytest.mark.parametrize(("fragment", "expected"), [
+    ("#broker-admin", "#broker-admin"), ("#pool", "#pool"),
+    ("#broker-admin?next=https://invalid.example", ""),
+    ("#broker-admin:other", ""),
+])
+async def test_broker_link_survives_login(served, chromium, fragment, expected):
+    from dashboard.console import session
+
+    context = await chromium.new_context(viewport={"width": 1280 if fragment == "#pool" else 375, "height": 740})
+    try:
+        await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+        page = await context.new_page()
+        page.set_default_timeout(15000)
+        await page.goto(f"{served}/console/{fragment}")
+        await page.evaluate("document.querySelector('a').addEventListener('click', e=>e.preventDefault())")
+        await page.get_by_text("Войти через Telegram").click()
+        assert (await page.evaluate("sessionStorage.getItem('office.returnCard')") or "") == expected
+        if not expected:
+            return
+        await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "test-link", "url": served}])
+        code = session.issue_code(session.state_of("test-link"))
+        await page.goto(f"{served}/console/auth/callback#code={code}")
+        app = browser.window(page, "broker")
+        if expected == "#pool":
+            await app.get_by_role("button", name="Управление в пульте").wait_for()
+        else:
+            await app.get_by_label("Раздел AIbroker").wait_for()
+        assert page.url.endswith("/console/" + expected)
+        assert not await page.locator("iframe").count()
+        assert not await page.evaluate("sessionStorage.getItem('office.returnCard')")
+    finally:
+        await context.close()
+
+
 async def test_message_link_survives_login(served, chromium, sqlite_db):
     from dashboard.console import session
 
