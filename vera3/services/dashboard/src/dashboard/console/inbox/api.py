@@ -12,10 +12,10 @@ router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.re
 
 @router.get("")
 async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
-                    before: str = Query("", max_length=512)) -> dict:
-    if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, "unclaimed", "stuck"):
+                    before: str = Query("", max_length=512), owner: str = Query("", max_length=256)) -> dict:
+    if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
-    return await feed.inbox(source, decision, q.strip(), before)
+    return await feed.inbox(source, decision, q.strip(), before, owner)
 
 
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])

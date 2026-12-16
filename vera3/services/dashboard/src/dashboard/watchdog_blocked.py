@@ -1,0 +1,111 @@
+"""One dispatcher signal per unresolved personal block, in the existing watchdog."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from hashlib import sha256
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.intake_common import office_room
+from vera_shared.room.messages import add_message
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
+
+from dashboard.console.areas import PERSONAL, area_of, load_rules
+
+_DISPATCHER = "Acer_Dispatcher"
+_GRACE = timedelta(minutes=1)
+_CONTROL = timedelta(minutes=15)
+_RESET = ("claimed", "unblocked", "resumed")
+
+
+async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, datetime]]:
+    """Ignore heartbeats, repeated blocked and release-to-blocked in one episode."""
+    episodes = {r.task_id: (0, r.updated_at) for r in rows}
+    events = await db.execute(select(Event.task_id, Event.kind, Event.id, Event.at, Event.data)
+                              .where(Event.room == rows[0].room, Event.task_id.in_(episodes),
+                                     Event.kind.in_((*_RESET, "blocked", "released", "watchdog_action")))
+                              .order_by(Event.id))
+    for key, kind, ident, at, data in events:
+        if kind in _RESET:
+            episodes[key] = (0, at)
+        elif kind == "watchdog_action":
+            if (data or {}).get("action") == "blocked_dispatch":
+                episodes.pop(key, None)
+        elif key in episodes and not episodes[key][0] and (
+            kind == "blocked" or (data or {}).get("status") == "blocked"
+        ):
+            episodes[key] = (ident, at)
+    return episodes
+
+
+def _eligible(row: Task, now: datetime) -> bool:
+    return (row.status == "blocked" and not row.pending_handoff_to
+            and not any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
+            and not row.recovery_hold and row.waiting_decision_owner != "owner"
+            and not (row.waiting_decision_owner and not row.waiting_until)
+            and (row.waiting_until is None or row.waiting_until <= now))
+
+
+async def _send(room: str, key: str, now: datetime) -> bool:
+    async with get_session() as db:
+        row = await db.get(Task, (room, key), with_for_update=True)
+        if not row or not _eligible(row, now) or area_of(row, load_rules()) != PERSONAL:
+            return False
+        episode = (await _episodes(db, [row])).get(key)
+        if not episode or episode[1] > now - _GRACE:
+            return False
+        if (await attention_map(db, [row], now))[room, key].state != "blocked":
+            return False
+        if await attestation_for(db, room, key):
+            return False
+        due = now + _CONTROL
+        if not (row.responsible or "").strip():
+            row.responsible = _DISPATCHER
+        if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
+            row.next_checkpoint_at = due
+        else:
+            due = min(due, row.next_checkpoint_at)
+        row.updated_at = now
+        body = (f"{_DISPATCHER}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
+                "помоги ответственному или передай задачу свободному исполнителю. "
+                "Запиши результат и следующий шаг в этой карточке.")
+        await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
+                           fencing_token=row.fencing_token, source_kind=SERVICE, text=body,
+                           data={"action": "blocked_dispatch", "dispatcher": _DISPATCHER,
+                                 "due": due.isoformat(), "responsible": row.responsible})
+        # dot is the Room agent. Acer uses status=blocked to deliver to its dispatcher.
+        digest = sha256(f"{key}|{row.fencing_token}|{episode[0]}".encode()).hexdigest()[:32]
+        await add_message(db, room=room, task_id=key, message_id=f"watchdog-block-{digest}",
+                          from_agent="watchdog", to_agent="dot", body=body, status="blocked")
+        return True
+
+
+async def dispatch_blocked(now: datetime | None = None) -> list[str]:
+    """New blocks take priority. Catch up at most one historical block per pass."""
+    now = now or utc_naive_now()
+    room = office_room()
+    rules = load_rules()
+    async with get_session() as db:
+        rows = [r for r in await db.scalars(select(Task).where(Task.room == room, Task.status == "blocked"))
+                if _eligible(r, now) and area_of(r, rules) == PERSONAL]
+        if not rows:
+            return []
+        episodes = await _episodes(db, rows)
+        attention = await attention_map(db, rows, now)
+    due = sorted((at, key) for key, (_, at) in episodes.items()
+                 if at <= now - _GRACE and attention[room, key].state == "blocked")
+    sent = []
+    due.sort(key=lambda item: now - item[0] >= 2 * _GRACE)
+    for at, key in due:
+        if await _send(room, key, now):
+            sent.append(key)
+            if now - at >= 2 * _GRACE:
+                break
+    return sent

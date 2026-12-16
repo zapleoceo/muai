@@ -34,6 +34,11 @@ function sourceInfo(source, open) {
 export function inboxView(root, ctx) {
   let source = "", decision = "", sequence = 0, timer, data, quiet;
   const cursors = [""];
+  const groups = ["open","unclaimed","working","waiting","stuck"];
+  const isTasks = () => groups.includes(decision);
+  const modes = div("modes");
+  const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
+  const channels = div("channels");
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
   const sources = div("sources");
@@ -51,15 +56,16 @@ export function inboxView(root, ctx) {
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
-    source = decision = search.value = "";
+    source = decision = search.value = owners.value = "";
     sources.scrollLeft = filters.scrollLeft = 0;
     reset();
   }, {class:"ghost", hidden:true});
   const header = div("header", h("h1", {}, "Входящие"),
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
-  root.replaceChildren(div("screen", header, notice, totals, div("channels",
-    div("heading", h("h2", {}, "За 24 часа"), button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"}), toggle), sources, sourceDetail),
-    automation, div("search", icon("search", 17), search, resetAll), filters, list, pager));
+  channels.append(div("heading", h("h2", {}, "Источники за сутки"),
+    button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"}), toggle), sources, sourceDetail, automation);
+  root.replaceChildren(div("screen", header, notice, totals, modes, channels,
+    div("search", icon("search", 17), search, owners, resetAll), filters, list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -80,21 +86,22 @@ export function inboxView(root, ctx) {
     clearTimeout(timer);
     clearTimeout(quiet);
     sequence++;
-    resetAll.hidden = !(source || decision || search.value);
+    resetAll.hidden = !(source || owners.value || search.value || (decision && !["history","open"].includes(decision)));
     if (delay) timer = setTimeout(() => refresh(), delay);
     else refresh();
   }
 
   function selectSource(id) {
     source = id;
-    if (id && id !== "office" && ["stuck", "unclaimed"].includes(decision)) decision = "";
+    if (id === "office" && decision === "history") decision = "";
     reset();
   }
 
   function selectDecision(id) {
     decision = decision === id ? "" : id;
     // Проблемные задачи ищутся среди всех активных карточек Офиса, вне источника сообщения.
-    if (["stuck", "unclaimed"].includes(decision)) source = "";
+    if (isTasks() || decision === "history" && source === "office") source = "";
+    owners.value = "";
     reset();
   }
 
@@ -108,12 +115,26 @@ export function inboxView(root, ctx) {
   function draw(updateSources) {
     const {counts} = data;
     const titles = new Map(data.sources.map(s => [s.id, s.title]));
-    const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key])), title),
-      () => key === "open" ? ctx.open("tasks") : selectDecision(key), {
-        "aria-pressed":key === "open" ? null : String(decision === key), "data-filter":key,
-      });
-    patchChildren(totals, [total("Открыто", "open"), total("Не приняты", "unclaimed"),
-      total("Застряли", "stuck")]);
+    const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key] ?? 0)), title),
+      () => selectDecision(key), {"aria-pressed":String(decision === key), "data-filter":key});
+    patchChildren(totals, [total("Новые", "unclaimed"), total("В работе", "working"),
+      total("Ждут", "waiting"), total("Проблемы", "stuck")]);
+    const mode = isTasks() ? "open" : decision === "history" ? "history" : "";
+    patchChildren(modes, [["","Лента"], ["open","Открытые · "+counts.open], ["history","История"]].map(([id,label]) =>
+      button(label, () => {
+        decision=id; source=owners.value=""; reset();
+      }, {"data-key":id||"stream", "aria-pressed":String(mode===id)})));
+    const selected = owners.value;
+    const entries = Object.entries(data.owners || {}).sort((a,b)=>b[1]-a[1]);
+    owners.replaceChildren(h("option",{value:""},"Все исполнители"), ...entries.map(([name,n]) =>
+      h("option",{value:name||"-"},(name||"Не назначен")+" · "+n)));
+    if(selected && !entries.some(([name])=>(name||"-")===selected))
+      owners.append(h("option",{value:selected},(selected==="-"?"Не назначен":selected)+" · 0"));
+    owners.value=selected;
+    channels.hidden = isTasks();
+    owners.hidden = !isTasks();
+    filters.hidden = mode !== "";
+    search.placeholder = isTasks() ? "Найти задачу" : "Поиск по входящим";
     if (updateSources) drawSources();
     patchChildren(filters, Object.entries(decisions).map(([id, label]) =>
       button(label + " · " + counts[id], () => selectDecision(id),
@@ -130,7 +151,7 @@ export function inboxView(root, ctx) {
     checkWidth();
     sourceDetail.replaceChildren(...(active ? [sourceInfo(active, ctx.open)] : []));
     automation.replaceChildren(h("summary", {}, icon("settings", 15),
-      mode.enabled ? "Автоматическая постановка включена" : "Автоматическая постановка выключена"), h("p", {}, mode.detail));
+      mode.enabled ? "Диспетчер разбирает входящие" : "Авторазбор выключен"), h("p", {}, mode.detail));
   }
 
   function drawRows(titles) {
@@ -149,8 +170,8 @@ export function inboxView(root, ctx) {
     if (!rows.length) rows.push(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
     patchChildren(list, rows);
     const pages = [];
-    if (decision === "stuck" || decision === "unclaimed") {
-      const group = decision === "stuck" ? "stuck" : "new";
+    if (decision === "unclaimed") {
+      const group = "new";
       pages.push(button("Открыть на доске", () => ctx.open("tasks", {group}), {"data-key":group}));
     }
     if (cursors.length > 1) pages.push(button("Новее", () => step(null), {"data-key":"newer"}));
@@ -163,7 +184,7 @@ export function inboxView(root, ctx) {
     clearTimeout(timer);
     clearTimeout(quiet);
     const current = ++sequence;
-    const params = {source, decision, q:search.value.trim(), before:cursors.at(-1)};
+    const params = {source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(), before:cursors.at(-1)};
     const query = JSON.stringify(params);
     const background = keepInput && query === renderedQuery;
     if (!background) list.setAttribute("aria-busy", "true");

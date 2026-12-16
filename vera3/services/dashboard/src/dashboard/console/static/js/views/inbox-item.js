@@ -1,7 +1,7 @@
 /** Одна запись входящих. Текст письма, контекст и объяснение открываются по запросу. */
 import { h } from "../dom.js";
 import { when } from "../format.js";
-import { agentName, statusOf } from "../ui.js";
+import { agentName } from "../ui.js";
 import { icon } from "../../studio/ui.js";
 
 export const decisions = {
@@ -16,16 +16,41 @@ function decision(row) {
   return row.source === "office" && row.decision === "action" ? "Поручение" : decisions[row.decision] || row.decision;
 }
 
+function taskView(task) {
+  const assigned = person(task.responsible);
+  const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
+  const owner = held || assigned;
+  const state = task.state;
+  const describe = (label, next, tone) => ({label, next, owner, held, tone});
+  if (["done","cancelled"].includes(state))
+    return describe(state === "done" ? "Готово" : "Отменено", task.progress, "done");
+  if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
+    return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
+      ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
+  if (["unassigned","open"].includes(state))
+    return describe(assigned ? "Не принято" : "Ищем исполнителя",
+      assigned ? "Ждём подтверждения от "+assigned : "Диспетчер должен назначить исполнителя", "new");
+  if (state==="needs_owner") return describe("Нужен ваш ответ",task.wait || task.next || "Откройте вопрос в карточке", "wait");
+  if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {
+    const reason = {lease_expired:"Исполнитель не продлил работу",stale_progress:"Давно нет отчёта",
+      recovery_hold:"Нужно возобновить работу",blocked:"Заблокировано"}[state];
+    return describe(reason || "Нужна помощь",task.wait || task.next || task.progress || "Диспетчер уточняет причину", "stop");
+  }
+  if (state==="waiting" || task.group==="waiting")
+    return describe("Ожидание", task.wait || task.next || "Ожидается проверка исполнителя", "wait");
+  return describe(held ? "В работе" : "Назначено",task.next || task.progress, "work");
+}
+
 function taskFacts(task) {
-  const status = statusOf(task);
+  const view = taskView(task);
   return [
-    annotation("Задача", task.title || task.task_id),
-    annotation("Назначено", person(task.responsible) || "Исполнитель не указан"),
-    annotation("Состояние", h("strong", {class:"tone-" + status.tone}, task.state_label || status.word || task.state)),
-    ...(task.holder ? [annotation("Принял", person(task.holder))]
-      : ["unassigned", "open", "lease_expired"].includes(task.state)
-        ? [annotation("Контроль", "Нет действующего захвата. Назначение ждёт подтверждения.")] : []),
-    ...(task.progress_at ? [annotation("Последний результат", when(task.progress_at))] : []),
+    annotation("Ответственный", person(task.responsible) || "Не назначен"),
+    ...(view.held && view.held!==person(task.responsible) ? [annotation("Ведёт", view.held)] : []),
+    ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
+    ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
+    ...(task.next && view.tone!=="done" ? [annotation("Дальше", note(task.next))] : []),
+    ...(view.tone==="stop" ? [annotation("Кто поможет", "Диспетчер Офиса")] : []),
+    ...(task.checkpoint && view.tone!=="done" ? [annotation("Контроль", when(task.checkpoint))] : []),
   ];
 }
 
@@ -34,26 +59,27 @@ function path(row) {
   return h("dl", {class:"inbox-path"},
     annotation("Получено", when(row.at), row.project && " · " + row.project),
     row.topics.length > 0 && annotation("Темы", row.topics.join(" · ")),
-    annotation("Разбор", decision(row), row.importance != null && " · Важность " + row.importance,
+    row.source!=="office" && annotation("Разбор", decision(row), row.importance != null && " · Важность " + row.importance,
       row.reason && note(row.reason)),
-    row.memory && annotation("Память", note(row.memory)),
+    row.source!=="office" && row.memory && annotation("Память", note(row.memory)),
     context.length > 0 && annotation("Контекст", h("ul", {}, ...context)),
     ...(row.task ? taskFacts(row.task) : []));
 }
 
 export function inboxItem(row, source, actions) {
-  const status = row.task && statusOf(row.task);
+  const status = row.task && taskView(row.task);
   const title = row.title || row.text || row.task?.title || source;
   const summary = h("summary", {},
     h("span", {class:"inbox-meta"}, h("b", {}, source), h("span", {}, when(row.at)),
       row.project && h("span", {}, row.project)),
     h("strong", {class:"inbox-subject"}, title),
     h("span", {class:"inbox-outcome"},
-      h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
+      status ? h("span", {class:"inbox-stage", "data-tone":status.tone}, status.label)
+        : h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
       row.review && h("span", {}, "Нужна сверка"),
-      status && h("span", {class:"tone-" + status.tone}, status.word || row.task.state),
-      row.task && (row.task.holder || row.task.responsible) &&
-        h("span", {}, (row.task.holder ? "Принял " : "Назначено ") + person(row.task.holder || row.task.responsible))),
+      status && h("span", {class:"inbox-person"}, status.owner || (status.tone==="done" ? "" : "Без исполнителя")),
+      status && status.tone!=="done" && row.task.checkpoint && h("span", {}, "Контроль "+when(row.task.checkpoint))),
+    status?.next && h("span", {class:"inbox-next"}, status.next),
     icon("next", 16));
   const error = h("span", {role:"alert", class:"error"});
   const create = h("button", {type:"button", class:"primary", onclick:async () => {
@@ -63,8 +89,8 @@ export function inboxItem(row, source, actions) {
     try { await actions.enqueue(row.id); }
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
-  const detail = h("div", {class:"inbox-body"}, row.title && h("h3", {}, row.title),
-    row.text && row.text !== row.title && note(row.text), path(row),
+  const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
+    row.source!=="office" && row.text && row.text !== row.title && note(row.text), path(row),
     /^[0-9]+$/.test(row.id) && h("a", {href:"https://dima.veranda.my/events/"+row.id, target:"_blank", rel:"noreferrer"}, "Открыть в Вере"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create, error);
