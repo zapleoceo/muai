@@ -83,10 +83,10 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    me = client_of(ctx)
-    required = await onboarding(me, instance)
+    required = await onboarding(client_of(ctx), instance)
     if status == "request" and required:
         return required
+    me = client_of(ctx)
     if reserved_room_permit(body, to, message_id):
         if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
                 or task_id is None or message_id is None or status != "request"
