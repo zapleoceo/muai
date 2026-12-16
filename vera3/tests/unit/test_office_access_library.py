@@ -52,7 +52,8 @@ async def test_claim_next_handoff_revocation_and_no_persistent_disclosure(sqlite
     owner, recipient, guest = _ctx("owner"), _ctx("dot"), _ctx("guest")
     await set_project_grants(room="main", project="vera", principals=["dot", "claude", "other"],
                              changed_by="owner", reason="test")
-    opened = await room.room_task_open("t", owner, project="Vera", auto_pickup=True)
+    opened = await room.room_task_open("t", owner, project="Vera", auto_pickup=True,
+                                       responsible="dot", next_action="Check access guide")
     assert "access_guide" not in opened["task"]
     task = (await room.room_task_next(recipient))["task"]
     guide = task["access_guide"]
@@ -95,7 +96,8 @@ async def test_guide_failure_cannot_hide_a_successful_claim(sqlite_db, monkeypat
     monkeypatch.setenv("ROOM_NAMES", "main")
     monkeypatch.setattr(policy_repo, "current_grant", unavailable)
     actor = _ctx("dot")
-    await room.room_task_open("a", actor, project="office")
+    await room.room_task_open("a", actor, project="office", auto_pickup=True,
+                              responsible="dot", next_action="Check fallback guide")
     result = await room.room_task_claim("a", actor)
     assert result["ok"] and result["task"]["fencing_token"] == 1
     assert result["task"]["access_guide"] == access_guide("office")
