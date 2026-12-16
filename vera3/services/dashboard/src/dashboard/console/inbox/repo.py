@@ -70,6 +70,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
                               Item.body["decision"].as_string() == "pending"))
     if dispatch:
+        # Linked-device history is for context, even when triage detects a request.
+        stmt = stmt.where(or_(E.source != "whatsapp", E.metadata_["history"].as_boolean().is_not(True)))
         # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
         # A fast job owns the event until it delegates to a specialist or finishes.
         job = aliased(Item)

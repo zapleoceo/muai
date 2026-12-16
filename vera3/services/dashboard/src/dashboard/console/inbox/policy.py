@@ -76,6 +76,8 @@ def signals(row: Row) -> list[Row]:
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
+    if row["source"] == "whatsapp" and (row["meta"] or {}).get("history"):
+        return "memory", "История WhatsApp · без автоматического поручения"
     if row["source"] in SYSTEM:
         return "memory", "Системное событие · без автоматического поручения"
     if row.get("receipt"):

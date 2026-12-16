@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 const origins = {
   gmail:["Облако", "Google API"], slack:["Облако", "Slack Web API"],
   trello:["Облако", "Trello REST API"], instagram:["Сервер", "Клиент Instagram"],
-  telegram:["Сервер", "Telegram MTProto"], whatsapp:["Acer", "Связанное устройство WhatsApp"],
+  telegram:["Сервер", "Telegram MTProto"], whatsapp:["Сервер", "Связанное устройство WhatsApp"],
   zalo:["Не определено", "Нет интеграции"],
 };
 const muted = text => h("p", {class:"muted"}, text);
@@ -13,6 +13,11 @@ const button = (label, onclick) => h("button", {type:"button", onclick}, label);
 export function deviceInfo(s) {
   const [place, source] = origins[s.key] || [s.name || "Без привязки", "Клиент Listener"];
   const facts = [["Устройство", place], ["Источник", source]];
+  if (s.key === "whatsapp" && s.server && s.state !== "unknown") {
+    facts.push(["Передано Вере", s.delivered], ["В очереди", s.pending]);
+    if (s.earliest) facts.push(["Самое раннее сообщение", new Date(s.earliest).toLocaleString("ru-RU")]);
+    if (s.latest) facts.push(["Самое новое сообщение", new Date(s.latest).toLocaleString("ru-RU")]);
+  }
   if (s.key === "listener") {
     facts.push(["Доверие", !s.id ? "Устройство не подтверждено" : s.trusted ? "Подтверждено владельцем" : s.state === "inactive"
       ? "Отозвано" : "Нет подтверждённого сигнала"]);

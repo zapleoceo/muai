@@ -1,5 +1,5 @@
 /** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
-import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
+import { AREAS, areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
 import { patchChildren } from "../patch.js";
 import { duration } from "../format.js";
@@ -94,6 +94,22 @@ function projectFilter(items, prefs, change, projects) {
   return select;
 }
 
+function filterHint(prefs, every, shown, reset) {
+  const filtered = prefs.area !== "all" || prefs.project !== ALL_PROJECTS;
+  const active = (item) => statusOf(item).group !== "done";
+  if (shown.some(active)) return null;
+  const total = every.filter(active).length;
+  if (!filtered && shown.length) return null;
+  const labels = [];
+  if (prefs.area !== "all") labels.push(AREAS.find(([id]) => id === prefs.area)[1]);
+  if (prefs.project) labels.push(projectName(prefs.project) || "Без проекта");
+  return h("div", { class: "kfilter-hint", role: "status" },
+    h("div", {}, h("strong", {}, total ? "Фильтры скрыли все открытые задачи" :
+      filtered && !shown.length ? "По этим фильтрам задач нет" : "Открытых задач нет"),
+      filtered && h("div", {}, labels.join(" · "), total ? " · Всего открыто " + total : "")),
+    filtered && h("button", { type: "button", class: "primary", onclick: reset }, "Сбросить фильтры"));
+}
+
 function columnOffset(board, index) {
   return index * (board.scrollWidth - board.clientWidth) / (board.children.length - 1);
 }
@@ -160,6 +176,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
     const inChosen = every.filter((item) => inArea(item, prefs.area));
     const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
     const set = (next) => change(next, reload);
+    const hint = filterHint(prefs, every, shown, () => set({ area: "all" }));
     const prior = mounted?.querySelector(".board");
     const columns = COLUMNS.map((col, i) => {
       const items = shown.filter((item) => statusOf(item).group === col[0]);
@@ -178,6 +195,10 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       // Обновляем только данные очереди. Соседние виджеты со своими запросами
       // и наблюдатель прокрутки доски остаются на месте.
       const toolbar = mounted.querySelector(".kbar");
+      const previousHint = mounted.querySelector(".kfilter-hint");
+      if (!hint) previousHint?.remove();
+      else if (!previousHint) toolbar.after(hint);
+      else if (hint.textContent !== previousHint.textContent) previousHint.replaceWith(hint);
       patchChildren(toolbar, [areaSwitch(prefs.area, (area) => set({ area })),
         projectFilter(inChosen, prefs, set, projects), toolbar.querySelector("[data-new-task]")]);
       const board = mounted.querySelector(".board");
@@ -211,6 +232,7 @@ export function kanbanBoard({ firstColumn = null } = {}) {
       h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
         // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
         h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
+      hint,
       prefs.area !== "work" && [ALL_PROJECTS, "Vera"].includes(prefs.project) && connectorAlerts(open),
       navigation(board), board)];
   }
