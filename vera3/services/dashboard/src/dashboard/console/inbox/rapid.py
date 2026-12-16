@@ -28,7 +28,7 @@ from dashboard.console.inbox import (
     repo,
     selection,
 )
-from dashboard.console.inbox.policy import NAMES, Row, channel, signals, visible, work
+from dashboard.console.inbox.policy import NAMES, Row, channel, linked_history, signals, visible, work
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
@@ -287,7 +287,12 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
 async def process_event(ticket: Row) -> None:
     ident = int(ticket["id"])
     rows = await repo.events(ident=ident)
-    if not rows or not visible(rows[0]) or work(rows[0], await repo.work_chats()):
+    if (
+        not rows
+        or linked_history(rows[0])
+        or not visible(rows[0])
+        or work(rows[0], await repo.work_chats())
+    ):
         await _commit(ticket, {"id": ident}, {})
         return
     row = rows[0]

@@ -41,7 +41,7 @@ async def _event(key, source="telegram", **kw):
                 source=source,
                 source_event_id=key,
                 account="fixture",
-                content_text="synthetic input",
+                content_text=kw.pop("content_text", "synthetic input"),
                 occurred_at=utc_naive_now(),
                 received_at=utc_naive_now(),
                 triage_status="pending",
@@ -58,9 +58,28 @@ async def _exercise(conn, monkeypatch):
 
     async def model(rows, **kw):
         calls.append(rows[0]["id"])
+        if rows[0]["source"] == "whatsapp":
+            return {rows[0]["id"]: {"route": "memory", "save": True}}
         return {rows[0]["id"]: {"route": "ops", "importance": 80, "brief": "private fixture"}}
 
     monkeypatch.setattr(dispatch, "decide", model)
+    # Linked history may look exactly like a new request before triage.
+    for key, content in (("history-text", "please help"), ("history-media", "")):
+        event = dict(source="whatsapp", metadata_={"history": True}, content_text=content)
+        ident = (await _event(key, **event))[0]["event_id"]
+        assert not await _event(key, **event)
+        assert await server.run_one(jobs.INPUT)
+        assert (await st.find(jobs.INPUT, str(ident)))["state"] == "excluded"
+        assert not await st.find(repo.RECEIPT, str(ident))
+    assert not calls
+    assert not await server.run_one(jobs.INPUT)
+    assert not await conn.fetchval("SELECT count(*) FROM room_tasks")
+    assert not await conn.fetchval("SELECT count(*) FROM room_messages")
+    live = (await _event("live-wa", source="whatsapp", metadata_={"history": False}))[0]["event_id"]
+    assert await server.run_one(jobs.INPUT)
+    assert calls == [live]
+    assert (await st.find(repo.RECEIPT, str(live)))["decision"] == "memory"
+    calls.clear()
     await _event("one")
     assert not await _event("one")
     ident = await conn.fetchval("SELECT id FROM events WHERE source_event_id='one'")

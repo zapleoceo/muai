@@ -73,10 +73,14 @@ def signals(row: Row) -> list[Row]:
     return [s for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)]
 
 
+def linked_history(row: Row) -> bool:
+    return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
+
+
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
-    if row["source"] == "whatsapp" and (row["meta"] or {}).get("history"):
+    if linked_history(row):
         return "memory", "История WhatsApp · без автоматического поручения"
     if row["source"] in SYSTEM:
         return "memory", "Системное событие · без автоматического поручения"
