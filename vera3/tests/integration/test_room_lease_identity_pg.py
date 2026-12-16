@@ -252,5 +252,5 @@ async def test_one_handoff_receipt_for_two_accepting_instances(pg_db):
         assert sum(isinstance(r, handoff.HandoffError) for r in results) == 1
         assert sum(isinstance(r, dict) and r["fencing_token"] == 2 for r in results) == 1
     inbox, _ = await messages.inbox(room=ROOM, agent="claude", consumer="test", limit=100, since_id=None)
-    receipts = [m for m in inbox if m["status"] == "ack"]
+    receipts = [m for m in inbox if m["status"] == "info" and m["message_id"].startswith("accepted-")]
     assert len(receipts) == len({m["in_reply_to"] for m in receipts}) == 10

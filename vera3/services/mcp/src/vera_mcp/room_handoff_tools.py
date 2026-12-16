@@ -62,6 +62,8 @@ async def room_task_handoff_accept(
                 return {"ok": False, "state": state}
             await asyncio.sleep(min(0.4, remaining))
     try:
+        if receive_voice_dispatch and offer_id is None:
+            offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
                                     account=account, lease_seconds=lease_seconds, offer_id=offer_id,
                                     instance=instance)

@@ -37,7 +37,8 @@ def _pending(row: Any, task_id: str) -> str:
     return row.pending_handoff_to
 
 
-async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None) -> str | None:
+async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None,
+                   *, lookup: bool = False) -> str | None:
     """Read the latest addressed offer under the same task lock as acceptance."""
     event = RoomTaskEventRow
     stmt = (select(event.data).where(event.room == room, event.task_id == task_id,
@@ -47,9 +48,18 @@ async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None
     latest = attempts[0].get("offer_id") if attempts else None
     if offered is not None and offered != latest:
         raise HandoffError("stale offer_id: check the latest addressed request")
-    if latest and len(attempts) > 1 and offered is None:
+    if not lookup and latest and len(attempts) > 1 and offered is None:
         raise HandoffError("offer_id required for a repeated handoff to this agent")
     return latest
+
+
+async def active_offer_id(room: str, task_id: str, to: str) -> str | None:
+    """Internal dispatcher recovery after restart. A later re-offer invalidates the result."""
+    async with get_session() as s:
+        row = await _locked(s, room, task_id)
+        if _pending(row, task_id) != to:
+            raise HandoffError("recipient changed")
+        return await _attempt(s, room, task_id, to, None, lookup=True)
 
 
 async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_agent: str,
@@ -114,7 +124,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
             detail = f" ({session})" if session else ""
             await add_message(s, room=room, message_id=f"accepted-{uuid.uuid4().hex}",
                               from_agent=agent, to_agent=recipient, task_id=task_id,
-                              in_reply_to=current, status="ack",
+                              in_reply_to=current, status="info",
                               body=f"Задачу {task_id} принял {agent}{detail}. Аренда №{row.fencing_token}.")
         await s.refresh(row)
         return {**task_dict(row), "offer_id": current}

@@ -271,4 +271,4 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
         reply = await call(ROOM_CODEX, "room_task_handoff_accept", task_id=tid, offer_id=ident)
         assert reply["structuredContent"]["task"]["offer_id"] == ident
         out = (await call(ROOM_CLAUDE, "room_inbox"))["structuredContent"]["messages"]
-        assert [m["in_reply_to"] for m in out if m["status"] == "ack"] == [ident]
+        assert [m["in_reply_to"] for m in out if m["status"] == "info" and m["message_id"].startswith("accepted-")] == [ident]

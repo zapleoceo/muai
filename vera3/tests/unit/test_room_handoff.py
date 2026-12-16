@@ -134,7 +134,7 @@ async def test_retry_identifies_the_offer_and_notifies_original_creator(sqlite_d
     await handoff.accept(room="main", task_id="H1", agent="other", offer_id=onward["offer_id"])
     items, _ = await messages.inbox(agent="claude", room="main", consumer="default",
                                     limit=10, since_id=None)
-    receipts = [m for m in items if m["status"] == "ack"]
+    receipts = [m for m in items if m["status"] == "info" and m["message_id"].startswith("accepted-")]
     assert [m["in_reply_to"] for m in receipts] == [new["offer_id"], onward["offer_id"]]
     assert [m["from"] for m in receipts] == ["codex", "other"]
     assert all(m["to"] == "claude" for m in receipts)
