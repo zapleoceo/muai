@@ -1249,9 +1249,13 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
         await content.get_by_label("Статус запуска").select_option("error")
     await content.get_by_text("Страница 1").wait_for()
     await app.locator("[data-section=pool]").click()
-    await content.get_by_text("Подписки", exact=True).wait_for()
+    await content.get_by_text("Пул ключей · 24").wait_for()
+    await content.get_by_role("button", name="Управление в пульте").wait_for()
     await shot(page, f"{width}-broker-pool")
-    assert await content.locator("a[rel='noopener noreferrer']").count() == 8
+    assert await content.locator("a[rel='noopener noreferrer']").evaluate_all(
+        "links => links.map(a => a.href)"
+    ) == ["https://aib.zapleo.com/v1/health"]
+    assert not await content.locator("iframe, a[href*='/dashboard']").count()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert not errors
 
@@ -1649,8 +1653,11 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     assert calls == [{"version": "0" * 64, "daily_cost_cap_usd": 3.25},
                      {"version": "1" * 64, "daily_cost_cap_usd": None, "confirm_clear": True}]
     menu = admin.get_by_label("Раздел AIbroker")
-    await menu.select_option("providers")
-    assert await admin.locator("a").get_attribute("href") == "https://aib.zapleo.com/dashboard/providers"
+    for item in ("providers", "subscriptions", "requests", "audit", "settings", "holds", "previous", "overview"):
+        await menu.select_option(item)
+        suffix = {"previous": "/projects", "overview": ""}.get(item, "/" + item)
+        link = admin.locator("a[rel='noopener noreferrer']")
+        assert await link.get_attribute("href") == "https://aib.zapleo.com/dashboard" + suffix
     await admin.get_by_text("К лимитам").click()
     await daily.wait_for()
     assert not await admin.locator("iframe").count() and not external and not errors
