@@ -8,6 +8,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
                                 "connect-src 'self' https://aib.zapleo.com/dashboard/usage; "
+                                "frame-src 'self' https://aib.zapleo.com/dashboard https://aib.zapleo.com/dashboard/; "
                                 "form-action 'self'"),
     "X-Content-Type-Options": "nosniff",
 }

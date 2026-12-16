@@ -1479,3 +1479,74 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     await view(page, "sla").wait_for()
     assert await window(page, "office").locator("[data-section=summary]").count() == 0
     assert problems == []
+
+
+@pytest.mark.parametrize("width", [320, 375, 1280])
+async def test_broker_admin(served, chromium, width):
+    """Use two HTTPS origins, local responses only, and a synthetic owner page."""
+    base, broker = "https://my.zapleo.com", "https://aib.zapleo.com"
+    page = await chromium.new_page(viewport={"width": width, "height": 820}, reduced_motion="reduce")
+    page.set_default_timeout(8500)
+    visits, errors = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    signed_in = False
+
+    async def intercept(route):
+        url = route.request.url
+        if url.startswith(broker + "/dashboard/usage"):
+            await route.fulfill(status=401)
+        elif url.startswith(broker + "/dashboard/"):
+            assert route.request.method == "GET"
+            visits.append(url)
+            if not signed_in:
+                await route.fulfill(content_type="text/html", body="Sign in",
+                                    headers={"Content-Security-Policy": "frame-ancestors 'none'"})
+                return
+            key = url.split("/")[-1]
+            body = f"""<input aria-label="Demo"><script>
+                addEventListener("message", e => {{
+                    if (e.origin === "{base}" && e.data === "aib:section?") {{
+                        parent.postMessage("aib:section:{key}", "{base}");
+                    }}
+                }});
+                </script>"""
+            await route.fulfill(content_type="text/html", body=body, headers={
+                "Content-Security-Policy": f"frame-ancestors {base}", "X-Frame-Options": "DENY"})
+        elif not url.startswith(base + "/console/"):
+            await route.abort()
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        elif "/api/stream" in url:
+            await route.fulfill(status=204)
+        else:
+            response = await route.fetch(url=served + url[len(base):], max_redirects=0,
+                                         headers={"cookie": f"{session.CONSOLE_COOKIE}={console_token()}"})
+            await route.fulfill(response=response)
+
+    await page.route("**/*", intercept)
+    await page.goto(base + "/console/#broker-admin")
+    app = window(page, "broker")
+    admin = app.locator("[data-view=broker-admin]")
+    frame = admin.locator("iframe")
+    await admin.get_by_text("Нет связи с AIbroker").wait_for()
+    assert await frame.is_hidden()
+    assert await admin.locator(".ba-bar a").get_attribute("href") == broker + "/dashboard/projects"
+    signed_in = True
+    await admin.get_by_text("Повторить").click()
+    await frame.wait_for()
+    field = page.frame_locator("iframe[title='Управление AIbroker']").get_by_label("Demo")
+    await field.fill("draft")
+    await app.locator("[data-section=pool]").click()
+    await app.get_by_text("Пул ключей · 24").wait_for()
+    await app.get_by_text("Управление в пульте").click()
+    assert await field.input_value() == "draft"
+    assert visits == [broker + "/dashboard/projects"] * 2
+    menu = admin.get_by_label("Раздел AIbroker")
+    assert await menu.locator("option").count() == 8
+    await menu.select_option("providers")
+    await frame.wait_for()
+    assert visits[-1] == broker + "/dashboard/providers"
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    assert await frame.evaluate("e => e.clientHeight > 260")
+    assert not errors
+    await page.context.close()

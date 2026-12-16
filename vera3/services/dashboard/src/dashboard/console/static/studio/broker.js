@@ -214,7 +214,8 @@ function poolCard(ctx,pool) {
       h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
     admin("/v1/health","Статус AIbroker")),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings"),
     admin("/dashboard","Обзор всех проектов")),
-    box("tile",h("h3",{},"Управление в AIbroker"),sub("Откроется в новой вкладке с отдельным входом"),
+    box("tile",button("Управление в пульте",()=>ctx.open("broker","broker-admin"),"plain","settings"),
+      sub("Или откройте раздел AIbroker в новой вкладке"),
       ...links.map(([path,title,detail])=>admin("/dashboard/"+path,title,detail))));
 }
 

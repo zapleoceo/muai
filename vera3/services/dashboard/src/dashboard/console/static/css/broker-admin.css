@@ -1,0 +1,54 @@
+#stage .win .ov[data-view="broker-admin"] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  color: var(--ink);
+}
+.ba-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 15px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.ba-bar > svg { flex: none; color: var(--green); }
+.ba-bar select {
+  flex: 1;
+  min-width: 0;
+  max-width: 285px;
+  height: 38px;
+  border: 1px solid var(--line);
+  background: var(--pane);
+  border-radius: 10px;
+  padding: 0 8px;
+  font-weight: 600;
+}
+.ba-bar a, .ba-status a {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 40px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.ba-bar a { margin-left: auto; font-size: 13px; }
+.ba-status {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+  margin: auto;
+  padding: 20px;
+  max-width: 390px;
+  color: var(--muted);
+}
+.ba-status h2, .ba-status p { margin: 0; }
+.ba-status h2 { color: var(--ink); font-size: 19px; }
+[data-view="broker-admin"] iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+@container (max-width: 520px) {
+  .ba-bar { padding: 6px 10px; gap: 6px; }
+  .ba-bar > svg { display: none; }
+}

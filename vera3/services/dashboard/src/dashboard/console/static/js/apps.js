@@ -57,6 +57,7 @@ const teamView = async (...args) => {
   const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
   return mod.teamView(...args);
 };
+const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerView = async (...args) => (await import("../studio/broker.js")).brokerView(...args);
 const veraView = async (...args) => (await import("../studio/vera.js")).veraView(...args);
 
@@ -93,7 +94,8 @@ export const APPS = {
     symbol: "broker",
     render: brokerView,
     sections: [
-      ["usage", "Расходы", "broker"], ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
+      ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
+      ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
       ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],
   },
