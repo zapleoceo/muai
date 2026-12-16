@@ -264,6 +264,12 @@ setInterval(()=>{if(!dialog.open)location.reload()},300000);
 def modal_body(item, events, questions) -> str:
     """Read-only detail fragment. Escape and redact every source field before injecting it."""
     row = item.row
+    link = ""
+    if row.room == "main" and row.task_id and safe_text(row.task_id, 512) == row.task_id:
+        target = quote(row.task_id, safe="")
+        if len(target) <= 512:
+            link = (f'<p><a href="https://my.zapleo.com/#task:main:{target}" '
+                    'rel="noreferrer">Открыть задачу в пульте</a></p>')
     phase = getattr(item, "voice_delivery", None)
     result = (f'{local_dt(row.last_progress_at)} · {esc(safe_text(row.last_progress_text, 4000))}'
               if row.last_progress_at else 'Подтверждённого результата нет')
@@ -286,6 +292,6 @@ def modal_body(item, events, questions) -> str:
                             for q, _ in questions)
     history = ''.join(f'<li><span class="kb-meta">{local_dt(e.at)} · {esc(VOICE_PREPARED if phase and e.kind == "done" else e.kind)} · {esc(e.agent or "—")}</span><br>{esc(safe_text(e.text, 2000))}</li>'
                       for e in reversed(events)) or '<li>Событий нет</li>'
-    return (f'{owner_actions_bar(item)}<dl class="kb-fields">{field_html}</dl>'
+    return (f'{link}{owner_actions_bar(item)}<dl class="kb-fields">{field_html}</dl>'
             f'<h3>Вопросы</h3><ul class="kb-history">{question_html or "<li>Вопросов нет</li>"}</ul>'
             f'<h3>История (последние 200 событий)</h3><ol class="kb-history">{history}</ol>')
