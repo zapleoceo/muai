@@ -23,3 +23,5 @@ def draft_per_hour() -> int:
 
 
 MIN_DIGEST_MINUTES = 15
+# Reserved notify preset. No free-form instructions are executed.
+URGENT_PRIVATE = "local:urgent-private-v1"

@@ -24,6 +24,7 @@ from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_telegram.entity_sync import sync_message_entities
+from ingestor_telegram.react_private import private_proof
 from ingestor_telegram.tools_http import build_app
 
 log = logging.getLogger("tg")
@@ -181,6 +182,7 @@ async def save_message(client: TelegramClient, msg) -> None:
             "author_label": author_label,
             "msg_id": msg.id,
             **reply_metadata(msg),
+            **await private_proof(client, msg, chat, sender, me.id),
             # chat_kind — единственное поле для различения приватный/группа/
             # канал, см. classify_chat_kind().
             "chat_kind": chat_kind,

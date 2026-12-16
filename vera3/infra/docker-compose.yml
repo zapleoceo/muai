@@ -363,6 +363,7 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
       TELEGRAM_PHONE: ${TELEGRAM_PHONE}
       TELEGRAM_SESSION_DIR: /sessions
+      TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       # /actions/send_message (send_guard.py): отправка от имени Димы. Пустые
       # значения = эндпоинт отказывает всем. Сейчас единственный чат —
