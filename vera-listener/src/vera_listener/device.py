@@ -1,7 +1,8 @@
-"""Opt-in device status. The signing key never leaves this installation."""
+"""Anonymous process presence and separate, opt-in device identity."""
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -9,13 +10,18 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+if TYPE_CHECKING:
+    from vera_listener.config import Config
+
 ENDPOINT = "https://my.zapleo.com/listener/signal"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 def _protect(raw: bytes, *, read: bool) -> bytes:
@@ -61,11 +67,28 @@ def signed_signal(key: Ed25519PrivateKey) -> dict:
             "signature": key.sign(message.encode("ascii")).hex()}
 
 
-def report(root: Path, stop: threading.Event) -> None:
+def _presence(config: Config) -> None:
+    """Send no identity or payload. Never follow a redirect with gateway credentials."""
+    url = urllib.parse.urlsplit(config.gateway_url)
+    if not config.internal_secret or url.scheme != "https" or not url.hostname or url.username:
+        return
+    connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=8)
+    try:
+        connection.request("POST", url.path.rstrip("/") + "/v1/voice/status", body=b"",
+                           headers={"X-Internal-Secret": config.internal_secret,
+                                    "User-Agent": f"VeraListener/{VERSION}"})
+        connection.getresponse().close()
+    finally:
+        connection.close()
+
+
+def report(root: Path, stop: threading.Event, config: Config | None = None) -> None:
     while not stop.is_set():
         try:
             key = identity(root)
-            if key is not None:
+            if key is None and config is not None:
+                _presence(config)
+            elif key is not None:
                 req = urllib.request.Request(
                     ENDPOINT, data=json.dumps(signed_signal(key)).encode(),
                     headers={"User-Agent": f"VeraListener/{VERSION}", "Content-Type": "application/json"})

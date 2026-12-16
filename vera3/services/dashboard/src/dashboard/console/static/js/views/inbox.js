@@ -11,7 +11,7 @@ const button = (title, onclick, attrs = {}) => h("button", {type:"button", oncli
 
 function sourceTile(source, select, active) {
   const state = source.connected === null ? "unknown" : source.connected ? "online" : "offline";
-  const status = {online:"Подключён", offline:"Отключён", unknown:"Статус неизвестен"}[state];
+  const status = source.id === "voice" && source.connected ? "На связи" : {online:"Подключён", offline:"Отключён", unknown:"Статус неизвестен"}[state];
   const b = button(h("span", {class:"inbox-source-name"}, source.title), () => select(active ? "" : source.id),
     {"aria-pressed":String(active), class:"inbox-source", "data-state":state});
   b.append(h("strong", {title:"Входящих за 24 часа"}, String(source.count_24h)),
@@ -26,8 +26,8 @@ function sourceInfo(source, open) {
   const link = path && /^(?:\/(?!\/)|#|\.\/)/.test(path) && !path.includes("\\")
     && new URL(path, location.href).origin === location.origin;
   return div("info", h("span", {}, source.detail),
-    ["gmail","telegram","instagram","trello","slack","whatsapp","zalo"].includes(source.id)
-      && button("Управлять подключением", () => open("connectors", {key:source.id})),
+    ["gmail","telegram","instagram","trello","slack","whatsapp","zalo","voice"].includes(source.id)
+      && button("Управлять подключением", () => open("connectors", {key:source.id === "voice" ? "listener" : source.id})),
     link && h("a", {href:path}, "Открыть источник", icon("external", 14)));
 }
 

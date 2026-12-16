@@ -64,7 +64,8 @@ async def approve(body: Approval) -> dict:
         if old and old["enabled"]:
             raise HTTPException(409, "Устройство уже добавлено")
         await st.put(KIND, uid, {"name": body.name, "model": body.model, "enabled": True,
-                                 "after": max((old or {}).get("after", 0), time.time_ns() // 1_000_000), "at": st.clock()})
+                                 "after": max((old or {}).get("after", 0), time.time_ns() // 1_000_000),
+                                 "at": datetime.now(UTC).isoformat()})
     return {"id": uid}
 
 
@@ -129,6 +130,23 @@ async def signal(request: Request) -> None:
                                  "os": f"{body.system} {body.release}", "client": body.client})
 
 
+async def _unpaired(rows: list[dict]) -> list[dict]:
+    """A gateway timestamp is not a device. Never identify a laptop from this signal."""
+    presence = await st.find("connector", "listener")
+    if not presence or not presence.get("seen"):
+        return []
+    seen = datetime.fromisoformat(presence["seen"])
+    lag = (datetime.now(UTC) - seen).total_seconds()
+    if lag < 0:
+        return []
+    # On approval hide a previous anonymous heartbeat immediately. A subsequent
+    # unsigned client can coexist with the individually verified installations.
+    if rows and (lag > 300 or any(datetime.fromisoformat(row["at"]) >= seen for row in rows)):
+        return []
+    return [{"key": "listener", "title": "Listener", "trusted": False,
+             "state": "online" if lag <= 300 else "silent", "last_seen": seen.isoformat()}]
+
+
 async def devices() -> list[dict]:
     rows = await st.rows(KIND)
     names = Counter(row["name"].casefold() for row in rows)
@@ -148,4 +166,9 @@ async def devices() -> list[dict]:
         result.append({"key": "listener", "id": uid, "title": title, "name": name,
                        "model": row["model"], "os": row.get("os"), "client": row.get("client"),
                        "last_seen": seen, "state": state, "trusted": bool(row["enabled"] and seen)})
-    return result
+    try:
+        return result + await _unpaired(rows)
+    except Exception:
+        if not result:
+            raise
+        return result

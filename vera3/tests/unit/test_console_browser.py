@@ -151,6 +151,40 @@ async def go(page, app: str, section: str) -> None:
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_listener_before_pairing(served, chromium, sqlite_db, width):
+    from dashboard.console.studio_team import state
+
+    await state.put("connector", "listener", {"seen": state.clock()})
+    page, errors = await open_console(chromium, served, width, "#inbox")
+    page.set_default_timeout(7000)
+    writes = []
+    page.on("request", lambda r: writes.append(r.method) if r.method != "GET" else None)
+    inbox = view(page, "inbox")
+    tile = inbox.locator(".inbox-source").filter(has_text="Listener")
+    await tile.get_by_text("На связи").click()
+    await inbox.get_by_text("Управлять подключением").click()
+    section = view(page, "connectors")
+    card = section.locator('[data-connector="listener"]')
+    await section.locator('[data-connector="listener"].chosen').wait_for()
+    assert await section.locator("article").first.get_attribute("data-connector") == "listener"
+    await section.get_by_role("button", name=re.compile("^Подключены")).click()
+    await card.get_by_text("На связи", exact=True).wait_for()
+    await card.locator("summary").click()
+    await card.get_by_text("Устройство не подтверждено", exact=True).wait_for()
+    assert not await card.get_by_text("Подтверждено владельцем").count()
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await shot(page, f"{width}-listener-online")
+    await card.get_by_role("button", name="Подтвердить устройство").click()
+    await section.locator("form code").filter(has_text="--device-code").wait_for()
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await section.get_by_role("button", name="Отмена").click()
+    await card.wait_for()
+    assert not writes and not errors
+    assert not await state.rows("listener_device")
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_listener_devices(served, chromium, sqlite_db, width):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from test_console_devices import approval, proof
