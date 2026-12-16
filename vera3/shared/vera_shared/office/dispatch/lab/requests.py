@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomMessageRow as Message
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import validate_open_fields
@@ -143,22 +144,28 @@ async def _link(db: AsyncSession, work: str, now: datetime) -> bool:
         )
         return True
     owner = await db.scalar(select(Task.responsible).where(Task.room == ROOM, Task.task_id == tid))
-    # A concurrent created event will finish the link after assignment.
-    if owner or await db.scalar(
-        select(Decision.sid).where(
-            Decision.source == "created", Decision.task == tid, Decision.decided.is_not(None)
+    # Another timer may see the card before its created row has been claimed.
+    # Look it up by the source ID. Decision.task is only set at assignment time.
+    if not owner and await db.scalar(
+        select(Event.id)
+        .join(Decision, Decision.sid == Event.id)
+        .where(
+            Event.room == ROOM,
+            Event.task_id == tid,
+            Event.kind == "created",
+            Decision.source == "created",
+            Decision.decided.is_(None),
         )
+        .limit(1)
     ):
-        await db.execute(
-            update(Decision)
-            .where(*pending)
-            .values(task=tid, executor=owner, outcome="linked" if owner else "review", due=None)
-        )
-    elif item.due and item.due <= now:
-        # Never spin on a past timer when the referenced task predates the lab.
-        await db.execute(
-            update(Decision).where(*pending).values(task=tid, outcome="review", due=None)
-        )
+        # The created row is itself durable work. Do not spin on the expired grace timer.
+        await db.execute(update(Decision).where(*pending).values(task=tid, due=None))
+        return False
+    await db.execute(
+        update(Decision)
+        .where(*pending)
+        .values(task=tid, executor=owner, outcome="linked" if owner else "review", due=None)
+    )
     return False
 
 

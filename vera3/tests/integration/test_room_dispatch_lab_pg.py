@@ -394,6 +394,29 @@ async def _continuous(conn):
     print("PASS  sustained created stream: message, both cursors and overdue receipt within batch")
 
 
+async def _between_creation_and_assignment(conn):
+    from vera_shared.db.engine import get_session
+    from vera_shared.office.dispatch.lab.requests import link_pending
+
+    msg, _ = await _message("timer-race", "pending when another worker links")
+    assert await decide_one()
+    due = utc_naive_now() + timedelta(seconds=6)
+    # First timer creates the card. A second timer runs before created can be assigned.
+    async with get_session() as db:
+        assert await link_pending(db, due)
+    async with get_session() as db:
+        assert not await link_pending(db, due)
+    state = """SELECT outcome FROM dispatch_lab_decisions WHERE source='message' AND sid=$1"""
+    assert await conn.fetchval(state, msg["id"]) == "pending"
+    await drain()
+    assert await conn.fetchval(state, msg["id"]) == "linked"
+    tid = await conn.fetchval(
+        "SELECT task FROM dispatch_lab_decisions WHERE source='message' AND sid=$1", msg["id"]
+    )
+    assert (await _assignment(conn, tid))[1:] == (True, 1, 1)
+    print("PASS  second timer before created assignment: 1 linked task and wake")
+
+
 async def exercise(conn):
     require_fixture()
     await install_fixture()
@@ -404,6 +427,7 @@ async def exercise(conn):
     await _protected(conn)
     await _reconnect(conn)
     await _continuous(conn)
+    await _between_creation_and_assignment(conn)
 
 
 def test_room_dispatch_lab_pg(pg_schema_reset):
