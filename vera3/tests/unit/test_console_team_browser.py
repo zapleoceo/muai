@@ -11,6 +11,40 @@ chromium = browser.chromium
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_registry_without_activity(served, chromium, monkeypatch, width):
+    from vera_shared.office.registry import enrollment
+    from vera_shared.room.lease_instances import register_instance
+
+    monkeypatch.setitem(WIDTHS, width, 840)
+    for label in ("North", "South"):
+        issued = await register_instance(principal="fixture", label=label)
+        await enrollment.office_hello("fixture", issued["instance"], enrollment.HelloClaim(
+            "test", "desktop", "fixture", ("Sample",), registration_version=2))
+    await enrollment.office_state("fixture", issued["instance"], "offline", "low", None)
+    page, problems = await open_console(chromium, served, width, "#people")
+    team = window(page, "team")
+    content, panel = team.locator(".content"), team.locator(".inspector")
+    await content.get_by_label("Команда или отдел").select_option("registry")
+    assert await content.locator("[data-registration]").count() == 2
+    await content.get_by_label("Статус участника").select_option("offline")
+    assert await content.locator("[data-registration]").count() == 1
+    await content.get_by_text("South", exact=True).click()
+    await panel.get_by_text("Паспорт экземпляра").wait_for()
+    copy = await panel.inner_text()
+    for expected in ("Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample", "Нет подтверждения"):
+        assert expected in copy
+    assert issued["instance_id"] not in copy and issued["instance"] not in copy
+    assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-registration")
+    await page.keyboard.press("Escape")
+    await content.get_by_label("Статус участника").select_option("")
+    await shot(page, f"{width}-registry")
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_directory_map_and_passports(served, chromium, monkeypatch, width):
     monkeypatch.setitem(WIDTHS, width, 840)

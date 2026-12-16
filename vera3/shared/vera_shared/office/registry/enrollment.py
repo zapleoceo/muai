@@ -6,6 +6,7 @@ ready здесь не выставляется никогда: только пр
 сбрасывает готовность через `reconnect` SOL B."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -31,6 +32,7 @@ class HelloClaim:
     account: str | None
     projects_available: tuple[str, ...]
     max_parallel: int = 1
+    registration_version: int = 1
 
 
 def _now() -> datetime:
@@ -38,6 +40,14 @@ def _now() -> datetime:
 
 
 async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict[str, Any]:
+    # Проверяем по имени из аутентифицированного соединения. Логины,
+    # произвольные алиасы и соответствия из самой заявки не принимаются.
+    if claim.registration_version not in (1, 2):
+        raise ValueError("unsupported registration version")
+    checked = claim.registration_version == 2
+    if checked and (claim.account != principal or principal == "unknown"
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", principal)):
+        raise ValueError("executor account unavailable")
     now = _now()
     projects = sorted(set(claim.projects_available))[:MAX_CLAIMED_PROJECTS]
     async with get_session() as s:
@@ -50,25 +60,29 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
             row = OfficeExecutorRow(executor_id=ident.instance_id, principal=principal,
                                     status="enrolling", epoch=ident.epoch)
             s.add(row)
+        elif not checked and await repo.checked_registration(s, ident.instance_id):
+            raise ValueError("executor registration downgrade")
         elif ident.epoch != row.epoch:
             store_readiness(row, reconnect(readiness_of(row), ident.epoch))
             kind = "reconnect"
+        elif checked and row.account != claim.account:
+            raise ValueError("account change requires a new instance epoch")
         row.runtime, row.machine, row.account = claim.runtime, claim.machine, claim.account
         row.projects_available, row.max_parallel = projects, claim.max_parallel
         row.tier, row.last_seen_at = tier_of(principal), naive_at(now)
         await s.flush()
         repo.add_event(s, row.executor_id, kind, naive_at(now),
                        {"epoch": ident.epoch, "runtime": claim.runtime,
-                        "claimed_projects": projects})
+                        "claimed_projects": projects, "account_checked": checked})
         out = {"executor_id": row.executor_id, "epoch": row.epoch, "status": row.status,
                "tier": row.tier, "capabilities": [], "ready_ttl_s": READY_TTL_S,
-               "projects_verified": []}
+               "projects_verified": [], "account_checked": checked}
         await s.commit()
     return out
 
 
 async def office_state(principal: str, instance: str, status: SelfStatus,
-                       quota_state: QuotaState,
+                       quota_state: QuotaState | None,
                        quota_reset_at: datetime | None) -> ExecutorStatus:
     now = _now()
     async with get_session() as s:
@@ -79,10 +93,12 @@ async def office_state(principal: str, instance: str, status: SelfStatus,
         if row is None:
             raise HelloRequired
         store_readiness(row, self_report(readiness_of(row), ident.epoch, status))
-        row.quota_state, row.quota_reset_at = quota_state, naive(quota_reset_at)
+        # Совместимость со схемой 075 и маршрутизацией старых клиентов.
+        # Отсутствующий отчёт остаётся пустым в журнале и в Пульте.
+        row.quota_state, row.quota_reset_at = quota_state or "ok", naive(quota_reset_at)
         row.last_seen_at = naive_at(now)
         repo.add_event(s, row.executor_id, "state", naive_at(now),
-                       {"status": status, "quota_state": quota_state})
+                       {"status": status, "quota_state": quota_state, "epoch": ident.epoch})
         result: ExecutorStatus = row.status  # type: ignore[assignment]
         await s.commit()
     return result

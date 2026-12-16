@@ -138,3 +138,95 @@ async def test_shadow_with_the_registry_writes_only_the_shadow_table(pg_db):
             RoomTaskRow.lease_holder.is_not(None)))).scalar_one()
     assert tuple(row) == ("no_rule", 1)
     assert (dispatch_rows, leased) == (0, 0)
+
+
+async def test_two_sessions_one_account_epoch_and_project_proof(pg_db, monkeypatch):
+    """Читаем текущий реестр и проверяем решение маршрутизатора без выдачи задач."""
+    from datetime import UTC, datetime
+
+    base = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(base / "tests"))
+    monkeypatch.syspath_prepend(str(base / "services/dashboard/src"))
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    from dashboard.console.registrations import registrations
+    from office_access_kit import answer, grant, workspace
+    from vera_shared.office.dispatch.wiring import shadow_router
+    from vera_shared.office.ports.router import RouteContext
+    from vera_shared.office.registry import enrollment, probing
+    from vera_shared.office.registry.access_contract import AttestationRejected
+    from vera_shared.office.registry.access_probes import PgAccessProbes
+    from vera_shared.office.registry.access_workspaces_service import revoke_workspace
+    from vera_shared.office.registry.directory import PgExecutorDirectory
+    from vera_shared.office.registry.pg_project_access import PgProjectAccess
+    from vera_shared.office.routing.rules_service import set_routing_rule
+    from vera_shared.room.lease_instances import StaleInstance, register_instance
+
+    def now():
+        return datetime.now(UTC)
+
+    async def registry(at=None):
+        async with pg_db() as s:
+            return {r.label: r for r in await registrations(s, (at or now()).replace(tzinfo=None))}
+
+    async def ready(handle):
+        probe = (await probing.office_wait("claude", handle))["probes"][0]
+        result = await probing.office_probe_result("claude", handle, probe["probe_id"], probe["challenge"])
+        assert result.current_status == "ready"
+        return probe
+
+    ctx = RouteContext("main", "synthetic", "Vera", "default", 1)
+    directory = PgExecutorDirectory(access=PgProjectAccess("main"))
+    router = shadow_router(directory=directory)
+    probes = PgAccessProbes("main")
+
+    async def prove(handle):
+        probe = await probes.issue("claude", handle, "ws-acer", "Vera", now())
+        await probes.answer("claude", handle, answer(probe), now())
+
+    await grant()
+    await workspace()
+    await set_routing_rule(task_type="default", candidates=["primary"], changed_by="test", reason="A/B")
+    claim = enrollment.HelloClaim("fixture", "acer", "claude", ("Vera",), registration_version=2)
+    a, b = [await register_instance(principal="claude", label=name) for name in ("A", "B")]
+    for issued in (a, b):
+        state = await enrollment.office_hello("claude", issued["instance"], claim)
+        assert state["status"] == "enrolling" and state["account_checked"]
+    rows = await registry()
+    assert set(rows) == {"A", "B"} and len({r.reference for r in rows.values()}) == 2
+    assert all(r.account == "claude" and not r.verified_projects for r in rows.values())
+    assert (await router.decide(ctx, now())).executor_ids == ()
+    old = a["instance"]
+    first = await ready(old)
+    await ready(b["instance"])
+    assert (await router.decide(ctx, now())).executor_ids == ()
+    await prove(old)
+    pending = await probes.issue("claude", old, "ws-acer", "Vera", now())
+    rows = await registry()
+    assert rows["A"].verified_projects == ["vera"] and rows["B"].verified_projects == []
+    assert all(not snap.projects_available for snap in await PgExecutorDirectory().snapshots(now()))
+    assert (await router.decide(ctx, now())).executor_ids == (a["instance_id"],)
+
+    resumed = await register_instance(principal="claude", resume=old)
+    handle = resumed["instance"]
+    assert (await registry())["A"].status == "reconnect"
+    assert (await router.decide(ctx, now())).executor_ids == ()
+    with pytest.raises(StaleInstance):
+        await probing.office_wait("claude", old)
+    await enrollment.office_hello("claude", handle, claim)
+    late = await probing.office_probe_result("claude", handle, first["probe_id"], first["challenge"])
+    assert not late.verdict.passed and late.current_status == "enrolling"
+    with pytest.raises(AttestationRejected):
+        await probes.answer("claude", handle, answer(pending), now())
+    assert not (await registry())["A"].verified_projects
+    await ready(handle)
+    assert (await router.decide(ctx, now())).executor_ids == ()
+    await prove(handle)
+    assert (await router.decide(ctx, now())).executor_ids == (a["instance_id"],)
+    future = now() + timedelta(seconds=enrollment.READY_TTL_S + 1)
+    assert (await router.decide(ctx, future)).executor_ids == ()
+    assert (await registry(future))["A"].status == "expired"
+    await revoke_workspace("ws-acer", by="test", reason="A/B")
+    assert (await router.decide(ctx, now())).executor_ids == ()
+    after = await registry()
+    assert after["B"] == rows["B"]
+    assert not after["A"].verified_projects and after["A"].status == "ready"

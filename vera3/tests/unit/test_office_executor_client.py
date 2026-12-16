@@ -60,6 +60,33 @@ def _names(server: Server) -> list[str]:
     return [name for name, _ in server.calls]
 
 
+@pytest.mark.parametrize("account", [None, "", " ", "x" * 65, "foo@example.invalid", "a\nb"])
+def test_cli_checks_account_before_credentials(monkeypatch, state, account):
+    monkeypatch.setattr(oec, "load_env", lambda: None)
+    monkeypatch.setattr(oec, "require", lambda *_: pytest.fail("read credentials"))
+    if account is None:
+        monkeypatch.delenv("OFFICE_EXECUTOR_ACCOUNT", raising=False)
+    else:
+        monkeypatch.setenv("OFFICE_EXECUTOR_ACCOUNT", account)
+    with pytest.raises(ToolError, match="invalid executor account"):
+        oec._client(oec.argparse.Namespace(), state)
+
+
+def test_account_is_repeated_on_hello_required(monkeypatch, state):
+    server = Server()
+    monkeypatch.setattr(oec, "load_env", lambda: None)
+    monkeypatch.setenv("OFFICE_EXECUTOR_ACCOUNT", "claude")
+    monkeypatch.delenv("VERA_MCP_URL", raising=False)
+    monkeypatch.setattr(oec, "require", lambda *_: "fixture")
+    monkeypatch.setattr(oec, "call_tool", lambda u, t, n, a, **kw: server(n, a))
+    client = oec._client(oec.argparse.Namespace(projects="Vera", machine="test", max_parallel=1), state)
+    server.fail["office_wait"] = [ToolError(HELLO)]
+    client.beat()
+    claims = [args for name, args in server.calls if name == "office_hello"]
+    assert len(claims) == 2
+    assert all(c["account"] == "claude" and c["registration_version"] == 2 for c in claims)
+
+
 def test_beat_enrolls_and_echoes_the_probe(state) -> None:
     server = Server()
     result = _client(server, state).beat()
@@ -161,6 +188,7 @@ def test_errors_surface_only_as_safe_codes(tmp_path, monkeypatch, capsys) -> Non
         raise ToolError(DISABLED + "; secret detail")
 
     monkeypatch.setenv("ROOM_MCP_TOKEN", "t" * 40)
+    monkeypatch.setenv("OFFICE_EXECUTOR_ACCOUNT", "claude")
     monkeypatch.delenv("VERA_MCP_URL", raising=False)
     monkeypatch.setattr(oec, "call_tool", refuse)
     monkeypatch.setattr(oec, "STATE_FILE", tmp_path / "s.json")

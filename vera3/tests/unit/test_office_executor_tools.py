@@ -35,3 +35,26 @@ async def test_only_listed_principals_may_call(monkeypatch) -> None:
     with pytest.raises(PermissionError, match="not enabled for codex"):
         await tools.office_wait(_ctx("codex"), "li_x~s")
     assert calls == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_verified_account_uses_authenticated_principal(sqlite_db, monkeypatch):
+    from vera_shared.room.lease_instances import register_instance
+
+    monkeypatch.setenv(tools.ENV, "claude,codex")
+    issued = await register_instance(principal="claude")
+    args = (_ctx("claude"), issued["instance"], "test", "box")
+    for invalid in (None, "", "codex", " claude", "claude\n", "user@example.invalid"):
+        with pytest.raises(ValueError, match="account unavailable"):
+            await tools.office_hello(*args, account=invalid, registration_version=2)
+    legacy = await tools.office_hello(*args)
+    assert not legacy["account_checked"]
+    with pytest.raises(ValueError, match="new instance epoch"):
+        await tools.office_hello(*args, account="claude", registration_version=2)
+    new = await register_instance(principal="claude", resume=issued["instance"])
+    args = (_ctx("claude"), new["instance"], "test", "box")
+    verified = await tools.office_hello(*args, account="claude", registration_version=2)
+    assert verified["account_checked"] and verified["status"] == "enrolling"
+    with pytest.raises(ValueError, match="downgrade"):
+        await tools.office_hello(*args)
+    assert (await tools.office_state(_ctx("claude"), new["instance"], "offline"))["ok"]

@@ -27,6 +27,15 @@ def add_event(s: AsyncSession, executor_id: str, kind: str, at: datetime,
     s.add(OfficeExecutorEventRow(executor_id=executor_id, kind=kind, at=at, data=data or {}))
 
 
+async def checked_registration(s: AsyncSession, executor_id: str) -> bool:
+    """Для уже обновлённого экземпляра не разрешаем откат к неподтверждённой заявке."""
+    event = OfficeExecutorEventRow
+    data = await s.scalar(select(event.data).where(
+        event.executor_id == executor_id, event.kind.in_(("hello", "reconnect"))
+    ).order_by(event.id.desc()).limit(1))
+    return (data or {}).get("account_checked") is True
+
+
 async def probe_for_update(s: AsyncSession, probe_id: str) -> OfficeProbeRow | None:
     return (await s.execute(select(OfficeProbeRow).where(
         OfficeProbeRow.probe_id == probe_id).with_for_update())).scalar_one_or_none()

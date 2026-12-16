@@ -1,7 +1,7 @@
 /** Профили связаны руководителями, сессии — подключениями. Имена никогда не служат ключом объединения. */
 import { overviewData } from "../js/store.js";
 import { agentName, executorLabels } from "../js/ui.js";
-import { sessionNode, weekChart } from "../js/views/executors.js";
+import { registrationNode, sessionNode, weekChart } from "../js/views/executors.js";
 import { editAgent } from "./agents.js";
 import { editFlow } from "./flows.js";
 import { box, button, empty, face, h, icon, input, select, span, sub } from "./ui.js";
@@ -54,25 +54,32 @@ function connections(ctx, sessions) {
       h("ul", { class: "ag-tree" }, ...members.map(e => h("li", {}, sessionNode(ctx, e, true)))))));
 }
 
-function graph(ctx, profiles, sessions) {
+function registry(rows) {
+  return h("section", { class: "stack" }, h("h2", {}, "Регистрации · " + rows.length),
+    box("ag-grid", ...rows.map(registrationNode)));
+}
+
+function graph(ctx, profiles, sessions, registered) {
   const working = e => e.online || e.tasks.length || e.assigned?.length;
   const current = sessions.filter(working), past = sessions.filter(e => !working(e));
   return box("ag-graph",
     profiles.length > 0 && h("section", {}, h("h2", {}, "Связи агентов"), branches(ctx, profiles)),
+    registered.length > 0 && registry(registered),
     sessions.length > 0 && h("section", {}, h("h2", {}, "Сессии по подключениям"),
       connections(ctx, current.length ? current : past),
       current.length > 0 && past.length > 0 && h("details", { class: "ag-week" },
         h("summary", {}, "Вне сети без задач · " + past.length), connections(ctx, past))));
 }
 
-function directory(ctx, profiles, sessions) {
+function directory(ctx, profiles, sessions, registered) {
   const prefs = ctx.directory ||= {};
   const query = input("Найти исполнителя или задачу", { type: "search", "aria-label": "Поиск агентов", value: prefs.term || "" });
   const departments = [...new Set(profiles.map(a => a.policy.department).filter(Boolean))];
-  const scope = select([["", "Все участники"], ["office", "Сессии Офиса"], ["studio", "Профили Studio"],
+  const scope = select([["", "Все участники"], ["registry", "Регистрации"], ["office", "Сессии Офиса"], ["studio", "Профили Studio"],
     ...departments.map(d => ["dept:" + d, d])], prefs.scope || "");
   const filter = select([["", "Все статусы"], ["busy", "В работе"], ["online", "На связи"],
-    ["offline", "Вне сети"], ["enabled", "Включены"], ["draft", "Черновики"]], prefs.filter || "");
+    ["offline", "Вне сети"], ["ready", "Готовы"], ["enrolling", "Ожидают пробы"],
+    ["expired", "Проба устарела"], ["enabled", "Включены"], ["draft", "Черновики"]], prefs.filter || "");
   scope.setAttribute("aria-label", "Команда или отдел");
   filter.setAttribute("aria-label", "Статус участника");
   const results = box("ag-results");
@@ -89,8 +96,16 @@ function directory(ctx, profiles, sessions) {
     const agents = profiles.filter(a => (!group || group === "studio" || group === "dept:" + a.policy.department) &&
       (!state || state === (a.active ? "enabled" : "draft")) &&
       matches([a.agent_def_id, a.name, a.model, a.zone, a.policy.role, a.policy.department]));
-    results.replaceChildren(box("ag-grid", ...people.map(e => sessionNode(ctx, e)), ...agents.map(a => profileNode(ctx, a))));
-    if (!agents.length && !people.length) results.replaceChildren(empty("Нет совпадений"));
+    const rows = registered.filter(r => (!group || group === "registry") && (!state || state === r.status) &&
+      matches([r.label, r.principal, r.reference, r.account, r.machine, r.runtime,
+        ...r.claimed_projects, ...r.verified_projects]));
+    results.replaceChildren();
+    if (rows.length) results.append(registry(rows));
+    if (people.length) results.append(h("section", { class: "stack" }, h("h2", {}, "Активность Офиса"),
+      box("ag-grid", ...people.map(e => sessionNode(ctx, e)))));
+    if (agents.length) results.append(h("section", { class: "stack" }, h("h2", {}, "Профили Studio"),
+      box("ag-grid", ...agents.map(a => profileNode(ctx, a)))));
+    if (!results.childElementCount) results.append(empty("Нет совпадений"));
     const chart = weekChart(people);
     if (chart) results.append(chart);
   }
@@ -106,11 +121,13 @@ export async function teamMap(ctx, section) {
   ]);
   const profiles = studio.value?.agents || [];
   const sessions = executorLabels(office.value?.executors || []);
+  const registered = office.value?.registrations || [];
   const warning = source => box("row between wrap ag-warning", source + " не отвечает. Данные недоступны.",
     button("Повторить", () => ctx.reload(), "text", "refresh"));
   const data = dispatch.value;
   const missing = data?.events.filter(e => e.state === "unmatched").length;
   const facts = [];
+  if (office.value) facts.push("Регистрации · " + registered.length);
   if (office.value) facts.push("На связи · " + sessions.filter(e => e.online).length,
     "В работе · " + sessions.filter(e => e.tasks.length).length, "За 7 дней · " + sessions.length);
   if (studio.value) facts.push("Профили · " + profiles.length);
@@ -125,6 +142,6 @@ export async function teamMap(ctx, section) {
     office.status === "rejected" && warning("Офис"),
     studio.status === "rejected" && warning("Studio"),
     dispatch.status === "rejected" && warning("Журнал"),
-    !profiles.length && !sessions.length ? office.value && studio.value && empty("Участников пока нет. Создайте агента или подключите сессию Офиса.") :
-      map ? graph(ctx, profiles, sessions) : directory(ctx, profiles, sessions));
+    !profiles.length && !sessions.length && !registered.length ? office.value && studio.value && empty("Участников пока нет. Создайте агента или подключите сессию Офиса.") :
+      map ? graph(ctx, profiles, sessions, registered) : directory(ctx, profiles, sessions, registered));
 }

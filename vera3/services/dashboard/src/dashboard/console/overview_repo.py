@@ -9,6 +9,7 @@ from sqlalchemy.orm import load_only
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.timeutil import utc_naive_now
 
 
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:
@@ -37,17 +38,30 @@ async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor
         return {}
     reg = OfficeExecutorRow
     inst = RoomLeaseInstanceRow
-    query = (select(reg.executor_id, reg.epoch, reg.principal, reg.runtime, reg.machine)
-             .join(inst, reg.executor_id == inst.instance_id)
-             .where(reg.executor_id.in_(ids), inst.epoch == reg.epoch, inst.principal == reg.principal))
-    rows = {(ident, epoch, principal): (runtime, machine)
-            for ident, epoch, principal, runtime, machine in await s.execute(query)}
+    # Сверяем весь набор аренд участника и его окружение одним запросом.
+    old = {(actor(r.lease_holder, r.holder_session), r.room, r.task_id,
+            r.fencing_token, r.holder_instance, r.holder_epoch)
+           for r in leases if r.lease_holder}
+    t = RoomTaskRow
+    query = (select(t.lease_holder, t.holder_session, t.room, t.task_id,
+                    t.fencing_token, t.holder_instance, t.holder_epoch,
+                    reg.runtime, reg.machine, inst.instance_id)
+             .select_from(t)
+             .outerjoin(reg, (reg.executor_id == t.holder_instance)
+                        & (reg.epoch == t.holder_epoch) & (reg.principal == t.lease_holder))
+             .outerjoin(inst, (reg.executor_id == inst.instance_id)
+                        & (inst.epoch == reg.epoch) & (inst.principal == reg.principal))
+             .where(t.lease_holder.is_not(None), t.lease_until > utc_naive_now(),
+                    t.status.notin_(("done", "cancelled"))))
+    current = set()
     result = {}
-    for key, (ident, epoch) in unique.items():
-        principal = key if isinstance(key, str) else key[0]
-        env = rows.get((ident, epoch, principal))
-        if env:
-            result[key] = env
+    for agent, session, room, task, fence, ident, epoch, runtime, machine, bound in await s.execute(query):
+        key = actor(agent, session)
+        current.add((key, room, task, fence, ident, epoch))
+        if bound and epoch and unique.get(key) == (ident, epoch):
+            result[key] = runtime, machine
+    for changed in old ^ current:
+        result.pop(changed[0], None)
     return result
 
 

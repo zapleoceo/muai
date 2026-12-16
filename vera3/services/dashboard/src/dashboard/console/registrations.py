@@ -1,0 +1,100 @@
+"""Снимок регистраций вне окна активности. Чтение не участвует в назначении задач."""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_office_access import OfficeAccessResultRow as Proof
+from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
+from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.intake_common import office_room
+from vera_shared.redact_view import redact_view
+
+from dashboard.console.overview_contracts import RegisteredExecutor
+
+
+def _display(value: str | None) -> str | None:
+    if not value or not value.isprintable() or re.search(r"li_\S+~|[^\s@]+@[^\s@]+\.[^\s@]+", value):
+        return None
+    return redact_view(value)
+
+
+def _latest(*kinds: str):
+    return (select(Event.data).where(Event.executor_id == Reg.executor_id, Event.kind.in_(kinds))
+            .order_by(Event.id.desc()).limit(1).correlate(Reg).scalar_subquery())
+
+
+def _verified(now: datetime):
+    """Пакетная проверка привязок 077 для комнаты Офиса, только на чтение."""
+    version = (select(func.max(Grant.version))
+               .where(Grant.room == Proof.room, Grant.project == Proof.project_key)
+               .correlate(Proof).scalar_subquery())
+    return (select(Proof.instance_id, Proof.epoch, Proof.principal, Proof.project_key,
+                   Workspace.machine, Grant.principals)
+            .join(Workspace, Workspace.workspace_id == Proof.workspace_id)
+            .join(Grant, and_(Grant.room == Proof.room, Grant.project == Proof.project_key,
+                              Grant.version == Proof.grant_version))
+            .where(Proof.room == office_room(), Proof.expires_at > now,
+                   Proof.grant_version == version, Workspace.revoked_at.is_(None),
+                   Workspace.room == Proof.room, Workspace.project_key == Proof.project_key,
+                   Workspace.repo == Proof.repo, Workspace.principal == Proof.principal)
+            .subquery())
+
+
+def _state(reg: Reg | None, current: bool, now: datetime) -> tuple[str, str]:
+    if reg is None:
+        return "instance_only", "room"
+    if not current:
+        return "reconnect", "epoch"
+    if reg.status == "ready":
+        if reg.ready_until is None or reg.ready_until <= now:
+            return "expired", "probe"
+        return "ready", "probe"
+    if reg.status in ("busy", "sleeping", "quota", "offline"):
+        return reg.status, "report"
+    return reg.status, "registry"
+
+
+async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecutor]:
+    """Одна выборка для всех экземпляров, без соединения по подписям сессий."""
+    verified = _verified(now)
+    access = verified.c
+    query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
+                    Instance.last_seen_at, Reg, _latest("hello", "reconnect"), _latest("state"),
+                    access.project_key, access.principals)
+             .select_from(Instance)
+             .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
+             .outerjoin(verified, and_(
+                 access.instance_id == Reg.executor_id, access.epoch == Reg.epoch,
+                 access.principal == Reg.principal, access.machine == Reg.machine))
+             .order_by(Instance.label, Instance.instance_id, access.project_key)
+             .execution_options(populate_existing=True))
+    result: dict[str, RegisteredExecutor] = {}
+    for ident, label, principal, epoch, seen, reg, hello, report, project, principals in await s.execute(query):
+        current = reg is not None and reg.epoch == epoch and reg.principal == principal
+        if ident not in result:
+            status, source = _state(reg, current, now)
+            checked = (current and (hello or {}).get("account_checked") is True
+                       and hello.get("epoch") == epoch and reg.account == principal)
+            quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
+            claimed = reg.projects_available if current else []
+            result[ident] = RegisteredExecutor(
+                reference=hashlib.sha256(ident.encode()).hexdigest()[:10],
+                label=_display(label) or "Без имени", principal=_display(principal) or "Не указано",
+                account=_display(principal) if checked else None,
+                runtime=_display(reg.runtime) if current else None,
+                machine=_display(reg.machine) if current else None,
+                status=status, status_source=source,
+                last_seen_at=max(seen, reg.last_seen_at) if current else seen,
+                ready_until=reg.ready_until if status == "ready" else None,
+                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := _display(key))],
+                verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None)
+        if current and reg.status != "disabled" and project and principal in principals:
+            result[ident].verified_projects.append(project)
+    return list(result.values())
