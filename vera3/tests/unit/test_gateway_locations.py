@@ -34,6 +34,28 @@ class FakeStore:
         self.points[key] = (lat, lon, acc_m)
         return True
 
+    async def set_enabled(self, device_id, enabled):
+        if device_id not in self.devices:
+            return False
+        self.devices[device_id]["enabled"] = enabled
+        return True
+
+    async def revoke(self, device_id):
+        if device_id not in self.devices:
+            return False
+        self.devices[device_id]["revoked_at"] = object()
+        self.devices[device_id]["enabled"] = False
+        return True
+
+    async def delete_points(self, device_id):
+        keys = [k for k in self.points if k[0] == device_id]
+        for k in keys:
+            del self.points[k]
+        return len(keys)
+
+    async def purge_expired(self, now):
+        return 0
+
 
 def basic(user, pwd):
     return "Basic " + base64.b64encode(f"{user}:{pwd}".encode()).decode()
@@ -119,7 +141,8 @@ def test_non_points_and_bad_coordinates_ignored(body):
 
 def test_no_read_route_exposed():
     methods = {(r.path, m) for r in loc.router.routes for m in r.methods}
-    assert methods == {("/v1/location/owntracks", "POST"), ("/v1/location/devices", "POST")}
+    assert not [m for _, m in methods if m == "GET"]
+    assert ("/v1/location/owntracks", "POST") in methods
 
 
 # --- SQL-слой и маршруты (сессия подменяется, как в test_gateway_events) ---
@@ -180,3 +203,45 @@ async def test_routes_delegate_to_store_and_guard_registration():
 
 def test_store_factory_returns_sql_store():
     assert isinstance(loc._store(), locations_repo.SqlLocationStore)
+
+
+@pytest.mark.asyncio
+async def test_owner_controls_enable_revoke_delete_and_purge():
+    st = FakeStore()
+    tok = await make(st, "phone", enable=False)
+    await make(st, "scooter")
+    with patch.object(loc, "_store", lambda: st), \
+            patch.object(loc, "check_internal_secret", lambda s: None):
+        assert await loc.set_enabled("phone", loc.EnabledIn(enabled=True), "s") == {"ok": True}
+        assert (await loc.receive_point(st, basic("phone", tok), point()))["stored"] is True
+        assert await loc.delete_points("phone", "s") == {"deleted": 1}
+        assert await loc.revoke_device("phone", "s") == {"ok": True}
+        with pytest.raises(HTTPException) as e:
+            await loc.receive_point(st, basic("phone", tok), point())
+        assert e.value.status_code == 401
+        assert st.devices["scooter"]["revoked_at"] is None
+        assert await loc.purge("s") == {"deleted": 0}
+        for call in (loc.revoke_device("ghost", "s"),
+                     loc.set_enabled("ghost", loc.EnabledIn(enabled=True), "s")):
+            with pytest.raises(HTTPException) as e:
+                await call
+            assert e.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sql_owner_controls_use_session():
+    repo = locations_repo.SqlLocationStore()
+    s = MagicMock()
+    s.execute = AsyncMock(return_value=MagicMock(
+        scalar_one_or_none=MagicMock(return_value="phone"), rowcount=3,
+        all=MagicMock(return_value=[("phone", 90)])))
+    with patch.object(locations_repo, "get_session", lambda: _Ctx(s)):
+        assert await repo.set_enabled("phone", True) is True
+        assert await repo.revoke("phone") is True
+        assert await repo.delete_points("phone") == 3
+    s2 = MagicMock()
+    first = MagicMock(all=MagicMock(return_value=[("phone", 90), ("scooter", 30)]))
+    later = MagicMock(rowcount=2)
+    s2.execute = AsyncMock(side_effect=[first, later, later])
+    with patch.object(locations_repo, "get_session", lambda: _Ctx(s2)):
+        assert await repo.purge_expired(datetime(2027, 1, 1)) == 4
