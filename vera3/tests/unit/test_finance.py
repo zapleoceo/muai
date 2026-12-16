@@ -17,9 +17,14 @@ MONTH = "?month=2026-01"
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture(autouse=True)
+def finance_scope(monkeypatch):
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+
+
 def entry(kind="expense", amount="10.10", **extra):
     return {"kind": kind, "amount": amount, "title": "Учёт", "day": "2026-01-03", "account": "Банк",
-            "currency": "USD", "rev": 0, **extra}
+            "currency": "USD", "rev": 0, "payer": "self", "account_owner": "self", **extra}
 
 
 async def write(c, item, key=None):
@@ -88,14 +93,15 @@ async def test_review_source_without_automatic_posting_or_work(sqlite_db):
             ("Мне должны 5 000 RUB", "personal"),
             ("Оплатить до 15 января 1200 EUR", "personal"),
         ]):
-            db.add(EventRow(source="gmail", source_event_id=str(pos), project=project,
+            db.add(EventRow(source="gmail", account="fixture", source_event_id=str(pos), project=project,
                             content_text=text, occurred_at=datetime(2025, 12, 31, 18), triage_status="done"))
     async with client(console_app()) as c:
         url = URL + "/suggestions" + MONTH
         rows = (await c.get(url)).json()["items"]
         assert {(r["kind"], r["amount"], r["currency"]) for r in rows} == {
             ("income", "1200000", "VND"), ("expense", "12.34", "USD"),
-            ("receivable", "5000", "RUB"), ("bill", "1200", "EUR")}
+            ("receivable", "5000", "RUB"), ("bill", "1200", "EUR"), ("expense", "20", "EUR")}
+        assert any(r["classification"] == "declined" for r in rows)
         assert "4111" not in str(rows)
         assert all(r["day"] == "2026-01-01" for r in rows)
         assert not (await c.get(URL + MONTH)).json()["items"]
@@ -128,7 +134,7 @@ async def test_broker_cost_is_separate_and_can_be_unavailable(sqlite_db, monkeyp
 
 async def test_full_month_pages_and_multiple_proposal_positions(sqlite_db):
     async with get_session() as db:
-        db.add_all(EventRow(source="gmail", source_event_id=str(i), project="personal",
+        db.add_all(EventRow(source="gmail", account="fixture", source_event_id=str(i), project="personal",
                             content_text="Списано 12 USD и 5 EUR", triage_status="done",
                             occurred_at=datetime(2026, 1, 1 if i % 2 else 8))
                    for i in range(205))
@@ -140,6 +146,130 @@ async def test_full_month_pages_and_multiple_proposal_positions(sqlite_db):
         assert len(items) == len({r["id"] for r in items}) == 410
         assert second["next"] is None
         assert items[0]["day"] == "2026-01-08"
-        row = await write(c, entry(currency="EUR", amount="5"), items[1]["id"])
+        row = await write(c, entry(currency="EUR", amount="5", separate=True), items[1]["id"])
         assert row["id"].endswith("-1")
         assert (await c.post(f"{URL}/evt-1-2", json=entry())).status_code == 404
+
+
+async def seed_receipts(rows):
+    async with get_session() as db:
+        for pos, row in enumerate(rows):
+            event = {"source": "gmail", "account": "fixture", "source_event_id": f"receipt-{pos}",
+                     "occurred_at": datetime(2026, 1, 3, 2), "project": "personal", "triage_status": "done"}
+            db.add(EventRow(**{**event, **row}))
+
+
+async def test_budget_agent_exact_scope_and_revocation(sqlite_db, monkeypatch):
+    await seed_receipts([
+        {"content_text": "Оплачено 10 USD"},
+        {"content_text": "Оплачено 17 USD", "account": "unlisted"},
+        {"content_text": "Оплачено 19 USD", "account": None},
+        {"content_text": "Оплачено 22 USD", "project": "veranda"},
+        {"content_text": "Veranda оплачен счёт 33 USD"},
+        {"content_text": "Оплачено 29 USD", "project": None},
+        {"content_text": "Списано 38 USD", "metadata_": {"direction": "sent"}},
+        {"content_text": "Списано 11 USD", "source": "telegram"},
+        {"content_text": "К оплате 9 USD", "triage_status": "error"},
+        {"content_text": "Списано 25 USD", "metadata_": {"subject": "IT STEP"}},
+    ])
+    async with client(console_app()) as c:
+        url = URL + "/suggestions" + MONTH
+        result = (await c.get(url)).json()
+        assert [r["amount"] for r in result["items"]] == ["10"]
+        assert result["coverage"][0]["latest"] and result["coverage"][0]["gaps"] == 1
+        assert "fixture" not in str(result)
+        key = result["items"][0]["id"]
+        assert (await c.get(URL + "/evidence/" + key)).status_code == 200
+        for setting in ("", "null", "{}", '[["gmail","*"]]', '[["gmail","other"]]'):
+            monkeypatch.setenv("VERA_FINANCE_SOURCES", setting)
+            assert not (await c.get(url)).json()["items"]
+            assert (await c.get(URL + "/evidence/" + key)).status_code == 404
+            assert (await c.post(f"{URL}/{key}", json=entry())).status_code == 404
+        assert not (await c.get(URL + MONTH)).json()["items"]
+
+
+async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_db, monkeypatch):
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"],["telegram","fixture"]]')
+    await seed_receipts([
+        {"content_text": "Receipt: charged 15 USD transaction ID A100"},
+        {"source": "telegram", "content_text": "Списано 15 USD", "metadata_": {"transaction_id": "A100"}},
+        {"content_text": "", "content_extra": {"attachments": [
+            {"ocr_text": "Receipt: charged 15 USD transaction ID A100"}]}},
+        {"content_text": "Receipt: charged 15 USD transaction ID B200"},
+        {"content_text": "Списано 15 USD"},
+        {"content_text": "Списано 11 USD", "metadata_": {"media_kind": "photo"}},
+    ])
+    async with client(console_app()) as c:
+        url = URL + "/suggestions" + MONTH
+        items = (await c.get(url)).json()["items"]
+        assert len(items) == 4
+        assert "A100" not in str(items)
+        merged = next(r for r in items if len(r["evidence"]) == 3)
+        assert merged["preview"].startswith("Вложение")
+        second = next(r for r in items if r["proof"] and r != merged)
+        ambiguous = next(r for r in items if not r["proof"] and r["amount"] == "15")
+        payment = entry(amount="15", account="Счёт А")
+        await write(c, payment, merged["id"])
+        replay = await c.post(URL + "/" + merged["evidence"][1], json={**payment, "separate": True})
+        assert replay.status_code == 409
+        assert (await c.post(URL + "/" + ambiguous["id"], json=payment)).status_code == 409
+        await write(c, {**payment, "separate": True}, second["id"])
+        stat = (await c.get(URL + MONTH)).json()["summaries"]["USD"]
+        assert stat["expense"] == "30" and stat["accounts"][0]["balance"] == "-30"
+        assert len((await c.get(url)).json()["items"]) == 2
+
+
+async def test_budget_agent_statuses_undo_and_protected_origin(sqlite_db):
+    await seed_receipts([{"content_text": text} for text in (
+        "Payment USD 24 pending", "Purchase declined 90 USD", "Payment due 10 USD monthly",
+        "Возврат средств 4 USD", "Перевод между своими счетами 5 USD", "Чужой счёт, списано 11 USD",
+        "Receipt charged 16 USD", "Оплатил другой 12 USD",
+    )])
+    async with client(console_app()) as c:
+        url = URL + "/suggestions" + MONTH
+        items = {r["amount"]: r for r in (await c.get(url)).json()["items"]}
+        assert items["10"]["kind"] == "bill" and items["10"]["monthly_hint"]
+        assert items["4"]["kind"] == "refund" and items["5"]["kind"] == "transfer"
+        assert items["11"]["account_owner"] == "other" and items["12"]["payer"] == "other"
+        for amount, reason in (("24", "hold"), ("90", "declined")):
+            assert items[amount]["classification"] == reason
+            assert (await c.post(URL + "/" + items[amount]["id"], json=entry())).status_code == 422
+        for amount in ("11", "12"):
+            item = items[amount]
+            await write(c, entry(amount=amount, payer=item["payer"], account_owner=item["account_owner"]), item["id"])
+        assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == "0"
+        key = items["16"]["id"]
+        await write(c, entry("income", "16"), key)
+        undo = URL + "/" + key + "/undo"
+        assert (await c.post(undo, json={"rev": 1}, headers={"origin": "https://bad.invalid"})).status_code == 403
+        assert (await c.post(undo, json={"rev": 1})).status_code == 200
+        assert (await c.post(undo, json={"rev": 1})).status_code == 409
+        assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["income"] == "0"
+        again = next(r for r in (await c.get(url)).json()["items"] if r["id"] == key)
+        assert again["rev"] == 2
+        await write(c, entry(amount="16", rev=2), key)
+        await write(c, entry("refund", "4"), items["4"]["id"])
+        await write(c, entry("budget", "40"))
+        stat = (await c.get(URL + MONTH)).json()["summaries"]["USD"]
+        assert stat["expense"] == "12" and stat["left"] == "28"
+        assert stat["months"][-1]["expense"] == stat["days"][0]["expense"] == stat["categories"][0]["amount"] == "12"
+
+
+async def test_recurring_deadlines_are_not_postings(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 3, 20))
+    async with client(console_app()) as c:
+        plan = entry("bill", "25", day="2026-01-31", repeat="monthly")
+        row = await write(c, plan)
+        page = (await c.get(URL + "?month=2026-02")).json()
+        assert page["items"][0]["day"] == "2026-02-28"
+        assert page["summaries"]["USD"]["expense"] == "0"
+        assert any(r["day"] < page["today"] for r in page["pending"])
+        paid = {**plan, "rev": 1, "payments": {"2026-01": "2026-02-01"}}
+        await write(c, paid, row["id"])
+        page = (await c.get(URL + "?month=2026-03")).json()
+        assert page["items"][0]["day"] == "2026-03-31"
+        assert page["summaries"]["USD"]["accounts"][0]["balance"] == "-25"
+        assert page["summaries"]["USD"]["months"][-2]["expense"] == "25"
+        assert [r["day"] for r in page["pending"]] == ["2026-02-28", "2026-03-31"]
+        assert (await c.post(URL + "/" + row["id"] + "/undo", json={"rev": 2})).status_code == 200
+        assert not (await c.get(URL + "?month=2026-03")).json()["summaries"]["USD"]["accounts"]

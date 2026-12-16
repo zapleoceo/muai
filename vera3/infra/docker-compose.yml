@@ -518,6 +518,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}

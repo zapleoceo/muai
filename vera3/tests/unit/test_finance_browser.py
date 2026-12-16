@@ -19,8 +19,9 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         return {"total": {"cost_usd": 0.25, "calls": 8}}
 
     monkeypatch.setattr(studio_broker, "usage", fake)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     async with get_session() as db:
-        db.add(EventRow(source="gmail", source_event_id="receipt", occurred_at=utc_naive_now(),
+        db.add(EventRow(source="gmail", project="personal", account="fixture", source_event_id="receipt", occurred_at=utc_naive_now(),
                         content_text="Списано 10.50 USD за кофе", triage_status="done"))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     page.set_default_timeout(8000)
@@ -34,6 +35,8 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         await view.get_by_text("Проверить", exact=True).click()
         await view.get_by_label("Название", exact=True).fill("Кофе <b>без HTML</b>")
         await view.get_by_label("Счёт", exact=True).fill("Карта")
+        await view.get_by_label("Плательщик", exact=True).select_option("self")
+        await view.get_by_label("Владелец счёта", exact=True).select_option("self")
         await view.get_by_label("Категория", exact=True).fill("Кафе")
         await view.get_by_text("Подтвердить запись").click()
         await view.get_by_text("Кофе <b>без HTML</b>").wait_for()
@@ -42,6 +45,8 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         await view.get_by_label("Тип", exact=True).select_option("income")
         await view.get_by_label("Сумма", exact=True).fill("50,50")
         await view.get_by_label("Счёт", exact=True).fill("Карта")
+        await view.get_by_label("Плательщик", exact=True).select_option("self")
+        await view.get_by_label("Владелец счёта", exact=True).select_option("self")
         await view.get_by_text("Сохранить").click()
         await view.get_by_text("Обзор", exact=True).click()
         await view.get_by_text("AIbroker · Вера", exact=True).wait_for()
@@ -87,6 +92,77 @@ async def test_background_pause_and_automatic_followup(served, chromium, monkeyp
         await view.evaluate("el => el.hidden=false")
         await view.get_by_text("На проверку · 4", exact=True).wait_for(timeout=6000)
         assert len(set(seen)) == len(seen) == 3
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from dashboard.console.finance import ledger
+    from dashboard.console.studio_team import state as st
+
+    async def fake(**kwargs):
+        return {"total": {"cost_usd": 0}}
+
+    monkeypatch.setattr(studio_broker, "usage", fake)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    first = ledger.today().replace(day=1)
+    previous = (first - timedelta(days=1)).replace(day=1)
+    for kind, amount, day, label in [
+        ("budget", "100", first, "На месяц"), ("expense", "30", previous, "Связь"),
+        ("expense", "30", first, "Связь"), ("income", "70", first, "Зачисление"),
+        ("bill", "20", previous, "Срок оплаты"),
+    ]:
+        row = ledger.Record(rev=0, kind=kind, day=day, title=label, account="Кошелёк",
+                            category="Услуги" if kind == "expense" else "", currency="USD", amount=amount)
+        await st.edit(ledger.STORE, str(uuid4()), 0, {**row.clean(), "source": "Вручную"})
+    async with get_session() as db:
+        for n in range(2):
+            db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
+                            occurred_at=utc_naive_now(), triage_status="done",
+                            content_text="Receipt charged 12 USD transaction ID C500"))
+    page, errors = await browser.open_console(chromium, served, width, "#summary")
+    try:
+        await page.route("**/api/studio/team", lambda route: route.continue_())
+        await page.evaluate("location.hash='department'")
+        await page.locator('[data-profile="office-budget"]').click()
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_text("На проверку · 1", exact=True).wait_for()
+        assert "70 USD" in await view.locator(".fin-metric.total").inner_text()
+        assert "30 USD" in await view.locator(".fin-metric.minus").inner_text()
+        assert await view.locator(".fin-month-col").count() == 6
+        assert await view.locator(".fin-late").count() == 1
+        await browser.shot(page, f"budget-{width}")
+        await view.get_by_text("На проверку · 1", exact=True).click()
+        await view.get_by_text("Объединено подтверждений · 2").wait_for()
+        await view.get_by_role("button", name="Проверить", exact=True).click()
+        await view.get_by_text("Сверить источники · 2").click()
+        await view.get_by_text("Receipt charged", exact=False).first.wait_for()
+        await view.get_by_label("Плательщик", exact=True).select_option("self")
+        await view.get_by_label("Владелец счёта", exact=True).select_option("self")
+        await view.get_by_label("Название", exact=True).fill("Разовая покупка")
+        await view.get_by_text("Подтвердить запись", exact=True).click()
+        await view.get_by_text("Разовая покупка", exact=True).wait_for()
+        await view.get_by_label("Тип операции").select_option("income")
+        assert await view.locator(".fin-entry").count() == 1
+        await view.get_by_label("Тип операции").select_option("expense")
+        await view.get_by_label("Фильтр категорий").select_option("Услуги")
+        assert await view.locator(".fin-entry").count() == 1
+        await view.get_by_label("Фильтр категорий").select_option("")
+        await view.get_by_text("Разовая покупка", exact=True).click()
+        await view.get_by_text("Отменить последнее изменение").click()
+        await view.get_by_text("Объединено подтверждений · 2").wait_for()
+        await view.get_by_text("Календарь и долги", exact=True).click()
+        await view.get_by_text("Создать ежемесячный план").click()
+        assert await view.get_by_label("Повтор", exact=True).input_value() == "monthly"
+        await view.get_by_text("Сохранить", exact=True).click()
+        await view.get_by_text("Ежемесячно", exact=False).first.wait_for()
+        assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:
         await page.context.close()

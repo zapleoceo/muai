@@ -10,9 +10,9 @@ function profileNode(ctx, agent) {
   const id = agent.agent_def_id;
   return h("button", {
     class: "ag-node", type: "button", "data-profile": id,
-    "data-state": agent.active ? "enabled" : "draft", onclick: () => ctx.profile(agent),
+    "data-state": agent.active ? "enabled" : "draft", onclick: () => agent.local ? ctx.open("finance", "finance") : ctx.profile(agent),
   }, face(id), box("ag-name", h("b", {}, agent.name || agent.model),
-    sub([agent.active ? "" : "Черновик", agent.policy.role, agent.model].filter(Boolean).join(" · "))),
+    sub([agent.active ? "" : agent.local ? "Нет разрешённых источников" : "Черновик", agent.policy.role, agent.model].filter(Boolean).join(" · "))),
   icon("next", 14));
 }
 
@@ -119,7 +119,7 @@ export async function teamMap(ctx, section) {
   const [office, studio, dispatch] = await Promise.allSettled([
     overviewData(), ctx.teamData(), map ? ctx.load("department") : null,
   ]);
-  const profiles = studio.value?.agents || [];
+  const profiles = [...(studio.value?.agents || []), ...(studio.value?.local_agents || [])];
   const sessions = executorLabels(office.value?.executors || []);
   const registered = office.value?.registrations || [];
   const warning = source => box("row between wrap ag-warning", source + " не отвечает. Данные недоступны.",
