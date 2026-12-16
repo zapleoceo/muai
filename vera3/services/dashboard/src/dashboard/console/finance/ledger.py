@@ -41,9 +41,13 @@ class Record(BaseModel):
     repeat: Literal["once", "monthly"] = "once"
     payments: dict[str, date] = Field(default_factory=dict)
     separate: bool = False
+    recipient_code: str = Field(default="", max_length=64)
+    remove_link: bool = False
 
     @model_validator(mode="after")
     def check(self) -> Record:
+        if self.recipient_code and (len(self.recipient_code) < 4 or self.remove_link):
+            raise ValueError("Задайте один условный код получателя длиной от 4 знаков")
         if self.archived:
             # Предложение можно отклонить без заполнения обоих счетов.
             return self
@@ -81,7 +85,7 @@ class Record(BaseModel):
         return self
 
     def clean(self) -> dict:
-        data = self.model_dump(mode="json", exclude={"separate"})
+        data = self.model_dump(mode="json", exclude={"separate", "recipient_code", "remove_link"})
         for name in ("account", "target", "title", "category"):
             data[name] = redact_view(data[name])
         return data
@@ -176,6 +180,7 @@ def dashboard(rows: list[dict], month: str) -> dict:
     balances = defaultdict(Decimal)
     totals = defaultdict(lambda: defaultdict(Decimal))
     groups = defaultdict(lambda: defaultdict(Decimal))
+    origins = defaultdict(lambda: defaultdict(Decimal))
     days = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
     shown, pending, budgets, archived = [], [], [], []
     names: dict[str, str] = {}
@@ -235,6 +240,8 @@ def dashboard(rows: list[dict], month: str) -> dict:
         totals[cur][bucket] += amount
         if bucket in ("income", "expense"):
             days[cur][day.isoformat()][bucket] += amount
+        if bucket == "income":
+            origins[cur][r.get("purpose") or r["title"]] += amount
         if bucket == "expense":
             groups[cur][r["category"].casefold()] += amount
 
@@ -254,6 +261,8 @@ def dashboard(rows: list[dict], month: str) -> dict:
             "net": str(v["income"] - v["expense"]),
             "accounts": [{"account": account, "balance": str(b)}
                          for (c, account), b in balances.items() if c == cur],
+            "origins": [{"name": name, "amount": str(value)}
+                        for name, value in sorted(origins[cur].items(), key=lambda p: -p[1])],
             "categories": [{"category": k or "Без категории", "amount": str(a)}
                            for k, a in sorted(groups[cur].items(), key=lambda p: -p[1]) if a],
             "days": [{"day": d, "income": str(x["income"]), "expense": str(x["expense"])}
