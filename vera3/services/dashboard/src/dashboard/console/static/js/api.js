@@ -31,6 +31,7 @@ export const api = {
   listener: (mode, id, data) => post("api/connectors/listener/" +
     (mode === "approve" ? "approve" : enc(id) + "/" + mode), id && mode === "approve" ? {...data, expected:id} : data),
   disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
+  zalo: (action, payload) => post("api/connectors/zalo/" + enc(action), payload),
   inbox: (options = {}) => {
     const query = new URLSearchParams();
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);

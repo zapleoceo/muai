@@ -18,7 +18,7 @@ from vera_shared.db.models_sources import (
 )
 from vera_shared.events.visibility import HIDDEN_STATUS
 
-from dashboard.console import listener_devices, session
+from dashboard.console import listener_devices, session, zalo
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_service import gmail_oauth_configured
@@ -27,6 +27,7 @@ from dashboard.source_state import can_disconnect, disconnect
 from dashboard.stats import drop_detail_cache
 
 router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
+router.include_router(zalo.router)
 _MODELS = {
     "telegram": TelegramSessionRow, "gmail": GmailAccountRow, "slack": SlackAuthRow,
     "instagram": InstagramSessionRow, "trello": TrelloBoardRow,
@@ -99,8 +100,8 @@ async def connector_list() -> list[dict]:
         whatsapp, _, seen = await whatsapp_signal()
     except Exception:
         whatsapp, seen = "unknown", None
-    result.extend([{"key": "whatsapp", "title": "WhatsApp", "state": whatsapp, "last_seen": seen},
-                   {"key": "zalo", "title": "Zalo", "state": "unsupported"}])
+    result.append({"key": "whatsapp", "title": "WhatsApp", "state": whatsapp, "last_seen": seen})
+    result.append(await zalo.zalo_summary())
     try:
         listeners = await listener_devices.devices() or [await _legacy_listener()]
     except Exception:

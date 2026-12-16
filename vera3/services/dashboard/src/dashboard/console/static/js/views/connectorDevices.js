@@ -5,7 +5,6 @@ const origins = {
   gmail:["Облако", "Google API"], slack:["Облако", "Slack Web API"],
   trello:["Облако", "Trello REST API"], instagram:["Сервер", "Клиент Instagram"],
   telegram:["Сервер", "Telegram MTProto"], whatsapp:["Acer", "Связанное устройство WhatsApp"],
-  zalo:["Не определено", "Нет интеграции"],
 };
 const muted = text => h("p", {class:"muted"}, text);
 const button = (label, onclick) => h("button", {type:"button", onclick}, label);
