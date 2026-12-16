@@ -49,6 +49,56 @@
 или проход после рестарта не дают дублей (`shadow_repo.recorded_rounds` — уже
 записанные). Задержка тени видна как `decided_at - due_at`.
 
+## Вторая выборка тени: присутствие в комнате (`OFFICE_SHADOW_PRESENCE`, миграция 083)
+
+Находка теневой сверки 14.12: реестр SOL B пуст, пока исполнители не ходят в
+`office_hello`/`office_wait` (runner выключен, Dot не регистрируется вовсе), а каталог
+реестра без доверенной проверки доступа не даёт проектов. Поэтому тень на реестре
+отвечает `none_eligible`/`none_authorized`, и сверка «кандидаты тени ↔ фактический
+исполнитель» ничего не доказывает.
+
+Основная тень (`office_dispatch_shadow`) и боевой проход остаются на реестре — ничего не
+подменяется (Dot #9532, #9572). `OFFICE_SHADOW_PRESENCE`: `off` (по умолчанию) или `on`
+(`wiring.presence_enabled`, `PRESENCE_ENV`); неверное значение — ERROR в лог, выборка
+выключена, бот не падает. Включение — отдельным решением; время включения (старт бота с
+`on`) пишется в `config` каждой строки (`on_since=...`, `wiring.presence_sample`).
+
+Вторая выборка — `office/dispatch/shadow_presence.py` (`PresenceSample`, `WrittenRound`,
+`presence_pass`, `PRESENCE_BUDGET_S`, `SKIP_WRITE_S`, `SKIPPED`, `ERROR`), таблица
+`office_dispatch_shadow_presence` (`OfficeDispatchShadowPresenceRow`, миграция 083;
+`shadow_repo.record_presence`). Условия Dot #9572/#9589:
+
+- **порядок:** сначала весь registry-проход по всем карточкам (`_record_due` возвращает
+  записанные `WrittenRound`), потом presence; presence не меняет ни число, ни ритм
+  registry-записей;
+- **общий ключ:** presence пишет только раунды, записанные основной выборкой в этом
+  проходе, с тем же `(room, task_id, offer_epoch, round)` и тем же `decided_at`; реальное
+  время своего решения — отдельным полем `measured_at`;
+- **один бюджет на проход:** `PRESENCE_BUDGET_S` (1 с) на всю выборку, не на карточку;
+  что не успели — строка `presence_skipped` (`measured_at` пуст), догоняющей записи нет;
+  пропуски пишутся одной транзакцией в своей отсечке `SKIP_WRITE_S`;
+- **сбой карточки:** строка `presence_error`, выборка идёт дальше; сбой всей выборки —
+  ERROR в лог, registry уже записан;
+- `config` (`presence.presence_config`) — окно, tiers и время включения в каждой строке.
+
+Если пропусков окажется много, следующий шаг — отдельная ограниченная очередь после
+основного прохода, а не рост задержки registry.
+
+Каталог присутствия — `office/dispatch/presence.py`: `PresenceDirectory` и
+`PresenceIndex`. Принципалы — ключи `OFFICE_EXECUTOR_TIERS`; executor_id —
+`presence:<принципал>` (`presence_id`, префикс `PREFIX`). Готов, если за
+`PRESENCE_WINDOW` (15 мин) писал в комнату или работал с задачами
+(`presence_repo.last_seen`: `room_messages.from_agent`, `room_task_events.agent`);
+`ready_until` = последняя активность + окно. Проекты — те, куда принципала пускает
+текущая версия допуска (`presence_repo.granted_projects`); живые аренды —
+`presence_repo.live_leases`; предела параллельности выборка не выдумывает (`UNBOUNDED`).
+Это заявка, а не проверка доступа: в боевой проход такой каталог не попадает.
+
+**Голосовые просьбы — только в presence.** Задачи `help-<command_id>` ведёт сама Вера
+(легаси-держатель `vera`); выборка presence их не берёт (`VERA_OWNED_PREFIX`). Основная
+выборка (registry) и боевой проход их по-прежнему видят — когорта окна сверки не
+меняется; в отчёте сверки help-* показываются отдельной строкой.
+
 ## Стык с маршрутизацией
 
 Порт `Router` (`office/ports/router.py`): `decide(RouteContext(room, task_id, project,

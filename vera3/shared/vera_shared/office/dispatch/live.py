@@ -13,6 +13,7 @@ import asyncio
 import logging
 import secrets
 from datetime import datetime, timedelta
+from functools import partial
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -25,6 +26,7 @@ from vera_shared.office.dispatch.shadow import (
     PASS_INTERVAL_S,
     ROOM,
     WINDOW,
+    PresenceSample,
     decide_bounded,
     shadow_pass,
 )
@@ -148,11 +150,13 @@ def _data(o: OfficeOfferRow) -> dict[str, object]:
             "executor_id": o.executor_id, "round": o.round}
 
 
-async def run_forever(router: Router) -> None:
+async def run_forever(router: Router, presence: PresenceSample | None = None) -> None:
     """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы —
-    только при непустой канарейке. Сбой одного прохода не валит другой."""
+    только при непустой канарейке. Сбой одного прохода не валит другой. presence — вторая
+    выборка тени (wiring.presence_sample); оферы и основная тень — всегда через router."""
     while True:
-        for name, one_pass in (("shadow", shadow_pass), ("live", live_pass)):
+        for name, one_pass in (("shadow", partial(shadow_pass, presence=presence)),
+                               ("live", live_pass)):
             try:
                 await one_pass(router)
             except asyncio.CancelledError:

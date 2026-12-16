@@ -12,6 +12,11 @@ from datetime import datetime, timedelta
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import shadow_repo
 from vera_shared.office.dispatch.schedule import due_at, due_rounds
+from vera_shared.office.dispatch.shadow_presence import (
+    PresenceSample,
+    WrittenRound,
+    presence_pass,
+)
 from vera_shared.office.ports.router import (
     DEFAULT_TASK_TYPE,
     RouteContext,
@@ -30,16 +35,18 @@ PASS_INTERVAL_S = 1.0
 ROUTER_TIMEOUT_S = 0.5
 
 
-async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
-    """Число записанных раундов за проход."""
+async def shadow_pass(router: Router, *, room: str = ROOM,
+                      presence: PresenceSample | None = None) -> int:
+    """Число записанных раундов основной выборки (registry) за проход. Presence — после
+    всего registry-прохода, в своём бюджете и своей таблице; в счёт не входит."""
     now = utc_naive_now()
     async with get_session() as s:
         waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
                                                dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
-    written = 0
-    for task in waiting:
-        written += await _record_due(router, task)
-    return written
+    batch = [(task, await _record_due(router, task)) for task in waiting]
+    if presence is not None:
+        await presence_pass(presence, batch)
+    return sum(len(rounds) for _, rounds in batch)
 
 
 async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:
@@ -53,8 +60,8 @@ async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> Ro
         return RouteOutcome("router_error")
 
 
-async def _record_due(router: Router, task: shadow_repo.Candidate) -> int:
-    written = 0
+async def _record_due(router: Router, task: shadow_repo.Candidate) -> list[WrittenRound]:
+    written: list[WrittenRound] = []
     async with get_session() as s:
         epoch = await shadow_repo.offer_epoch(s, task.room, task.task_id)
         done = await shadow_repo.recorded_rounds(s, task.room, task.task_id, epoch)
@@ -62,10 +69,13 @@ async def _record_due(router: Router, task: shadow_repo.Candidate) -> int:
         for round_no in due_rounds(task.created_at, now, done):
             outcome = await decide_bounded(router, RouteContext(
                 task.room, task.task_id, task.project, DEFAULT_TASK_TYPE, epoch), now)
-            written += await shadow_repo.record(
-                s, room=task.room, task_id=task.task_id, offer_epoch=epoch, round=round_no,
-                due_at=due_at(task.created_at, round_no), decided_at=now,
-                reason=outcome.reason, rule_version=outcome.rule_version,
-                policy_version=outcome.policy_version,
-                executor_ids=list(outcome.executor_ids), legacy_holder=task.legacy_holder)
+            due = due_at(task.created_at, round_no)
+            if await shadow_repo.record(
+                    s, room=task.room, task_id=task.task_id, offer_epoch=epoch, round=round_no,
+                    due_at=due, decided_at=now,
+                    reason=outcome.reason, rule_version=outcome.rule_version,
+                    policy_version=outcome.policy_version,
+                    executor_ids=list(outcome.executor_ids), legacy_holder=task.legacy_holder):
+                written.append(WrittenRound(epoch, round_no, due, now))
     return written
+
