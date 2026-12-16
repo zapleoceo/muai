@@ -3,7 +3,11 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { icon } from "../../studio/ui.js";
 
+import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
+
+const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
 const descriptions = {
+  listener: ["Listener", "Статус устройства в пульте.", "Для старых установок без кода статус устройства неизвестен. Голосовой сервис работает отдельно."],
   whatsapp: ["Личный аккаунт", "Приём сообщений через связанное устройство на Acer.",
     "Откройте WhatsApp Веры на Acer. На телефоне выберите «Связанные устройства» → «Привязка устройства» и отсканируйте код с экрана Acer."],
   zalo: ["Тип аккаунта не подтверждён", "Приём сообщений Zalo.",
@@ -20,6 +24,7 @@ const descriptions = {
     "Доступ настраивается на сервере. Пульт показывает только сведения о досках из последнего опроса."],
 };
 const states = {
+  unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
   new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть ящиков недоступна",
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
@@ -33,6 +38,12 @@ const note = text => h("p", {class:"muted"}, text);
 
 function hint(s, guide) {
   if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
+  if (s.key === "listener") {
+    if (s.state === "inactive") return "Для повторного подключения нужен код этой же установки.";
+    if (s.state === "stale") return "Проверьте сеть и запустите Listener. Устройство восстановит связь автоматически.";
+    if (s.state === "unverified") return "Запустите Listener на этом устройстве и обновите статус через две минуты.";
+    return s.trusted ? "Подпись установки проверена." : guide;
+  }
   if (s.key === "whatsapp") {
     if (s.state === "connected") return "Acer подтвердил связь за последние 5 минут. Для отключения выйдите из устройства в WhatsApp на телефоне.";
     if (s.state === "stale") return "Проверьте, что Acer в сети и WhatsApp Веры запущен. Затем обновите статус.";
@@ -51,12 +62,18 @@ function hint(s, guide) {
 
 function entry(s, view) {
   const [type, purpose, guide] = descriptions[s.key];
-  const selected = view.key === s.key;
+  const selected = view.key === rowKey(s);
   const heading = h("h2", {}, s.title);
   const status = h("span", {class:"connector-state"}, states[s.state] || states.unknown);
-  const panel = h("article", {"data-connector":s.key, tabIndex:-1, class:selected ? "chosen" : "",
+  const panel = h("article", {"data-connector":rowKey(s), tabIndex:-1, class:selected ? "chosen" : "",
     "data-tone":attention(s) ? "warn" : connected(s) ? "ok" : "off", "aria-label":s.title},
-    line(heading, status), h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
+    line(heading, status), deviceInfo(s),
+    s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
+  if (s.key === "listener") {
+    const actions = deviceActions(s, view);
+    if (actions) panel.append(actions);
+    return panel;
+  }
   const actions = line();
   const showForm = s.connect && s.state !== "unknown";
   if (showForm) {
@@ -99,6 +116,26 @@ export function connectorsView(root, ctx) {
   }
   const view = {
     key:ctx.params?.key, pending:null, confirming:null, busy:false, render,
+    editing:null,
+    edit(mode, row) {
+      if (view.busy) return;
+      if (row) view.key = rowKey(row);
+      sequence++;
+      root.removeAttribute("aria-busy");
+      view.editing = mode ? {mode, row} : null;
+      view.confirming = null;
+      render();
+      if (mode) root.querySelector(".connector-form input, .connector-form button")?.focus();
+      else reveal();
+    },
+    saved(id, text) {
+      view.key = "listener-" + id;
+      view.editing = null;
+      view.busy = false;
+      message = text;
+      filter = "all";
+      refresh({preserve:true});
+    },
     confirm(key) {
       view.confirming = key;
       render();
@@ -125,7 +162,12 @@ export function connectorsView(root, ctx) {
     },
   };
   function render() {
-    const heading = line(h("h1", {}, "Коннекторы"), btn("Обновить статус", () => refresh()));
+    if (view.editing) {
+      root.replaceChildren(h("div", {class:"connector-page"}, deviceForm(view)));
+      return;
+    }
+    const heading = line(h("h1", {}, "Коннекторы"), line(
+      btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
     const filters = line(...[["all","Все",rows.length], ["attention","Проверить",rows.filter(attention).length],
       ["connected","Подключены",rows.filter(connected).length]].map(([id,label,n]) => {
@@ -140,7 +182,7 @@ export function connectorsView(root, ctx) {
       render();
       reveal();
     }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
-    ...rows.map(s => h("option", {value:s.key}, s.title + " · " + states[s.state])));
+    ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + states[s.state])));
     jump.value = view.key || "";
     const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
     root.replaceChildren(h("div", {class:"connector-page"}, heading,
@@ -152,7 +194,7 @@ export function connectorsView(root, ctx) {
         note("Записи Веры и агентов поступают автоматически. Для голоса и синхронизации чатов нужен клиент на устройстве. Данные Perplexity загружаются из экспорта. Вход в эти источники здесь не требуется."))));
   }
   async function refresh({keepInput = false, check, preserve = false} = {}) {
-    if (view.busy || (keepInput && (view.confirming || view.pending || Date.now() - last < 30000))) return;
+    if (view.busy || view.editing || (keepInput && (root.querySelector("details[open]") || view.confirming || view.pending || Date.now() - last < 30000))) return;
     const current = ++sequence, lastBefore = last;
     view.confirming = null;
     if (!preserve) message = "";
@@ -165,7 +207,7 @@ export function connectorsView(root, ctx) {
       failure = false;
       const key = check || view.pending;
       if (key) {
-        const s = rows.find(row => row.key === key);
+        const s = rows.find(row => rowKey(row) === key);
         if (s) message = s.title + " · " + states[s.state] + ". " + (view.pending ? "Сверьте результат входа в открытой вкладке." : "");
         view.pending = null;
         filter = "all";
@@ -200,7 +242,7 @@ export function connectorAlerts(open) {
   const slot = h("div", {class:"connector-alerts"});
   api.connectors().then(rows => {
     for (const s of rows.filter(attention)) {
-      slot.append(btn(s.title + " · " + states[s.state], () => open("connectors", {key:s.key})));
+      slot.append(btn(s.title + " · " + states[s.state], () => open("connectors", {key:rowKey(s)})));
     }
   }).catch(() => {}); // Сбой сводки не должен закрывать доступ к задачам.
   return slot;

@@ -9,6 +9,7 @@ from dashboard.console import (
     auth_routes,
     cf_routes,
     connectors,
+    listener_devices,
     routes,
     studio,
     studio_tasks,
@@ -27,6 +28,6 @@ def mount_console(app: FastAPI) -> None:
     for router in (auth_routes.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router,
                    department.router, documents.router, inbox.router, connectors.router,
-                   finance.router):
+                   listener_devices.owner, listener_devices.signals, finance.router):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")

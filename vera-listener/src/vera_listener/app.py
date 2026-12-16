@@ -111,8 +111,12 @@ class Listener:
         self._stop = threading.Event()
 
     def run(self) -> None:
+        from vera_listener.device import report
+
         self.outbox.recover()
         self.capture.start()
+        threading.Thread(target=report, args=(self.config.root, self._stop),
+                         name="device-status", daemon=True).start()
         threading.Thread(target=self._work, name="stt", daemon=True).start()
         threading.Thread(target=self._send, name="sender", daemon=True).start()
         threading.Thread(target=self.commands.run, args=(self._stop,),

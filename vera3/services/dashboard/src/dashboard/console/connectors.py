@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StrictBool
@@ -15,7 +16,7 @@ from vera_shared.db.models_sources import (
     TrelloBoardRow,
 )
 
-from dashboard.console import session
+from dashboard.console import listener_devices, session
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_service import gmail_oauth_configured
@@ -43,13 +44,15 @@ async def _summary(key: str) -> dict:
     # Не читаем сами аккаунты, last_error может содержать персональные данные.
     expired = model.needs_reauth if key == "gmail" else false()
     failed = model.last_error.is_not(None) if key in {"gmail", "slack", "trello"} else false()
+    last = model.last_ok_at if key in {"slack", "gmail"} else model.last_polled_at
     async with get_session() as db:
-        rows = (await db.execute(select(model.is_active, expired, failed))).all()
-    active = sum(1 for enabled, _, _ in rows if enabled)
-    usable = sum(1 for enabled, stale, _ in rows if enabled and not stale)
-    if any(enabled and stale for enabled, stale, _ in rows):
+        rows = (await db.execute(select(model.is_active, expired, failed, last))).all()
+    seen = max((stamp for *_, stamp in rows if stamp), default=None)
+    active = sum(1 for enabled, _, _, _ in rows if enabled)
+    usable = sum(1 for enabled, stale, _, _ in rows if enabled and not stale)
+    if any(enabled and stale for enabled, stale, _, _ in rows):
         status = "partial" if usable else "expired"
-    elif any(error and (enabled or (key == "slack" and not active)) for enabled, _, error in rows):
+    elif any(error and (enabled or (key == "slack" and not active)) for enabled, _, error, _ in rows):
         status = "error" if usable else "expired"
     elif key == "trello":
         status = "boards" if usable else "manual"
@@ -57,7 +60,8 @@ async def _summary(key: str) -> dict:
         status = "connected"
     else:
         status = "inactive" if rows else "new"
-    return {"state": status, "active": active, "usable": usable}
+    return {"state": status, "active": active, "usable": usable,
+            "last_seen": seen.replace(tzinfo=UTC).isoformat() if seen else None}
 
 
 @router.get("")
@@ -78,11 +82,16 @@ async def connector_list() -> list[dict]:
             "disconnect": can_disconnect(key) and state["active"] > 0,
         })
     try:
-        whatsapp, _ = await whatsapp_signal()
+        whatsapp, _, seen = await whatsapp_signal()
     except Exception:
-        whatsapp = "unknown"
-    result.extend([{"key": "whatsapp", "title": "WhatsApp", "state": whatsapp},
+        whatsapp, seen = "unknown", None
+    result.extend([{"key": "whatsapp", "title": "WhatsApp", "state": whatsapp, "last_seen": seen},
                    {"key": "zalo", "title": "Zalo", "state": "unsupported"}])
+    try:
+        listeners = await listener_devices.devices()
+    except Exception:
+        listeners = [{"key": "listener", "title": "Listener", "state": "unknown"}]
+    result.extend(listeners or [{"key": "listener", "title": "Listener", "state": "unlisted"}])
     return result
 
 
