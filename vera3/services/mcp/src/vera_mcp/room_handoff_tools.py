@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.access_library import assignment_view
 from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
 
@@ -69,7 +70,7 @@ async def room_task_handoff_accept(
             if state in {"already_taken", "already_completed", "not_runnable"}:
                 return {"ok": False, "state": state}
         raise
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": await assignment_view(task_view(task), actor)}
 
 
 async def room_task_handoff_decline(

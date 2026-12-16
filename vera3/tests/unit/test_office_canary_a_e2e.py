@@ -123,6 +123,8 @@ async def test_live_session_picks_the_task_up(sqlite_db, server, tmp_path) -> No
     waited, task, taken, client = await _scenario(sqlite_db, server, tmp_path,
                                                   session_picks_up=True)
     assert waited["handled"] == ["picked_up"]
+    assert taken["task"]["access_guide"]["url"].endswith("office-access-library.md#office")
+    assert "office_routing_contacts" not in taken["task"]["access_guide"]
     assert task.holder_instance == taken["handle"].split("~")[0] != client.instance
     assert task.fencing_token == taken["task"]["fencing_token"] + 1
 

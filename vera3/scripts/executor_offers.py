@@ -49,9 +49,11 @@ class OfferHandler:
         if session is None:
             self._release(instance, got, "office canary: no live session for the project")
             return "released_no_session"
-        hand_over(session.session, {"task_id": got["task_id"], "title": got.get("title"),
-                                    "project": got.get("project"),
-                                    "fencing_token": got["fencing_token"]}, self._root)
+        task = {"task_id": got["task_id"], "title": got.get("title"),
+                "project": got.get("project"), "fencing_token": got["fencing_token"]}
+        if "access_guide" in got:
+            task["access_guide"] = got["access_guide"]
+        hand_over(session.session, task, self._root)
         if self._picked_up(instance, got["task_id"]):
             return "picked_up"
         take_task(session.session, self._root)  # сессия не забрала — передача снимается

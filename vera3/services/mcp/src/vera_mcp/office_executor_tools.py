@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, probing
 
@@ -94,7 +95,7 @@ async def office_accept(
     got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch)
     return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
             "instance_id": got.instance_id, "epoch": got.epoch, "project": got.project,
-            "title": got.title}
+            "title": got.title, "access_guide": access_guide(got.project)}
 
 
 async def office_decline(
