@@ -1,6 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { h } from "../dom.js";
-import { historyView } from "./finance-history.js";
+import { historyView, sourceCoverage } from "./finance-history.js";
 import { icon } from "../../studio/ui.js";
 
 const kinds = {expense:"Расход", refund:"Возврат", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
@@ -301,9 +301,12 @@ export function financeView(root,ctx) {
   const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
   function review() {
     if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
+    const repeats=drafts.filter(r=>r.possible_duplicate).length;
     return card(pair(title("На проверку"),bold(String(drafts.length)+(next?" +":""))),
       !data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),
-      note("Предложения во всех валютах. Суммы не влияют на остатки, пока вы их не подтвердите."),
+      note("Предложения во всех валютах. В журнал они попадут только после подтверждения. До этого суммы не влияют на остатки."),
+      repeats>0 && note("Из них возможных повторов · "+repeats+". Сверьте совпадения перед подтверждением."),
+      sourceCoverage(data.coverage),
       !drafts.length && data.coverage?.length>0 && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
       ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
         r.evidence?.length>1&&bold("Объединено подтверждений · "+r.evidence.length),
@@ -311,12 +314,7 @@ export function financeView(root,ctx) {
         btn("Проверить",()=>edit(r,true),"ghost"))),
       sourceError && div("warning",sourceError),
       next && !sourceError && note("Проверяем более ранние сообщения…"),
-      title("Бюджет · источники"),
-      note("Учитываются только явно разрешённые личные источники. Изображения без распознанного текста могут быть пропущены."),
       !data.coverage?.length && note("Доступен ручной журнал."),
-      ...(data.coverage||[]).map(c=>div("block",bold(c.source),
-        note(c.latest ? "Последнее распознанное событие · "+new Date(c.latest).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"})+" UTC+7" : "За выбранный месяц распознанных операций нет."),
-        c.gaps>0&&div("warning","Нужна проверка, не хватает данных · "+c.gaps))),
       service());
   }
   function schedule() {
@@ -366,7 +364,13 @@ export function financeView(root,ctx) {
             (left<0?"Сверх бюджета ":"Осталось ")+money(Math.abs(left),code)));
       }),note("В лимит входят расходы и оплаченные счета. Переводы и погашение основного долга исключены."));
   }
+  const reviewLink=btn("",()=>go("review"),"ghost");
+  function updateReviewLink(){
+    reviewLink.hidden=!drafts?.length;
+    if(!reviewLink.hidden)reviewLink.textContent="Предложения ждут проверки · "+drafts.length+(next?" +":"");
+  }
   function book() {
+    updateReviewLink();
     const result=div("results");
     const search=h("input",{type:"search",placeholder:"Название, счёт, категория","aria-label":"Найти запись"});
     const kind=choose({"":"Все операции",...Object.fromEntries(Object.entries(kinds).filter(([k])=>k!=="budget"))},"",{"aria-label":"Тип операции"});
@@ -392,6 +396,7 @@ export function financeView(root,ctx) {
     find();
     const past=data.archived.filter(matching);
     return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),
+      !data.items.length&&reviewLink,
       jumpFilter&&btn("Снять отбор · "+(jumpFilter.category||jumpFilter.origin||month),()=>go("book"),"ghost"),search,div("filters",kind,category,personalOnly),result,
       past.length>0&&h("details",{},h("summary",{},"Архив · "+past.length),list(past)));
   }
@@ -470,7 +475,8 @@ export function financeView(root,ctx) {
       ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]());
   }
   function repaint() {
-    if (editing || ["book","plan","budget","history"].includes(tab)) return;
+    if (editing || ["plan","budget","history"].includes(tab)) return;
+    if (tab==="book") {updateReviewLink();return;}
     if (tab==="home" && page.querySelector("details[open]")) return;
     draw();
   }

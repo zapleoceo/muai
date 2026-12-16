@@ -217,3 +217,39 @@ async def test_finance_history_preview_drilldown_and_undo(served, chromium, monk
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_finance_review_distinguishes_gaps_repeats_and_empty_ledger(served, chromium, monkeypatch, width):
+    async def fake(**kwargs):
+        return {"total": {"cost_usd": 0}}
+
+    monkeypatch.setattr(studio_broker, "usage", fake)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    async with get_session() as db:
+        for n, (text, state) in enumerate([
+            ("Receipt charged 11 USD transaction ID TEST001", "done"),
+            ("Receipt charged 11 USD transaction ID TEST001", "done"),
+            ("Receipt charged 11 USD transaction ID TEST002", "done"),
+            ("Payment due", "pending"), ("Receipt", "done"),
+        ]):
+            db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
+                            occurred_at=utc_naive_now(), triage_status=state, content_text=text))
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    view = browser.window(page, "finance").locator(".fin-page")
+    try:
+        await view.get_by_text("На проверку · 2", exact=True).wait_for()
+        await view.get_by_role("button", name="Журнал", exact=True).click()
+        assert await view.locator(".fin-entry").count() == 0
+        await view.get_by_text("Предложения ждут проверки · 2", exact=True).click()
+        await view.get_by_text("Из них возможных повторов · 1", exact=False).wait_for()
+        assert await view.locator(".fin-draft").count() == 2
+        await view.get_by_text("Объединено подтверждений · 2", exact=True).wait_for()
+        await view.get_by_text("Источники · 1 · возможных пропусков 2", exact=True).click()
+        await view.get_by_text("Сумма не распознана · 1", exact=True).wait_for()
+        await view.get_by_text("Обработка не завершена · 1", exact=True).wait_for()
+        assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()

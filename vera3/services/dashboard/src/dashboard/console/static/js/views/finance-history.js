@@ -25,6 +25,19 @@ function totals(rows) {
   }).join(" · ");
 }
 
+export function sourceCoverage(channels) {
+  if(!channels?.length)return null;
+  const total=channels.reduce((n,c)=>n+c.gaps,0);
+  return h("details",{},h("summary",{},"Источники · "+channels.length+" · возможных пропусков "+total),
+    ...channels.map(c=>box("block",h("strong",{},c.source),
+      note(c.latest ? "Последнее распознанное событие · "+new Date(c.latest).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"})+" UTC+7" :
+        "За выбранный месяц распознанных операций нет."),
+      c.unfinished>0 && note("Обработка не завершена · "+c.unfinished),
+      c.missing_amount>0 && note("Сумма не распознана · "+c.missing_amount),
+      c.gaps>0 && c.unfinished==null && note("Возможных пропусков · "+c.gaps))),
+    note("Считаются только разрешённые каналы. Фото и PDF без распознанного текста могут быть пропущены."));
+}
+
 export function historyView(data, actions) {
   const {items,month}=data;
   const heading=box("pair",h("h2",{},"Разобрать историю"),button("Назад",actions.back));
@@ -110,7 +123,7 @@ export function historyView(data, actions) {
   return box("overview",box("card",heading,box("pair",h("strong",{},month+" · операций "+items.length),
     h("strong",{"aria-live":"polite"},"Неразобрано · "+queue.length)),
     note("Включены финансовые записи разрешённых каналов. Ручные записи доступны в журнале. Суммы, валюта, дата и номер операции сохраняются."),
-    ...actions.coverage.map(c=>note(c.source+" · "+(c.latest?new Date(c.latest).toLocaleDateString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"}):"нет операций")+" · пропуски "+c.gaps)),
+    sourceCoverage(actions.coverage),
     data.can_undo&&undo,error),
     form,
     ...[...groups.values()].map((rows,index)=>{

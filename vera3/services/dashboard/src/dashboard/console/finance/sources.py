@@ -249,18 +249,24 @@ def _permitted():
     return (E.project == "personal", tuple_(E.source, E.account).in_(sorted(_scope())))
 
 
-def query():
-    # Do not load other accounts, unclassified projects, or unrelated message bodies.
+def _signals():
+    # Use the same financial attachment predicate for selection and coverage.
     money = r"(?i)(?:[0-9]\s*(?:" + CODES + r")|(?:" + CODES + r")\s*[0-9])"
     text = E.content_text.regexp_match(money)
     attachment = cast(E.content_extra["attachments"], String)
     financial = r"(?i)(?:" + "|".join(pattern for _, pattern in SIGNALS) + ")"
+    return text, financial, attachment.regexp_match(money) & attachment.regexp_match(financial)
+
+
+def query():
+    # Do not load other accounts, unclassified projects, or unrelated message bodies.
+    text, financial, attachment = _signals()
     return select(E.id, E.source, E.account, E.project, E.occurred_at.label("at"),
                   E.metadata_.label("meta"), E.triage_metadata.label("triage"),
                   E.content_extra.label("extra"), E.content_text.label("content")).where(
         E.triage_status == "done", *_permitted(),
         or_(text & E.content_text.regexp_match(financial), text & E.metadata_["subject"].as_string().regexp_match(financial),
-            attachment.regexp_match(money) & attachment.regexp_match(financial)))
+            attachment))
 
 
 async def proposal(key: str) -> dict | None:
@@ -300,22 +306,26 @@ class BudgetAgent:
         left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None)
                        for d in (start, end))
         channels = sorted({_name(k) for k, _ in _scope()})
-        coverage = {name: {"source": name, "latest": None, "gaps": 0} for name in channels}
+        coverage = {name: {"source": name, "latest": None, "gaps": 0, "unfinished": 0, "missing_amount": 0}
+                    for name in channels}
         if not channels:
             return {"items": [], "next": None, "channels": [], "coverage": []}
         stmt = query().where(E.occurred_at >= left, E.occurred_at < right)
         async with get_session() as db:
             if not before:
                 # Count incomplete financial candidates without retrieving their content.
-                incomplete = select(E.source, func.count(E.id)).where(
+                text, _, attachment = _signals()
+                missing = ~text & ~func.coalesce(attachment, False)
+                incomplete = select(E.source, E.triage_status, func.count(E.id)).where(
                     *_permitted(), E.occurred_at >= left, E.occurred_at < right,
                     or_(E.content_text.regexp_match(r"(?i)(?:чек|квитанци|плат[её]ж|оплат|оплач|списан|receipt|invoice|payment|charged)"),
                         E.category.in_(("receipt", "finance", "payment"))),
-                    or_(E.triage_status != "done", ~E.content_text.regexp_match(
-                        r"(?i)(?:[0-9]\s*(?:" + CODES + r")|(?:" + CODES + r")\s*[0-9])"))
-                ).group_by(E.source)
-                for key, count in await db.execute(incomplete):
-                    coverage[_name(key)]["gaps"] += count
+                    or_(E.triage_status != "done", missing),
+                ).group_by(E.source, E.triage_status)
+                for key, status, count in await db.execute(incomplete):
+                    channel = coverage[_name(key)]
+                    channel["gaps"] += count
+                    channel["missing_amount" if status == "done" else "unfinished"] += count
             if before:
                 anchor = await db.scalar(stmt.with_only_columns(E.occurred_at).where(E.id == int(before)))
                 if anchor is None:
