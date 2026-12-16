@@ -166,6 +166,7 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
     assert (task.lease_holder, task.holder_instance) == (PRINCIPAL, ex.holder.instance_id)
     assert (req.capability, req.account_id, req.project_key) == ("agent:claude", "acc-main", "office")
     assert req.idempotency_key == f"office:main:t1:{task.fencing_token}"
+    assert "office-access-library.md#office" in req.prompt
     assert "прогон 101" in task.last_progress_text
 
 

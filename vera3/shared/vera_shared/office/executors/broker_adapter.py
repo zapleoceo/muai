@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
 from vera_shared.office.executors.broker_decline import capacity_decline, refusal_decline
@@ -43,7 +44,9 @@ MACHINE = "server"
 
 
 def task_prompt(task: OfferedTask) -> str:
-    parts = [f"Office task {task.task_id} (project {task.project})", task.title or ""]
+    guide = access_guide(task.project)
+    parts = [f"Office task {task.task_id} (project {task.project})",
+             f"Справочник доступов — {guide['url']}\n{guide['request']}", task.title or ""]
     if task.note:
         parts.append(task.note)
     return "\n\n".join(p for p in parts if p)[:20_000]
