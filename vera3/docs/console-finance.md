@@ -161,3 +161,13 @@
 
 Проверки выполняют тесты test_finance_balances, test_finance_centres_browser
 и test_finance_bybit* без реальных ключей и данных.
+
+### Методы пульта
+
+- `get_balances` возвращает ряды `AccountDays` за месяц. `Change` задаёт валюту,
+  месяц и ревизию. `save_balance` сохраняет точку сверки, а `select_accounts`
+  принимает список исключений `Selection`.
+- `prepare_bybit` выдаёт открытый ключ, `connect_bybit` проверяет чтение баланса,
+  `bybit_status` показывает результат последней проверки. `account_scope`
+  отделяет данные разных подключений. `sync_bybit` запускает сверку вручную,
+  а `append_review` добавляет предложения к списку для проверки.
