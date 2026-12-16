@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 from gateway import locations as loc
+from gateway import locations_repo
 
 
 class FakeStore:
@@ -116,3 +120,63 @@ def test_non_points_and_bad_coordinates_ignored(body):
 def test_no_read_route_exposed():
     methods = {(r.path, m) for r in loc.router.routes for m in r.methods}
     assert methods == {("/v1/location/owntracks", "POST"), ("/v1/location/devices", "POST")}
+
+
+# --- SQL-слой и маршруты (сессия подменяется, как в test_gateway_events) ---
+
+class _Ctx:
+    def __init__(self, session):
+        self._s = session
+
+    async def __aenter__(self):
+        return self._s
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _session(get=None, scalar=None):
+    s = MagicMock()
+    s.get = AsyncMock(return_value=get)
+    s.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=scalar)))
+    return s
+
+
+@pytest.mark.asyncio
+async def test_sql_get_device_missing_and_present():
+    repo = locations_repo.SqlLocationStore()
+    with patch.object(locations_repo, "get_session", lambda: _Ctx(_session(get=None))):
+        assert await repo.get_device("x") is None
+    row = SimpleNamespace(device_id="phone", token_sha256="h", enabled=True, revoked_at=None)
+    with patch.object(locations_repo, "get_session", lambda: _Ctx(_session(get=row))):
+        assert await repo.get_device("phone") == {
+            "device_id": "phone", "token_sha256": "h", "enabled": True, "revoked_at": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returned,expected", [("phone", True), (None, False)])
+async def test_sql_create_device_and_add_point_report_insert_or_conflict(returned, expected):
+    repo = locations_repo.SqlLocationStore()
+    with patch.object(locations_repo, "get_session", lambda: _Ctx(_session(scalar=returned))):
+        assert await repo.create_device("phone", "owntracks", None, "h") is expected
+        assert await repo.add_point("phone", datetime(2027, 1, 1), 10.0, 20.0, None) is expected
+
+
+@pytest.mark.asyncio
+async def test_routes_delegate_to_store_and_guard_registration():
+    st = FakeStore()
+    with patch.object(loc, "_store", lambda: st), \
+            patch.object(loc, "check_internal_secret", lambda s: None):
+        r = await loc.create_device(loc.DeviceIn(device_id="phone", kind="owntracks"), "secret")
+        st.devices["phone"]["enabled"] = True
+        out = await loc.owntracks(point(), basic("phone", r["token"]))
+        assert out == {"stored": True}
+        out = await loc.owntracks({"_type": "lwt"}, basic("phone", r["token"]))
+        assert out["stored"] is False
+    with pytest.raises(HTTPException) as e:
+        await loc.create_device(loc.DeviceIn(device_id="x", kind="tracker"), "wrong")
+    assert e.value.status_code == 401
+
+
+def test_store_factory_returns_sql_store():
+    assert isinstance(loc._store(), locations_repo.SqlLocationStore)
