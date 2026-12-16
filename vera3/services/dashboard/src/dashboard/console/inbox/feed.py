@@ -12,6 +12,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import ci, repo
 from dashboard.console.inbox.policy import (
     CHANNELS,
+    SYSTEM,
     VERA,
     Row,
     channel,
@@ -25,8 +26,21 @@ from dashboard.console.studio_team import state as st
 from dashboard.tasks_service import load_tabs
 
 PAGE = 30
-STUCK = {"blocked", "stale_progress", "lease_expired", "handoff_pending", "recovery_hold", "needs_owner"}
+STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
 DECISIONS = ("pending", "action", "memory", "noise", "work")
+
+
+TASK_FILTERS = ("open", "unclaimed", "working", "waiting", "stuck")
+
+
+def _group(state: str, delivery: bool) -> str:
+    if state in STUCK:
+        return "stuck"
+    if delivery or state in {"unassigned", "open", "handoff_pending"}:
+        return "unclaimed"
+    if state in {"waiting", "needs_owner", "paused"}:
+        return "waiting"
+    return "working"
 
 
 def _key(item: Row) -> str:
@@ -61,8 +75,18 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
             if item.area == "work":
                 continue
             key = item.task_id
+            row = raw.row
+            delivery = bool(tab != "done" and item.holder and item.holder.agent == "vera"
+                            and not item.holder.session)
+            holder = (item.holder.session or item.holder.agent) if item.holder and not delivery else None
+            group = _group(item.state, delivery) if tab != "done" else None
+            checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
             task = {"task_id": key, "room": item.room, "title": item.title,
-                    "holder": (item.holder.session or item.holder.agent) if item.holder else None,
+                    "holder": holder, "delivery": delivery, "group": group,
+                    "next": item.next_step, "progress": item.progress_text,
+                    "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
+                    "checkpoint": _iso(checkpoint) if checkpoint else None,
+                    "handoff": bool(row.pending_handoff_to),
                     "state": item.state, "state_label": item.state_label,
                     "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
                     if raw.row.last_progress_at else None}
@@ -70,8 +94,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                 lookup[key] = task
             if tab != "done":
                 count["open"] += 1
-                count["unclaimed"] += item.state == "unassigned"
-                count["stuck"] += item.state in STUCK
+                count[group] += 1
             at = raw.row.created_at
             if key.startswith("vera-inbox-") and item.state == "cancelled":
                 continue
@@ -92,17 +115,18 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
-    streams = VERA if source == "vera" else (source,) if source else CHANNELS
+    streams = {"vera": VERA, "system": SYSTEM}.get(source, (source,) if source else CHANNELS + SYSTEM)
+    history = decision == "history"
     out = []
     start = (bound[0] if bound else utc_naive_now()) - timedelta(days=7)
     for _ in range(4):
-        page = await repo.events(since=start, before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
+        page = await repo.events(since=None if history else start, before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
         for row in page:
             bound = (row["at"], row["id"])
             if not visible(row):
                 continue
             label, reason = classify(row, chats)
-            if decision and decision != label:
+            if decision and not history and decision != label:
                 continue
             title, body = preview(row)
             topics = (row["triage"] or {}).get("topics") or []
@@ -110,13 +134,13 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                         "title": title, "text": body, "decision": label, "importance": row["importance"],
                         "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
-                        "ci_notice": ci.ci_notice(row),
+                        "ci_notice": row["source"] in SYSTEM or ci.ci_notice(row),
                         "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}"})
             if len(out) > PAGE:
                 return out, None
         if len(page) < 175:
             # Ограничиваем и редкие фильтры, иначе поиск одного статуса читает весь архив.
-            if await repo.earlier(start):
+            if not history and await repo.earlier(start):
                 return out, f"{_iso(start)}|0000000000000000000"
             return out, None
     return out, f"{_iso(bound[0])}|{bound[1]:019}"
@@ -145,26 +169,29 @@ async def _enrich(items: list, lookup: dict) -> None:
                            and m["decision"] not in ("work", "pending"))
 
 
-async def inbox(source: str, decision: str, q: str, before: str) -> Row:
+async def inbox(source: str, decision: str, q: str, before: str, owner: str = "") -> Row:
     now = utc_naive_now()
     chats = await repo.work_chats()
-    counts = Counter(dict.fromkeys((*DECISIONS, "open", "stuck", "unclaimed"), 0))
+    counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
     last = {}
-    for row in await repo.events(since=now - timedelta(days=1)):
+    for row in await repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM):
         if visible(row):
             name = channel(row["source"])
             last.setdefault(name, row["at"])
             counts[name] += 1
             counts[classify(row, chats)[0]] += 1
     office, lookup = await _office(now, counts, last)
-    items, scanned = await _messages(source, decision, q, before, chats)
-    if source in ("", "office") and decision in ("", "action", "unclaimed", "stuck"):
+    owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
+                     for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
+    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats)
+    if source in ("", "office") and decision in ("", "action", *TASK_FILTERS):
         for m in office:
             task = m["task"]
-            if decision == "unclaimed" and task["state"] != "unassigned":
-                continue
-            if decision == "stuck" and task["state"] not in STUCK:
-                continue
+            if decision in TASK_FILTERS:
+                if not task["group"] or decision not in ("open", task["group"]):
+                    continue
+                if owner and owner != (task["holder"] or task["responsible"] or "-"):
+                    continue
             if not source and decision in ("", "action") and task["task_id"].startswith("vera-inbox-"):
                 continue
             if (not before or _key(m) < before) and (not scanned or _key(m) > scanned) and q.casefold() in (m["title"] + " " + m["text"]).casefold():
@@ -174,7 +201,7 @@ async def inbox(source: str, decision: str, q: str, before: str) -> Row:
     items = items[:PAGE]
     await _enrich(items, lookup)
     config = await st.find("inbox", "config") or {}
-    return {"items": items, "next": cursor, "sources": await tiles(last, counts),
-            "counts": {k: counts[k] for k in (*DECISIONS, "open", "stuck", "unclaimed")},
+    return {"items": items, "next": cursor, "owners": dict(owners), "sources": await tiles(last, counts),
+            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)},
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

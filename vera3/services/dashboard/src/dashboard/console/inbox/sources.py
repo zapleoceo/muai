@@ -59,6 +59,8 @@ async def tiles(last: dict, counts: dict) -> list:
             flag, detail = await _listener_state()
         elif key == "whatsapp":
             flag, detail = await whatsapp_state()
+        elif key == "system":
+            detail = "Выпуски, доступность и мониторинг сервисов Веры"
         elif key in ("office", "vera"):
             flag, detail = True, "Карточки и поручения владельца" if key == "office" else "Чаты и записи памяти Веры"
         elif key not in last and not key.startswith("voice"):

@@ -18,15 +18,19 @@ from dashboard.console.areas import load_rules
 NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
          "whatsapp": "WhatsApp", "slack": "Slack", "instagram": "Instagram", "trello": "Trello",
          "voice": "Голос", "voice_command": "Голосовые команды", "claude": "Claude",
-         "claude_chat": "Чаты Claude", "dot": "Dot", "perplexity": "Perplexity"}
+         "claude_chat": "Чаты Claude", "dot": "Dot", "perplexity": "Perplexity", "system": "Система"}
 VERA = ("manual", "vera_memory", "vera_chat", "vera")
-CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera")))
+# Технические события доступны в потоке, но не попадают в выборку автопостановки.
+SYSTEM = ("deploy", "health", "monitor")
+CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
 STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
 Row = dict[str, Any]
 
 
 def channel(source: str) -> str:
+    if source in SYSTEM:
+        return "system"
     return "vera" if source in VERA else source
 
 
@@ -72,6 +76,8 @@ def signals(row: Row) -> list[Row]:
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
+    if row["source"] in SYSTEM:
+        return "memory", "Системное событие · без автоматического поручения"
     if row["status"] in ("pending", "processing", "error", "media_pending"):
         return "pending", "Ошибка разбора" if row["status"] == "error" else "Вера разбирает сообщение"
     if row["status"] != "done":

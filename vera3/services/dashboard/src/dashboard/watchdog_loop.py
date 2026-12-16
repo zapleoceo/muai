@@ -16,6 +16,8 @@ from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_on
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.watchdog_blocked import dispatch_blocked
+
 log = logging.getLogger(__name__)
 INTERVAL_S = 60
 JANITOR_EVERY = 15  # проходов сторожа задач
@@ -33,6 +35,10 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
             raise
         except Exception:
             log.exception("watchdog pass crashed")
+        try:
+            await dispatch_blocked()
+        except Exception:
+            log.exception("blocked task dispatch failed")
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()

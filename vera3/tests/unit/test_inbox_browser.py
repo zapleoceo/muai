@@ -60,6 +60,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await context.route(re.compile(r"/console/api/inbox"), inbox)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     page = await context.new_page()
+    page.set_default_timeout(7000)
     page.on("pageerror", lambda error: problems.append(str(error)))
     await page.goto(f"{served}/console/#inbox")
     view = browser.view(page, "inbox")
@@ -92,7 +93,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await page.locator('[data-card="task:main:T-free"]').wait_for()
     assert posts == ["/console/api/inbox/1/task"]
     await page.get_by_role("button", name="Назад", exact=True).click()
-    await view.get_by_text("PM_Astra_Acer", exact=True).wait_for()
+    await view.locator(".inbox-person", has_text="PM_Astra_Acer").wait_for()
     await view.get_by_text("Dot", exact=True).wait_for()
     assert not await view.get_by_role("button", name="Поставить в очередь").count()
     await view.get_by_role("button", name="Открыть карточку").click()
@@ -121,9 +122,61 @@ async def test_owner_task_in_real_inbox(served, chromium):
     await view.locator(".inbox-source[aria-pressed=true]").wait_for()
     await view.locator('[data-filter="unclaimed"]').click()
     await row.locator("summary").click()
-    await row.get_by_text("Нет действующего захвата", exact=False).wait_for()
+    await row.get_by_text("Ответственный", exact=False).wait_for()
     assert not await view.locator(".inbox-source[aria-pressed=true]").count()
     await row.get_by_role("button", name="Открыть карточку").click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()
     assert not errors
     await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width):
+    ctx = await chromium.new_context(viewport={"width": width, "height": 870}, reduced_motion="reduce")
+    await ctx.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
+    calls = []
+
+    async def route_inbox(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        calls.append(params)
+        data = payload(None, False)
+        data.update(owners={"Acer_Office": 1}, next=None)
+        data["counts"].update(working=1, waiting=0)
+        data["items"] = []
+        for group, title, extra in [
+            ("unclaimed", "Проверить очередь входящих", {"delivery": True, "holder": "vera", "state": "waiting"}),
+            ("stuck", "Показать вложения в карточке", {"holder": None, "state": "blocked",
+                                                  "wait": "Нужен доступ к оригиналу файла"}),
+            ("working", "Сверить расходы по карте", {"next": "Сопоставить операции с выпиской"}),
+        ]:
+            if params.get("decision", ["open"])[0] not in ("open", group):
+                continue
+            task = {**TASK, "group": group, "title": title, "responsible": "Acer_Office", **extra}
+            data["items"].append({**ITEM, "id": group, "task": task, "source": "office", "title": title})
+        await route.fulfill(json=data)
+
+    await ctx.route(re.compile(r"/console/api/inbox"), route_inbox)
+    page = await ctx.new_page()
+    page.set_default_timeout(7000)
+    try:
+        await page.goto(f"{served}/console/#inbox")
+        view = browser.view(page, "inbox")
+        await view.get_by_text("Доставляется", exact=True).wait_for()
+        assert "Принял Вера" not in await view.inner_text()
+        await view.get_by_text("Ждём, когда Acer_Office подтвердит приём").wait_for()
+        await browser.shot(page, f"{width}-feed")
+        await view.get_by_role("button", name="Открытые · 3").click()
+        await view.get_by_label("Исполнитель", exact=True).wait_for()
+        await browser.shot(page, f"{width}-active")
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+        await view.locator('[data-filter="stuck"]').click()
+        await view.locator('[data-id="unclaimed"]').wait_for(state="detached")
+        assert await view.locator(".inbox-item").count() == 1
+        async with page.expect_response(re.compile("owner=Acer_Office")):
+            await view.get_by_label("Исполнитель", exact=True).select_option("Acer_Office")
+        assert calls[-1]["decision"] == ["stuck"]
+        async with page.expect_response(re.compile("decision=history")):
+            await view.get_by_role("button", name="История", exact=True).click()
+        assert "owner" not in calls[-1]
+    finally:
+        await ctx.close()
