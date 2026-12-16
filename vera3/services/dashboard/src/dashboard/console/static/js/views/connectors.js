@@ -4,6 +4,7 @@ import { h } from "../dom.js";
 import { icon } from "../../studio/ui.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
+import { zaloDetails, zaloForm } from "./connectorZalo.js";
 import { whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
@@ -11,8 +12,6 @@ const descriptions = {
   listener: ["Listener", "Статус устройства в пульте.", "Для старых установок без кода статус устройства неизвестен. Голосовой сервис работает отдельно."],
   whatsapp: ["Личный аккаунт", "Приём сообщений на сервере, даже когда ноутбук выключен.",
     "Подключите WhatsApp с телефона через QR-код в пульте."],
-  zalo: ["Тип аккаунта не подтверждён", "Приём сообщений Zalo.",
-    "В этой версии нет формы и проверки статуса. Вход из пульта пока недоступен."],
   telegram: ["Личный аккаунт", "Новые сообщения из диалогов Telegram.",
     "Введите настроенный на сервере номер, затем код Telegram и пароль, если он включён. Для смены работающей сессии может потребоваться перезапуск сервиса."],
   gmail: ["Аккаунт Google", "Проверка почты в подключённых ящиках.",
@@ -60,7 +59,6 @@ function hint(s, guide) {
     return guide;
   }
   if (s.key === "trello") return (s.usable ? "Активных досок — " + s.usable + ". " : "") + guide;
-  if (s.key === "zalo") return guide;
   if (!s.connect) return "Вход недоступен. Для подключения нужна настройка сервера.";
   if (s.state === "partial") return "Работают " + s.usable + " из " + s.active + ". Войдите ещё раз в ящики, которым нужен доступ.";
   if (s.state === "error") return "Последний опрос завершился ошибкой. Проверьте доступ и обновите статус.";
@@ -69,13 +67,19 @@ function hint(s, guide) {
 }
 
 function entry(s, view) {
-  const [type, purpose, guide] = descriptions[s.key];
   const selected = view.key === rowKey(s);
   const heading = h("h2", {}, s.title);
   const status = h("span", {class:"connector-state"}, states[s.state] || states.unknown);
   const panel = h("article", {"data-connector":rowKey(s), tabIndex:-1, class:selected ? "chosen" : "",
     "data-tone":attention(s) ? "warn" : connected(s) ? "ok" : "off", "aria-label":s.title},
-    line(heading, status), deviceInfo(s),
+    line(heading, status));
+  if (s.key === "zalo") {
+    status.textContent = "OA · " + (states[s.state] || states.unknown);
+    panel.append(...zaloDetails(s, view));
+    return panel;
+  }
+  const [type, purpose, guide] = descriptions[s.key];
+  panel.append(deviceInfo(s),
     s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
   if (s.key === "listener") {
     const actions = deviceActions(s, view);
@@ -136,11 +140,16 @@ export function connectorsView(root, ctx) {
       view.editing = mode ? {mode, row} : null;
       view.confirming = null;
       render();
-      if (mode) root.querySelector(".connector-form input, .connector-form button")?.focus();
-      else reveal();
+      if (!mode) reveal();
+      else if (row?.key === "zalo") {
+        const title = root.querySelector(".connector-form h2");
+        title?.focus({preventScroll:true});
+        title?.scrollIntoView({block:"start"});
+      } else root.querySelector(".connector-form input, .connector-form button")?.focus();
     },
     saved(id, text) {
-      view.key = "listener-" + id;
+      view.key = id === "zalo" ? id : "listener-" + id;
+      view.pending = null;
       view.editing = null;
       view.busy = false;
       message = text;
@@ -174,7 +183,8 @@ export function connectorsView(root, ctx) {
   };
   function render() {
     if (view.editing) {
-      const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) : deviceForm(view);
+      const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
+        view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
       root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
     }
@@ -214,7 +224,7 @@ export function connectorsView(root, ctx) {
     try {
       const data = await api.connectors();
       if (current !== sequence) return;
-      rows = data.filter(s => Object.hasOwn(descriptions, s.key));
+      rows = data.filter(s => s.key === "zalo" || Object.hasOwn(descriptions, s.key));
       if (view.key === "listener") {
         const first = rows.find(s => s.key === "listener" && connected(s)) || rows.find(s => s.key === "listener");
         if (first) view.key = rowKey(first);

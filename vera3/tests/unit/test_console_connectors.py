@@ -42,7 +42,8 @@ async def test_registry_and_access(sqlite_db, monkeypatch):
     async with client(app) as c:
         rows = await _rows(c)
         assert set(rows) == {"slack", "gmail", "telegram", "instagram", "trello", "whatsapp", "zalo", "listener"}
-        assert rows["whatsapp"]["state"] == "new" and rows["zalo"]["state"] == "unsupported"
+        assert rows["whatsapp"]["state"] == "new" and rows["zalo"]["state"] == "new"
+        assert rows["zalo"]["personal"] == "unsupported" and not rows["zalo"]["stored"]
         assert rows["trello"]["state"] == "manual"
         assert all(not rows[key].get("connect") for key in ("trello", "gmail", "telegram", "whatsapp", "zalo"))
         assert (await c.get("/sources/trello/connect")).status_code == 404

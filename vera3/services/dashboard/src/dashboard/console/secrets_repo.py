@@ -25,6 +25,18 @@ async def generation(name: str) -> int:
         return found or 0
 
 
+async def secret_snapshot(name: str) -> tuple[int, str | None, datetime | None]:
+    """Возвращает значение и его версию одним чтением, в том числе после отзыва."""
+    async with get_session() as s:
+        row = await s.get(ConsoleSecretRow, name)
+        return (row.generation, row.value_enc, row.verified_at) if row else (0, None, None)
+
+
+async def clear_if(name: str, expected: int) -> bool:
+    """Подтверждение в старой вкладке не должно удалить новую привязку."""
+    return await _swap(name, expected, None, None)
+
+
 async def _swap(name: str, expected: int | None, value_enc: str | None,
                 verified_at: datetime | None) -> bool:
     """Новое поколение при совпадении ожидаемого; expected=None — безусловно (отключение)."""
