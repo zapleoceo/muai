@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_react import DEFAULT_TZ, TelegramReactRule
-from vera_shared.telegram_react.settings import MIN_DIGEST_MINUTES
+from vera_shared.telegram_react.settings import MIN_DIGEST_MINUTES, URGENT_PRIVATE
 from vera_shared.timeutil import utc_naive_now
 
 ACTIONS = ("none", "notify", "digest", "draft")
@@ -73,6 +73,11 @@ def validate(values: dict[str, Any]) -> dict[str, Any]:
     for hour in ("hour_from", "hour_to"):
         if values.get(hour) is not None and values[hour] not in range(24):
             raise RuleInvalid(f"{hour} must be 0..23")
+    if values.get("instructions") == URGENT_PRIVATE and (
+        values["action"] != "notify" or values.get("allow_llm")
+        or tuple(values.get("chat_kinds") or ()) != ("private",)
+    ):
+        raise RuleInvalid("local suggestions require private notify without allow_llm")
     if values["action"] == "digest" and (values.get("digest_minutes") or 0) < MIN_DIGEST_MINUTES:
         raise RuleInvalid(f"digest needs digest_minutes >= {MIN_DIGEST_MINUTES}")
     keywords = [k.strip().lower() for k in values.get("keywords") or () if k.strip()]

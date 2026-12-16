@@ -8,7 +8,7 @@ from html import escape
 from aiogram import Bot
 from vera_shared.db import react_feed, react_log
 from vera_shared.db.react_rules import Rule
-from vera_shared.telegram_react import settings
+from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -41,7 +41,14 @@ async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
         if await react_feed.outcomes_since(RATE_LIMITED, since) == 0:
             await bot.send_message(owner_id, LIMIT_NOTE)
         return RATE_LIMITED
-    await bot.send_message(owner_id, notice_html(item, rule))
+    if rule.instructions == settings.URGENT_PRIVATE:
+        sender = escape(" ".join(item.sender_name.split())[:80] or "Собеседник")
+        reply = escape(urgent.suggestion(item.text))
+        await bot.send_message(owner_id, f"<b>Срочное личное сообщение</b>\nОт кого — {sender}\n\n"
+                               f"Вариант ответа\n<pre>{reply}</pre>\nСобеседнику ничего не отправлено.",
+                               disable_web_page_preview=True)
+    else:
+        await bot.send_message(owner_id, notice_html(item, rule))
     return NOTIFIED
 
 

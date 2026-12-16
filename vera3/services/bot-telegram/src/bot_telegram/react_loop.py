@@ -16,7 +16,7 @@ from aiogram import Bot
 from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
-from vera_shared.telegram_react import settings
+from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event, match
 from vera_shared.timeutil import utc_naive_now
 
@@ -43,6 +43,13 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
     rule = match(rules, item)
     if rule is None or rule.action == "none":
         return None
+    if rule.instructions == settings.URGENT_PRIVATE:
+        if not urgent.eligible(event, item, rule, owner_id):
+            return None
+        if not await urgent.personal(item.chat_id, item.text):
+            return None
+        if match(await react_rules.enabled_rules(), item) != rule:
+            return None
     if rule.action == "digest":
         return react_feed.QUEUED if await react_feed.claim(
             event, rule.id, rule.action, react_feed.QUEUED) else None
