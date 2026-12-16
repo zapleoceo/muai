@@ -125,6 +125,7 @@ async def overview() -> Overview:
         env = environments.get(actor(person.agent, person.session))
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
+            person.registration_reference = env[2]
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
         executors=people, registrations=registered,

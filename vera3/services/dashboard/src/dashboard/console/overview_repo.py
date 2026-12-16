@@ -11,6 +11,8 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.registrations import registration_reference
+
 
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:
     q = select(RoomTaskRow.created_at).where(RoomTaskRow.created_at >= since)
@@ -25,7 +27,7 @@ def actor(agent: str, session: str | None) -> Actor:
     return (agent, session) if session else agent
 
 
-async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor, tuple[str, str]]:
+async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor, tuple[str, str, str]]:
     """Только однозначная связь действующей аренды с экземпляром и его эпохой."""
     bindings: dict[Actor, set[tuple[str | None, int | None]]] = {}
     for lease in leases:
@@ -59,7 +61,7 @@ async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor
         key = actor(agent, session)
         current.add((key, room, task, fence, ident, epoch))
         if bound and epoch and unique.get(key) == (ident, epoch):
-            result[key] = runtime, machine
+            result[key] = runtime, machine, registration_reference(bound, epoch)
     for changed in old ^ current:
         result.pop(changed[0], None)
     return result

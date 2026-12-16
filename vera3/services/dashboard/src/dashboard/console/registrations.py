@@ -19,6 +19,11 @@ from vera_shared.redact_view import redact_view
 from dashboard.console.overview_contracts import RegisteredExecutor
 
 
+def registration_reference(ident: str, epoch: int) -> str:
+    """Публичная метка одной эпохи. Не раскрывать дескриптор и не склеивать переподключения."""
+    return hashlib.sha256(f"{ident}:{epoch}".encode()).hexdigest()[:10]
+
+
 def _display(value: str | None) -> str | None:
     if not value or not value.isprintable() or re.search(r"li_\S+~|[^\s@]+@[^\s@]+\.[^\s@]+", value):
         return None
@@ -85,7 +90,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
             result[ident] = RegisteredExecutor(
-                reference=hashlib.sha256(ident.encode()).hexdigest()[:10],
+                reference=registration_reference(ident, epoch),
                 label=_display(label) or "Без имени", principal=_display(principal) or "Не указано",
                 account=_display(principal) if checked else None,
                 runtime=_display(reg.runtime) if current else None,
