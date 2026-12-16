@@ -11,7 +11,7 @@ import os
 from typing import Any
 
 from sqlalchemy import select
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, utils
 from telethon.sessions import StringSession
 from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.crypto import decrypt
@@ -20,6 +20,7 @@ from vera_shared.db.models_sources import TelegramSessionRow
 from vera_shared.ingest import insert_events
 from vera_shared.ingest_policy import is_ignored_chat, is_ignored_sender
 from vera_shared.media_policy import classify_chat_kind, media_skip_reason
+from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_telegram.entity_sync import sync_message_entities
@@ -148,13 +149,17 @@ async def save_message(client: TelegramClient, msg) -> None:
     # владелец реально участвует. Событие всё равно сохраняется с плейсхолдером:
     # теряется только текст распознавания, а причина пропуска пишется в
     # метаданные, чтобы решение можно было пересмотреть.
-    own_messages = await own_message_count(chat.id)
+    # Use exactly the peer id that Telethon returns as dialog.id in backfill.
+    chat_id = marked_chat_id({"chat_id": chat.id, "chat_type": chat_type, "chat_kind": chat_kind})
+    if chat_id is None:
+        chat_id = utils.get_peer_id(chat)
+    own_messages = await own_message_count(chat_id)
     skip_reason = media_skip_reason(media_kind, chat_kind,
                                    own_messages=own_messages,
                                    min_own_messages=await min_own_messages())
     needs_recognition = skip_reason is None
 
-    source_event_id = f"tg:{chat.id}:{msg.id}"
+    source_event_id = f"tg:{chat_id}:{msg.id}"
 
     # Дедуп атомарный (ON CONFLICT) — общий с остальными источниками; повтор
     # того же сообщения (live + backfill) не вставляется и не синкает граф.
@@ -166,7 +171,7 @@ async def save_message(client: TelegramClient, msg) -> None:
         "content_text": content,
         "occurred_at": msg.date.replace(tzinfo=None) if msg.date else utc_naive_now(),
         "metadata_": {
-            "chat_id": chat.id,
+            "chat_id": chat_id,
             "chat_type": chat_type,
             "chat_title": chat_title,
             "sender_id": sender.id if sender else None,
@@ -175,6 +180,7 @@ async def save_message(client: TelegramClient, msg) -> None:
             "author_role": author_role,
             "author_label": author_label,
             "msg_id": msg.id,
+            **reply_metadata(msg),
             # chat_kind — единственное поле для различения приватный/группа/
             # канал, см. classify_chat_kind().
             "chat_kind": chat_kind,

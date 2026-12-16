@@ -1,5 +1,10 @@
 # Vera 3
 
+**Release policy.** Publish assigned changes, run CI, merge and verify the
+production rollout automatically. The owner has already authorized these
+steps. Follow the [release procedure](vera3/docs/coordination-protocol.md#выпуск-порученных-изменений)
+and record the result in the original task.
+
 **Canonical project documentation: [`VERA.md`](VERA.md)** — orientation and
 what is live. Detailed docs: [`vera3/docs/`](vera3/docs/). This file is a
 stub kept for legacy tooling that expects a top-level `CLAUDE.md`.

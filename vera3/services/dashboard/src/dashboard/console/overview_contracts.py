@@ -17,15 +17,21 @@ class ActiveTask(BaseModel):
     room: str
     task_id: str
     title: str
+    responsible: str | None = None
 
 
 class Executor(BaseModel):
     """`state`: busy — держит задачу, online — был активен за 15 минут, offline — дольше."""
     agent: str
+    session: str | None = None
+    online: bool
+    assigned: list[ActiveTask]
     state: str
     last_seen_at: datetime | None
     tasks: list[ActiveTask]
     done_7d: int
+    runtime: str | None = None
+    machine: str | None = None
 
 
 class SlaDay(BaseModel):

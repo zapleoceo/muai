@@ -5,6 +5,7 @@ import { newTask } from "../../studio/office.js";
 import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../../studio/ui.js";
 import { APPS } from "../apps.js";
 import { paintStatus } from "../live.js";
+import { executorLabels } from "../ui.js";
 import { signOut } from "../signout.js";
 
 const CLOCK_MS = 15000;
@@ -31,12 +32,15 @@ export function topBar(ctx) {
     modal("Быстрый поиск", box("stack", q, results));
     q.focus();
     let tasks = [];
-    let agents = [];
+    let agents = [], sessions = [];
     function filter() {
       const term = q.value.toLowerCase().trim();
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
         app.sections.map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
-      const matches = [...appItems(), ...sections,
+      const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
+        ...sessions.map(({ label }) => [label, "exec", () => {
+          ctx.openExecutor(label);
+        }]),
         ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
         .filter(([title]) => title.toLowerCase().includes(term));
@@ -46,9 +50,10 @@ export function topBar(ctx) {
     q.oninput = filter;
     q.onkeydown = (e) => { if (e.key === "Enter") results.querySelector("button")?.click(); };
     filter();
-    Promise.allSettled([ctx.teamData(), ctx.load("queue?tab=me"), ctx.load("queue?tab=work")]).then(([roster, mine, work]) => {
+    Promise.allSettled([ctx.teamData(), ctx.load("overview"), ctx.load("queue?tab=active")]).then(([roster, office, active]) => {
       agents = roster.value?.agents || [];
-      tasks = [...(mine.value?.items || []), ...(work.value?.items || [])];
+      sessions = executorLabels(office.value?.executors || []);
+      tasks = active.value?.items || [];
       if (q.isConnected) filter();
     });
   }
@@ -82,7 +87,7 @@ export function topBar(ctx) {
   const create = (e) => popup(e, [
     ["Новая задача", "tasks", () => { ctx.open("office", "tasks"); newTask(ctx); }],
     ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
-  bar.append(logo, button("Приложения", apps, "wide"), button("Окна", windows), button("Создать", create, "wide"),
+  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), button("Окна", windows), button("Создать", create, "wide"),
     span("", "space"), h("span", { "data-live-status": "" }),
     tool("Поиск · Ctrl + K", "search", search), tool("Сменить тему", "moon", toggleTheme), tool("Справка", "help", help), clock);
   paintStatus(bar);

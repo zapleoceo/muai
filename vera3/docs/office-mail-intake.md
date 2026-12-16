@@ -17,34 +17,29 @@
 была бы заведена). `mode()` читает флаг на каждом проходе. Первый проход после включения только ставит курсор
 на последнее письмо Gmail (`cursor_initialized`): старую почту не разбираем, ничего не будим.
 
-Границы (`trust.py`, ревью Dot #9488 и #9502), проверяются строго по порядку:
-
-- **Ящик.** Сигнал CI берётся только из личных ящиков `OFFICE_MAIL_ACCOUNTS`
-  (`trust.personal_accounts`; адресов владельца в коде нет, пусто — приём ничего не берёт).
-  Фильтр стоит прямо в SQL-запросе `repository.events_after`: письма других ящиков и их тела
-  не читаются вовсе; `trust.trusted_mailbox` — повторная проверка уже прочитанной строки. DKIM/ARC ингестор не сохраняет, поэтому вторая граница —
-  отправитель ровно `notifications@github.com` (подделки вида `…@github.com.evil` и
-  `notifications@github.com <чужой>` не проходят).
-- **Репозиторий.** `OFFICE_MAIL_REPOS` (`trust.office_repos`; пусто — muai, AIbroker, sim).
-  Проверяется сразу после разбора письма — до любого запроса к GitHub и до поиска карточек.
-  Чужой репозиторий только пишется в журнал (`ignored`/`unknown_repo`, ключ
-  `ci-repo:<repo>:<run>`); ссылка на него в существующей карточке права не даёт.
-- **Текст.** Из письма берутся только репозиторий и номер прогона. Всё, что уходит в комнату
-  (workflow, PR, SHA, итог, упавшие задания), — из API GitHub; текст письма в комнату не
-  копируется.
+Оба режима `dry` и `on` читают почту и сохраняют решения. Для проверки без доступа к
+реальным письмам используйте синтетические тесты и оставляйте в проде `off`.
 
 ## Как идёт письмо
 
-`ci_service.run_once` — один проход:
-
-1. `_batch`: курсор потребителя `office-mail-ci` (`office_mail_cursor`), затем до 20 писем
-   `events` с `source = 'gmail'` из доверенных ящиков после него (`repository.cursor`,
-   `events_after`; при первом запуске `newest_event_id` + `set_cursor`). Каждое письмо — `Mail`.
-2. `_signal`: ящик доверенный и `ci_mail.parse_ci_mail` → `CiMail(repo, run_id)`. Признаки:
-   отправитель ровно `notifications@github.com`, тема `[owner/repo] (PR )Run failed: …`,
-   в тексте ссылка на прогон **того же** репозитория. Письмо — данные, не команды. Не сигнал —
-   курсор просто сдвигается. Репозиторий не из `OFFICE_MAIL_REPOS` — запись в журнал без
-   обращения к GitHub.
+1. `_batch` читает курсор потребителя `office-mail-ci` через `repository.cursor`.
+   Первый проход использует `newest_event_id` и `set_cursor`. Далее `events_after`
+   выбирает до 20 строк с `source = 'gmail'` после курсора. SQL ограничивает выборку
+   ящиками из `OFFICE_MAIL_ACCOUNTS` (`trust.personal_accounts`). Пустой список
+   отключает выборку. На этом этапе `Mail` содержит только `id`, `account` и два поля
+   из JSON, `from` и `subject`. Текст, вложения, идентификатор Gmail и весь объект
+   метаданных в выборку не входят.
+2. `_signal` повторно сверяет ящик (`trust.trusted_mailbox`). `failure_repo` проверяет
+   отправителя `notifications@github.com` и тему `[owner/repo] (PR )Run failed: …`.
+   Ингестор не сохраняет DKIM/ARC. Репозиторий должен точно совпасть с одним из
+   `OFFICE_MAIL_REPOS` (`trust.office_repos`, по умолчанию `zapleoceo/muai`,
+   `zapleoceo/aibroker`, `zapleoceo/sim`). Ссылка в карточке этот список не расширяет.
+   При отказе сдвигается только курсор. Текст не читается, запросов к GitHub,
+   поиска карточек и записи в журнал нет. После отбора отдельный запрос `mail_text`
+   получает только `content_text` по id, повторно сверяя источник, ящик и оба заголовка.
+   `run_from_text` ищет ссылку на прогон того же репозитория и возвращает
+   `CiMail(repo, run_id)`. Если строка изменилась или подходящей ссылки нет, курсор
+   также сдвигается без записи. В комнату попадают только факты GitHub API.
 3. `_verify` (до транзакции): `ci_github.fetch_run` даёт `RunFacts` — актуальную попытку,
    статус, SHA, ветку, PR. `ci_rules.skip_reason` решает, будить ли:
    - `pending` — прогон ещё идёт (перезапуск);
@@ -69,11 +64,17 @@
 
 ## Ключи и дубли
 
-Ключ сигнала — `ci_key`: `ci:<repo>:<run_id>:<run_attempt>` по данным GitHub, а не письма.
-Второе письмо о том же прогоне, письмо из другого ящика или будущий прямой сигнал GitHub дают
-тот же ключ → `duplicate`, без второго события. Источник сохраняется в
-`office_mail_items.source_key` как `gmail:<account>:<gmail id>`. Новая попытка того же
-прогона — новый ключ и новая побудка.
+Блокировка курсора исключает повтор уже обработанного `events.id`, даже если за время
+параллельной проверки GitHub успел показать следующую попытку. Для разных писем
+действует уникальный ключ `ci_key` вида `ci:<repo>:<run_id>:<run_attempt>` по данным
+GitHub. Копия письма с тем же ключом даёт `duplicate` без второго события. Новое письмо
+о следующей попытке того же прогона получает отдельный ключ.
+
+В режиме `on` функция `bind_attempt` в той же транзакции связывает каждое письмо,
+включая копии, с проверенной попыткой во «Входящих». Для копии `seen` возвращает
+прежние ссылки на карточки. В журнале `office_mail_items` остаётся одна строка
+на попытку без адреса, текста и идентификатора письма. Номер попытки устанавливает GitHub.
+Время доставки не участвует в выборе. В режиме `dry` связи с карточками не создаются.
 
 ## Куда идёт падение
 
@@ -98,50 +99,47 @@
 
 Исходящих писем и автоответов нет. Карточки не захватываются, поля чужих карточек не меняются.
 
-## Таблицы (миграция 086)
+## Таблицы и видимость (миграция 086)
 
-- `office_mail_cursor` (`OfficeMailCursorRow`) — `consumer`, `last_event_id`. Курсор
-  двигается только вперёд (`set_cursor`).
-- `office_mail_items` (`OfficeMailItemRow`) — `key` (PK), `kind = ci`, `event_id`,
-  `source_key`, `decision` (`notified` | `card_opened` | `ignored`; в сухом прогоне
-  `would_notify` | `would_open_card`), `reason` (причина
-  `ignored`), `task_ids`, `data`. Пишут `repository.seen` / `add_item`.
-- `ck_room_task_events_kind` дополнен видом `ci_failed` (NOT VALID, затем VALIDATE).
+- `office_mail_cursor` (`OfficeMailCursorRow`) хранит `consumer`, `last_event_id` и
+  `updated_at`. Внутренний номер события нужен для последовательного чтения.
+  `set_cursor` двигает курсор только вперёд.
+- В `office_mail_items` (`OfficeMailItemRow`) маршрут CI сохраняет `key`, `kind = ci`,
+  `decision` (`notified`, `card_opened`, `ignored`, `would_notify`, `would_open_card`),
+  `reason`, `task_ids` и `created_at`. Поля `event_id`, `source_key` и `data` остаются
+  пустыми. Адреса, тема, текст, вложения и Gmail ID в журнал не копируются.
+  Для проверки дублей и записи служат `repository.seen` и `add_item`.
+- Чтение таблиц определяется правами PostgreSQL. Маршрут не публикует журнал в комнате.
+  В режиме `on` участники с доступом к карточке видят событие `ci_failed` и факты
+  GitHub, перечисленные выше. Получателю побудки приходит сводка по прогону.
+  В режиме `dry` запись остаётся в БД без события и сообщения.
 
 ## Код по файлам
 
 - `trust.py` — `personal_accounts`, `office_repos`, `trusted_mailbox`.
-- `ci_mail.py` — `CiMail`, `parse_ci_mail`.
+- `ci_mail.py` — `CiMail`, `failure_repo`, `run_from_text`, `parse_ci_mail`.
 - `ci_github.py` — `RunFacts`, `GithubUnavailable`, `GithubRateLimited`, `client`, `fetch_run`,
   `latest_on_branch`, `prs_of_commit`, `failed_jobs`.
 - `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `live_holder`,
   `project_of`, `task_id_for`, `summary`, `card_title`, `card_refs`.
-- `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `events_after`, `seen`,
+- `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,
   `add_item`, `live_cards`, `lock_card`, `mark_failure`, `open_card`.
-- `ci_service.py` — `Mail`, `Verified`, `mode`, `run_once`.
+- `ci_service.py` — `Verified`, `mode`, `run_once`.
 - `dashboard/watchdog_loop.py` — `mail_intake_pass`: сбой приёма логируется и не трогает
   сторожа.
 
-## Проверки
+## Проверки и выкат
 
-`tests/unit/test_office_mail_ci_rules.py` — разбор настоящего письма GitHub, чужие и
-поддельные отправители, причины пропуска, сверка ссылок, имена, текст только из фактов API,
-списки доверия из env. `tests/unit/test_office_mail_ci_service.py` — SQLite и
-подставной GitHub: выключено; первый проход не трогает старую почту; два письма об одном
-прогоне — одно событие и одна побудка держателю; без держателя — автору; старый красный после
-зелёного не будит; без карточки — новая карточка с `refs`; имя задания из письма в комнату не
-попадает; общий лимит — курсор стоит без счёта попыток, потом дорабатывает; недоступный прогон
-— три попытки и пропуск с журналом; чужой ящик — не сигнал, GitHub не спрашиваем; запрос
-событий не возвращает письма чужих ящиков; чужой репозиторий — только журнал, ни одного
-запроса к GitHub и ни одного события, даже если карточка на него ссылается; обычное письмо
-только двигает курсор; сухой прогон — только журнал `would_*`, ни событий, ни сообщений, ни
-карточек, курсор идёт.
+- `tests/unit/test_office_mail_ci_rules.py` проверяет заголовки, совпадение репозитория
+  в теме и ссылке, статусы прогона и поиск карточек.
+- `tests/unit/test_office_mail_ci_service.py` использует SQLite и подставной GitHub.
+  Через `before_cursor_execute` тест проверяет выборку текста только для разрешённого
+  CI. Другие сценарии покрывают смену заголовков между запросами, повтор события,
+  две копии одного прогона, новую попытку, лимиты, ошибки и режимы `off` и `dry`.
+- `tests/integration/test_office_mail_intake_pg.py` проверяет миграцию 086 и три
+  параллельных прохода над синтетическими письмами в PostgreSQL.
 
-## Выкат
-
-Бэкап → `apply_migration.sh infra/migrations/086_office_mail_intake.sql` → мёрж → деплой
-(`OFFICE_MAIL_INTAKE` пуст = `off`) → `OFFICE_MAIL_ACCOUNTS` и `OFFICE_MAIL_INTAKE=dry` в
-`.env` и пересоздание `dashboard` → через пару часов отчёт по журналу → после приёмки Dot
-`OFFICE_MAIL_INTAKE=on` и пересоздание
-`dashboard` → первый проход ставит курсор → дождаться письма о падении и проверить
-`office_mail_items` и событие на карточке.
+Для обновления фильтра после миграции 086 достаточно штатного CI/CD. Сохраните
+`OFFICE_MAIL_INTAKE=off` и при проверке убедитесь, что `ci_service.run_once()` возвращает
+`{"mode": "off"}`. До отдельного согласования ящиков, списка репозиториев и доступа
+к журналу не включайте обработку реальных сообщений. Маршрут обычных писем независим.

@@ -10,10 +10,10 @@
 .app-symbol.office{background:linear-gradient(145deg,#62baff,#2e68e7)}
 .app-symbol.team{background:linear-gradient(145deg,#ab88fe,#6443e6)}
 .frame{display:flex;flex:1;min-height:0;position:relative}
+.section-strip{display:contents}
 .frame aside{display:flex;flex-shrink:0}
-.app-heading,.side-foot{display:flex;align-items:center;gap:10px;margin:3px 8px 24px}
+.app-heading{display:flex;align-items:center;gap:10px;margin:3px 8px 24px}
 .app-heading h2{font-size:20px}
-.side-foot{margin:10px;color:var(--muted);font-size:12px}
 aside .item{flex-shrink:0}
 aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
 .counter{background:var(--accent);color:var(--bg);margin-left:auto;border-radius:20px;padding:0 6px}
@@ -75,7 +75,7 @@ aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
 @container(max-width:740px){
  .frame{flex-direction:column}
  .frame aside{flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);width:100%;padding:6px 10px;gap:5px;scrollbar-width:thin}
- .frame aside .app-heading,.frame aside .side-foot,.frame aside .space{display:none}
+ .frame aside .app-heading,.frame aside .space{display:none}
  .frame aside .item{width:auto;font-size:13px;padding:9px 11px;gap:7px}
 }
 @container(max-width:620px){
@@ -129,14 +129,25 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 .grip{width:26px;height:26px}
 .inspector[open]{scroll-padding:78px 0 84px}
 @container(max-width:740px){
-  .frame aside{padding:3px 6px;gap:2px;scroll-padding-inline:8px 52px;overscroll-behavior-inline:contain}
-  .frame aside .item{padding-inline:9px}
-  .frame aside .sections-menu{position:sticky;right:0;z-index:1;display:flex;flex:none;align-items:center;
+  .section-strip{display:flex;flex:none;align-items:center;gap:5px;padding:3px 6px;
+    background:var(--pane);border-bottom:1px solid var(--line)}
+  .frame aside{flex:1;min-width:0;padding:0;border:0;gap:0;overscroll-behavior-inline:contain;
+    scroll-snap-type:x mandatory;scrollbar-width:none}
+  .frame aside .item{flex:0 0 calc(100% / 3);min-width:0;padding:5px 4px;min-height:40px;
+    justify-content:center;scroll-snap-align:start;white-space:normal;line-height:1.12}
+  .frame aside .counter{margin-left:0}
+  .frame .sections-menu{position:relative;display:flex;flex:none;align-items:center;
     justify-content:center;width:40px;height:40px;background:var(--bg);border:1px solid var(--line);
     border-radius:10px;box-shadow:-8px 0 8px var(--pane);color:var(--accent)}
   .sections-menu select{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
   .sections-menu:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
   .inspector form>.end{position:static}
+}
+@container(max-width:540px){
+  .frame aside .item{flex-basis:50%}
+}
+@container(max-width:410px){
+  .frame aside .item svg{display:none}
 }
 .sections-menu{display:none}
 @media(max-height:620px){
@@ -147,3 +158,11 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
   #bar button{padding-inline:3px}
   .titlebar strong{gap:4px}
 }
+
+.live-list summary{cursor:pointer}
+.live-list .copy>*{white-space:normal;overflow-wrap:anywhere}
+.live-list .copy .tag{align-self:flex-start}
+.live-list .text{justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.live-list .record{text-align:left}
+.staff .metrics .tile{padding:12px}
+@container(max-width:360px){.staff .metrics .tile{padding:9px}.staff .metrics small{font-size:12px}}

@@ -209,6 +209,66 @@ async def test_mode_off_still_reopens_exactly_as_before(sqlite_db):
     await watchdog.run_once(late)
     r = await row_of("W8")
     assert (r.status, r.lease_holder, r.recovery_hold) == ("open", None, False)
+    [notice] = await messages.history(room="main", task_id="W8", limit=10)
+    assert notice["to"] is None and "claim" in notice["body"]
+
+
+async def test_missing_checkpoint_heartbeat_and_ack_do_not_mask_silence(sqlite_db):
+    await tasks.claim(room="main", task_id="idle", agent="dot", session="DOT", lease_seconds=3600)
+    start = utc_naive_now()
+    assert not (await watchdog.run_once(start + timedelta(minutes=14)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=15))
+    [ping] = await messages.history(room="main", task_id="idle", limit=10)
+    assert ping["to"] == "dot" and "DOT" in ping["body"]
+    await messages.post_message(room="main", task_id="idle", from_agent="dot", from_session="DOT",
+                                message_id="ack", status="ack", in_reply_to=ping["message_id"], body="ok")
+    await tasks.update(room="main", task_id="idle", agent="dot", fencing_token=1, extend_seconds=3600)
+    assert not (await watchdog.run_once(start + timedelta(minutes=29)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=30))
+    assert not (await watchdog.run_once(start + timedelta(minutes=46)))["actions"]
+    help_items, _ = await messages.inbox(agent="claude", room="main", consumer="test", limit=10)
+    assert [(m["task_id"], m["from"], m["to"], m["status"]) for m in help_items if m["from"] == "watchdog"] == [
+        ("idle", "watchdog", None, "request")]
+    row = await row_of("idle")
+    assert (row.lease_holder, row.holder_session, row.fencing_token) == ("dot", "DOT", 1)
+    assert (await kinds("idle")).count("watchdog_action") == 2
+
+
+async def test_progress_and_new_checkpoint_cancel_pending_escalation(sqlite_db):
+    await tasks.claim(room="main", task_id="moving", agent="claude", lease_seconds=3600)
+    start = utc_naive_now()
+    await watchdog.run_once(start + timedelta(minutes=16))
+    await task_progress.progress(room="main", task_id="moving", agent="claude", fencing_token=1,
+                                 result="result", next_checkpoint_seconds=3000)
+    assert not (await watchdog.run_once(start + timedelta(minutes=34)))["actions"]
+    await watchdog.run_once(start + timedelta(minutes=51))
+    rows = await messages.history(room="main", task_id="moving", limit=10)
+    assert [m["to"] for m in rows] == ["claude", "claude"]
+
+
+async def test_no_alerts_for_blocker_owner_or_external_wait(sqlite_db):
+    for key in ("external", "owner", "blocked"):
+        await claimed(key)
+    now = utc_naive_now()
+    await set_row("external", waiting_until=now + timedelta(hours=3))
+    await set_row("owner", waiting_decision_owner="owner", waiting_until=now + timedelta(minutes=1))
+    await set_row("blocked", status="blocked")
+    assert not (await watchdog.run_once(now + timedelta(hours=2)))["actions"]
+    assert not await messages.history(room="main", limit=10)
+
+
+async def test_expired_lease_broadcast_once_then_fresh_claim(sqlite_db):
+    await claimed("lost")
+    now = utc_naive_now()
+    await watchdog.run_once(now + timedelta(minutes=16))
+    await watchdog.run_once(now + timedelta(minutes=17))
+    [notice] = await messages.history(room="main", task_id="lost", limit=10)
+    assert notice["to"] is None and "PM" in notice["body"]
+    await set_row("lost", lease_until=now - timedelta(seconds=1))
+    await tasks.claim(room="main", task_id="lost", agent="codex", lease_seconds=3600)
+    await watchdog.run_once(now + timedelta(minutes=18))
+    notices = await messages.history(room="main", task_id="lost", limit=10)
+    assert [m["to"] for m in notices] == [None, "codex"]
 
 
 async def test_recovered_row_is_not_a_watchdog_candidate(sqlite_db):

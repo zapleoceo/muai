@@ -9,9 +9,21 @@ voice/help or receipt-bearing completions stay with their existing sender.
 Every ordinary main-room release to done calls `queue_closure_report` after
 flushing the event. In the same transaction `prepare_automatic_notice` promotes
 only the matching fresh pending row to ready, without a deadline. The owner
-gets a redacted summary of the closure note (fallback: last progress or a
-link to the card), first recorded claim, completion time and elapsed interval
-where available. The interval is calendar time, not billed work.
+gets the task title, a short redacted result, the closing session or agent,
+the first recorded claim in UTC+7 and a link to the original card. If a
+closure note contains only technical details, the report tries the most recent
+progress entry. If both are empty, it says the result was not described.
+
+The elapsed interval includes waiting. An executor can report a known total
+on its own line in the closing note, for example `Фактические затраты: 0,024 USD`.
+The report attributes that amount to the executor. If the declaration is absent,
+ambiguous or missing its currency, the report says no recorded cost is available.
+It never reads an amount from the title, earlier notes or a quoted code block.
+The executor adapter sends task_id on submission but does not forward usage
+events to Room. Studio job labels contain source, agent and version. A numeric
+usage_log.event_id refers to a memory event and cannot identify an Office charge.
+Legacy manually prepared reports keep their original permit and accounting
+fields for immutable retries.
 
 The existing bot picks up the report on its next pass, including at night.
 No coordinator action, approval or quiet-hours check is required. A ready row

@@ -20,6 +20,7 @@ from sqlalchemy import text
 from vera_shared.chat_activity import own_message_count
 from vera_shared.db.engine import get_session
 from vera_shared.media_policy import RECOGNIZED_MEDIA_KINDS, media_skip_reason
+from vera_shared.telegram_peer import peer_sql
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ _KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(RECOGNIZED_MEDIA_KINDS))
 #: Тот же набор условий стоит в предикате частичного индекса (миграция 034).
 #: Меняешь здесь — меняй и там; расхождение ловит тест test_media_backlog.
 _UNRECOGNIZED_SQL = f"""
-    SELECT CAST(metadata->>'chat_id' AS TEXT) AS chat_id,
+    SELECT {peer_sql()} AS chat_id,
            metadata->>'chat_kind'  AS chat_kind,
            metadata->>'media_kind' AS media_kind,
            COUNT(*) AS n

@@ -10,6 +10,7 @@ import pytest_asyncio
 from dashboard.console import studio_broker
 from dashboard.console.studio_team import api, engine, plans, scheduler
 from dashboard.console.studio_team import state as st
+from dashboard.console.studio_team.catalog import templates
 from fastapi import HTTPException
 from studio_kit import FakeBroker, install_staff, patch_broker, policy
 
@@ -33,6 +34,40 @@ async def _morning_in_review(broker: FakeBroker) -> st.Row:
     run = await api.run_detail(req.request_id)
     assert run["state"] == "review" and run["jobs"] == [1, 2]
     return run
+
+
+async def test_templates_are_not_identified_by_name_or_id_alone(broker):
+    data = await api.team()
+    assert len(data["templates"]["agents"]) == 6
+    assert data["templates"]["plans"] == ["health", "morning", "report"]
+    agent = data["agents"][0]
+    agent["policy"]["limit"] = 8
+
+    def classified():
+        return templates(data["agents"], data["plans"], set(), set())
+
+    assert classified() == data["templates"]
+    agent["persona"] += "!"
+    assert agent["agent_def_id"] not in classified()["agents"]
+    agent["persona"] = agent["persona"][:-1]
+    agent["policy"]["rev"] += 1
+    assert agent["agent_def_id"] not in classified()["agents"]
+    plan = data["plans"][0]
+    plan["title"] += "!"
+    assert plan["id"] not in classified()["plans"]
+    assert all(s["agent"] not in classified()["agents"] for s in plan["steps"])
+
+
+async def test_launched_template_remains_visible_even_after_leaving_recent_history(broker, monkeypatch):
+    await _morning_in_review(broker)
+    monkeypatch.setattr(st, "RECENT_RUNS", 0)
+    for row in await st.rows("run"):
+        await st.put("run", row["id"], {**row, "state": "done"})
+    await st.put("attempt", "previous", {"agent": "staff-prism", "at": "2001-01-01T00:00:00+00:00"})
+    data = await api.team()
+    assert not data["runs"]
+    assert "morning" not in data["templates"]["plans"]
+    assert {"staff-prism", "staff-pulse", "staff-iris", "staff-atlas"}.isdisjoint(data["templates"]["agents"])
 
 
 async def test_pipeline(broker):

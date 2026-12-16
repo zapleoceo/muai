@@ -24,11 +24,12 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
 
 log = logging.getLogger(__name__)
 STATE_NAME = "room"
 AGENT = "watchdog"
-CANDIDATE_STATUSES = ("in_progress", "blocked")
+CANDIDATE_STATUSES = ("in_progress",)
 
 
 async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
@@ -38,19 +39,25 @@ async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
     return [(row[0], row[1]) for row in rows]
 
 
-async def _context(s: AsyncSession, room: str, task_id: str,
-                   ) -> tuple[datetime | None, tuple[str, int | None] | None, frozenset[str]]:
+async def _context(s: AsyncSession, row: RoomTaskRow,
+                   ) -> tuple[datetime | None, bool, dict[str, datetime | None]]:
     ev = RoomTaskEventRow
-    base = (ev.room == room, ev.task_id == task_id)
+    base = (ev.room == row.room, ev.task_id == row.task_id, ev.fencing_token == row.fencing_token)
     claimed = (await s.execute(select(ev.at).where(
-        *base, ev.kind.in_(("claimed", "handoff_accept"))).order_by(ev.id.desc()).limit(1)
+        *base, ev.kind.in_(("claimed", "handoff_accept", "rebind"))).order_by(ev.id.desc()).limit(1)
     )).scalar_one_or_none()
-    last = (await s.execute(select(ev.kind, ev.fencing_token).where(*base)
-                            .order_by(ev.id.desc()).limit(1))).first()
-    acts = (await s.execute(select(ev.data).where(*base, ev.kind == "watchdog_action")
-                            )).scalars().all()
-    seen = frozenset(d["checkpoint"] for d in acts if d and d.get("checkpoint"))
-    return claimed, (tuple(last) if last else None), seen  # type: ignore[arg-type]
+    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired")
+                               .limit(1))).scalar_one_or_none()
+    acts = await s.execute(select(ev.at, ev.data).where(*base, ev.kind == "watchdog_action")
+                           .order_by(ev.id))
+    notices: dict[str, datetime | None] = {}
+    for at, data in acts:
+        if data and (mark := data.get("checkpoint")):
+            if data.get("action") == "escalate":
+                notices[mark] = None
+            else:
+                notices[mark] = datetime.fromisoformat(data["sent_at"]) if "sent_at" in data else at
+    return claimed, expired is not None, notices
 
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
@@ -62,11 +69,16 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
         row.lease_holder, row.lease_until = None, None
         row.pending_handoff_to = None
         row.updated_at = now
-    if a.notify:
+    if (a.notify or a.broadcast) and not await attestation_for(s, row.room, row.task_id):
+        text = a.text
+        if a.reopen:
+            text += ". Свободный исполнитель, сверьте карточку и возьмите её через claim."
+        elif a.kind == "lease_expired":
+            text += ". PM, сверьте держателя и помогите восстановить работу по карточке."
         await add_message(
             s, room=row.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}",
             from_agent=AGENT, to_agent=a.notify, task_id=row.task_id,
-            body=f"Сторож: {a.text} ({row.title or row.task_id})", status="request")
+            body=f"Сторож: {text} ({row.task_id})", status="request")
 
 
 async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
@@ -75,9 +87,9 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         if row is None or row.status not in CANDIDATE_STATUSES or not row.lease_holder:
             return []
         att = (await attention_map(s, [row], now))[(room, task_id)]
-        claimed, last, seen = await _context(s, room, task_id)
-        actions = decide(row, att, now=now, claimed_at=claimed, last_event=last,
-                         seen_checkpoints=seen, mode=single_executor_mode())
+        claimed, expired, notices = await _context(s, row)
+        actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
+                         notices=notices, mode=single_executor_mode())
         for a in actions:
             await _apply(s, row, a, now)
         return actions

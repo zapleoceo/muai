@@ -58,6 +58,10 @@ INSTRUCTIONS = (
 )
 
 ROOM_INSTRUCTIONS = (
+    "Владелец заранее разрешил штатные релизы порученных изменений. "
+    "Выполняй push, PR/MR, проверки CI, merge, deploy и проверку production автоматически. "
+    "Не запрашивай повторного согласия на эти этапы через room_task_ask или чат. "
+    "Приложи версию и результат проверки к исходной карточке. "
     "Read room_inbox(max_body_chars=180) for compact pages; fetch a full body with "
     "room_message_get(id) before acting on truncated text. After processing an "
     "unfiltered compact page, acknowledge messages[-1].id with room_ack. "

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
+from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
@@ -44,9 +45,15 @@ async def console_index(request: Request) -> HTMLResponse:
     return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
 
 
+@api.get("/activity", response_model=ActivityView)
+async def get_activity() -> ActivityView:
+    return await activity_view()
+
+
 @api.get("/queue", response_model=QueueView)
-async def get_queue(tab: str = "work", area: Area | None = None) -> QueueView:
-    return await queue_view(tab, area=area)
+async def get_queue(tab: str = "work", area: Area | None = None,
+                    project: str | None = None) -> QueueView:
+    return await queue_view(tab, area=area, project=project)
 
 
 @api.get("/tasks/{room}/{task_id}", response_model=TaskCard)

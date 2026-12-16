@@ -25,6 +25,8 @@ async def _event(get_session, *, chat_id, chat_kind, media_kind,
     from vera_shared.timeutil import utc_naive_now
     meta = {"chat_id": chat_id, "chat_kind": chat_kind,
             "media_kind": media_kind, "direction": direction}
+    if chat_kind == "group":
+        meta["chat_type"] = "chat"
     if recognition:
         meta["media_recognition"] = recognition
     if permanent is not None:

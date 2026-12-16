@@ -1715,3 +1715,7 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
 ## Миграция 082: правила реакции на новые сообщения Telegram (2026-12-13)
 
 `082_telegram_react.sql` создаёт три пустые таблицы: `telegram_react_rules`, `telegram_react_log` и `telegram_react_cursor`. Роли `vera_ro` они не выданы и явно отозваны, включая последовательности. Применять через `scripts/apply_migration.sh` до выкладки кода. Проверка: `has_table_privilege('vera_ro','telegram_react_rules','SELECT') = false`. Код из PR-A ничего не запускает: цикл реакции появится в PR-B и включается только флагом `TELEGRAM_REACT_ENABLED=1`. Описание — в [telegram-react.md](telegram-react.md).
+
+## Telegram. Переход к единому ключу диалога
+
+Патч Astra поверх серии #179, #180, #183 и #184, перенесён на master 2026-12-14. Схема не меняется, поэтому SQL-миграции нет и номер 087 не занимается: старые строки переводит скрипт `scripts/normalize_telegram_chat_ids.py`. По умолчанию он только проверяет и считает, а `--apply` пишет пакетами. Порядок: выкатить код (живой путь сразу пишет маркированный ключ) → бэкап → пробный проход с отчётом (Dot #9337) → разбор исключений → `--apply` → повторный пробный проход с нулевым `would_update`. Подробности и откат — в [telegram-chat-ids.md](telegram-chat-ids.md).

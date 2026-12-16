@@ -1,0 +1,155 @@
+/** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
+import { api, h, icon } from "../../studio/ui.js";
+import { spending } from "../../studio/owner-usage.js";
+import { openSpending } from "../../studio/broker-usage.js";
+import { patchChildren } from "../patch.js";
+import { daySla, overviewData } from "../store.js";
+import { agentName } from "../ui.js";
+import { homeView } from "../views/home.js";
+
+const amount = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 4 });
+const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
+const dollars = n => n == null ? "—" : n > 0 && n < .0001 ? "< $0,0001" : "$" + amount.format(n);
+
+function metric(name, symbol, action) {
+  const value = h("strong", {}, "—");
+  const detail = h("small", {}, "Загрузка…");
+  const node = h(action ? "button" : "div", { class: "desk-metric", onclick: action },
+    h("span", {}, icon(symbol, 16), name), value, detail);
+  function set(main, note, tone = "", share = null) {
+    if (value.textContent !== main) value.textContent = main;
+    if (detail.textContent !== note) detail.textContent = note;
+    if (node.dataset.tone !== tone) node.dataset.tone = tone;
+    if (share != null) node.style.setProperty("--share", Math.max(0, Math.min(100, share)) + "%");
+    node.classList.toggle("has-share", share != null);
+  }
+  return { node, set, fail: () => set("—", "Нет данных", "warn") };
+}
+
+function entry(event, ctx) {
+  const time = stamp(event.at);
+  const recent = time.toDateString() === new Date().toDateString();
+  const day = time.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+  const name = event.session || agentName(event.agent || "") || "Офис";
+  return h("li", { "data-key": String(event.id) },
+    h("button", { type: "button", onclick: () => ctx.task(event.room, event.task_id) },
+      h("time", { dateTime: time.toISOString(), title: time.toLocaleString("ru-RU") }, recent ? clock.format(time) : day),
+      h("span", { class: "desk-timeline-copy" },
+        h("small", {}, h("b", {}, name), " · ", event.label),
+        h("span", { title: event.title }, event.title || event.task_id),
+        event.text && h("small", { class: "event-progress", title: event.text }, event.text)),
+      icon("next", 15)));
+}
+
+export function widgets(ctx, open) {
+  const root = document.getElementById("launcher");
+  const scope = document.createTextNode("Расходы API");
+  const cost = metric(scope, "broker", () => openSpending(ctx));
+  const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
+  const people = metric("В офисе", "team", () => ctx.open("team", "people"));
+  const health = metric("Здоровье", "links", () => ctx.open("sources"));
+  const link = metric("Связь", "globe");
+  const names = h("div", { class: "present" });
+  const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
+  const hint = h("small", { role: "status" });
+  const queue = h("div", { class: "ov", "data-view": "summary" });
+  const feed = h("section", { class: "now" },
+    h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
+  const side = h("section", { class: "desk-side" }, names, queue);
+  root.append(h("div", { class: "desk-grid" },
+    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, link.node, health.node), feed, side));
+
+  const connection = () => {
+    const state = document.documentElement.dataset.live;
+    if (!navigator.onLine) link.set("Офлайн", "Нет сети", "warn");
+    else if (state === "online") link.set("Онлайн", "Поток событий", "good");
+    else if (state === "polling") link.set("Опрос", "Каждые 10 секунд", "warn");
+    else link.set("Связь…", "Подключение", "warn");
+  };
+  new MutationObserver(connection).observe(document.documentElement, { attributeFilter: ["data-live"] });
+  addEventListener("online", connection);
+  addEventListener("offline", connection);
+  connection();
+
+  let version = 0;
+  let lastStats = 0;
+  let home;
+  function visible() { return !document.hidden && !root.hidden; }
+  let serviceVersion = 0;
+  function services() {
+    const current = ++serviceVersion;
+    spending(ctx).then(([area, today, month]) => {
+      if (current !== serviceVersion) return;
+      scope.data = "API · " + area;
+      if (![today, month].some(Number.isFinite)) return cost.fail();
+      cost.set(dollars(today), "Сегодня UTC · " + dollars(month) + " за месяц");
+    }).catch(() => { if (current === serviceVersion) cost.fail(); });
+    ctx.load("studio/runtime").then(({ sources, paused }) => {
+      if (current !== serviceVersion) return;
+      const ok = sources.filter(s => s.connected && !s.broken).length;
+      const failed = sources.filter(s => s.broken).length;
+      health.set(sources.length ? ok + " из " + sources.length : "—",
+        paused ? "Сбор на паузе" : failed ? "Сбоев источников · " + failed : "Источники Веры",
+        paused || failed ? "warn" : "", sources.length ? 100 * ok / sources.length : null);
+    }).catch(() => { if (current === serviceVersion) health.fail(); });
+  }
+  function roster(data) {
+    const online = data.executors.filter(e => e.online);
+    const busy = online.filter(e => e.state === "busy").length;
+    people.set(String(online.length), "Заняты " + busy + " · 15 мин");
+    const buttons = online.map(e => {
+      const name = e.session || agentName(e.agent);
+      return h("button", { "data-key": JSON.stringify([e.agent, e.session]),
+        title: name + (e.state === "busy" ? " · в работе" : " · на связи"),
+        onclick: () => ctx.openExecutor(e) }, name);
+    });
+    patchChildren(names, buttons, true);
+    names.hidden = !online.length;
+  }
+  async function changed() {
+    if (!visible()) return;
+    const current = ++version;
+    if (!home) home = homeView(queue, { open });
+    else home.refresh({ keepInput: true });
+    if (Date.now() - lastStats > 5000) {
+      lastStats = Date.now();
+      updateStats(lastStats);
+    }
+    return updateFeed(current);
+  }
+  function updateStats(id) {
+    overviewData().then(data => { if (lastStats === id) roster(data); })
+      .catch(() => { if (lastStats === id) { people.fail(); names.hidden = true; } });
+    daySla().then(day => {
+      if (lastStats !== id) return;
+      const pct = day.share_pct;
+      sla.set(pct == null ? "—" : pct + "%", pct == null ? "Нет задач" :
+        "За " + day.target_s + " с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "", pct);
+    }).catch(() => { if (lastStats === id) sla.fail(); });
+  }
+  async function updateFeed(current) {
+    try {
+      const { items, generated_at } = await api("activity");
+      if (current !== version) return;
+      const rows = items.map(e => entry(e, ctx));
+      if (!rows.length) rows.push(h("li", { class: "no-activity" }, "Пока нет событий"));
+      const first = events.scrollTop > 4 && [...events.children].find(el =>
+        el.getBoundingClientRect().bottom > events.getBoundingClientRect().top);
+      const top = first && first.getBoundingClientRect().top;
+      patchChildren(events, rows, true);
+      if (first?.isConnected) events.scrollTop += first.getBoundingClientRect().top - top;
+      const note = "На " + clock.format(stamp(generated_at));
+      if (hint.textContent !== note) hint.textContent = note;
+    } catch {
+      if (current === version) hint.textContent = "Не обновлено";
+      return false;
+    }
+  }
+  function show() {
+    if (visible()) { services(); changed(); }
+  }
+  document.addEventListener("visibilitychange", show);
+  setInterval(show, 60000);
+  return { show, changed, areaChanged: () => home?.refresh({ keepInput: true }) };
+}

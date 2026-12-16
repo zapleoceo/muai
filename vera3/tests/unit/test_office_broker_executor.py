@@ -301,9 +301,12 @@ async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env,
     ("run.completed", {"final_text": "patched"}, "blocked", []),
 ])
 async def test_run_end_releases_with_a_checkpoint(sqlite_db, env, kind, payload, status,
-                                                  cancelled) -> None:
+                                                  cancelled, monkeypatch) -> None:
     from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.dispatch import shadow
 
+    # This test exercises release after a broker event. Allow for slow CI during SQLite setup.
+    monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)

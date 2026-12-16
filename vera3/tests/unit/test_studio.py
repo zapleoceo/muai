@@ -145,6 +145,48 @@ async def test_broker_network(monkeypatch):
     assert caught.value.status_code == 502 and "private" not in caught.value.detail
 
 
+async def test_console_broker_range_and_metadata(sqlite_db, monkeypatch):
+    row = {"job_id": 7, "labels": {"source": "vera-studio", "account": "private"},
+           "tokens_out": 16, "provider": "atlas", "model": "fast", "retry_count": 2,
+           "key_label": "private", "account_id": "private", "evidence": "private",
+           "error": "private", "trace_id": "private", "idempotency_key": "private"}
+    data = {"total": {"cache_hit_ratio": 0.25}, "limits": {}, "by_workflow": [
+        {"workflow": "studio", "cache_read_tokens": 12, "key": "private"}]}
+
+    async def broker(path, **kwargs):
+        if path == "usage":
+            if kwargs:
+                assert kwargs == {"from": "2026-11-01", "to": "2026-12-01"}
+            return data
+        if path == "jobs":
+            assert kwargs == {"status": "error", "cursor": "abc_1", "limit": "40", "label.source": "vera-studio"}
+            return {"jobs": [row, {**row, "labels": {"source": "other"}}], "next_cursor": "abc_2"}
+        if path == "models":
+            return {"data": [{**MODEL, "price": {"input_usd_per_mtok": 1.5, "key": "private"}}]}
+        assert path == "jobs/7"
+        return row
+
+    monkeypatch.setattr(studio_broker, "request", broker)
+    assert "by_workflow" not in await studio_broker.usage()
+    async with client(console_app()) as c:
+        for path in ("usage?start=2026-01-01", "usage?start=2026-01-01&end=2028-01-01",
+                     "jobs?cursor=bad!", "jobs?status=other"):
+            assert (await c.get(ROOT + "/" + path)).status_code == 422
+        usage = (await c.get(ROOT + "/usage?start=2026-11-01&end=2026-12-01")).json()
+        assert usage["by_workflow"] == [{"workflow": "studio", "cache_read_tokens": 12}]
+        assert usage["total"]["cache_hit_ratio"] == 0.25
+        jobs = (await c.get(ROOT + "/jobs?status=error&cursor=abc_1")).json()
+        assert len(jobs["jobs"]) == 1 and jobs["next_cursor"] == "abc_2"
+        assert jobs["jobs"][0]["retry_count"] == 2
+        model = (await c.get(ROOT + "/models")).json()[0]
+        assert model["price"] == {"input_usd_per_mtok": 1.5} and model["eligible"]
+        detail = (await c.get(ROOT + "/jobs/7")).json()
+        assert detail["tokens_out"] == 16 and detail["provider"] == "atlas"
+        assert "private" not in str([jobs, detail, model, usage])
+        data["by_workflow"] = [None]
+        assert (await c.get(ROOT + "/usage")).status_code == 502
+
+
 async def test_pool_totals_only(sqlite_db, monkeypatch):
     data = {"providers": [{"provider": "any", "alive": 3, "dead": 2, "cooldown": 1, "total": 6}]}
     monkeypatch.setattr(studio_broker, "request", AsyncMock(return_value=data))

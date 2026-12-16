@@ -1,0 +1,207 @@
+/** Коннекторы Офиса. Только переход в существующую форму начинает вход. */
+import { api } from "../api.js";
+import { h } from "../dom.js";
+import { icon } from "../../studio/ui.js";
+
+const descriptions = {
+  whatsapp: ["Личный аккаунт", "Приём сообщений через связанное устройство на Acer.",
+    "Откройте WhatsApp Веры на Acer. На телефоне выберите «Связанные устройства» → «Привязка устройства» и отсканируйте код с экрана Acer."],
+  zalo: ["Тип аккаунта не подтверждён", "Приём сообщений Zalo.",
+    "В этой версии нет формы и проверки статуса. Вход из пульта пока недоступен."],
+  telegram: ["Личный аккаунт", "Новые сообщения из диалогов Telegram.",
+    "Введите настроенный на сервере номер, затем код Telegram и пароль, если он включён. Для смены работающей сессии может потребоваться перезапуск сервиса."],
+  gmail: ["Аккаунт Google", "Проверка почты в подключённых ящиках.",
+    "Выберите нужный ящик в Google и разрешите доступ. Если вход отменён или срок подтверждения истёк, откройте форму заново."],
+  slack: ["Участник рабочего пространства", "Каналы и ответы в обсуждениях Slack.",
+    "Используйте пользовательский доступ в защищённой форме Веры. Доступ бота не подходит."],
+  instagram: ["Аккаунт Instagram", "Проверка личных сообщений.",
+    "Войдите в форме Веры и пройдите проверку Instagram. Для опроса сообщений на сервере должен быть включён сервис Instagram."],
+  trello: ["Аккаунт с доступом к доскам", "Изменения карточек и сроки на досках.",
+    "Доступ настраивается на сервере. Пульт показывает только сведения о досках из последнего опроса."],
+};
+const states = {
+  new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть ящиков недоступна",
+  expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
+  disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
+  manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
+};
+const attention = s => ["expired","error","partial","unknown","stale","disconnected","pairing"].includes(s.state);
+const connected = s => ["connected","partial"].includes(s.state);
+const btn = (title, onclick, cls = "") => h("button", {type:"button", class:cls, onclick}, title);
+const line = (...children) => h("div", {class:"connector-line"}, ...children);
+const note = text => h("p", {class:"muted"}, text);
+
+function hint(s, guide) {
+  if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
+  if (s.key === "whatsapp") {
+    if (s.state === "connected") return "Acer подтвердил связь за последние 5 минут. Для отключения выйдите из устройства в WhatsApp на телефоне.";
+    if (s.state === "stale") return "Проверьте, что Acer в сети и WhatsApp Веры запущен. Затем обновите статус.";
+    if (s.state === "connecting") return "Дождитесь завершения проверки на Acer и обновите статус.";
+    if (s.state === "disconnected" || s.state === "error") return "Откройте WhatsApp Веры на Acer и проверьте связь с телефоном.";
+    return guide;
+  }
+  if (s.key === "trello") return (s.usable ? "Активных досок — " + s.usable + ". " : "") + guide;
+  if (s.key === "zalo") return guide;
+  if (!s.connect) return "Вход недоступен. Для подключения нужна настройка сервера.";
+  if (s.state === "partial") return "Работают " + s.usable + " из " + s.active + ". Войдите ещё раз в ящики, которым нужен доступ.";
+  if (s.state === "error") return "Последний опрос завершился ошибкой. Проверьте доступ и обновите статус.";
+  if (s.state === "connected") return s.key === "gmail" ? "Активных ящиков — " + s.usable + "." : "В Вере включён доступ. Доставка сообщений проверяется отдельно.";
+  return guide;
+}
+
+function entry(s, view) {
+  const [type, purpose, guide] = descriptions[s.key];
+  const selected = view.key === s.key;
+  const heading = h("h2", {}, s.title);
+  const status = h("span", {class:"connector-state"}, states[s.state] || states.unknown);
+  const panel = h("article", {"data-connector":s.key, tabIndex:-1, class:selected ? "chosen" : "",
+    "data-tone":attention(s) ? "warn" : connected(s) ? "ok" : "off", "aria-label":s.title},
+    line(heading, status), h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
+  const actions = line();
+  const showForm = s.connect && s.state !== "unknown";
+  if (showForm) {
+    const title = s.state === "new" ? "Подключить" : "Переподключить";
+    const link = h("a", {href:s.connect, target:"_blank", rel:"noreferrer", class:"connector-start",
+      onclick:() => {
+        view.pending = view.key = s.key;
+        view.render();
+      }}, title, icon("external", 14));
+    actions.append(link);
+  }
+  if (s.disconnect) actions.append(btn("Отключить", () => view.confirm(s.key), "danger"));
+  if (view.pending === s.key) {
+    panel.append(note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."));
+    actions.append(btn("Продолжить проверку", () => view.check(s.key), "primary"));
+  } else if (attention(s) || s.state === "connecting") {
+    actions.append(btn("Проверить статус", () => view.check(s.key)));
+  }
+  if (view.confirming === s.key) {
+    const extra = {slack:"Серверный доступ Slack, если он задан отдельно, сохранится.",
+      telegram:"Уже запущенный клиент может работать до перезапуска сервиса."}[s.key];
+    const yes = btn("Подтвердить отключение", () => view.stop(s), "danger");
+    const cancel = btn("Отмена", () => view.confirm(null));
+    yes.disabled = cancel.disabled = view.busy;
+    panel.append(h("div", {class:"connector-confirm", role:"group", "aria-label":"Отключение"},
+      h("strong", {}, "Отключить " + s.title + "?"),
+      h("p", {}, "Все активные подключения в Вере (" + s.active + ") будут выключены. История сохранится. Доступ у провайдера не отзывается."),
+      extra && note(extra), line(cancel, yes)));
+  } else if (actions.childElementCount) panel.append(actions);
+  return panel;
+}
+
+export function connectorsView(root, ctx) {
+  let rows = [], sequence = 0, filter = "all", last = 0, message = "", failure = false;
+  function reveal() {
+    const active = [...root.querySelectorAll("article")].find(el => el.dataset.connector === view.key);
+    if (!active) return;
+    active.focus({preventScroll:true});
+    active.scrollIntoView({block:"nearest"});
+  }
+  const view = {
+    key:ctx.params?.key, pending:null, confirming:null, busy:false, render,
+    confirm(key) {
+      view.confirming = key;
+      render();
+      root.querySelector(".connector-confirm button")?.focus();
+    },
+    check(key) { view.key = key; refresh({check:key}); },
+    async stop(s) {
+      if (view.busy || view.confirming !== s.key) return;
+      view.busy = true;
+      sequence++;
+      render();
+      try {
+        await api.disconnect(s.key, s.active);
+        view.pending = null;
+        filter = "all";
+        message = s.title + " отключён в Вере. История сохранена.";
+      } catch {
+        message = "Отключение не подтверждено. Проверьте актуальное состояние.";
+      } finally {
+        view.busy = false;
+        view.confirming = null;
+        await refresh({preserve:true});
+      }
+    },
+  };
+  function render() {
+    const heading = line(h("h1", {}, "Коннекторы"), btn("Обновить статус", () => refresh()));
+    const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
+    const filters = line(...[["all","Все",rows.length], ["attention","Проверить",rows.filter(attention).length],
+      ["connected","Подключены",rows.filter(connected).length]].map(([id,label,n]) => {
+      const b = btn(label + " · " + n, () => { filter = id; view.key = null; view.confirming = null; render(); });
+      b.setAttribute("aria-pressed", String(filter === id));
+      return b;
+    }));
+    const jump = h("select", {"aria-label":"Перейти к коннектору", onchange:() => {
+      view.key = jump.value;
+      view.confirming = null;
+      filter = "all";
+      render();
+      reveal();
+    }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
+    ...rows.map(s => h("option", {value:s.key}, s.title + " · " + states[s.state])));
+    jump.value = view.key || "";
+    const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
+    root.replaceChildren(h("div", {class:"connector-page"}, heading,
+      note("Статус по данным Веры. Вход откроется в отдельной вкладке. После подтверждения вернитесь сюда и обновите статус."),
+      message && h("p", {role:failure ? "alert" : "status", class:failure ? "error" : "connector-notice"}, message),
+      rows.length > 0 && h("div", {class:"connector-tools"}, filters, jump),
+      visible.length ? grid : !failure && note("Нет подключений с таким статусом."),
+      h("details", {}, h("summary", {}, "Другие источники"),
+        note("Записи Веры и агентов поступают автоматически. Для голоса и синхронизации чатов нужен клиент на устройстве. Данные Perplexity загружаются из экспорта. Вход в эти источники здесь не требуется."))));
+  }
+  async function refresh({keepInput = false, check, preserve = false} = {}) {
+    if (view.busy || (keepInput && (view.confirming || view.pending || Date.now() - last < 30000))) return;
+    const current = ++sequence, lastBefore = last;
+    view.confirming = null;
+    if (!preserve) message = "";
+    root.setAttribute("aria-busy", "true");
+    try {
+      const data = await api.connectors();
+      if (current !== sequence) return;
+      rows = data.filter(s => Object.hasOwn(descriptions, s.key));
+      last = Date.now();
+      failure = false;
+      const key = check || view.pending;
+      if (key) {
+        const s = rows.find(row => row.key === key);
+        if (s) message = s.title + " · " + states[s.state] + ". " + (view.pending ? "Сверьте результат входа в открытой вкладке." : "");
+        view.pending = null;
+        filter = "all";
+      }
+    } catch {
+      if (current !== sequence) return;
+      rows = [];
+      failure = true;
+      message = "Не удалось проверить подключения. Повторите обновление.";
+    } finally {
+      if (current === sequence) {
+        root.removeAttribute("aria-busy");
+        render();
+        if (view.key && (!keepInput || !lastBefore)) reveal();
+      }
+    }
+  }
+  root.replaceChildren(note("Проверяем подключения…"));
+  refresh();
+  return {refresh, aim(params) {
+    view.key = params.key;
+    view.pending = null;
+    view.confirming = null;
+    filter = "all";
+    last = 0;
+    return refresh();
+  }};
+}
+
+/** Только наблюдаемые сбои и незаконченные проверки. Никаких записей в Room. */
+export function connectorAlerts(open) {
+  const slot = h("div", {class:"connector-alerts"});
+  api.connectors().then(rows => {
+    for (const s of rows.filter(attention)) {
+      slot.append(btn(s.title + " · " + states[s.state], () => open("connectors", {key:s.key})));
+    }
+  }).catch(() => {}); // Сбой сводки не должен закрывать доступ к задачам.
+  return slot;
+}

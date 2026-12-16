@@ -3,41 +3,89 @@
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/studio/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
-import { brokerView } from "../studio/broker.js";
-import { teamView } from "../studio/staff.js";
-import { veraView } from "../studio/vera.js";
-import { cloudflareView } from "./views/cloudflare.js";
-import { executorsView } from "./views/executors.js";
-import { homeView } from "./views/home.js";
-import { guardLogView, settingsView } from "./views/settings.js";
-import { sitesView } from "./views/sites.js";
-import { slaView } from "./views/sla.js";
-import { tasksView } from "./views/tasks.js";
+// Окно загружает код только выбранного раздела. Пока модуль в пути,
+// изменения и переходы адресуются тому же экземпляру представления.
+const sheets = new Map();
+export function style(name) {
+  if (!name) return;
+  if (sheets.has(name)) return sheets.get(name);
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "static/css/" + name + ".css";
+  const ready = new Promise((resolve, reject) => {
+    link.onload = resolve;
+    link.onerror = () => { sheets.delete(name); link.remove(); reject(new Error("Не удалось загрузить оформление")); };
+  });
+  sheets.set(name, ready);
+  document.head.append(link);
+  return ready;
+}
+
+function lazy(load, key, css) {
+  return (root, ctx) => {
+    let ready;
+    function mount() {
+      if (!ready) {
+        root.textContent = "Загрузка…";
+        ready = Promise.all([load(), style(css)]).then(([mod]) => mod[key](root, ctx)).catch(() => {
+          ready = null;
+          const retry = document.createElement("button");
+          retry.textContent = "Повторить загрузку";
+          retry.onclick = mount;
+          root.replaceChildren(retry);
+        });
+      }
+      return ready;
+    }
+    mount();
+    return {
+      refresh: opts => mount().then(view => view?.refresh?.(opts)),
+      aim: params => mount().then(view => view?.aim?.(params)),
+    };
+  };
+}
+
+const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
+const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
+const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
+const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
+const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
+const slaView = lazy(() => import("./views/sla.js"), "slaView");
+const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "connectors");
+const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
+const teamView = async (...args) => {
+  const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
+  return mod.teamView(...args);
+};
+const brokerView = async (...args) => (await import("../studio/broker.js")).brokerView(...args);
+const veraView = async (...args) => (await import("../studio/vera.js")).veraView(...args);
 
 export const APPS = {
   office: {
     title: "Офис",
     symbol: "tasks",
     sections: [
+      ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
-      ["summary", "Сводка", "overview", homeView],
-      ["executors", "Исполнители", "exec", executorsView],
-      ["sla", "Скорость захвата", "gauge", slaView],
+      ["connectors", "Коннекторы", "links", connectorsView],
+      ["sla", "SLA", "gauge", slaView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
       ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
-      ["cloudflare", "Настройки", "cloud", cloudflareView],
     ],
   },
   team: {
     title: "Агенты",
     symbol: "team",
-    render: async (ctx, section) => teamView(ctx, section, await ctx.teamData()),
+    render: teamView,
     sections: [
-      ["people", "Штат", "team"], ["org", "Структура", "zones"], ["flows", "Процессы", "links"],
+      ["department", "Структура", "overview"], ["people", "Участники", "team"], ["org", "Проекты", "zones"],
+      ["dispatch", "Журнал агентов", "jobs"], ["duties", "Обязанности", "links"],
+      ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
+      ["flows", "Процессы", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
-      ["access", "Коннекторы", "overview"], ["policy", "Правила", "settings"], ["log", "Журнал", "jobs"],
+      ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
   },
   broker: {
@@ -49,28 +97,39 @@ export const APPS = {
       ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],
   },
+  finance: {
+    title: "Финансы", symbol: "wallet",
+    sections: [["finance", "Финансы", "wallet", financeView]],
+  },
   vera: {
     title: "Вера",
     symbol: "vera",
     render: veraView,
     sections: [
-      ["sources", "Источники", "links"], ["processing", "Обработка", "settings"], ["hub", "Хаб MCP", "zones"],
+      ["sources", "Источники", "links"], ["processing", "Оповещения и очередь", "settings"], ["hub", "Хаб MCP", "zones"],
       ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
     ],
   },
 };
 
-/** Без адреса в `#hash` открывается сводка: вопросы владельцу важнее всего остального. */
-export const DEFAULT_APP = "office";
-export const DEFAULT_SECTION = "summary";
+// В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
+const PARENT = {
+  sla: "tasks", events: "settings",
+  people: "department", org: "department", policy: "department", access: "tools",
+  schedule: "flows", approvals: "flows", log: "flows", assignment: "models",
+  processing: "sources", hublog: "hub", connected: "hub",
+};
+export const parentOf = key => PARENT[key] ?? key;
 
 export const appOf = (section) => Object.keys(APPS).find((id) => APPS[id].sections.some(([key]) => key === section));
 
 export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section);
 
-/** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старый `home` — сводка. */
+/** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
-  if (key === "home") return { app: DEFAULT_APP, section: DEFAULT_SECTION };
+  if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
+  if (key === "executors") key = "people";
+  if (key === "cloudflare") key = "sites";
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

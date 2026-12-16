@@ -1,0 +1,185 @@
+"""Входящие от приёма до подтверждения захвата."""
+import json
+from datetime import timedelta
+
+import pytest
+from dashboard.console.inbox import dispatch, feed, repo, worker
+from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
+from sqlalchemy import select
+from vera_shared.db.models import EventRow, ProjectMembershipRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.llm.client import LLMJobPending
+from vera_shared.room.task_open import open_task
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+def event(n, *, action=True, source="telegram", meta=None, **kw):
+    return EventRow(id=n, source=source, source_event_id=str(n), content_text=f"private {n}",
+                    occurred_at=kw.pop("at", utc_naive_now()), metadata_=meta,
+                    triage_status=kw.pop("status", "done"), importance=kw.pop("importance", 50),
+                    triage_metadata={"topics": ["дом"], "needs_action": action}, **kw)
+
+
+async def add(db, *rows):
+    async with db() as s:
+        s.add_all(rows)
+
+
+async def test_work_and_visibility(sqlite_db):
+    await add(sqlite_db, event(1, project="itstep"), event(2, status="hidden"),
+              event(3, meta={"direction": "sent"}), event(4, source="gmail", account="other@itstep.org"),
+              event(5, meta={"chat_id": "-1000000000022"}), event(6, source="slack"),
+              event(7, status="pending"), event(8, project="news", action=False),
+              ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test"))
+    inbox = await feed.inbox("", "", "", "")
+    assert {m["id"]: m["decision"] for m in inbox["items"]} == {
+        "1": "work", "4": "work", "5": "work", "6": "work", "7": "pending", "8": "noise"}
+    for i in range(1, 8):
+        with pytest.raises(HTTPException):
+            await dispatch.enqueue(i)
+    await worker.configure(True)
+    await worker.tick()
+    assert not await st.rows(repo.RECEIPT)
+
+
+async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1, source="whatsapp"), event(2, source="gmail"), event(3, at=utc_naive_now()-timedelta(days=8)),
+              event(4, status="processing"), event(5, action=False), event(6, source="manual"))
+    calls = []
+
+    async def ask(**kw):
+        calls.append(kw["resume_job_id"])
+        if len(calls) == 1:
+            raise LLMJobPending(51, "wait")
+        asked = json.loads(kw["messages"][1]["content"])["inputs"]
+        return json.dumps({"items": [{"id": r["id"], "route": {2: "noise", 6: "memory"}.get(r["id"], "tech")}
+                                      for r in asked]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await worker.tick()
+    assert not calls
+    await worker.configure(True)
+    await worker.tick()
+    assert (await st.find("inbox", "config"))["job"] == 51
+    await worker.tick()
+    assert calls == [None, 51]
+    assert len(await st.rows(repo.RECEIPT)) == 3, await st.find("inbox", "config")
+    await worker.tick()
+    assert len(calls) == 2
+    task = await dispatch.enqueue(1)
+    assert (await dispatch.enqueue(1)) == task
+    async with sqlite_db() as s:
+        row = (await s.scalars(select(RoomTaskRow))).one()
+        assert row.responsible == "PM_Astra_Acer" and row.status == "open"
+        assert "private" not in row.title + row.next_action
+        assert row.refs == [{"kind": "event", "ref": "1", "excerpt": ""}]
+        (await s.get(EventRow, 4)).triage_status = "done"
+    await worker.tick()
+    assert len(calls) == 3
+    data = await feed.inbox("", "", "", "")
+    assert data["counts"]["unclaimed"] == 2
+    assert data["counts"]["memory"] == 2
+    assert data["counts"]["noise"] == 1
+    assert len(data["items"]) == 5
+    assert [r["id"] for r in (await feed.inbox("", "", "", data["next"]))["items"]] == ["3"]
+    assert (await feed.inbox("whatsapp", "", "", ""))["items"][0]["task"]["task_id"] == task["task_id"]
+    assert len((await feed.inbox("", "unclaimed", "", ""))["items"]) == 2
+    await worker.configure(False)
+
+
+async def test_keyset_and_search(sqlite_db):
+    at = utc_naive_now()
+    await add(sqlite_db, *(event(i, at=at) for i in range(1, 36)))
+    await open_task(room="main", task_id="owner", agent="office_dashboard", title="Owner", paths=None)
+    data = await feed.inbox("", "", "", "")
+    next_page = await feed.inbox("", "", "", data["next"])
+    assert len({m["id"] for m in data["items"] + next_page["items"]}) == 36
+    assert [m["id"] for m in (await feed.inbox("", "", "private 35", ""))["items"]] == ["35"]
+    with pytest.raises(HTTPException):
+        await feed.inbox("", "", "", "broken")
+
+
+async def test_invalid_and_grouping(sqlite_db, monkeypatch):
+    await add(sqlite_db, *(event(i, meta={"chat_id": 1 if i < 3 else 2, "chat_type": "user"}) for i in range(1, 4)))
+    await worker.configure(True)
+
+    async def ask(**kw):
+        return '{"items":[]}', {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    assert await worker.tick() == 60
+    assert not await st.rows(repo.RECEIPT)
+
+    async def choose(rows, job):
+        return {r["id"]: {"route": "reply", "same": 1} for r in rows}
+
+    monkeypatch.setattr(dispatch, "decide", choose)
+    await dispatch.process(sorted(await repo.events(), key=lambda r: r["id"]))
+    assert (await dispatch.enqueue(1)) == (await dispatch.enqueue(2))
+    assert (await dispatch.enqueue(1)) != (await dispatch.enqueue(3))
+
+
+async def test_recipient_and_fallback(sqlite_db):
+    await add(sqlite_db, event(1), event(2), RoomMessageRow(room="main", message_id="here",
+              from_agent="codex", from_session="DOT", body="here", created_at=utc_naive_now()))
+    for _ in range(2):
+        await dispatch.enqueue(1, automatic=True, executor="dot")
+        await dispatch.enqueue(2, automatic=True, executor="pm_astra_cloud")
+    async with sqlite_db() as s:
+        requests = list(await s.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "request")))
+        assert len(requests) == 1 and requests[0].to_agent == "codex"
+        assert (await s.get(RoomTaskRow, ("main", "vera-inbox-1"))).responsible == "DOT"
+        assert (await s.get(RoomTaskRow, ("main", "vera-inbox-2"))).responsible == "PM_Astra_Acer"
+
+
+async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1, meta={"chat_id": 4, "chat_type": "user"}),
+              event(2, meta={"chat_id": 4, "chat_type": "user"}),
+              event(3, meta={"chat_id": 4, "chat_type": "user", "direction": "sent"}),
+              event(4, meta={"chat_title": "IT STEP"}), event(5, meta={"chat_id": 9, "chat_type": "user"}))
+    original = await dispatch.enqueue(1)
+
+    async def ask(**kw):
+        payload = json.loads(kw["messages"][1]["content"])
+        assert payload["previous"][0]["id"] == 1
+        assert any(m["owner"] for row in payload["inputs"] for m in row["context"])
+        return json.dumps({"items": [{"id": n, "route": "reply", "same": 1, "brief": "Уточнить срок сдачи"}
+                                      for n in (2, 5)]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await worker.configure(True)
+    await worker.tick()
+    assert len(await st.rows(repo.RECEIPT)) == 3
+    assert await dispatch.enqueue(2) == original
+    assert await dispatch.enqueue(5) != original
+    async with sqlite_db() as s:
+        assert "Уточнить срок сдачи" in (await s.get(RoomTaskRow, ("main", "vera-inbox-5"))).title
+    with pytest.raises(HTTPException):
+        await dispatch.enqueue(4)
+
+
+async def test_switch_off_while_waiting(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1))
+
+    async def choose(rows, job):
+        await worker.configure(False)
+        return {1: {"route": "tech"}}
+
+    monkeypatch.setattr(dispatch, "decide", choose)
+    await worker.configure(True)
+    await worker.tick()
+    assert not await st.rows(repo.RECEIPT)
+    assert not (await st.find("inbox", "config"))["enabled"]
+
+
+async def test_sparse_status_across_weeks(sqlite_db):
+    await add(sqlite_db, event(1, status="pending", at=utc_naive_now()-timedelta(days=9)),
+              event(2, status="archived"))
+    data = await feed.inbox("", "pending", "", "")
+    assert not data["items"] and data["next"]
+    older = await feed.inbox("", "pending", "", data["next"])
+    assert [row["id"] for row in older["items"]] == ["1"]
+    assert not older["next"]

@@ -1,0 +1,197 @@
+"""Проекции Веры и связи с карточкой без копирования входящего текста в Офис."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventEmbeddingRow, ProjectMembershipRow
+from vera_shared.db.models import EventRow as E
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_graph_entities import EntityRow
+from vera_shared.db.models_links import EventEntityRow as Link
+from vera_shared.db.models_office_mail import OfficeMailItemRow as Mail
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_voice import VoiceCommandRow as Voice
+from vera_shared.events.visibility import HIDDEN_STATUS
+from vera_shared.office.intake_common import office_room
+from vera_shared.redact_view import redact_view
+from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
+
+from dashboard.console.areas import area_of, load_rules
+from dashboard.console.inbox.policy import CHANNELS, Row
+from dashboard.console.inbox.selection import presence
+
+RECEIPT = "inbox_receipt"
+
+
+async def pending_ci(ident: int, body: Row) -> None:
+    """Более поздняя запись ожидающего состояния не затирает транзакцию приёма почты."""
+    async with get_session() as s:
+        insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+        stmt = insert(Item).values(kind=RECEIPT, id=str(ident), body={**body, "id": str(ident)})
+        await s.execute(stmt.on_conflict_do_nothing(index_elements=[Item.kind, Item.id]))
+
+
+async def work_chats() -> set[str]:
+    m = ProjectMembershipRow
+    async with get_session() as s:
+        return set(await s.scalars(select(m.key).where(m.project == "itstep", m.kind == "chat")))
+
+
+async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
+                 sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
+                 ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
+                 unified_since: datetime | None = None) -> list[Row]:
+    cols = [E.id, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
+            E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
+            E.triage_metadata.label("triage"), Item.body.label("receipt")]
+    cols.append(func.substr(E.content_text, 1, 4000).label("content"))
+    stmt = select(*cols).select_from(E).outerjoin(
+        Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String))
+    ).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if since:
+        stmt = stmt.where(E.occurred_at >= since)
+    if before:
+        at, key = before
+        stmt = stmt.where(or_(E.occurred_at < at, and_(E.occurred_at == at, E.id < key)))
+    if term:
+        stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
+    if ident is not None:
+        stmt = stmt.where(E.id == ident)
+    if pending_only:
+        stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
+                              Item.body["decision"].as_string() == "pending"))
+    if dispatch:
+        # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
+        candidate = E.triage_metadata["needs_action"].as_boolean().is_(True)
+        if unified_since:
+            candidate = or_(candidate, E.occurred_at >= unified_since)
+        stmt = stmt.where(or_(Item.id.is_(None), Item.body["decision"].as_string() == "pending"),
+                          E.triage_status == "done", candidate)
+    async with get_session() as s:
+        result = await s.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(limit))
+        return [dict(r) for r in result.mappings()]
+
+
+async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict]:
+    indexed, context, tasks = set(), {}, {}
+    async with get_session() as s:
+        if ids:
+            indexed = set(await s.scalars(select(EventEmbeddingRow.event_id).where(
+                EventEmbeddingRow.event_id.in_(ids))))
+            links = await s.execute(select(Link.event_id, EntityRow.id, EntityRow.name)
+                                    .join(EntityRow, EntityRow.id == Link.entity_id)
+                                    .where(Link.event_id.in_(ids), Link.scope_ok.is_(True))
+                                    .distinct())
+            for event, ident, name in links:
+                context.setdefault(event, []).append({"id": str(ident), "title": redact_view(name)})
+        if keys:
+            rows = await s.scalars(select(Task).where(Task.room == office_room(), Task.task_id.in_(keys)))
+            rules = load_rules()
+            tasks = {r.task_id: {"room": r.room, "task_id": r.task_id, "title": redact_view(r.title or r.task_id),
+                                 "state": r.status, "responsible": r.responsible, "holder": None}
+                     for r in rows if area_of(r, rules) == "personal"}
+    return indexed, context, tasks
+
+
+async def direct_decisions() -> dict[str, str]:
+    async with get_session() as s:
+        rows = await s.execute(select(Item.id, Item.body).where(
+            Item.kind == RECEIPT, Item.id.startswith("studio-")))
+        decisions = {key: body["reason"] for key, body in rows}
+        updates = await s.scalars(select(Item.body).where(
+            Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room()
+        ).order_by(Item.body["at"].as_string()))
+        for update in updates:
+            decisions[update["task_id"]] = update["reason"]
+        return decisions
+
+
+async def existing(ids: list[int]) -> dict[int, str]:
+    if not ids:
+        return {}
+    async with get_session() as s:
+        links = await s.execute(select(Voice.event_id, Voice.task_id).where(
+            Voice.event_id.in_(ids), Voice.task_id.is_not(None)))
+        linked = dict(links.all())
+        for key, tasks in await s.execute(select(Mail.event_id, Mail.task_ids).where(Mail.event_id.in_(ids))):
+            if tasks and isinstance(tasks[0], str):
+                linked[key] = tasks[0]
+    refs = await obligation_refs(ids)
+    return {**{n: next(iter(items)) for n, items in refs.items() if len(items) == 1}, **linked}
+
+
+async def available(now: datetime) -> dict[str, str]:
+    """Присутствие подтверждается недавним сообщением самой сессии с маршрутом обратной связи."""
+    active, load = await presence(now)
+    return {name: agent for name, agent in active.items() if not load[name]}
+
+
+async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
+    """Только диалоги из текущей пачки, включая ответы владельца и уже разобранные реплики."""
+    terms = []
+    for r in rows:
+        m = r["meta"] or {}
+        if r["source"] == "telegram":
+            peer = marked_chat_id(m)
+            if peer is not None:
+                terms.append(and_(E.source == "telegram", E.account == r["account"],
+                                  cast(E.metadata_["chat_id"].as_string(), String).in_(stored_chat_ids(peer))))
+            continue
+        for key in ("chat_id", "thread_id", "meeting_id", "session_id", "subject"):
+            value = m.get(key)
+            if not value:
+                continue
+            field = E.metadata_[key].as_string()
+            terms.append(and_(E.source == r["source"], E.account == r["account"], cast(field, String) == str(value)))
+            break
+    if not terms:
+        return []
+    start = min(r["at"] for r in rows) - timedelta(days=days)
+    stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
+                   E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
+                   Item.body.label("receipt"))
+            .select_from(E).outerjoin(Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String)))
+            .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
+                   E.id.not_in([r["id"] for r in rows]), or_(*terms))
+            .order_by(E.occurred_at.desc()).limit(1000))
+    async with get_session() as s:
+        return [dict(r) for r in (await s.execute(stmt)).mappings()]
+
+
+async def obligation_refs(ids: list[int]) -> dict[int, set[str]]:
+    if not ids:
+        return {}
+    wanted = {str(n): n for n in ids}
+    async with get_session() as s:
+        rows = await s.scalars(select(Task).where(Task.room == office_room(),
+            Task.status.in_(("open", "in_progress", "blocked"))))
+        rules = load_rules()
+        found: dict[int, set[str]] = {}
+        for task in rows:
+            if not task.refs or area_of(task, rules) != "personal":
+                continue
+            for ref in task.refs:
+                if isinstance(ref, dict) and ref.get("kind") == "event" and str(ref.get("ref")) in wanted:
+                    found.setdefault(wanted[str(ref["ref"])], set()).add(task.task_id)
+        return found
+
+
+async def outstanding(keys: set[str] | None = None) -> dict[str, str]:
+    async with get_session() as s:
+        query = select(Task).where(
+            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked"))
+        ).order_by(Task.updated_at.desc())
+        items = await s.scalars(query.where(Task.task_id.in_(keys)) if keys is not None else query.limit(100))
+        rules = load_rules()
+        return {r.task_id: redact_view(r.title or "")[:115] for r in items
+                if area_of(r, rules) == "personal"}
+
+
+async def earlier(when: datetime) -> bool:
+    async with get_session() as s:
+        return (await s.scalar(select(E.id).where(E.occurred_at < when)
+                               .order_by(E.occurred_at.desc()).limit(1))) is not None

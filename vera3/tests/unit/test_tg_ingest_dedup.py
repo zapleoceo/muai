@@ -60,13 +60,16 @@ async def test_userbot_repeat_message_inserted_once_and_graph_synced_once():
     with patch.object(userbot, "own_message_count", AsyncMock(return_value=3)), \
          patch.object(userbot, "min_own_messages", AsyncMock(return_value=1)), \
          patch.object(userbot, "sync_message_entities", AsyncMock()) as sync:
-        await userbot.save_message(client, _msg(7, chat, peer))
+        msg = _msg(7, chat, peer)
+        msg.reply_to = SimpleNamespace(reply_to_msg_id=5)
+        await userbot.save_message(client, msg)
         await userbot.save_message(client, _msg(7, chat, peer))
 
     rows = await _rows()
     assert len(rows) == 1
     row = rows[0]
     assert row.source_event_id == "tg:2:7"
+    assert row.metadata_["reply_to_msg_id"] == 5
     assert row.account == "userbot"
     assert row.triage_status == "pending"
     assert row.metadata_["author_role"] == "counterparty"
@@ -83,6 +86,8 @@ async def test_backfill_dialog_counts_only_new_rows():
     peer = User(id=2, first_name="Аня", last_name=None, username="anya")
     dialog = SimpleNamespace(id=2, title="Аня", entity=User(megagroup=False))
     msgs = [_msg(i, dialog, peer) for i in (1, 2, 3)]
+    msgs[1].reply_to = SimpleNamespace(reply_to_msg_id=1)
+    msgs[2].reply_to = SimpleNamespace(reply_to_msg_id=1, reply_to_peer_id=object())
 
     async def _iter(*_a, **_kw):
         for m in msgs:
@@ -97,6 +102,9 @@ async def test_backfill_dialog_counts_only_new_rows():
 
     assert (first, second) == (3, 0)
     assert await _count() == 3
+    meta = {row.metadata_["msg_id"]: row.metadata_ for row in await _rows()}
+    assert meta[2]["reply_to_msg_id"] == 1
+    assert meta[3]["external_reply"] and "reply_to_msg_id" not in meta[3]
 
 
 @pytest.mark.usefixtures("sqlite_db")
@@ -120,3 +128,30 @@ async def test_backfill_dialog_keeps_messages_read_before_failure():
 
     assert inserted == 1
     assert await _count() == 1
+
+
+@pytest.mark.usefixtures("sqlite_db")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, marked", [("Chat", -27), ("Channel", -1000000000027)])
+async def test_live_group_and_backfill_use_same_peer(kind, marked):
+    from ingestor_telegram import backfill, userbot
+
+    me = User(id=1, first_name="Self", last_name=None, username="me")
+    author = User(id=3, first_name="Other", last_name=None, username="other")
+    chat = type(kind, (SimpleNamespace,), {})(id=27, title="Room", megagroup=True)
+    msg = _msg(71, chat, author)
+    dialog = SimpleNamespace(id=marked, title="Room", entity=chat)
+
+    async def messages(*_a, **_kw):
+        yield msg
+
+    client = SimpleNamespace(iter_messages=messages, get_me=AsyncMock(return_value=me))
+    with (patch.object(userbot, "sync_message_entities", AsyncMock()),
+          patch.object(userbot, "own_message_count", AsyncMock(return_value=0)) as count,
+          patch.object(backfill, "own_message_count", AsyncMock(return_value=0))):
+        await userbot.save_message(client, msg)
+        count.assert_awaited_once_with(marked)
+        await backfill.backfill_dialog(client, dialog, datetime(2026, 10, 1), me, 1)
+    [row] = await _rows()
+    assert row.source_event_id == f"tg:{marked}:71"
+    assert row.metadata_["chat_id"] == marked

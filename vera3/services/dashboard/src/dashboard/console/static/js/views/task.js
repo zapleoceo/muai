@@ -2,8 +2,8 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
-import { invalidate } from "../store.js";
-import { agentName, firstSentence, plain, statusPill } from "../ui.js";
+import { invalidate, taskData } from "../store.js";
+import { actorName, agentName, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 const ACTIONS = {
@@ -53,7 +53,7 @@ function actions(card, reload) {
       form.querySelector("input").focus();
     },
   }, ACTIONS[action]));
-  return h("section", {}, h("div", { class: "toolbar" }, ...buttons), slot);
+  return h("section", { "data-key": "actions", "data-local": JSON.stringify(card.actions) }, h("div", { class: "toolbar" }, ...buttons), slot);
 }
 
 /** Только открытый вопрос: закрытые с ответами уже есть в ходе работы. */
@@ -65,12 +65,12 @@ function question(card, entry, reload) {
     document.activeElement?.blur();
     await reload();
   }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ" });
-  return h("li", { class: "ask" }, h("p", { class: "question" }, entry.question), form);
+  return h("li", { class: "ask", "data-key": entry.qid }, h("p", { class: "question" }, entry.question), form);
 }
 
 function story(events) {
   const shown = [...events].reverse().filter((e) => STORY.has(e.kind)).slice(0, 30);
-  return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
+  return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { "data-key": e.id, class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
     h("div", { class: "when" }, `${when(e.at)} · ${KIND[e.kind] ?? e.kind} · ${e.agent ? agentName(e.agent) : "система"}`),
     e.text ? h("div", { class: "story-text" }, plain(e.text)) : null)));
 }
@@ -86,11 +86,11 @@ function service(card) {
 }
 
 export function taskView(root, { params }) {
-  return liveView(root, () => api.task(params.room, params.taskId), (card, reload) => {
+  return liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
     const item = card.item;
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     // «никто не взял» уже сказано статусом
-    const who = item.holder ? ` · ${agentName(item.holder.agent)}` : "";
+    const who = item.holder ? ` · Держит ${actorName(item.holder)}` : "";
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),

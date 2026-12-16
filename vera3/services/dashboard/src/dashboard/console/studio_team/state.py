@@ -77,9 +77,9 @@ async def require(kind: str, key: str) -> Row:
     return data
 
 
-async def rows(kind: str, limit: int | None = None, *, pending: bool = False) -> list[Row]:
+async def rows(kind: str, limit: int | None = None, *, pending: bool = False, states: tuple[str, ...] = ()) -> list[Row]:
     async with _use() as s:
-        return await repo.list_bodies(s, kind, limit, ACTIVE if pending else ())
+        return await repo.list_bodies(s, kind, limit, ACTIVE if pending else states)
 
 
 async def recent_runs() -> list[Row]:
@@ -108,6 +108,11 @@ def day_start(now: datetime | None = None) -> str:
     local = (now or datetime.now(UTC)).astimezone(TZ)
     start = local.replace(hour=0, minute=0, second=0, microsecond=0)
     return start.astimezone(UTC).isoformat()
+
+
+async def studio_usage() -> tuple[set[str], set[str]]:
+    async with _use() as s:
+        return await repo.studio_usage(s)
 
 
 async def used_today(agent_id: str) -> int:

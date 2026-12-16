@@ -23,6 +23,7 @@ from vera_shared.chat_activity import min_own_messages, own_message_count
 from vera_shared.db.engine import init_engine
 from vera_shared.ingest import insert_events
 from vera_shared.media_policy import classify_chat_kind, media_skip_reason
+from vera_shared.telegram_peer import reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger("tg-backfill")
@@ -144,6 +145,7 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
                 "occurred_at": msg.date.replace(tzinfo=None),
                 "metadata_": {
                     "chat_id": dialog.id,
+                    "chat_type": type(entity).__name__.lower(),
                     "chat_title": chat_title,
                     "chat_kind": chat_kind,
                     "sender_id": sender.id if sender else None,
@@ -152,6 +154,7 @@ async def backfill_dialog(client: TelegramClient, dialog, cutoff: datetime, me,
                     "author_role": author_role,
                     "author_label": author_label,
                     "msg_id": msg.id,
+                    **reply_metadata(msg),
                     "media_kind": media_kind,
                     "media_meta": media_meta or None,
                     "needs_recognition": needs_recognition,
