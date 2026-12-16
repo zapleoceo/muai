@@ -16,7 +16,7 @@ import binascii
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from fastapi import APIRouter, Header, HTTPException
@@ -63,7 +63,7 @@ def parse_owntracks(body: dict[str, Any]) -> tuple[datetime, float, float, float
         return None
     acc = body.get("acc")
     acc_m = float(acc) if isinstance(acc, (int, float)) and acc >= 0 else None
-    return datetime.fromtimestamp(tst, tz=timezone.utc).replace(tzinfo=None), lat, lon, acc_m
+    return datetime.fromtimestamp(tst, tz=UTC).replace(tzinfo=None), lat, lon, acc_m
 
 
 async def authenticate(store: LocationStore, authorization: str | None) -> dict[str, Any]:
