@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     # 12 минут не хватало: pytest один идёт ~10,5 мин, и mypy в хвосте
     # обрывался по таймауту, роняя job при зелёных тестах (12.12.2026).
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
     # весь сырой SQL проекта — Postgres-only и на SQLite физически не
     # исполняется: to_tsvector, FOR UPDATE SKIP LOCKED, FILTER (WHERE …),
