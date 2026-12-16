@@ -8,6 +8,7 @@ import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request, Response
 
+from dashboard.console import whatsapp
 from dashboard.console.inbox import mail_parts, repo
 from dashboard.console.inbox import media_source as media
 from dashboard.console.inbox.policy import CHANNELS, SYSTEM, Row, visible, work
@@ -34,6 +35,13 @@ async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], 
                 return await media.telegram(row, index)
             if row["source"] == "gmail":
                 return await mail_parts.gmail(row, index)
+            meta = row.get("meta") or {}
+            if row["source"] == "whatsapp" and meta.get("server_media") is True:
+                item = media.describe(meta["media_meta"])
+                if index != 0 or item.problem:
+                    return [item], None
+                data = await whatsapp.download(row["source_event_id"], row["account"])
+                return [item], media.decode(data)
             return media.stored(row, index)
     except (httpx.HTTPError, InvalidToken, TimeoutError, KeyError, TypeError, ValueError,
             AttributeError, RecursionError):
