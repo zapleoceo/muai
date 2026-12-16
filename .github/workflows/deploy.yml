@@ -275,6 +275,7 @@ jobs:
           - ingestor-slack
           - ingestor-telegram
           - ingestor-trello
+          - ingestor-whatsapp
           - media-worker
     steps:
       - uses: actions/checkout@v7

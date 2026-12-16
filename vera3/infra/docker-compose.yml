@@ -508,16 +508,42 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  ingestor-whatsapp:
+    build:
+      context: ..
+      dockerfile: services/ingestor-whatsapp/Dockerfile
+    container_name: vera3-ingestor-whatsapp
+    mem_limit: 512m  # Node + sync batches and bounded media downloads
+    depends_on:
+      gateway:
+        condition: service_started
+    environment:
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+    volumes:
+      - wa_data:/data
+      - wa_key:/key
+      - wa_control:/run/wa
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *default-logging
+
   # ─── Dashboard ──────────────────────────────────────────────────────────
   dashboard:
     build:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-dashboard
+    volumes:
+      - wa_control:/run/wa:ro
     depends_on:
+      ingestor-whatsapp:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      WA_SOCKET: /run/wa/control.sock
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -595,6 +621,9 @@ services:
     logging: *default-logging
 
 volumes:
+  wa_control:
+  wa_data:
+  wa_key:
   vera3_pgdata:
     driver: local
   vera3_tg_sessions:

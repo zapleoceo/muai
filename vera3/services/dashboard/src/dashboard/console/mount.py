@@ -14,6 +14,7 @@ from dashboard.console import (
     routes,
     studio,
     studio_tasks,
+    whatsapp,
 )
 from dashboard.console.department import api as department
 from dashboard.console.department import documents
@@ -29,6 +30,6 @@ def mount_console(app: FastAPI) -> None:
     for router in (auth_routes.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router,
                    department.router, documents.router, inbox.router, connectors.router,
-                   listener_devices.owner, listener_devices.signals, finance.router):
+                   listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")

@@ -243,6 +243,48 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, width):
+    import base64
+
+    from dashboard.console import whatsapp
+
+    calls = []
+
+    async def receiver(action, **body):
+        calls.append(action)
+        if action in ("start", "poll"):
+            assert body["session"]
+            # A checkerboard, never a working QR.
+            pixels = base64.b64encode(bytes(i % 2 for i in range(21**2))).decode()
+            return {"state": "pairing", "remaining": 119, "image": {"size": 21, "pixels": pixels}}
+        return {"state": "new"}
+
+    monkeypatch.setenv("WA_SOCKET", "/fixture")
+    monkeypatch.setattr(whatsapp, "call", receiver)
+    page, errors = await open_console(chromium, served, width, "#connectors")
+    section = view(page, "connectors")
+    begin = section.get_by_role("button", name="Подключить WhatsApp", exact=True)
+    await begin.click()
+    await section.get_by_text("WhatsApp на сервере", exact=True).wait_for()
+    assert set(calls) == {"status"}
+    await section.get_by_role("button", name="Показать QR-код").click()
+    await section.locator("canvas").wait_for()
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert calls.count("start") == 1
+    assert await section.locator("canvas").evaluate("""el => {
+        const rect = el.getBoundingClientRect();
+        return [rect.top+1, rect.bottom-1].every(y => document.elementFromPoint(rect.x+10, y) === el);
+    }""")
+    await shot(page, f"{width}-wa-fixture")
+    async with page.expect_response(re.compile("whatsapp/cancel")):
+        await section.get_by_role("button", name="Отменить", exact=True).click()
+    await begin.wait_for()
+    assert not await section.locator("canvas").count()
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_connectors_from_inbox_and_queue(served, chromium, sqlite_db, monkeypatch, width):
     """Форма вне пульта всегда подменена. API списка и отключения работает с SQLite."""
     from dashboard.console import connectors
