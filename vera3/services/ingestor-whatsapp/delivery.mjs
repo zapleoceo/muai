@@ -45,5 +45,5 @@ export async function media(db, {id,account,index}, download=downloadContentFrom
   }
   const data=Buffer.concat(parts)
   if(!length || (ref.sha && !createHash('sha256').update(data).digest().equals(ref.sha))) throw Error('corrupt')
-  return {b64:data.toString('base64')}
+  return data
 }

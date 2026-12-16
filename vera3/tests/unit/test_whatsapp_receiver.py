@@ -112,7 +112,7 @@ async def test_private_attachment_lookup(sqlite_db, monkeypatch):
     def receiver(request):
         calls.append(json.loads(request.content))
         assert request.url.path == "/media"
-        return httpx.Response(200, json={"b64": base64.b64encode(photo).decode()})
+        return httpx.Response(200, content=photo, headers={"Content-Type": "application/octet-stream"})
 
     app = console_app()
     async with client(app, signed_in=False) as c:
@@ -128,5 +128,11 @@ async def test_private_attachment_lookup(sqlite_db, monkeypatch):
         r = await c.get(ROOT+"1/files/0")
         assert r.content == photo and "no-store" in r.headers["cache-control"]
         assert calls == [{"id": ID, "index": 0, "account": ACCOUNT}]
-        _stub(monkeypatch, lambda _: httpx.Response(404))
+        with pytest.raises(ValueError):
+            await whatsapp.download(ID, ACCOUNT, len(photo) - 1)
+        for bad in (httpx.Response(404), httpx.Response(200, json={}),
+                    httpx.Response(200, content=b"", headers={"Content-Type": "application/octet-stream"})):
+            _stub(monkeypatch, lambda _, bad=bad: bad)
+            assert (await c.get(ROOT+"1/files/0")).status_code == 502
+        monkeypatch.delenv("WA_SOCKET")
         assert (await c.get(ROOT+"1/files/0")).status_code == 502

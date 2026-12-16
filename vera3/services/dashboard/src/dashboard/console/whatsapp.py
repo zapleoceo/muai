@@ -34,7 +34,7 @@ async def call(action: str, **body) -> dict:
     socket = os.getenv("WA_SOCKET")
     if not socket:
         raise HTTPException(503, "Приёмник WhatsApp недоступен")
-    timeout = 48 if action == "media" else 2
+    timeout = 2
     try:
         async with asyncio.timeout(timeout), httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(uds=socket), timeout=timeout, trust_env=False,
@@ -98,10 +98,26 @@ async def pair(action: Literal["start", "poll", "cancel"], body: Pair, request: 
         raise HTTPException(503, "Повторите подключение") from None
 
 
-async def download(ident: str, account: str) -> str:
+async def download(ident: str, account: str, limit: int) -> bytes:
     if not re.fullmatch(r"wa:[a-f0-9]{64}", ident or "") or not re.fullmatch(r"wa:[a-f0-9]{24}", account or ""):
         raise ValueError
-    try:
-        return (await call("media", id=ident, account=account, index=0))["b64"]
-    except HTTPException:
-        raise ValueError from None
+    # No base64/JSON expansion in the dashboard's limited memory budget.
+    socket = os.getenv("WA_SOCKET")
+    if not socket:
+        raise ValueError
+    payload = {"id": ident, "account": account, "index": 0}
+    async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=socket), timeout=48,
+                                trust_env=False) as client, client.stream(
+        "POST", "http://receiver/media", json=payload,
+    ) as response:
+        response.raise_for_status()
+        if response.headers.get("content-type") != "application/octet-stream":
+            raise ValueError
+        data = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(data) + len(chunk) > limit:
+                raise ValueError
+            data.extend(chunk)
+        if not data:
+            raise ValueError
+        return bytes(data)

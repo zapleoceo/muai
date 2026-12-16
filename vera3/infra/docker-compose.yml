@@ -513,6 +513,7 @@ services:
       context: ..
       dockerfile: services/ingestor-whatsapp/Dockerfile
     container_name: vera3-ingestor-whatsapp
+    mem_limit: 512m  # Node + sync batches and bounded media downloads
     depends_on:
       gateway:
         condition: service_started

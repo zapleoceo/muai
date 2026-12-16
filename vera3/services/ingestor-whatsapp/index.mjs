@@ -37,7 +37,10 @@ const server=createServer(async(req,res)=>{
     let output
     switch (req.url) {
       case '/status': output=worker.status(); break
-      case '/media': output=await media(db,body); break
+      case '/media':
+        res.setHeader('Content-Type','application/octet-stream')
+        res.end(await media(db,body))
+        return
       case '/start': case '/poll': case '/cancel':
         output=worker.pairing(req.url.slice(1),body.session)
         break

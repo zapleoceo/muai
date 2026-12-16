@@ -89,7 +89,11 @@ export function receiver(db) {
         '---',text || '['+kind+']'].join('\n')}}
   }
   function collect(rows=[], history=true, now=Date.now()) {
-    return db.ingest(rows.map(row=>event(row,history,now)))
+    let count=0
+    for (let i=0;i<rows.length;i+=200) {
+      count+=db.ingest(rows.slice(i,i+200).map(row=>event(row,history,now)))
+    }
+    return count
   }
   return {remember,collect}
 }

@@ -40,8 +40,8 @@ async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], 
                 item = media.describe(meta["media_meta"])
                 if index != 0 or item.problem:
                     return [item], None
-                data = await whatsapp.download(row["source_event_id"], row["account"])
-                return [item], media.decode(data)
+                data = await whatsapp.download(row["source_event_id"], row["account"], media.MAX_BYTES)
+                return [item], data
             return media.stored(row, index)
     except (httpx.HTTPError, InvalidToken, TimeoutError, KeyError, TypeError, ValueError,
             AttributeError, RecursionError):

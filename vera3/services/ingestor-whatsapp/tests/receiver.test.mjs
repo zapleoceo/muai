@@ -105,7 +105,7 @@ test('media by event/account and position, authenticated bytes, withheld for str
       assert.equal(type,kind)
       return [data]
     }
-    assert.equal((await media(db,request,download)).b64,data.toString('base64'))
+    assert.deepEqual(await media(db,request,download),data)
     await assert.rejects(media(db,{...request,account:'other'},download))
     await assert.rejects(media(db,{...request,index:1},download))
     await assert.rejects(media(db,request,async()=>[Buffer.from('bad')]))
