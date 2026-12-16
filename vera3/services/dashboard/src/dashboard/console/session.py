@@ -123,5 +123,6 @@ async def require_console(request: Request, response: Response) -> None:
     if claims is None:
         raise HTTPException(401, "unauthorized")
     sid, login_at, issued = claims
+    request.state.console_sid = sid
     if time.time() - issued > ROTATE_AFTER_S:
         set_session(response, login_at=login_at, sid=sid)

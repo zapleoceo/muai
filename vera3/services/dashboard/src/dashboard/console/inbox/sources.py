@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from dashboard.console import listener_devices
+from dashboard.console import listener_devices, whatsapp
 from dashboard.console.inbox.policy import NAMES
 from dashboard.console.studio_team import state as st
 from dashboard.source_state import PROVIDERS, state_of
 
 
 async def whatsapp_signal() -> tuple[str, int, str | None]:
+    if whatsapp.enabled():
+        info = await whatsapp.summary()
+        return info["state"], info.get("pending", 0), info.get("last_seen")
     status = await st.find("connector", "whatsapp")
     if not status:
         return "new", 0, None
@@ -24,14 +27,14 @@ async def whatsapp_state() -> tuple[bool | None, str]:
     try:
         state, pending, _ = await whatsapp_signal()
     except Exception:
-        return None, "Статус Acer недоступен"
+        return None, "Статус WhatsApp недоступен"
     if state == "new":
-        return False, "Откройте WhatsApp Веры на Acer для привязки устройства"
-    if state == "stale":
-        return None, "Нет свежего подтверждения от Acer"
+        return False, "Откройте WhatsApp в разделе «Коннекторы»"
+    if state in ("stale", "unknown"):
+        return None, "Нет свежего подтверждения от приёмника"
     if state == "connected":
         return True, f"Личный WhatsApp · к доставке {pending}"
-    return False, "На Acer ожидается привязка" if state == "pairing" else "Проверьте связь с Acer"
+    return False, "Ожидается привязка" if state == "pairing" else "Проверьте связь в «Коннекторах»"
 
 
 async def _listener_state() -> tuple[bool | None, str]:

@@ -201,22 +201,15 @@ async function jobList(ctx) {
 
 function poolCard(ctx,pool) {
   const items = [["alive","Доступны"],["cooldown","На паузе"],["dead","Отключены"]];
-  const links = [
-    ["providers","Провайдеры и ключи","Квоты, ошибки, проверка и настройка ключей"],
-    ["subscriptions","Подписки","Состояние воркеров и повторный вход"],
-    ["projects","Проекты и лимиты","Расходы, доступы и бюджеты проектов"],
-    ["requests","Запросы","Попытки, задержки, ошибки и экспорт CSV"],
-    ["audit","Аудит","История изменений"],
-    ["settings","Настройки","Версия, сроки хранения и права"]
-  ];
+  const limits = () => ctx.open("broker","broker-admin",{key:"projects"});
   return box("dual",box("stack",box("tile stack",h("h3",{},"Пул ключей · "+number(pool.total)),
     ...items.map(([k,title])=>box("br-limit "+k,box("row between",span(title),h("b",{},number(pool[k]))),
       h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
-    admin("/v1/health","Статус AIbroker")),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings"),
-    admin("/dashboard","Обзор всех проектов")),
-    box("tile",button("Управление в пульте",()=>ctx.open("broker","broker-admin"),"plain","settings"),
-      sub("Или откройте раздел AIbroker в новой вкладке"),
-      ...links.map(([path,title,detail])=>admin("/dashboard/"+path,title,detail))));
+    admin("/v1/health","Статус AIbroker")),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
+    box("tile stack",h("h3",{},"Проекты и лимиты"),
+      sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
+      button("Управление в пульте",limits,"plain","settings"),
+      sub("Другие разделы управления пока в разработке.")));
 }
 
 export async function brokerView(ctx,current) {
@@ -231,7 +224,7 @@ export async function brokerView(ctx,current) {
   if (current==="models") root.append(modelList(ctx,await ctx.load("studio/models")));
   if (current==="pool") {
     try { root.append(poolCard(ctx,await ctx.load("studio/pool"))); }
-    catch(err) { root.append(errorPanel(err,()=>ctx.reload()),admin("/dashboard","Открыть AIbroker")); }
+    catch(err) { root.append(errorPanel(err,()=>ctx.reload()),button("Управление в пульте",()=>ctx.open("broker","broker-admin",{key:"projects"}),"plain","settings")); }
   }
   return root;
 }
