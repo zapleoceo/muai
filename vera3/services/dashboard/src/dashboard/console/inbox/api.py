@@ -4,10 +4,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dashboard.console import actions, session
-from dashboard.console.inbox import feed
+from dashboard.console.inbox import feed, message
 from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
+
+router.add_api_route("/{event_id}/message", message.detail, methods=["GET"])
+router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["GET"])
 
 
 @router.get("")

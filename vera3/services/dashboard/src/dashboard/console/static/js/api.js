@@ -36,6 +36,8 @@ export const api = {
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
     return request("api/inbox?" + query);
   },
+  inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
+    {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
