@@ -24,7 +24,7 @@ Name = Annotated[str, Field(max_length=100)]
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     rev: int = Field(ge=0)
-    kind: Literal["expense", "refund", "income", "transfer", "opening", "budget", "bill", "payable", "receivable"]
+    kind: Literal["expense", "refund", "income", "transfer", "opening", "budget", "bill", "payable", "receivable", "unknown"]
     day: date
     amount: Amount
     currency: Currency
@@ -51,6 +51,8 @@ class Record(BaseModel):
         if self.archived:
             # Предложение можно отклонить без заполнения обоих счетов.
             return self
+        if self.kind == "unknown":
+            raise ValueError("Выберите тип операции")
         if self.repeat == "monthly":
             if self.kind != "bill" or self.settled or self.day.year < 2 or self.day >= date(9999, 12, 1):
                 raise ValueError("Для ежемесячного платежа укажите дату исполнения по месяцам")
