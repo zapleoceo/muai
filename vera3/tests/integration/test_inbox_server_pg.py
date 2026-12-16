@@ -65,7 +65,7 @@ async def _exercise(conn, monkeypatch):
     monkeypatch.setattr(dispatch, "decide", model)
     # Linked history may look exactly like a new request before triage.
     for key, content in (("history-text", "please help"), ("history-media", "")):
-        event = dict(source="whatsapp", metadata_={"history": True}, content_text=content)
+        event = {"source": "whatsapp", "metadata_": {"history": True}, "content_text": content}
         ident = (await _event(key, **event))[0]["event_id"]
         assert not await _event(key, **event)
         assert await server.run_one(jobs.INPUT)

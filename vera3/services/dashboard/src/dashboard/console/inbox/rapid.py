@@ -28,7 +28,15 @@ from dashboard.console.inbox import (
     repo,
     selection,
 )
-from dashboard.console.inbox.policy import NAMES, Row, channel, linked_history, signals, visible, work
+from dashboard.console.inbox.policy import (
+    NAMES,
+    Row,
+    channel,
+    linked_history,
+    signals,
+    visible,
+    work,
+)
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
