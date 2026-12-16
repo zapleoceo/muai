@@ -28,7 +28,8 @@ async def _enroll(label, version=2):
 async def test_all_instances_even_without_activity_and_no_handles(sqlite_db):
     a = await _enroll("same")
     b = await _enroll("same", version=1)
-    c = await register_instance(principal="fixture", label="li_fixture~private")
+    c = await register_instance(principal="fixture", label="li_fixture~private",
+                                client_info={"executor_model": "fixture-1", "secret": "private-data"})
     await enrollment.office_state("fixture", a["instance"], "offline", None, None)
     async with sqlite_db() as s:
         await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == b["instance_id"])
@@ -41,6 +42,8 @@ async def test_all_instances_even_without_activity_and_no_handles(sqlite_db):
     assert len({row["reference"] for row in rows}) == 3
     assert all(r["quota_report"] is None and r["verified_projects"] == [] for r in rows)
     assert sum(r["account"] == "fixture" for r in rows) == 1
+    assert [r["configured_model"] for r in rows if r["configured_model"]] == ["fixture-1"]
+    assert "private-data" not in response.text
     assert not response.json()["executors"]
     assert "unverified" not in response.text and "li_fixture" not in response.text
     for item in (a, b, c):

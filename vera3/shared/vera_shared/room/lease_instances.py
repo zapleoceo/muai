@@ -68,6 +68,24 @@ async def resolve_instance(s: Any, principal: str,
     return LeaseIdentity(row.instance_id, row.epoch)
 
 
+async def instance_profile(principal: str, handle: str, *, acknowledgement: tuple[int, str] | None = None) -> dict:
+    """Check handle, principal and epoch before reading or acknowledging the current profile."""
+    async with get_session() as s:
+        row = await _verified(s, principal, handle, for_update=acknowledgement is not None)
+        info = dict(row.client_info or {})
+        if acknowledgement is not None:
+            if not info.get("executor_model"):
+                raise ValueError("room_executor_register required")
+            version, digest = acknowledgement
+            info.update(rules_version=version, rules_digest=digest, rules_epoch=row.epoch)
+            row.client_info = info
+            await s.flush()
+        epoch = row.epoch
+        if acknowledgement is not None:
+            await s.commit()
+        return {**info, "epoch": epoch}
+
+
 def _clean_info(client_info: dict[str, Any] | None) -> dict[str, Any]:
     info = dict(list((client_info or {}).items())[:MAX_CLIENT_INFO_KEYS])
     return {str(k)[:64]: str(v)[:200] for k, v in info.items()}
@@ -83,6 +101,8 @@ async def register_instance(*, principal: str, label: str | None = None,
             row = await _verified(s, principal, resume, for_update=True)
             row.epoch += 1
             row.secret_sha256, row.last_seen_at = _digest(secret), now
+            if client_info is not None:
+                row.client_info = _clean_info(client_info)
             if label is not None:
                 row.label = label
         else:

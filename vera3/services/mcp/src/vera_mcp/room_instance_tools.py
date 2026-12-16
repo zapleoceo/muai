@@ -12,6 +12,7 @@ from vera_shared.room.lease_instances import register_instance
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance
+from vera_mcp.room_enrollment import room_executor_register, room_rules_ack
 from vera_mcp.tool_errors import contract_refusals
 
 
@@ -24,4 +25,4 @@ async def room_instance_hello(
     return {"ok": True, **issued}
 
 
-INSTANCE_TOOLS = (contract_refusals(room_instance_hello),)
+INSTANCE_TOOLS = tuple(contract_refusals(fn) for fn in (room_instance_hello, room_executor_register, room_rules_ack))

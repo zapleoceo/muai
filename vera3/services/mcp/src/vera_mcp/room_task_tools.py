@@ -32,6 +32,7 @@ from vera_mcp.room_common import (
     _room,
     check_session,
 )
+from vera_mcp.room_enrollment import onboarding, rules_reminder
 from vera_mcp.room_redact import events_view, task_view, tasks_view
 
 
@@ -62,11 +63,13 @@ async def room_task_claim(
     instance: Instance = None, takeover: bool = False,
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. Claim a task lease."""
+    if required := await onboarding(client_of(ctx), instance):
+        return required
     task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover)
-    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx))}
+    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **rules_reminder()}
 
 
 async def room_task_update(
@@ -157,10 +160,12 @@ async def room_task_next(
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Атомарно взять ОДНУ следующую задачу: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open и ответа без ack (answered-unacked: такую задачу берут только явным room_task_claim), нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
+    if required := await onboarding(client_of(ctx), instance):
+        return required
     task = await task_queue.next_task(
         room=_room(room), agent=client_of(ctx), project=project, lease_seconds=lease_seconds,
         session=check_session(client_of(ctx), session), account=account, instance=instance)
-    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx))}
+    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **rules_reminder()}
 
 
 async def room_task_history(

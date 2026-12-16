@@ -38,6 +38,7 @@ class Executor(BaseModel):
 class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
+    configured_model: str | None = None
     label: str
     principal: str
     account: str | None
