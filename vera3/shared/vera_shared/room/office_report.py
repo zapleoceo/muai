@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import quote
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.redact import redact_secrets
+from vera_shared.redact import MASK, redact_secrets
+from vera_shared.redact_view import redact_view
 
 _OWNER_ZONE = timezone(timedelta(hours=7))
 # Restrict technical filtering to recognisable artefacts. Ordinary numbers, names,
@@ -17,9 +18,16 @@ _ARTIFACT = re.compile(
     r"|\b(?:PR|MR|SHA|run|commit|коммит)\s*[:=#]?\s*(?:\d+|[a-f0-9]{7,40})\b"
     r"|\b(?:task_id|event_id|fencing_token|lease_holder|request_id|status)\s*[:=]\s*\S+")
 _NOISE = re.compile(
-    r"(?i)^(?:sha|commit|ветка|branch|pytest|ruff|git|ci|cd|docker|traceback|debug|info|"
+    r"(?i)^(?:PR|MR|SHA|run|commit|коммит|ветка|branch|pytest|ruff|git|ci|cd|docker|traceback|debug|info|"
     r"artifact|артефакт|протокол|тесты|checks?|проверки|ссылки|лог|логи|status)\b"
-    r"|^\d+ (?:pass|failed|skipped)\b|^(?:готово|закрыто|выполнено|done|ok)[.!]?$")
+    r"|^(?:ссылка|link)\s*:?\s*https?://\S+$"
+    r"|^\d+ (?:pass(?:ed)?|failed|skipped)\b|^(?:готово|закрыто|выполнено|done|ok)[.!]?$")
+_MASKED_FIELD = re.compile(
+    r"(?i)\b(?:[\w.-]+_)?(?:api[_-]?key|token|secret|password|токен|пароль)\s*[:=]\s*"
+    r"(?!(?:не|нет|без|no|not)(?:\s|$))\S+"
+    rf"|(?:\b[\w.-]+\s*[:=]\s*)?(?:bearer\s+|password\s+|пароль\s+)?{re.escape(MASK)}")
+_LIMITATION = re.compile(
+    r"(?i)\b(?:не|нет|без|нельзя|только|недоступ\w*|ограничени\w*|not|no|only|cannot|without)\b")
 _LEAD = re.compile(r"(?i)^(?:результат|итог|выполнено|готово|сделано|result)\s*[:—-]\s*")
 _COST_LABEL = re.compile(r"(?i)^(?:фактические (?:затраты|расходы)(?: по задаче)?|"
                          r"списано за задачу|actual task cost)\s*[:—-]\s*")
@@ -38,18 +46,60 @@ def _expense(note: str | None) -> str:
     return "Нет данных об учтённых затратах по задаче."
 
 
-def _summary(value: str | None, limit: int, *, title: bool = False) -> str:
-    cleaned = redact_secrets(value or "")
-    cleaned = _CODE.sub("", cleaned)
-    for part in re.split(r"\n|;\s+|(?<=[.!?])\s+", cleaned):
-        part = _LEAD.sub("", part.strip(" \t-*•✅"))
-        part = " ".join(_ARTIFACT.sub("", part).split()).strip(" ·:—,|#-*")
-        if not any(c.isalpha() for c in part) or (not title and (_NOISE.search(part) or _COST_LABEL.match(part))):
-            continue
-        if len(part) > limit:
-            part = part[:limit].rsplit(" ", 1)[0].rstrip(" .,") + "…"
+def _clip(part: str, limit: int) -> str:
+    """Keep a late qualification in view even in a single long sentence."""
+    if len(part) <= limit:
         return part
-    return ""
+    warning = _LIMITATION.search(part)
+    if warning and warning.start() >= limit // 2:
+        # Include the subject before the negation where possible.
+        start = part.find(" ", warning.start() - limit // 3, warning.start())
+        offset = start + 1 if start >= 0 else warning.start()
+        part = "…" + part[offset:]
+        if len(part) <= limit:
+            return part
+    return part[:limit - 1].rsplit(" ", 1)[0].rstrip(" .,") + "…"
+
+
+def _fit_result(parts: list[str], priority: set[int], limit: int) -> str:
+    """Keep explicit outcomes and limitations first, then restore the original order."""
+    full = " ".join(parts)
+    if len(full) <= limit:
+        return full
+    chosen: dict[int, str] = {}
+    remaining = limit
+    order = sorted(range(len(parts)),
+                   key=lambda i: (not _LIMITATION.search(parts[i]), i not in priority))
+    for i in order:
+        if len(parts[i]) <= remaining:
+            chosen[i] = parts[i]
+        elif not chosen or (i in priority and remaining >= limit // 2):
+            chosen[i] = _clip(parts[i], remaining)
+        else:
+            continue
+        remaining -= len(chosen[i]) + 1
+    return " ".join(chosen[i] for i in sorted(chosen))
+
+
+def _summary(value: str | None, limit: int, *, title: bool = False) -> str:
+    # Mask spoken passwords first, while sentence boundaries are still intact.
+    cleaned = redact_view(redact_secrets(_CODE.sub("\n", value or "")))
+    parts: list[str] = []
+    priority: set[int] = set()
+    for part in re.split(r"\n|(?<=[.!?;])\s+", cleaned):
+        part, labelled = _LEAD.subn("", part.strip(" \t-*•✅"))
+        if not title and (_NOISE.search(part) or _COST_LABEL.match(part)):
+            continue
+        part = _MASKED_FIELD.sub("", _ARTIFACT.sub("", part))
+        part = " ".join(part.split()).strip(" ·:—,|#-*")
+        if not any(c.isalpha() for c in part):
+            continue
+        if title:
+            return _clip(part, limit)
+        if labelled:
+            priority.add(len(parts))
+        parts.append(part)
+    return _fit_result(parts, priority, limit)
 
 
 def _local(at: datetime) -> datetime:
