@@ -79,22 +79,22 @@ async def evidence(key: Key) -> dict:
     return {k: item[k] for k in ("source", "preview", "excerpt")}
 
 
-@router.get("/history")
+@router.get("/history", dependencies=[Depends(bybit_setup.settings)])
 async def review_month(month: Month) -> dict:
     return await history.history_preview(month)
 
 
-@router.post("/history/apply", dependencies=[Depends(actions.require_same_origin)])
+@router.post("/history/apply", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
 async def classify_history(choice: history.HistoryChoice) -> dict:
     return await history.apply_history(choice)
 
 
-@router.post("/history/forget/{key}", dependencies=[Depends(actions.require_same_origin)])
+@router.post("/history/forget/{key}", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
 async def drop_rule(key: Key, month: Month, rev: int = Body(embed=True, ge=1)) -> dict:
     return await history.forget_rule(month, rev, key)
 
 
-@router.post("/history/undo", dependencies=[Depends(actions.require_same_origin)])
+@router.post("/history/undo", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
 async def restore_history(month: Month, rev: int = Body(embed=True, ge=1)) -> dict:
     return await history.undo_history(month, rev)
 

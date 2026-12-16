@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+from vera_shared.office.access_library import assignment_view
 from vera_shared.room import (
     office_notice,
     task_cancel,
@@ -72,7 +73,7 @@ async def room_task_claim(
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx))}
 
 
 async def room_task_update(
@@ -166,7 +167,7 @@ async def room_task_next(
     task = await task_queue.next_task(
         room=_room(room), agent=client_of(ctx), project=project, lease_seconds=lease_seconds,
         session=check_session(client_of(ctx), session), account=account, instance=instance)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx))}
 
 
 async def room_task_history(
