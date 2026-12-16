@@ -60,7 +60,7 @@ async def fetch_event_page(where_sql: str, params: dict[str, Any],
 async def get_event_card_row(event_id: int) -> Any | None:
     async with get_session() as s:
         return (await s.execute(text("""
-            SELECT id, source, account, category, occurred_at, importance,
+            SELECT id, source, source_event_id, account, category, occurred_at, importance,
                    nature, project, triage_status, triage_error,
                    content_text, content_extra, metadata
             FROM events WHERE id = :id

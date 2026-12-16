@@ -85,6 +85,9 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:?OWNER_TELEGRAM_ID must be set}
+      # PUT клипа голосовой просьбы — только с этим токеном слушателя (Bearer);
+      # пусто = приём клипов выключен, 503 (docs/voice-commands.md)
+      VOICE_LISTENER_TOKEN: ${VOICE_LISTENER_TOKEN:-}
       # broker-only: needed by /v1/claude/remember to embed for semantic dedup
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

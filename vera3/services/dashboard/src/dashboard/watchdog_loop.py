@@ -2,7 +2,9 @@
 
 Сторож карточек (`office.janitor`) идёт в этом же цикле, но раз в JANITOR_EVERY:
 он спрашивает публичный GitHub, а у того без токена 60 запросов в час.
-Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало."""
+Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало.
+Срок хранения клипов голосовых просьб — тут же, раз в CLIP_RETENTION_EVERY
+(час): дашборд и так держит этот цикл на проде, а клипы — его же страница."""
 from __future__ import annotations
 
 import asyncio
@@ -12,14 +14,17 @@ from contextlib import suppress
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.room.watchdog import run_once
+from vera_shared.voice_clip_retention import purge_expired_clips
 
 log = logging.getLogger(__name__)
 INTERVAL_S = 60
 JANITOR_EVERY = 15  # проходов сторожа задач
+CLIP_RETENTION_EVERY = 60
 
 
 async def watchdog_loop(interval_s: float = INTERVAL_S,
-                        janitor_every: int = JANITOR_EVERY) -> None:
+                        janitor_every: int = JANITOR_EVERY,
+                        clip_retention_every: int = CLIP_RETENTION_EVERY) -> None:
     tick = 0
     while True:
         try:
@@ -31,6 +36,8 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()
+        if tick % clip_retention_every == 0:
+            await clip_retention_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -53,6 +60,15 @@ async def mail_intake_pass() -> None:
         raise
     except Exception:
         log.exception("office mail intake pass crashed")
+
+
+async def clip_retention_pass() -> None:
+    try:
+        await purge_expired_clips()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("voice clip retention pass crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:

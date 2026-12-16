@@ -45,6 +45,7 @@ from dashboard.sources_routes import router as sources_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
 from dashboard.tasks_routes import router as tasks_router
 from dashboard.telegram_login import router as telegram_login_router
+from dashboard.voice_command_routes import router as voice_command_router
 from dashboard.watchdog_loop import start_watchdog, stop_watchdog
 
 
@@ -74,7 +75,7 @@ for router in (
     assets_router, connection_router, journal_router, merge_router,
     room_oauth_router, tasks_router, tasks_owner_router, office_hourly_router,
     approvals_router, hub_router, office_files_router, office_guards_router,
-    office_agents_router,
+    office_agents_router, voice_command_router,
 ):
     app.include_router(router)
 

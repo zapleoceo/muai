@@ -5,12 +5,14 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
+from vera_shared.voice_command_audio import AUDIO_MAX_BYTES
 
 from gateway.claude import router as claude_router
 from gateway.claude_session import router as claude_session_router
@@ -19,6 +21,8 @@ from gateway.events import router as events_router
 from gateway.query import router as query_router
 from gateway.voice import router as voice_router
 from gateway.voice_command import router as voice_command_router
+from gateway.voice_command_audio import AUDIO_UPLOAD_PATH
+from gateway.voice_command_audio import router as voice_command_audio_router
 
 log = logging.getLogger(__name__)
 
@@ -26,10 +30,18 @@ log = logging.getLogger(__name__)
 # (text_chunks.MAX_CONTENT_CHARS) +
 # metadata ~ 50KB. 2MB более чем достаточно.
 MAX_BODY_BYTES = int(os.environ.get("GATEWAY_MAX_BODY_BYTES", str(2 * 1024 * 1024)))
+_AUDIO_UPLOAD = re.compile(AUDIO_UPLOAD_PATH)
+
+
+def body_limit(request: Request) -> int:
+    # Клип голосовой просьбы — единственное тело больше 2 МБ; предел свой, 16 MiB.
+    if request.method == "PUT" and _AUDIO_UPLOAD.match(request.url.path):
+        return AUDIO_MAX_BYTES
+    return MAX_BODY_BYTES
 
 
 class MaxBodySizeMiddleware(BaseHTTPMiddleware):
-    """Отвергает POST с Content-Length > MAX_BODY_BYTES до парсинга."""
+    """Отвергает тело с Content-Length > `body_limit` до парсинга."""
 
     async def dispatch(self, request: Request, call_next):
         cl = request.headers.get("content-length")
@@ -40,9 +52,10 @@ class MaxBodySizeMiddleware(BaseHTTPMiddleware):
                 return Response("Content-Length required", status_code=411)
             return await call_next(request)
         try:
-            if int(cl) > MAX_BODY_BYTES:
+            limit = body_limit(request)
+            if int(cl) > limit:
                 return Response(
-                    f"payload too large (> {MAX_BODY_BYTES} bytes)",
+                    f"payload too large (> {limit} bytes)",
                     status_code=413,
                 )
         except ValueError:
@@ -89,6 +102,7 @@ def create_app() -> FastAPI:
     app.include_router(query_router)
     app.include_router(voice_router)
     app.include_router(voice_command_router)
+    app.include_router(voice_command_audio_router)
 
     @app.get("/healthz")
     async def healthz() -> dict:

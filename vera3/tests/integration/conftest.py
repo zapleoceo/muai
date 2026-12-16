@@ -30,6 +30,7 @@ async def reset_schema(conn: AsyncConnection) -> None:
         models_room,
         models_room_lease,
         models_sources,
+        models_voice,
     )
     from vera_shared.db.engine import Base
 

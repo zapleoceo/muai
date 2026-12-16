@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     # Auth
     internal_secret: str = ""           # для service-to-service
     owner_telegram_id: int = 0          # для admin auth
+    # Только слушатель: PUT клипа голосовой просьбы. Пусто — приём клипов выключен (503).
+    voice_listener_token: str = ""
 
     # External services
     hatchet_url: str = "http://hatchet:7077"

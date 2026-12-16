@@ -7,10 +7,13 @@ import warnings
 from typing import Any
 
 from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office import OfficeImageRow, RoomTaskOriginRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_voice import VoiceCommandAudioRow, VoiceCommandRow
 from vera_shared.office import repository as repo
 from vera_shared.office.acl import (
     DASHBOARD_UPLOAD_PRINCIPAL,
@@ -21,6 +24,7 @@ from vera_shared.office.acl import (
 from vera_shared.office.file_repository import RETENTION, require_capacity
 from vera_shared.office.intake_input import ID_RE, IMAGE_MIMES, InvalidInput
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.policy import AGENT, help_room, help_task_id
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
@@ -111,6 +115,21 @@ async def all_images_stored(room: str, task_id: str, attachments: list[dict[str,
     return True
 
 
+async def _voice_file(s: AsyncSession, task: RoomTaskRow) -> VoiceCommandAudioRow | None:
+    # Only the queue can bind a clip to a task. Editable Room refs cannot grant access.
+    command_id = task.task_id.removeprefix("help-")
+    if (task.created_by != AGENT or task.room != help_room()
+            or task.task_id != help_task_id(command_id)):
+        return None
+    return (await s.execute(
+        select(VoiceCommandAudioRow).join(VoiceCommandRow).where(
+            VoiceCommandAudioRow.command_id == command_id,
+            VoiceCommandRow.task_id == task.task_id,
+            VoiceCommandAudioRow.content.is_not(None),
+            VoiceCommandAudioRow.created_at > utc_naive_now() - RETENTION)
+    )).scalar_one_or_none()
+
+
 async def read_attachment(agent: str, room: str, task_id: str, index: int,
                      ) -> tuple[bytes, str, str]:
     async with get_session() as s:
@@ -129,10 +148,18 @@ async def read_attachment(agent: str, room: str, task_id: str, index: int,
             or task.created_by != local_source or agent != DASHBOARD_UPLOAD_RECEIVER
         ):
             raise LookupError("image not available to this executor")
-        row = await s.get(OfficeImageRow, (room, task_id, index))
-        if row is None or (row.expires_at is not None and row.expires_at <= utc_naive_now()):
-            raise LookupError("image not found")
-        content, mime, digest = row.content, row.mime, row.sha256
+        # One dynamic slot after the ordinary files. Never copy the WAV or persist
+        # a stale index on the origin when the owner removes it.
+        if task_id.startswith("help-") and index == (len(origin.attachments) if origin else 0):
+            clip = await _voice_file(s, task)
+            if clip is None or clip.content is None:
+                raise LookupError("clip not found")
+            content, mime, digest = clip.content, clip.mime, clip.sha256
+        else:
+            row = await s.get(OfficeImageRow, (room, task_id, index))
+            if row is None or (row.expires_at is not None and row.expires_at <= utc_naive_now()):
+                raise LookupError("image not found")
+            content, mime, digest = row.content, row.mime, row.sha256
     if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("stored image integrity check failed")
     return content, mime, digest

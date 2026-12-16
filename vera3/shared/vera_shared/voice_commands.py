@@ -23,6 +23,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_command_audio import AUDIO_KEY
 from vera_shared.voice_help.policy import source_uncertain
 
 log = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
                          guard_version: int | None = None,
                          source: dict[str, Any] | None = None,
                          fragment: list[dict[str, Any]] | None = None,
+                         audio: dict[str, Any] | None = None,
                          ) -> tuple[int | None, bool]:
     """→ (event_id, повтор ли это). Повтор той же команды ничего не пишет."""
     async with get_session() as s:
@@ -102,23 +104,26 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
             triage_status="pending",
         )
         s.add(event)
-        await s.flush()
-        s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
-                              instruction=instruction, spoken_at=spoken_at,
-                              status="pending", kind=kind, confidence=confidence,
-                              source={**(source or {}), "app": app,
-                                      "window_title": window_title,
-                                      "doubts": list(doubts or []),
-                                      "guard": guard,
-                                      "guard_version": guard_version},
-                              help_state=help_state_for(kind, confidence)))
         try:
+            # Concurrent retries can collide on the event's unique source id first.
+            await s.flush()
+            s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
+                                  instruction=instruction, spoken_at=spoken_at,
+                                  status="pending", kind=kind, confidence=confidence,
+                                  source={**(source or {}), "app": app,
+                                          "window_title": window_title,
+                                          "doubts": list(doubts or []),
+                                          "guard": guard,
+                                          "guard_version": guard_version,
+                                          **({AUDIO_KEY: audio} if audio else {})},
+                                  help_state=help_state_for(kind, confidence)))
             await s.flush()
         except IntegrityError:
-            # Два ретрая одной команды разминулись с проверкой выше. Откат
-            # уносит и событие — второе не нужно, первое уже записано.
             await s.rollback()
-            return None, True
+            winner = await s.get(VoiceCommandRow, command_id)
+            if winner is None:
+                raise
+            return winner.event_id, True
         return event.id, False
 
 
