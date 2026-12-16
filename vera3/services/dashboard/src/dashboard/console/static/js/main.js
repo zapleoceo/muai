@@ -10,6 +10,7 @@ import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
 import { watchSignOut } from "./signout.js";
 import { activeQueue, invalidate } from "./store.js";
+import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
 
 let card = null;
@@ -47,6 +48,16 @@ function openTask(room, taskId) {
   mark();
 }
 
+function openEvent(id) {
+  desk.open("office", "inbox");
+  const root = modal("Сообщение");
+  const key = "event:" + id;
+  root.dataset.card = key;
+  root.classList.add("ov");
+  card = {key, root, view:eventView(root, id)};
+  mark();
+}
+
 function refreshCard() {
   const panel = desk.windows.get("office")?.panel;
   if (card && panel?.open && panel.contains(card.root)) return card.view.refresh({ keepInput: true });
@@ -63,6 +74,7 @@ function route(hash) {
   const target = key ? parseRoute(key) : null;
   if (!target) return false;
   if (target.desktop) desk.reveal();
+  else if (target.eventId) openEvent(target.eventId);
   else if (target.task) openTask(target.task.room, target.task.taskId);
   else desk.open(target.app, target.section ?? undefined);
   return true;
