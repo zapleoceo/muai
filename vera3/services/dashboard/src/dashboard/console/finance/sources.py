@@ -201,8 +201,8 @@ def _direction(before: str, local: str, subject: str) -> str | None:
             return kinds[0]
         if primary and (sign or incoming or outgoing):
             if sign:
-                incoming |= sign[1] == "+" or bool(re.search(r"credited|зачисл|поступлен", local, re.I))
-                outgoing |= sign[1] != "+" or bool(re.search(r"debited|списан", local, re.I))
+                incoming |= sign[1] == "+" or "income" in kinds
+                outgoing |= sign[1] != "+" or bool(OUT.search(local))
             if incoming and outgoing:
                 return "unknown"
             return "income" if incoming else "expense"
