@@ -24,14 +24,14 @@ const descriptions = {
     "Доступ настраивается на сервере. Пульт показывает только сведения о досках из последнего опроса."],
 };
 const states = {
-  unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
+  online:"На связи", silent:"Нет свежего сигнала", unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
   new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть ящиков недоступна",
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
   manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
 };
 const attention = s => ["expired","error","partial","unknown","stale","disconnected","pairing"].includes(s.state);
-const connected = s => ["connected","partial"].includes(s.state);
+const connected = s => ["connected","partial","online"].includes(s.state);
 const btn = (title, onclick, cls = "") => h("button", {type:"button", class:cls, onclick}, title);
 const line = (...children) => h("div", {class:"connector-line"}, ...children);
 const note = text => h("p", {class:"muted"}, text);
@@ -39,6 +39,12 @@ const note = text => h("p", {class:"muted"}, text);
 function hint(s, guide) {
   if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
   if (s.key === "listener") {
+    if (s.state === "online") return "Клиент на связи. Чтобы увидеть имя ноутбука и отличать его от других устройств, подтвердите установку.";
+    if (s.state === "silent") return "Больше пяти минут без сигнала. Проверьте сеть и запуск Listener, затем обновите статус.";
+    if (s.state === "unlisted" && s.last_received) return "Последние данные Listener получены " +
+      new Date(s.last_received).toLocaleString("ru-RU") +
+      ". Они могли прийти из очереди. Для проверки связи нужен Listener 0.1.2 или новее.";
+    if (s.state === "unlisted") return "Пульт ещё не получал сигнал. Проверьте запуск Listener версии 0.1.2 или новее и обновите статус через две минуты.";
     if (s.state === "inactive") return "Для повторного подключения нужен код этой же установки.";
     if (s.state === "stale") return "Проверьте сеть и запустите Listener. Устройство восстановит связь автоматически.";
     if (s.state === "unverified") return "Запустите Listener на этом устройстве и обновите статус через две минуты.";
@@ -203,6 +209,10 @@ export function connectorsView(root, ctx) {
       const data = await api.connectors();
       if (current !== sequence) return;
       rows = data.filter(s => Object.hasOwn(descriptions, s.key));
+      if (view.key === "listener") {
+        const first = rows.find(s => s.key === "listener" && connected(s)) || rows.find(s => s.key === "listener");
+        if (first) view.key = rowKey(first);
+      }
       last = Date.now();
       failure = false;
       const key = check || view.pending;

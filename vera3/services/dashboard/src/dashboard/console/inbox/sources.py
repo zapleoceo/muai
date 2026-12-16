@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from dashboard.console import listener_devices
 from dashboard.console.inbox.policy import NAMES
 from dashboard.console.studio_team import state as st
 from dashboard.source_state import PROVIDERS, state_of
@@ -33,6 +34,18 @@ async def whatsapp_state() -> tuple[bool | None, str]:
     return False, "На Acer ожидается привязка" if state == "pairing" else "Проверьте связь с Acer"
 
 
+async def _listener_state() -> tuple[bool | None, str]:
+    try:
+        items = await listener_devices.devices()
+    except Exception:
+        return None, "Состояние Listener недоступно"
+    if any(row["state"] == "connected" for row in items):
+        return True, "Есть сигнал подтверждённого устройства"
+    if any(row["state"] == "online" for row in items):
+        return True, "Listener на связи. Устройство не подтверждено."
+    return None, "Нет свежего сигнала Listener. Проверьте состояние в Коннекторах."
+
+
 async def tiles(last: dict, counts: dict) -> list:
     result = []
     for key, title in NAMES.items():
@@ -41,6 +54,9 @@ async def tiles(last: dict, counts: dict) -> list:
             state = await state_of(key)
             flag = None if state.broken else state.connected
             detail = "Состояние подключения недоступно" if state.broken else NAMES[key]
+        elif key == "voice":
+            title = "Listener · Голос"
+            flag, detail = await _listener_state()
         elif key == "whatsapp":
             flag, detail = await whatsapp_state()
         elif key in ("office", "vera"):

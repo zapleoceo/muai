@@ -115,7 +115,7 @@ class Listener:
 
         self.outbox.recover()
         self.capture.start()
-        threading.Thread(target=report, args=(self.config.root, self._stop),
+        threading.Thread(target=report, args=(self.config.root, self._stop, self.config),
                          name="device-status", daemon=True).start()
         threading.Thread(target=self._work, name="stt", daemon=True).start()
         threading.Thread(target=self._send, name="sender", daemon=True).start()

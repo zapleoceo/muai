@@ -3,10 +3,12 @@ import hashlib
 import json
 from contextlib import nullcontext
 from threading import Event
+from unittest.mock import Mock
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from vera_listener import device
+from vera_listener.config import Config
 
 
 def test_requires_local_action_and_signs_only_safe_fields(tmp_path, monkeypatch):
@@ -42,3 +44,31 @@ def test_corrupted_key_never_replaced(tmp_path, monkeypatch):
     path.write_bytes(b"broken")
     device.report(tmp_path, stop)
     assert path.read_bytes() == b"broken"
+
+
+def test_empty_service_signal_before_approval(tmp_path, monkeypatch):
+    stop = Event()
+    monkeypatch.setattr(stop, "wait", lambda _: stop.set())
+    connection = Mock()
+    monkeypatch.setattr(device.http.client, "HTTPSConnection", connection)
+    signed = Mock()
+    monkeypatch.setattr(device.urllib.request, "urlopen", signed)
+    config = Config(root=tmp_path, gateway_url="https://gateway.invalid/base", internal_secret="fixture")
+    device.report(tmp_path, stop, config)
+    connection.assert_called_once_with("gateway.invalid", None, timeout=8)
+    args, kwargs = connection.return_value.request.call_args
+    assert args == ("POST", "/base/v1/voice/status")
+    assert kwargs["body"] == b""
+    assert kwargs["headers"] == {"X-Internal-Secret":"fixture", "User-Agent": f"VeraListener/{device.VERSION}"}
+    assert not list(tmp_path.iterdir()) and not signed.called
+    connection.return_value.close.assert_called_once()
+    connection.reset_mock()
+    for cfg in (Config(root=tmp_path), Config(root=tmp_path, gateway_url="http://example.org", internal_secret="fixture")):
+        stop.clear()
+        device.report(tmp_path, stop, cfg)
+    assert not connection.called
+    device.approval_code(tmp_path)
+    stop.clear()
+    signed.return_value = nullcontext()
+    device.report(tmp_path, stop, config)
+    assert signed.call_count == 1 and not connection.called

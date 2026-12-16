@@ -6,8 +6,9 @@ from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StrictBool
-from sqlalchemy import false, select
+from sqlalchemy import false, func, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import (
     GmailAccountRow,
     InstagramSessionRow,
@@ -15,6 +16,7 @@ from vera_shared.db.models_sources import (
     TelegramSessionRow,
     TrelloBoardRow,
 )
+from vera_shared.events.visibility import HIDDEN_STATUS
 
 from dashboard.console import listener_devices, session
 from dashboard.console.cf_routes import require_console_origin
@@ -64,6 +66,18 @@ async def _summary(key: str) -> dict:
             "last_seen": seen.replace(tzinfo=UTC).isoformat() if seen else None}
 
 
+async def _legacy_listener() -> dict:
+    """A queued delivery does not establish that a process is currently online."""
+    row = {"key": "listener", "title": "Listener", "state": "unlisted", "trusted": False}
+    async with get_session() as db:
+        stamp = await db.scalar(select(func.max(EventRow.received_at)).where(
+            EventRow.source == "voice", EventRow.category == "conversation",
+            EventRow.account == "laptop", EventRow.triage_status != HIDDEN_STATUS))
+    if stamp:
+        row["last_received"] = stamp.replace(tzinfo=UTC).isoformat()
+    return row
+
+
 @router.get("")
 async def connector_list() -> list[dict]:
     result = []
@@ -88,11 +102,10 @@ async def connector_list() -> list[dict]:
     result.extend([{"key": "whatsapp", "title": "WhatsApp", "state": whatsapp, "last_seen": seen},
                    {"key": "zalo", "title": "Zalo", "state": "unsupported"}])
     try:
-        listeners = await listener_devices.devices()
+        listeners = await listener_devices.devices() or [await _legacy_listener()]
     except Exception:
         listeners = [{"key": "listener", "title": "Listener", "state": "unknown"}]
-    result.extend(listeners or [{"key": "listener", "title": "Listener", "state": "unlisted"}])
-    return result
+    return listeners + result
 
 
 class DisconnectConfirmation(BaseModel):

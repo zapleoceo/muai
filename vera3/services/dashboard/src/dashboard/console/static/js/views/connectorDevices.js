@@ -11,10 +11,10 @@ const muted = text => h("p", {class:"muted"}, text);
 const button = (label, onclick) => h("button", {type:"button", onclick}, label);
 
 export function deviceInfo(s) {
-  const [place, source] = origins[s.key] || [s.name || "Устройство не указано", "Клиент Listener"];
+  const [place, source] = origins[s.key] || [s.name || "Без привязки", "Клиент Listener"];
   const facts = [["Устройство", place], ["Источник", source]];
   if (s.key === "listener") {
-    facts.push(["Доверие", s.trusted ? "Подтверждено владельцем" : s.state === "inactive"
+    facts.push(["Доверие", !s.id ? "Устройство не подтверждено" : s.trusted ? "Подтверждено владельцем" : s.state === "inactive"
       ? "Отозвано" : "Нет подтверждённого сигнала"]);
     if (s.os) facts.push(["Система",s.os]);
     if (s.model) facts.push(["Модель",s.model]);
@@ -23,12 +23,15 @@ export function deviceInfo(s) {
   if (s.last_seen) facts.push([s.key === "listener" || s.key === "whatsapp" ? "Последняя связь" : "Последний опрос",
     new Date(s.last_seen).toLocaleString("ru-RU")]);
   return h("details", {class:"connector-device"},
-    h("summary", {}, place + " · " + source),
+    h("summary", {}, s.key === "listener" && !s.id && s.last_seen ?
+      "Без привязки · " + new Date(s.last_seen).toLocaleString("ru-RU") : place + " · " + source),
     h("dl", {}, ...facts.flatMap(([k,v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 
 export function deviceActions(s, view) {
-  if (!s.id) return null;
+  if (!s.id) return s.state === "unknown" ? null :
+    h("div", {class:"connector-line"}, button("Подтвердить устройство", () => view.edit("approve")),
+      button("Обновить", () => view.check("listener")));
   const edit = (label, mode) => button(label, () => view.edit(mode, s));
   return h("div", {class:"connector-line"},
     edit("Переименовать", "rename"),
@@ -47,7 +50,9 @@ export function deviceForm(view) {
   const form = h("form", {class:"connector-confirm connector-form"},
     h("strong", {}, row?.title || "Добавить Listener"),
     disable && muted("Пульт перестанет принимать сигнал этой установки. Передача голоса и другие устройства сохранятся."),
-    approve && muted("На своём компьютере запустите vera-listener --device-code. Введите код только с этого компьютера. Подтверждение относится к статусу устройства в пульте."),
+    approve && muted("На своём ноутбуке откройте PowerShell. Если Listener установлен в стандартную папку, выполните команду ниже."),
+    approve && h("code", {}, '& "$HOME\\.vera\\listener\\venv\\Scripts\\python.exe" -m vera_listener --device-code'),
+    approve && muted("Введите код только со своего компьютера. Не отправляйте его в чат."),
     approve && h("label", {}, "Код установки", code),
     !disable && h("label", {}, "Имя устройства", name),
     !disable && h("label", {}, "Модель (необязательно)", model),
