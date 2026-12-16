@@ -67,3 +67,84 @@ def test_only_declared_actual_task_total_from_closing_executor_is_used():
                  "~~~\nФактические расходы: $55\n~~~", "Фактические затраты: 5.00", ""):
         body = closure_report(card, RoomTaskEventRow(at=NOW, text=text), NOW)
         assert "Нет данных об учтённых затратах" in body
+
+
+def test_result_keeps_the_outcome_and_limits_after_opening_instructions():
+    task = RoomTaskRow(task_id="demo", title="Финансы. Внутренняя пометка.")
+    note = ("В пульте откройте «Финансы». В сводке появились поступления и расходы по месяцам. "
+            "Можно выбрать период, валюту и посмотреть подробности по категориям. "
+            "Импорт из банка пока не подключён. Переводы не выполняются. "
+            "Числа в примере приведены за 15.12.2026.")
+    body = closure_report(task, RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[:2] == ["✅ Финансы.", note]
+
+
+def test_summary_filters_later_technical_fragments_and_secret_only_notes():
+    task = RoomTaskRow(task_id="demo", last_progress_text="Архив готов. Ссылка не истекла.")
+    event = RoomTaskEventRow(at=NOW, text=(
+        "Результат: Архив готов.\nПроверки: 21 passed.\n"
+        "PR #120 merged\nSHA 123abcd\nhttps://example.org/log\n~~~\nraw logs\n~~~\n"
+        "password=example_value\nAPI_KEY=demo_value\n"
+        "Рассылка не запускалась.\nФактические расходы: 5 USD"))
+    body = closure_report(task, event, NOW)
+    assert body.split("\n\n")[1] == "Архив готов. Рассылка не запускалась."
+    assert body.count("5 USD") == 1
+    event.text = "CI: green\npassword=example_value"
+    assert closure_report(task, event, NOW).split("\n\n")[1] == task.last_progress_text
+
+
+def test_long_report_reserves_space_for_late_negative_outcomes():
+    task = RoomTaskRow(task_id="demo")
+    note = ("Импорт настроен. " + "Можно изменить период. " * 24
+            + "Рассылка не включена. Доступ только для чтения.")
+    result = closure_report(task, RoomTaskEventRow(at=NOW, text=note), NOW).split("\n\n")[1]
+    assert len(result) <= 320
+    assert result.startswith("Импорт настроен.")
+    assert result.endswith("Рассылка не включена. Доступ только для чтения.")
+
+
+def test_long_single_sentence_and_unbroken_word_stay_in_budget():
+    task = RoomTaskRow(task_id="demo", title="А" * 180)
+    for note in ("Проверили " + "все разделы " * 30 + "но отчёт не сохранился.", "я" * 400):
+        body = closure_report(task, RoomTaskEventRow(at=NOW, text=note), NOW)
+        title, result = body.split("\n\n")[:2]
+        assert len(title.removeprefix("✅ ")) <= 150
+        assert 1 < len(result) <= 320
+        if "не сохранился" in note:
+            assert "не сохранился" in result
+
+
+def test_summary_keeps_limits_after_a_semicolon_and_removes_inline_credentials():
+    note = ("Отчёт готов; доступ не выдан.\n"
+            "CI: success\nAuthorization: Bearer demo_value\n"
+            "Список обновлён API_KEY=sample_value")
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[1] == "Отчёт готов; доступ не выдан. Список обновлён"
+
+
+def test_a_secret_in_the_middle_cannot_swallow_the_following_negation():
+    note = ("Сводка готова. password=sample_value. Письмо не отправлено.\n"
+            "api_key=abc\nИстория сохранена.")
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[1] == "Сводка готова. Письмо не отправлено. История сохранена."
+
+
+def test_explicit_result_and_restriction_outrank_a_long_introduction():
+    note = ("Описание раздела. " * 25 + "Итог: экспорт включён. Печать пока недоступна.")
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[1].endswith("экспорт включён. Печать пока недоступна.")
+
+
+def test_long_labelled_outcome_cannot_displace_a_short_limitation():
+    note = "Результат: Список обновлён " + "для всех групп " * 25 + ". Рассылка не запущена."
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    summary = body.split("\n\n")[1]
+    assert summary.startswith("Список обновлён") and summary.endswith("Рассылка не запущена.")
+    assert len(summary) <= 320
+
+
+def test_short_negation_after_field_label_is_not_a_credential():
+    note = ("Канал создан. Токен: не выдан.\nСсылка https://example.org/123\n"
+            "API_KEY=abc\nАктивация не выполнена.")
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[1] == "Канал создан. Токен: не выдан. Активация не выполнена."
