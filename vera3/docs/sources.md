@@ -80,17 +80,66 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
 ## gmail
 
 - Container: `vera3-ingestor-gmail`
-- Mechanism: OAuth refresh + Gmail API polling every 5 min per account.
+- The poller checks each active mailbox every 10 seconds by default
+  (`GMAIL_POLL_S`, minimum 5). A slow mailbox skips its own overlapping ticks.
+  OAuth access is cached in memory until one minute before expiry, discarded
+  on credential changes and refreshed once on 401. Revoked grants and missing
+  scopes need reauthorization. Other errors back off per mailbox.
+- [Incremental sync](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list)
+  starts at `gmail_accounts.history_id`. Process all pages of new message IDs
+  and restorations from trash, spam or drafts. Label changes such as marking a
+  message read do not create arrivals. Only read operations are used on mail.
+  Discard spam, trash and drafts at retrieval time. A 404 on a single message
+  means it disappeared. Other GET failures prevent checkpoint advancement.
+- On first connection, reconnection or a 404 on history, take a profile watermark
+  **before** listing. Scan seven days for a new connection or the last completed
+  scan with a 24-hour overlap (`GMAIL_CURSOR_OVERLAP_H`). A change during the
+  scan replays from that watermark. Reconcile delayed search results five
+  minutes after bootstrap, on worker restart and every six hours thereafter.
+  Keep both cursors on errors or truncation. Each run writes at most
+  `GMAIL_MAX_PER_RUN` new messages (default 500). A retry skips committed rows.
+- New event keys include the mailbox scope. Old unscoped IDs still deduplicate
+  within their mailbox. Attachment lookup accepts both formats. Backfill uses
+  the same keys and does not advance the live cursor.
+- In `poller.py`, `schedule` keeps a separate `Mailbox` for every active
+  account. Each `Sync` reads pages with `history_pages` in `gmail_api.py`.
+  On `HistoryExpired`, `snapshot_id` anchors a scan through `list_pages`.
+  The store checks `still_current` before writing. The shared Gmail ID
+  helpers use `event_key` for insertion and `message_id` for retrieval.
+- [Gmail quota](https://developers.google.com/workspace/gmail/api/guides/quotas)
+  for an idle three-mailbox deployment is 18 history calls or 36 units per
+  minute. Six mailboxes use 72 units. Additional pages cost 2 units for history
+  or 5 for listing. Full reads cost 60 each, paced at least 0.8 s apart per
+  mailbox (about 4500 units per minute against 6000, leaving room for lookups).
+  The poller observes numeric Retry-After on throttling.
+- [Gmail internalDate](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages)
+  is stored as `metadata.gmail_internal_date_ms` (epoch milliseconds, null
+  if unknown). It usually marks Gmail acceptance for SMTP delivery. Imported
+  messages may have a different origin. Keep the sender's Date in
+  `occurred_at` with the existing parse fallback, and local receipt in
+  `received_at`. Report arrival latency separately from downstream decisions.
+  The following read-only sample excludes unknown times from percentiles.
+  Empty samples have no latency estimate.
+
+```sql
+WITH sample AS (
+    SELECT extract(epoch FROM received_at)
+           - (metadata->>'gmail_internal_date_ms')::numeric / 1000 AS seconds
+    FROM events
+    WHERE source = 'gmail' AND metadata->>'direction' = 'received'
+      AND project = 'personal'
+      AND received_at >= (now() AT TIME ZONE 'UTC') - interval '24 hours'
+)
+SELECT count(*) AS arrivals, count(seconds) AS measured,
+       count(*) FILTER (WHERE seconds < 0) AS clock_skew,
+       count(*) FILTER (WHERE seconds BETWEEN 0 AND 15) AS within_15s,
+       percentile_cont(0.50) WITHIN GROUP (ORDER BY seconds) AS p50_s,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds) AS p95_s
+FROM sample
+```
 - Identity graph: собеседник каждого нового письма становится person-сущностью
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
   с telegram-сущностями — через LLM-предложения Веры на `/entities/duplicates`.
-- Cursor (2026-10): the list query is `after:<unix seconds>` built by
-  `build_query()` from `last_polled_at` minus `GMAIL_CURSOR_OVERLAP_H` (24h);
-  duplicates are dropped by `filter_new_ids()`. The previous
-  `after:YYYY/MM/DD` is a calendar day in Gmail's time zone while
-  `last_polled_at` is UTC, so a message arriving between the two midnights
-  after an early-UTC poll was never listed. A body part that fails to decode
-  logs a WARNING with the message id and the event keeps an empty body.
 - Accounts: 3 (`demoniwwwe@gmail.com`, `zaporozec_d@itstep.org`, `zapleosoft@gmail.com`).
 - Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
   (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
@@ -104,16 +153,6 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
   должен оседать в логах на уровне WARNING/ERROR.
 - Critical caveat: tokens get revoked by Google if the OAuth app sits in
   "Testing" mode for >7 days idle. See `security.md` for re-auth flow.
-- Backlog-safe polling (2026-07-17): `poller.fetch_message_ids()` lists
-  the whole backlog id-only (cheap, up to 10×`GMAIL_MAX_PER_RUN`),
-  `poller.filter_new_ids()` drops ids already in `events` BEFORE the
-  expensive per-message GET, then `poller.fetch_full_messages()` fetches
-  at most `GMAIL_MAX_PER_RUN` (default 500) new ones. If more new mail
-  remains, the run is *truncated*: `last_polled_at` is NOT advanced, so
-  the next run re-lists from the same date and picks up the tail. The old
-  code fetched the 500 NEWEST, jumped the cursor to today, and silently
-  lost the older tail forever (`after:` is date-granular).
-  `poller.fetch_messages()` remains as a thin list+get composition.
 - Jira diff markup (2026-10-09, `ingestor_gmail/html_text.py`): in a Jira
   description-change email the removed text is struck through and the added
   text underlined, but the `text/plain` alternative drops both, merging the

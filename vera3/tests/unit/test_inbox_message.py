@@ -95,9 +95,15 @@ async def test_telegram_file_uses_its_original_name_and_safe_failure(sqlite_db, 
         assert reads == ["/media/info", "/media/download"]
 
 
-async def test_gmail_only_resolves_parts_of_the_visible_message(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_gmail_only_resolves_parts_of_the_visible_message(sqlite_db, monkeypatch, scoped):
+    from vera_shared.ingest.gmail_ids import event_key
+
     account = "inbox@example.invalid"
-    await add(sqlite_db, event(1, source="gmail", account=account),
+    item = event(1, source="gmail", account=account)
+    if scoped:
+        item.source_event_id = event_key(account, item.source_event_id)
+    await add(sqlite_db, item,
               GmailAccountRow(email=account, refresh_token_enc=encrypt("synthetic")))
     monkeypatch.setattr(mail_parts.oauth, "CLIENT_ID", "demo")
     monkeypatch.setattr(mail_parts.oauth, "CLIENT_SECRET", "fixture")

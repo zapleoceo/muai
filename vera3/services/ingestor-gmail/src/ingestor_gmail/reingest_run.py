@@ -12,6 +12,7 @@ from sqlalchemy import select
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.text_chunks import CHUNK_THRESHOLD, LLM_EXCERPT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
@@ -88,7 +89,8 @@ async def collect(opts: RunOptions, fetcher: MessageFetcher) -> tuple[dict, list
     timings: list[float] = []
     for ev in events:
         t0 = time.perf_counter()
-        msg = await fetcher.get(ev.account or "", ev.source_event_id)
+        mid = message_id(ev.account or "", ev.source_event_id)
+        msg = await fetcher.get(ev.account or "", mid) if mid else None
         if msg is None:
             counts["fetch_failed"] += 1
             continue

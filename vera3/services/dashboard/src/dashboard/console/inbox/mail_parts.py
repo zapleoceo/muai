@@ -8,6 +8,7 @@ from sqlalchemy import select
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.ingest.gmail_ids import message_id
 
 from dashboard import gmail_oauth_service as oauth
 from dashboard.console.inbox import media_source as media
@@ -40,7 +41,7 @@ def _parts(node: Row) -> Iterator[Row]:
 
 
 async def gmail(row: Row, index: int | None) -> tuple[list[media.File], bytes | None]:
-    mid = row["source_event_id"]
+    mid = message_id(row["account"] or "", row["source_event_id"])
     if not row["account"] or not re.fullmatch(r"[0-9a-fA-F]{1,32}", mid):
         raise media.Unavailable
     headers = await _headers(row["account"])
