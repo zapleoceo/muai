@@ -243,3 +243,32 @@ async def test_message_round_trip_between_agents_over_http(room_client):
 async def test_healthz_still_open(room_client):
     async with room_client() as c:
         assert (await c.get("/healthz")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_repeated_handoff_uses_addressed_message_id(room_client):
+    async with room_client() as c:
+        async def call(token, name, **params):
+            method = {"name": name, "arguments": params}
+            response = await c.post("/mcp", json=_rpc("tools/call", method), headers=_auth(token))
+            assert response.status_code == 200
+            return response.json()["result"]
+
+        tid = "mcp-handoff"
+        claim = await call(ROOM_CLAUDE, "room_task_claim", task_id=tid)
+        fence = claim["structuredContent"]["task"]["fencing_token"]
+        for attempt in range(2):
+            hand = await call(ROOM_CLAUDE, "room_task_handoff", task_id=tid, fencing_token=fence, to="codex")
+            ident = hand["structuredContent"]["task"]["offer_id"]
+            if not attempt:
+                declined = await call(ROOM_CODEX, "room_task_handoff_decline", task_id=tid, offer_id=ident)
+                assert declined["structuredContent"]["ok"]
+                old = ident
+        inbox = (await call(ROOM_CODEX, "room_inbox"))["structuredContent"]["messages"]
+        assert inbox[-1]["message_id"] == ident and inbox[-1]["to"] == "codex"
+        stale = await call(ROOM_CODEX, "room_task_handoff_accept", task_id=tid, offer_id=old)
+        assert stale["isError"]
+        reply = await call(ROOM_CODEX, "room_task_handoff_accept", task_id=tid, offer_id=ident)
+        assert reply["structuredContent"]["task"]["offer_id"] == ident
+        out = (await call(ROOM_CLAUDE, "room_inbox"))["structuredContent"]["messages"]
+        assert [m["in_reply_to"] for m in out if m["status"] == "ack"] == [ident]
