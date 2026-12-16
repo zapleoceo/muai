@@ -20,9 +20,11 @@ _ARTIFACT = re.compile(
 _NOISE = re.compile(
     r"(?i)^(?:PR|MR|SHA|run|commit|коммит|ветка|branch|pytest|ruff|git|ci|cd|docker|traceback|debug|info|"
     r"artifact|артефакт|протокол|тесты|checks?|проверки|ссылки|лог|логи|status)\b"
+    r"|^(?:ссылка|link)\s*:?\s*https?://\S+$"
     r"|^\d+ (?:pass(?:ed)?|failed|skipped)\b|^(?:готово|закрыто|выполнено|done|ok)[.!]?$")
 _MASKED_FIELD = re.compile(
-    r"(?i)\b(?:[\w.-]+_)?(?:api[_-]?key|token|secret|password|токен|пароль)\s*[:=]\s*\S+"
+    r"(?i)\b(?:[\w.-]+_)?(?:api[_-]?key|token|secret|password|токен|пароль)\s*[:=]\s*"
+    r"(?!(?:не|нет|без|no|not)(?:\s|$))\S+"
     rf"|(?:\b[\w.-]+\s*[:=]\s*)?(?:bearer\s+|password\s+|пароль\s+)?{re.escape(MASK)}")
 _LIMITATION = re.compile(
     r"(?i)\b(?:не|нет|без|нельзя|только|недоступ\w*|ограничени\w*|not|no|only|cannot|without)\b")
@@ -66,7 +68,8 @@ def _fit_result(parts: list[str], priority: set[int], limit: int) -> str:
         return full
     chosen: dict[int, str] = {}
     remaining = limit
-    order = sorted(range(len(parts)), key=lambda i: (not _LIMITATION.search(parts[i]), i not in priority))
+    order = sorted(range(len(parts)),
+                   key=lambda i: (not _LIMITATION.search(parts[i]), i not in priority))
     for i in order:
         if len(parts[i]) <= remaining:
             chosen[i] = parts[i]

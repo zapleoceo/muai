@@ -141,3 +141,10 @@ def test_long_labelled_outcome_cannot_displace_a_short_limitation():
     summary = body.split("\n\n")[1]
     assert summary.startswith("Список обновлён") and summary.endswith("Рассылка не запущена.")
     assert len(summary) <= 320
+
+
+def test_short_negation_after_field_label_is_not_a_credential():
+    note = ("Канал создан. Токен: не выдан.\nСсылка https://example.org/123\n"
+            "API_KEY=abc\nАктивация не выполнена.")
+    body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
+    assert body.split("\n\n")[1] == "Канал создан. Токен: не выдан. Активация не выполнена."
