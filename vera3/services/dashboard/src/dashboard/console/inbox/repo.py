@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventEmbeddingRow, ProjectMembershipRow
 from vera_shared.db.models import EventRow as E
@@ -45,7 +46,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False) -> list[Row]:
-    cols = [E.id, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
+    cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
             E.triage_metadata.label("triage"), Item.body.label("receipt")]
     if detail and ident is not None:
@@ -70,6 +71,14 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                               Item.body["decision"].as_string() == "pending"))
     if dispatch:
         # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
+        # A fast job owns the event until it delegates to a specialist or finishes.
+        job = aliased(Item)
+        cfg = aliased(Item)
+        active = select(cfg.id).where(cfg.kind == "inbox", cfg.id == "config",
+                                      cfg.body["fast_dispatch"].as_boolean().is_(True)).exists()
+        stmt = stmt.where(~active | ~select(job.id).where(
+            job.kind == "inbox_job", job.id == cast(E.id, String),
+            job.body["state"].as_string().notin_(("specialist", "fallback"))).exists())
         candidate = E.triage_metadata["needs_action"].as_boolean().is_(True)
         if unified_since:
             candidate = or_(candidate, E.occurred_at >= unified_since)

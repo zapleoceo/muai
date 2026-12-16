@@ -50,14 +50,18 @@ dot — разработка и координация проектов, pm_astr
 строковый ключ в same. Только точное совпадение цели, а не просто проект. Иначе same=0."""
 
 
-async def decide(rows: list[Row], job: int | str | None = None) -> dict[int, Row]:
+async def decide(rows: list[Row], job: int | str | None = None, *,
+                 budget: float = 100, routing: Row | None = None) -> dict[int, Row]:
     payload, links = await context.packet(rows)
     available = await repo.available(utc_naive_now())
     prompt = PROMPT + " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
+    if routing is not None:
+        payload["routing"] = routing
+        prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
     raw, _ = await chat_async(messages=[{"role": "system", "content": prompt},
                                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                               capability="chat:fast", workflow="inbox-dispatch", event_id=rows[0]["id"],
-                              max_tokens=3600, temperature=0, resume_job_id=job, poll_deadline_s=100)
+                              max_tokens=3600, temperature=0, resume_job_id=job, poll_deadline_s=budget)
     items = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["items"]
     out = {item["id"]: item for item in items}
     if any(type(k) is not int for k in out):
@@ -87,8 +91,9 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
         if previous and (previous.get("task_id") or (not task_id and
                         (previous["decision"] != "pending" or decision == "pending"))):
             return previous
+        timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction") if previous and k in previous}
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
-                                                      "task_id": task_id, "at": st.clock(), **facts})
+                                                      "task_id": task_id, "at": st.clock(), **facts, **timing})
 
 
 async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, automatic: bool = False, executor: str = "acer", summary: str = "") -> Row:
@@ -96,7 +101,8 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
     if not rows or not visible(rows[0]):
         raise HTTPException(404, "Входящее недоступно")
     row = rows[0]
-    label, _ = classify(row, await repo.work_chats())
+    # A specialist may finish a provisional decision once triage is ready.
+    label, _ = classify({**row, "receipt": None}, await repo.work_chats())
     if label in ("pending", "work"):
         raise HTTPException(409, "Ожидается разбор или действует маршрут IT STEP")
     room = office_room()

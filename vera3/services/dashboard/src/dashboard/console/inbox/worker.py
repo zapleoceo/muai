@@ -24,6 +24,9 @@ async def configure(enabled: bool, days: int = 7) -> Row:
             return old
         since = old.get("since") or (utc_naive_now() - timedelta(days=days)).isoformat()
         return await st.put("inbox", "config", {"enabled": enabled, "since": since,
+                                                "fast_dispatch": old.get("fast_dispatch", False),
+                                                "fast_since": old.get("fast_since"),
+                                                "fast_paused": old.get("fast_paused", False),
                                                 "unified_since": old.get("unified_since") or utc_naive_now().isoformat(),
                                                 "detail": "Разбираю входящие" if enabled else "Автопостановка выключена"})
 
@@ -65,7 +68,7 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
               or any(s.get("type") == "task" for s in signals(row))):
             rows.append(row)
         else:
-            label, reason = classify(row, chats)
+            label, reason = classify({**row, "receipt": None}, chats)
             await dispatch.save_decision(ident, label, reason)
     cfg["pending"] = len(rows) + waiting
     if cfg.get("ids"):
@@ -114,13 +117,16 @@ async def tick() -> int:
     async with st.atomic():
         latest = await st.find("inbox", "config")
         if latest and latest.get("lock") == cfg.get("lock"):
+            for key in ("fast_dispatch", "fast_paused", "fast_since"):
+                if key in latest:
+                    cfg[key] = latest[key]
             cfg.pop("until", None)
             cfg.pop("lock", None)
             await st.put("inbox", "config", {**cfg, "checked": st.clock()})
     return delay
 
 
-async def loop() -> None:
+async def _legacy() -> None:
     while True:
         try:
             delay = await tick()
@@ -128,3 +134,11 @@ async def loop() -> None:
             log.warning("inbox poll: %s", type(exc).__name__)
             delay = 60
         await asyncio.sleep(delay)
+
+
+async def loop() -> None:
+    from dashboard.console.inbox.server import serve
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(serve())
+        group.create_task(_legacy())
