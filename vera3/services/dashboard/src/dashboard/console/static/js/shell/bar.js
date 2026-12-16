@@ -39,7 +39,7 @@ export function topBar(ctx) {
         app.sections.map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
       const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
         ...sessions.map(({ label }) => [label, "exec", () => {
-          ctx.open("office", "executors", { search: label });
+          ctx.openExecutor(label);
         }]),
         ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]

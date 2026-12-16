@@ -103,7 +103,7 @@ async def test_keyset_and_search(sqlite_db):
 
 
 async def test_invalid_and_grouping(sqlite_db, monkeypatch):
-    await add(sqlite_db, *(event(i, meta={"chat_id": 1 if i < 3 else 2}) for i in range(1, 4)))
+    await add(sqlite_db, *(event(i, meta={"chat_id": 1 if i < 3 else 2, "chat_type": "user"}) for i in range(1, 4)))
     await worker.configure(True)
 
     async def ask(**kw):
@@ -136,9 +136,10 @@ async def test_recipient_and_fallback(sqlite_db):
 
 
 async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
-    await add(sqlite_db, event(1, meta={"chat_id": 4}), event(2, meta={"chat_id": 4}),
-              event(3, meta={"chat_id": 4, "direction": "sent"}), event(4, meta={"chat_title": "IT STEP"}),
-              event(5, meta={"chat_id": 9}))
+    await add(sqlite_db, event(1, meta={"chat_id": 4, "chat_type": "user"}),
+              event(2, meta={"chat_id": 4, "chat_type": "user"}),
+              event(3, meta={"chat_id": 4, "chat_type": "user", "direction": "sent"}),
+              event(4, meta={"chat_title": "IT STEP"}), event(5, meta={"chat_id": 9, "chat_type": "user"}))
     original = await dispatch.enqueue(1)
 
     async def ask(**kw):

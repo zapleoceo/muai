@@ -108,15 +108,22 @@ async def overview() -> Overview:
         done = await overview_repo.done_since(s, now - timedelta(days=7))
         seen = await overview_repo.last_seen(s, now - timedelta(days=7))
         kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
+        live = await repo.live_leases(s, now)
+        environments = await overview_repo.environments(s, live)
         leases = [(actor(r.lease_holder, r.holder_session),
                    ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                               responsible=redact_view(r.responsible) if r.responsible else None))
-                  for r in await repo.live_leases(s, now)]
+                  for r in live]
         assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                                responsible=redact_view(r.responsible))
                     for r in await overview_repo.assigned_tasks(s)]
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=SLA_DAYS))
+    people = executors(leases, done, seen, now, kinds, assigned)
+    for person in people:
+        env = environments.get(actor(person.agent, person.session))
+        if env:
+            person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
-        executors=executors(leases, done, seen, now, kinds, assigned),
+        executors=people,
         sla_days=sla_days(pairs, now))

@@ -61,7 +61,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     page = await context.new_page()
     page.on("pageerror", lambda error: problems.append(str(error)))
-    await page.goto(f"{served}/console/")
+    await page.goto(f"{served}/console/#inbox")
     view = browser.view(page, "inbox")
     await view.locator(".inbox-item").wait_for()
     assert page.url.endswith("#inbox")
@@ -110,7 +110,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
 
 
 async def test_owner_task_in_real_inbox(served, chromium):
-    page, errors = await browser.open_console(chromium, served, 375, "")
+    page, errors = await browser.open_console(chromium, served, 375, "#inbox")
     page.set_default_timeout(5000)
     view = browser.view(page, "inbox")
     row = view.locator('[data-id="office:main:T-free"]')
@@ -121,6 +121,7 @@ async def test_owner_task_in_real_inbox(served, chromium):
     await view.locator(".inbox-source[aria-pressed=true]").wait_for()
     await view.locator('[data-filter="unclaimed"]').click()
     await row.locator("summary").click()
+    await row.get_by_text("Нет действующего захвата", exact=False).wait_for()
     assert not await view.locator(".inbox-source[aria-pressed=true]").count()
     await row.get_by_role("button", name="Открыть карточку").click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()

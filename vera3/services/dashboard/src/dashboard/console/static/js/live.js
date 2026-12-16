@@ -4,7 +4,8 @@ const POLL_MS = 10000;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30000;
 const FAILS_BEFORE_POLL = 3;
-const SETTLE_MS = 100;
+// One refresh per burst. The timer starts on the first event, so a busy stream cannot starve it.
+const SETTLE_MS = 350;
 const TITLES = {
   online: "на связи",
   reconnecting: "переподключение…",

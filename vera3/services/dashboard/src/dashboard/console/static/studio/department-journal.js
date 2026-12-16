@@ -33,7 +33,8 @@ export function dispatch(ctx, data, send) {
   paint();
   return box("pad department",
     box("row between wrap", h("h1", {}, "События"), button("Отправить событие", send, "primary", "play")),
-    box("row between wrap", h("h2", {}, "Журнал решений"), box("row wrap dept-filters", source, filter,
+    sub("Здесь показаны запуски правил и агентов. Решения по сообщениям и поручениям находятся в разделе «Офис → Входящие»."),
+    box("row between wrap", h("h2", {}, "Журнал запусков"), box("row wrap dept-filters", source, filter,
       button("Обновить", () => ctx.reload(), "plain", "refresh"))), list);
 }
 
@@ -117,9 +118,9 @@ function report(ctx, data, e) {
         action.error && box("error", text(action.error)));
     }),
     e.answer && box("note", text(e.answer)), e.error && box("error", text(e.error)),
-    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки в разделе «Штат»."),
+    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки в разделе «Участники»."),
     box("row wrap",
-      unmatched && button(missing ? "Перейти в штат" : "Обязанности",
+      unmatched && button(missing ? "К участникам" : "Обязанности",
         () => ctx.open("team", missing ? "people" : "duties"), "plain", missing ? "team" : "links"),
       unmatched && !["schedule", "owner"].includes(e.source) && control(ctx, e, "retry", "Назначить повторно", "refresh"),
       ["queued", "running"].includes(e.state) && control(ctx, e, "stop", "Остановить", "pause"),

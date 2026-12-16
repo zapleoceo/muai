@@ -32,6 +32,8 @@ def channel(source: str) -> str:
 
 def visible(row: Row) -> bool:
     source, meta = row["source"], row["meta"] or {}
+    if source == "vera_chat":
+        return meta.get("role") == "user" and meta.get("private") is not False
     if source in MESSENGERS and (meta.get("direction") in ("sent", "outgoing")
                                  or meta.get("author_role") == "self" or meta.get("from_me")):
         return False
@@ -70,7 +72,7 @@ def signals(row: Row) -> list[Row]:
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
-    if row["status"] in ("pending", "processing", "error"):
+    if row["status"] in ("pending", "processing", "error", "media_pending"):
         return "pending", "Ошибка разбора" if row["status"] == "error" else "Вера разбирает сообщение"
     if row["status"] != "done":
         return "memory", "Оригинал сохранён в Вере · без активного разбора"

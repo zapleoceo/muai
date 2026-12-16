@@ -27,7 +27,7 @@ function duties(ctx, data, id) {
     box("row between wrap", h(id ? "h3" : "h1", {}, "Обязанности"), (id || data.agents.length > 0) && add),
     !id && !data.agents.some(a => a.active) && box("note",
       data.agents.length ? "Для обработки событий включите агента." : "Для назначения обязанностей добавьте агента.",
-      button("Перейти в штат", () => ctx.open("team", "people"), "text", "team")),
+      button("К участникам", () => ctx.open("team", "people"), "text", "team")),
     rows.some(d => d.source === "schedule" && d.enabled) && !data.scheduler_enabled &&
       box("note", "Планировщик выключен. Сохранённые расписания пока не запускаются."),
     !rows.length && empty("Здесь появятся правила обработки событий и ежедневные задания."),

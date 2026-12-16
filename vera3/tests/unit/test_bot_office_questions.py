@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
-from bot_telegram import bot
+from bot_telegram import bot, brain, office_followup
 from bot_telegram import office_questions as office
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -142,3 +142,64 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
     assert await office.send_next(send, OWNER, BOT)
     assert len(send.await_args.args[1]) <= 4096
     assert not await office.send_next(send, OWNER, BOT)
+
+
+async def test_second_answer_then_clarification_after_ack_and_old_replay(sqlite_db):
+    first = await ask()
+    await office.send_next(AsyncMock(return_value=101), OWNER, BOT)
+    one, two = reply(), reply(text="Дополнение", update=502)
+    for msg in (one, two, one, two):
+        assert await office.handle_reply(msg, OWNER, BOT)
+    row = (await questions.questions_of("main", "order"))[0]
+    assert [a["text"] for a in row["answers"]] == ["Первый ответ", "Дополнение"]
+    await questions.ack(**first)
+    later = reply(text="Ещё одно уточнение", update=503)
+    for _ in range(2):
+        assert await office.handle_reply(later, OWNER, BOT)
+    for msg in (one, two, later):
+        msg.reply.assert_awaited_once()
+    notes = [m for m in await messages.history(room="main", limit=10) if m["from"] == "owner"]
+    assert len(notes) == 3 and all(m["task_id"] == "order" for m in notes)
+    assert (await questions.questions_of("main", "order"))[0]["status"] == "acked"
+
+
+async def test_private_reply_to_sent_report_is_a_single_note_on_done(sqlite_db, monkeypatch):
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="closed", created_by="test", status="done"))
+    lookup = AsyncMock(return_value="closed")
+    monkeypatch.setattr(office_followup, "_notice", lookup)
+    monkeypatch.setattr(bot, "OWNER_ID", OWNER)
+    monkeypatch.setattr(bot, "ask_brain", AsyncMock())
+    monkeypatch.setattr(bot, "save_event", AsyncMock())
+    for msg in (reply(owner=2), reply(sender=3), reply(chat=4), reply(kind="group")):
+        assert not await office.handle_reply(msg, OWNER, BOT)
+    lookup.assert_not_awaited()
+    msg = reply(321, "Добавить проверку")
+    msg.reply_to_message.text = "Произвольный формат"
+    for _ in range(2):
+        await bot.on_message(msg)
+    assert lookup.await_args.args[1] == 321
+    msg.reply.assert_awaited_once()
+    assert "закрыта" in msg.reply.await_args.args[0]
+    bot.ask_brain.assert_not_awaited()
+    bot.save_event.assert_not_awaited()
+    [note] = await messages.history(room="main", limit=10)
+    assert note["task_id"] == "closed" and "Добавить проверку" in note["body"]
+    async with get_session() as db:
+        assert (await db.get(RoomTaskRow, ("main", "closed"))).status == "done"
+        receipt = await db.get(office.Item, (office_followup.UPDATE, note["message_id"].removeprefix("tg-followup-")))
+        assert receipt.body["reply_to_msg_id"] == 321
+
+
+async def test_free_message_saves_reply_chain_and_bot_role(monkeypatch):
+    monkeypatch.setattr(bot, "OWNER_ID", OWNER)
+    monkeypatch.setattr(bot, "ask_brain", AsyncMock(return_value=brain.BrainAnswer("Ответ", "test", 0, 0, 0)))
+    post = AsyncMock(return_value=NS(status_code=200))
+    monkeypatch.setattr(brain.httpx.AsyncClient, "post", post)
+    msg = reply(103, "Сверь срок", sender=OWNER)
+    msg.date = None
+    msg.reply.return_value = NS(edit_text=AsyncMock(return_value=NS(message_id=502)))
+    await bot.on_message(msg)
+    user, vera = (c.kwargs["json"]["metadata"] for c in post.await_args_list)
+    assert user["private"] and user["role"] == "user" and user["reply_to_msg_id"] == 103
+    assert vera["role"] == "vera" and vera["reply_to_msg_id"] == 501

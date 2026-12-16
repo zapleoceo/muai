@@ -7,6 +7,8 @@ import { APPS, appOf, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 
 const NARROW = 851;
+const primaryTab = { sources: "Состояние", hub: "Серверы", tasks: "Доска", settings: "Режимы",
+  tools: "Каталог", flows: "Сценарии", models: "Каталог" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
 /**
@@ -122,14 +124,15 @@ export function desktop({ render, mount, onChange }) {
     w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
     w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
     for (const [key, label, sym] of app.sections) {
-      if (parentOf(key) !== key) continue;
-      const item = button(label, () => open(id, key), "item", sym);
+      const item = button(key === "department" ? "Команда" : label, () => open(id, key), "item", sym);
       item.dataset.section = key;
+      if (parentOf(key) !== key) item.classList.add("nested");
       w.side.append(item);
     }
     // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
       ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
+    if (app.sections.length === 1) sections.hidden = true;
     sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
@@ -144,6 +147,7 @@ export function desktop({ render, mount, onChange }) {
 
   /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
   function open(id, section, params) {
+    if (id === "executors" || section === "executors") return open("team", "people");
     if (id === "cloudflare") id = "sites";
     if (section === "cloudflare") section = "sites";
     if (!APPS[id]) {
@@ -200,6 +204,13 @@ export function desktop({ render, mount, onChange }) {
     }
   }
 
+  function highlight(w) {
+    const key = innerWidth < NARROW ? w.section : parentOf(w.section);
+    for (const btn of w.side.querySelectorAll("button[data-section]")) {
+      btn.classList.toggle("selected", btn.dataset.section === key);
+    }
+  }
+
   async function refresh(id = active, quiet = false, params = null, force = false) {
     const w = wins.get(id);
     if (!w) return;
@@ -207,13 +218,13 @@ export function desktop({ render, mount, onChange }) {
     const section = w.section;
     if (w.sections.value !== section) w.sections.value = section;
     const parent = parentOf(section);
-    w.side.querySelectorAll("button[data-section]").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === parent));
+    highlight(w);
     if (w.tabs.dataset.parent !== parent) {
       const group = APPS[id].sections.filter(([key]) => parentOf(key) === parent);
       w.tabs.dataset.parent = parent;
       w.tabs.hidden = group.length < 2;
       w.tabs.replaceChildren(...group.map(([key, label]) => {
-        const tab = button(label, () => open(id, key), "subtab");
+        const tab = button(primaryTab[key] || label, () => open(id, key), "subtab");
         tab.dataset.tab = key;
         return tab;
       }));
@@ -254,11 +265,11 @@ export function desktop({ render, mount, onChange }) {
   /** Живое событие очереди: видимый экран Офиса, без потери набранного. */
   function refreshVisible() {
     const w = wins.get(active);
-    if (!w || !["inbox", "tasks", "executors", "sla"].includes(w.section)) return;
+    if (!w || !["inbox", "tasks", "sla", "finance"].includes(w.section)) return;
     return w.mounted.get(w.section)?.view.refresh({ keepInput: true });
   }
 
-  addEventListener("resize", () => { for (const w of wins.values()) bounds(w); });
+  addEventListener("resize", () => { for (const w of wins.values()) { bounds(w); highlight(w); } });
   const launcher = box("desktop");
   launcher.id = "launcher";
   stage.append(launcher);

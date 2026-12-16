@@ -1,5 +1,7 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
 import { api, h, icon } from "../../studio/ui.js";
+import { spending } from "../../studio/owner-usage.js";
+import { openSpending } from "../../studio/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
@@ -15,10 +17,12 @@ function metric(name, symbol, action) {
   const detail = h("small", {}, "Загрузка…");
   const node = h(action ? "button" : "div", { class: "desk-metric", onclick: action },
     h("span", {}, icon(symbol, 16), name), value, detail);
-  function set(main, note, tone = "") {
+  function set(main, note, tone = "", share = null) {
     if (value.textContent !== main) value.textContent = main;
     if (detail.textContent !== note) detail.textContent = note;
-    node.dataset.tone = tone;
+    if (node.dataset.tone !== tone) node.dataset.tone = tone;
+    if (share != null) node.style.setProperty("--share", Math.max(0, Math.min(100, share)) + "%");
+    node.classList.toggle("has-share", share != null);
   }
   return { node, set, fail: () => set("—", "Нет данных", "warn") };
 }
@@ -40,9 +44,10 @@ function entry(event, ctx) {
 
 export function widgets(ctx, open) {
   const root = document.getElementById("launcher");
-  const cost = metric("Траты Веры", "broker", () => ctx.open("usage"));
+  const scope = document.createTextNode("Расходы API");
+  const cost = metric(scope, "broker", () => openSpending(ctx));
   const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
-  const people = metric("В офисе", "team", () => ctx.open("executors"));
+  const people = metric("В офисе", "team", () => ctx.open("team", "people"));
   const health = metric("Здоровье", "links", () => ctx.open("sources"));
   const link = metric("Связь", "globe");
   const names = h("div", { class: "present" });
@@ -68,14 +73,17 @@ export function widgets(ctx, open) {
   connection();
 
   let version = 0;
+  let lastStats = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
   function services() {
     const current = ++serviceVersion;
-    ctx.load("studio/usage").then(({ limits }) => {
+    spending(ctx).then(([area, today, month]) => {
       if (current !== serviceVersion) return;
-      cost.set(dollars(limits.today_usd), "Сегодня UTC · " + dollars(limits.month_usd) + " за месяц");
+      scope.data = "API · " + area;
+      if (![today, month].some(Number.isFinite)) return cost.fail();
+      cost.set(dollars(today), "Сегодня UTC · " + dollars(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     ctx.load("studio/runtime").then(({ sources, paused }) => {
       if (current !== serviceVersion) return;
@@ -83,7 +91,7 @@ export function widgets(ctx, open) {
       const failed = sources.filter(s => s.broken).length;
       health.set(sources.length ? ok + " из " + sources.length : "—",
         paused ? "Сбор на паузе" : failed ? "Сбоев источников · " + failed : "Источники Веры",
-        paused || failed ? "warn" : "");
+        paused || failed ? "warn" : "", sources.length ? 100 * ok / sources.length : null);
     }).catch(() => { if (current === serviceVersion) health.fail(); });
   }
   function roster(data) {
@@ -94,7 +102,7 @@ export function widgets(ctx, open) {
       const name = e.session || agentName(e.agent);
       return h("button", { "data-key": JSON.stringify([e.agent, e.session]),
         title: name + (e.state === "busy" ? " · в работе" : " · на связи"),
-        onclick: () => ctx.open("office", "executors", { search: name }) }, name);
+        onclick: () => ctx.openExecutor(e) }, name);
     });
     patchChildren(names, buttons, true);
     names.hidden = !online.length;
@@ -104,14 +112,23 @@ export function widgets(ctx, open) {
     const current = ++version;
     if (!home) home = homeView(queue, { open });
     else home.refresh({ keepInput: true });
-    overviewData().then(data => { if (version === current) roster(data); })
-      .catch(() => { if (version === current) { people.fail(); names.hidden = true; } });
+    if (Date.now() - lastStats > 5000) {
+      lastStats = Date.now();
+      updateStats(lastStats);
+    }
+    return updateFeed(current);
+  }
+  function updateStats(id) {
+    overviewData().then(data => { if (lastStats === id) roster(data); })
+      .catch(() => { if (lastStats === id) { people.fail(); names.hidden = true; } });
     daySla().then(day => {
-      if (version !== current) return;
+      if (lastStats !== id) return;
       const pct = day.share_pct;
       sla.set(pct == null ? "—" : pct + "%", pct == null ? "Нет задач" :
-        "За " + day.target_s + " с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "");
-    }).catch(() => { if (version === current) sla.fail(); });
+        "За " + day.target_s + " с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "", pct);
+    }).catch(() => { if (lastStats === id) sla.fail(); });
+  }
+  async function updateFeed(current) {
     try {
       const { items, generated_at } = await api("activity");
       if (current !== version) return;
@@ -122,7 +139,8 @@ export function widgets(ctx, open) {
       const top = first && first.getBoundingClientRect().top;
       patchChildren(events, rows, true);
       if (first?.isConnected) events.scrollTop += first.getBoundingClientRect().top - top;
-      hint.textContent = "На " + clock.format(stamp(generated_at));
+      const note = "На " + clock.format(stamp(generated_at));
+      if (hint.textContent !== note) hint.textContent = note;
     } catch {
       if (current === version) hint.textContent = "Не обновлено";
       return false;

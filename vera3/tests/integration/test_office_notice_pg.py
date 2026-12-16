@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 import pytest_asyncio
+from bot_telegram import office_followup
 from bot_telegram import office_notice_worker as w
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -217,6 +218,9 @@ async def test_permit_hold_single_reservation_and_terminal_receipt(db):
     found = await asyncio.gather(n.claim_notice(cut), n.claim_notice(cut))
     assert sum(x is not None for x in found) == 1
     await n.settle_notice(e, "sent", 321)
+    async with n.get_session() as session:
+        assert await office_followup._notice(session, 321) == "sample"
+        assert await office_followup._notice(session, 322) is None
     assert await _manage(e) == {"state": "sent", "message_id": 321}
     await db.execute("INSERT INTO room_task_events(task_id) VALUES('sample')")
     assert await db.fetchval("SELECT count(*) FROM office_notice") == 1

@@ -66,11 +66,14 @@ export function since(value) {
   return Math.max((Date.now() - at.getTime()) / 1000, 0);
 }
 
-export function statusPill(item) {
+export function statusText(item) {
   const s = statusOf(item);
   const age = s.since ? since(item.state_since) : null;
-  const text = age !== null ? `${s.word} ${duration(age)}` : s.word;
-  return h("span", { class: `status tone-${s.tone}`, title: item.state_label }, text);
+  return age !== null ? `${s.word} ${duration(age)}` : s.word;
+}
+
+export function statusPill(item) {
+  return h("span", { class: `status tone-${statusOf(item).tone}`, title: item.state_label }, statusText(item));
 }
 
 /** Длинные хэши, SHA и номера запусков — служебные: в списке они только шумят. */

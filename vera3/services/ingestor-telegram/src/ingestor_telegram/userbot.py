@@ -20,7 +20,7 @@ from vera_shared.db.models_sources import TelegramSessionRow
 from vera_shared.ingest import insert_events
 from vera_shared.ingest_policy import is_ignored_chat, is_ignored_sender
 from vera_shared.media_policy import classify_chat_kind, media_skip_reason
-from vera_shared.telegram_peer import marked_chat_id
+from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_telegram.entity_sync import sync_message_entities
@@ -180,6 +180,7 @@ async def save_message(client: TelegramClient, msg) -> None:
             "author_role": author_role,
             "author_label": author_label,
             "msg_id": msg.id,
+            **reply_metadata(msg),
             # chat_kind — единственное поле для различения приватный/группа/
             # канал, см. classify_chat_kind().
             "chat_kind": chat_kind,
