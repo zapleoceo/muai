@@ -217,3 +217,100 @@ async def test_shadow_with_sol_router_writes_only_the_shadow_table(pg_db):
             "room_messages)"))).scalar_one()
     assert rows == {"routed": 'ranked:4:["li_a"]', "no-project": "unknown_project:-:[]"}
     assert live == 0
+
+
+async def test_shadow_batch_skips_recorded_rounds_but_live_does_not(pg_db, monkeypatch):
+    from vera_shared.office.dispatch import shadow, shadow_repo
+    from vera_shared.timeutil import utc_naive_now
+
+    monkeypatch.setattr(shadow, "BATCH", 2)
+    for i in range(3):
+        await _task(pg_db, f"task-{i}", age_s=30 - i)
+    router = Router()
+    assert await shadow.shadow_pass(router) == 8
+    assert await shadow.shadow_pass(router) == 4
+    assert await shadow.shadow_pass(router) == 0
+    assert [r for r, _ in await _rounds(pg_db, "task-2")] == [1, 2, 3, 4]
+    now = utc_naive_now()
+    async with pg_db() as s:
+        live = await shadow_repo.candidates(
+            s, room="main", since=now - shadow.WINDOW, now=now,
+            dispatcher_agent=shadow.DISPATCHER_AGENT, limit=2)
+    assert [row.task_id for row in live] == ["task-0", "task-1"]
+
+
+async def test_shadow_batch_reaches_task_51_on_the_second_pass(pg_db, monkeypatch):
+    from vera_shared.db.models_office_dispatch import (
+        OfficeDispatchShadowRow as Decision,
+    )
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.timeutil import utc_naive_now
+
+    start = utc_naive_now()
+    async with pg_db() as s:
+        s.add_all(RoomTaskRow(room="main", task_id=f"t{i:02}", created_by="dot",
+                              created_at=start + timedelta(microseconds=i))
+                  for i in range(1, 81))
+
+    router = Router()
+    now = start
+    monkeypatch.setattr(shadow, "utc_naive_now", lambda: now)
+    written = []
+    for second in range(1, 62):
+        now = start + timedelta(seconds=second)
+        written.append(await shadow.shadow_pass(router))
+
+    async with pg_db() as s:
+        first = await s.scalar(select(func.min(Decision.decided_at)).where(Decision.task_id == "t51"))
+        count = await s.scalar(select(func.count()).select_from(Decision))
+    assert first == start + timedelta(seconds=2)
+    assert count == 320
+    assert written[:2] == [50, 30]
+    assert sum(written) == router.calls == 320
+    assert await shadow.shadow_pass(router) == 0
+
+
+async def test_shadow_fills_missing_round_in_new_epoch(pg_db, monkeypatch):
+    from vera_shared.db.models_office_dispatch import (
+        OfficeDispatchShadowRow as Decision,
+    )
+    from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.timeutil import utc_naive_now
+
+    await _task(pg_db, "reopened", age_s=20)
+    now = utc_naive_now()
+    monkeypatch.setattr(shadow, "utc_naive_now", lambda: now)
+    router = Router()
+    assert await shadow.shadow_pass(router) == 4
+    async with pg_db() as s:
+        s.add(OfficeTaskDispatchRow(room="main", task_id="reopened", offer_epoch=2))
+        s.add_all(Decision(room="main", task_id="reopened", offer_epoch=2, round=n,
+                           due_at=now, decided_at=now, reason="ranked") for n in (1, 3, 4))
+    assert await shadow.shadow_pass(router) == 1
+    assert await shadow.shadow_pass(router) == 0
+    async with pg_db() as s:
+        rounds = await s.scalars(select(Decision.round).where(Decision.offer_epoch == 2))
+        assert sorted(rounds) == [1, 2, 3, 4]
+
+
+async def test_later_decision_cannot_hide_an_earlier_due_round(pg_db, monkeypatch):
+    from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.timeutil import utc_naive_now
+
+    start = utc_naive_now()
+    later = start + timedelta(seconds=5)
+    async with pg_db() as s:
+        s.add(RoomTaskRow(room="main", task_id="gap", created_by="dot", created_at=start))
+        s.add(OfficeDispatchShadowRow(room="main", task_id="gap", offer_epoch=1, round=2,
+                                      due_at=later, decided_at=later, reason="ranked"))
+    now = start
+    monkeypatch.setattr(shadow, "utc_naive_now", lambda: now)
+    router = Router()
+    assert await shadow.shadow_pass(router) == 1
+    assert await _rounds(pg_db, "gap") == [(1, None), (2, None)]
+    now = later
+    assert await shadow.shadow_pass(router) == 0

@@ -84,6 +84,24 @@ async def test_migration_076_is_idempotent(pg_db):
     assert "uq_office_offers_accepted" in indexes and applied == 1
 
 
+async def test_live_offer_is_independent_of_recorded_shadow_rounds(pg_db, monkeypatch):
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import live, shadow
+
+    await ready_executor()
+    await set_policy(pg_db, ["claude"])
+    await open_task(pg_db, "canary")
+    async with pg_db() as s:
+        task = await s.get(RoomTaskRow, ("main", "canary"))
+        now = task.created_at + timedelta(seconds=1)
+    monkeypatch.setattr(shadow, "utc_naive_now", lambda: now)
+    monkeypatch.setattr(live, "utc_naive_now", lambda: now)
+    assert await shadow.shadow_pass(router()) == 1
+    assert await shadow.shadow_pass(router()) == 0
+    assert await live.live_pass(router()) == 1
+    assert await live.live_pass(router()) == 0
+
+
 async def test_offer_is_delivered_and_accepted_once(pg_db):
     from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
     from vera_shared.office.registry import probing
