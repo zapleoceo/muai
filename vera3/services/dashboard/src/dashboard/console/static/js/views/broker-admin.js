@@ -1,82 +1,43 @@
-/** Admin forms run on AIbroker. The console never reads a document or submits a form. */
+/** Project limits use only the console session. No legacy page is loaded here. */
 import { h } from "../dom.js";
-import { box, button, icon } from "../../studio/ui.js";
+import { box, button, icon, sub } from "../../studio/ui.js";
+import { projectLimits } from "./project-limits.js";
 
-const origin = "https://aib.zapleo.com";
 const sections = new Map([
   ["projects", "Проекты и лимиты"], ["providers", "Провайдеры и ключи"],
   ["subscriptions", "Подписки"], ["requests", "Запросы"], ["holds", "Неясные холды"],
   ["audit", "Аудит"], ["settings", "Настройки"], ["overview", "Обзор всех проектов"],
+  ["previous", "Прежняя форма проектов"],
 ]);
-const url = key => origin + "/dashboard" + (key === "overview" ? "" : "/" + key);
 
 export function brokerAdmin(root, { params }) {
   const menu = h("select", { "aria-label": "Раздел AIbroker", onchange: () => show(menu.value) },
     ...Array.from(sections, ([value, label]) => h("option", { value }, label)));
-  const external = h("a", { target: "_blank", rel: "noopener noreferrer", title: "Открыть AIbroker в новой вкладке" },
-    "Отдельно", icon("external", 15));
-  const status = h("div", { class: "ba-status", role: "status" });
-  const frame = h("iframe", { title: "Управление AIbroker", referrerPolicy: "no-referrer" });
-  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-same-origin allow-downloads allow-popups");
-  root.replaceChildren(box("ba-bar", icon("broker", 19), menu, external), status, frame);
-
-  let timer;
-  function stop() {
-    window.removeEventListener("message", receive);
-    clearTimeout(timer);
-  }
-
-  function unavailable() {
-    stop();
-    frame.hidden = true;
-    status.hidden = false;
-    status.replaceChildren(h("h2", {}, "Нет связи с AIbroker"),
-      h("p", {}, "Откройте AIbroker отдельно и проверьте вход владельца. Затем вернитесь сюда."),
-      h("a", { href: external.href, target: "_blank", rel: "noopener noreferrer" }, "Открыть AIbroker ", icon("external", 15)),
-      button("Повторить", () => show(menu.value), "plain", "refresh"));
-  }
-
-  function select(key) {
-    menu.value = key;
-    external.href = url(key);
-  }
-
-  function receive(event) {
-    if (event.origin !== origin || event.source !== frame.contentWindow || typeof event.data !== "string") return;
-    const prefix = "aib:section:";
-    if (!event.data.startsWith(prefix)) return;
-    const key = event.data.slice(prefix.length);
-    if (!sections.has(key)) return;
-    stop();
-    select(key);
-    frame.hidden = false;
-    status.hidden = true;
-  }
-
-  // Even an expired session or a CSP rejection can fire load. Require a reply
-  // from the actual owner page on every navigation, including form redirects.
-  frame.onload = () => {
-    stop();
-    window.addEventListener("message", receive);
-    timer = setTimeout(unavailable, 1800);
-    frame.contentWindow.postMessage("aib:section?", origin);
-  };
-
+  const native = box("ba-projects"), pending = box("ba-status");
+  root.replaceChildren(box("ba-bar", icon("broker", 19), menu), native, pending);
+  let limits;
   function show(key) {
-    if (!sections.has(key)) return;
-    stop();
-    select(key);
-    status.textContent = "Открываем AIbroker…";
-    status.hidden = false;
-    frame.hidden = true;
-    timer = setTimeout(unavailable, 20000);
-    frame.src = url(key);
+    if (!sections.has(key)) key = "projects";
+    menu.value = key;
+    native.hidden = key !== "projects";
+    pending.hidden = !native.hidden;
+    pending.replaceChildren();
+    if (!native.hidden) {
+      limits ??= projectLimits(native);
+      return;
+    }
+    // Keep explicit access to the old routes while their replacements are built.
+    const path = key === "overview" ? "" : "/" + (key === "previous" ? "projects" : key);
+    pending.replaceChildren(h("h2", {}, sections.get(key)),
+      sub(key === "previous" ? "В пульте можно изменить лимиты. Остальные настройки пока в прежней форме." :
+        "Раздел в разработке. Прежняя страница доступна отдельно."),
+      h("a", { href: "https://aib.zapleo.com/dashboard" + path, target: "_blank", rel: "noopener noreferrer" },
+        "Открыть прежнюю страницу", icon("external", 15)),
+      button("К лимитам", () => show("projects"), "plain", "broker"));
   }
-
-  show(params?.key || "projects");
+  show(params?.key);
   return {
     aim: ({ key }) => show(key),
-    // Keep the current document (including unsaved edits) on background refresh.
-    refresh: ({ keepInput }) => { if (!keepInput) show(menu.value); },
+    refresh: options => { if (!native.hidden) return limits.refresh(options); },
   };
 }

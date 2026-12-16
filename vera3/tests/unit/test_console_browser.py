@@ -1573,72 +1573,82 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     assert problems == []
 
 
-@pytest.mark.parametrize("width", [320, 375, 1280])
-async def test_broker_admin(served, chromium, width):
-    """Use two HTTPS origins, local responses only, and a synthetic owner page."""
-    base, broker = "https://my.zapleo.com", "https://aib.zapleo.com"
-    page = await chromium.new_page(viewport={"width": width, "height": 820}, reduced_motion="reduce")
-    page.set_default_timeout(8500)
-    visits, errors = [], []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    signed_in = False
+@pytest.mark.parametrize("width", [320, 375, 768, 1280])
+async def test_broker_admin(served, chromium, width, monkeypatch):
+    """The console session alone opens both entries, including with all old pages blocked."""
+    monkeypatch.setitem(WIDTHS, width, {320: 640, 375: 740}.get(width, 840))
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    calls, external, errors = [], [], []
+    project = {"id": 1, "name": "Atlas", "is_active": True, "daily_cost_cap_usd": 1,
+               "monthly_cost_cap_usd": 38, "total_request_cap": 94, "total_requests_used": 11, "version": "0" * 64}
+    connected = False
 
     async def intercept(route):
         url = route.request.url
-        if url.startswith(broker + "/dashboard/usage"):
-            await route.fulfill(status=401)
-        elif url.startswith(broker + "/dashboard/"):
-            assert route.request.method == "GET"
-            visits.append(url)
-            if not signed_in:
-                await route.fulfill(content_type="text/html", body="Sign in",
-                                    headers={"Content-Security-Policy": "frame-ancestors 'none'"})
-                return
-            key = url.split("/")[-1]
-            body = f"""<input aria-label="Demo"><script>
-                addEventListener("message", e => {{
-                    if (e.origin === "{base}" && e.data === "aib:section?") {{
-                        parent.postMessage("aib:section:{key}", "{base}");
-                    }}
-                }});
-                </script>"""
-            await route.fulfill(content_type="text/html", body=body, headers={
-                "Content-Security-Policy": f"frame-ancestors {base}", "X-Frame-Options": "DENY"})
-        elif not url.startswith(base + "/console/"):
-            await route.abort()
+        if not url.startswith(served + "/"):
+            external.append(url)
+            await route.fulfill(status=410)
+        elif "/api/studio/broker/projects" in url:
+            if not connected:
+                await route.fulfill(status=503, json={"detail": "Управление лимитами пока недоступно."})
+            elif route.request.method == "GET":
+                await route.fulfill(json=[project])
+            else:
+                calls.append(route.request.post_data_json)
+                if len(calls) == 1:
+                    project.update(version="1" * 64, daily_cost_cap_usd=4)
+                    await route.fulfill(status=409, json={"detail": "Лимиты уже изменены."})
+                else:
+                    project.update(calls[-1])
+                    await route.fulfill(json=project)
         elif "/api/studio/" in url:
             await studio_api(route)
-        elif "/api/stream" in url:
-            await route.fulfill(status=204)
         else:
-            response = await route.fetch(url=served + url[len(base):], max_redirects=0,
-                                         headers={"cookie": f"{session.CONSOLE_COOKIE}={console_token()}"})
-            await route.fulfill(response=response)
+            await route.continue_()
 
-    await page.route("**/*", intercept)
-    await page.goto(base + "/console/#broker-admin")
+    await context.route("**/*", intercept)
+    page = await context.new_page()
+    page.set_default_timeout(8500)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(served + "/console/#broker-admin")
     app = window(page, "broker")
     admin = app.locator("[data-view=broker-admin]")
-    frame = admin.locator("iframe")
-    await admin.get_by_text("Нет связи с AIbroker").wait_for()
-    assert await frame.is_hidden()
-    assert await admin.locator(".ba-bar a").get_attribute("href") == broker + "/dashboard/projects"
-    signed_in = True
+    await admin.get_by_text("Управление лимитами пока недоступно.").wait_for()
+    assert not await admin.locator("iframe, a[href*='/dashboard']").count()
+    await shot(page, f"{width}-broker-unavailable")
+    connected = True
     await admin.get_by_text("Повторить").click()
-    await frame.wait_for()
-    field = page.frame_locator("iframe[title='Управление AIbroker']").get_by_label("Demo")
-    await field.fill("draft")
+    daily = admin.locator("[name=daily_cost_cap_usd]")
+    await daily.fill("3.25")
     await app.locator("[data-section=pool]").click()
     await app.get_by_text("Пул ключей · 24").wait_for()
     await app.get_by_text("Управление в пульте").click()
-    assert await field.input_value() == "draft"
-    assert visits == [broker + "/dashboard/projects"] * 2
-    menu = admin.get_by_label("Раздел AIbroker")
-    assert await menu.locator("option").count() == 8
-    await menu.select_option("providers")
-    await frame.wait_for()
-    assert visits[-1] == broker + "/dashboard/providers"
+    await daily.wait_for()
+    assert await daily.input_value() == "3.25"
     assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
-    assert await frame.evaluate("e => e.clientHeight > 260")
-    assert not errors
-    await page.context.close()
+    await shot(page, f"{width}-broker-limits")
+    save = admin.get_by_role("button", name="Сохранить")
+    await save.click()
+    await admin.get_by_text("Лимиты уже изменены.").wait_for()
+    assert await daily.input_value() == "3.25" and await save.is_disabled()
+    page.once("dialog", lambda dialog: dialog.accept())
+    await admin.get_by_role("button", name="Обновить", exact=True).click()
+    await admin.locator(".bl-feedback small").wait_for()
+    assert await daily.input_value() == "4"
+    await daily.fill("")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    await save.click()
+    assert len(calls) == 1
+    page.once("dialog", lambda dialog: dialog.accept())
+    await save.click()
+    await admin.get_by_text("Лимиты сохранены").wait_for()
+    assert calls == [{"version": "0" * 64, "daily_cost_cap_usd": 3.25},
+                     {"version": "1" * 64, "daily_cost_cap_usd": None, "confirm_clear": True}]
+    menu = admin.get_by_label("Раздел AIbroker")
+    await menu.select_option("providers")
+    assert await admin.locator("a").get_attribute("href") == "https://aib.zapleo.com/dashboard/providers"
+    await admin.get_by_text("К лимитам").click()
+    await daily.wait_for()
+    assert not await admin.locator("iframe").count() and not external and not errors
+    await context.close()
