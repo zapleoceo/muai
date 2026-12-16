@@ -187,11 +187,11 @@ async def test_sparse_status_across_weeks(sqlite_db):
 
 async def test_inbox_owner_delivery_and_problem_filters(sqlite_db):
     now = utc_naive_now()
-    await add(sqlite_db, RoomTaskRow(room="main", task_id="delivery", title="Доставка",
+    await add(sqlite_db, RoomTaskRow(room="main", created_by="dot", task_id="delivery", title="Доставка",
                                     lease_holder="vera", lease_until=now + timedelta(minutes=5),
                                     status="in_progress", responsible="Acer_Office",
                                     waiting_until=now + timedelta(minutes=3), waiting_reason="квитанция доставки"),
-              RoomTaskRow(room="main", task_id="blocked", title="Блокировка",
+              RoomTaskRow(room="main", created_by="dot", task_id="blocked", title="Блокировка",
                           status="blocked", responsible="Dot", next_action="Проверить доступ"))
     active = await feed.inbox("", "open", "", "")
     assert active["counts"]["open"] == sum(active["counts"][k] for k in feed.TASK_FILTERS[1:]) == 2
