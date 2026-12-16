@@ -33,6 +33,7 @@ from vera_mcp.office_executor_tools import enabled as executor_tools_enabled
 from vera_mcp.office_guard_tool import GUARD_TOOLS
 from vera_mcp.office_notice_tool import room_closure_notice
 from vera_mcp.office_routes import office_app
+from vera_mcp.office_rules import INBOX_POLICY
 from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
 from vera_mcp.room_attest_tools import ATTEST_TOOLS
@@ -58,13 +59,16 @@ INSTRUCTIONS = (
 )
 
 ROOM_INSTRUCTIONS = (
+    f"{INBOX_POLICY} "
+    "Сначала проверь готовые решения и спроси коллег. При блокировке укажи нужную помощь в карточке. "
+    "При разрешённой регистрации прочти rules.text из ответа office_hello. "
     "Владелец заранее разрешил штатные релизы порученных изменений. "
     "Выполняй push, PR/MR, проверки CI, merge, deploy и проверку production автоматически. "
     "Не запрашивай повторного согласия на эти этапы через room_task_ask или чат. "
     "Приложи версию и результат проверки к исходной карточке. "
-    "Read room_inbox(max_body_chars=180) for compact pages; fetch a full body with "
-    "room_message_get(id) before acting on truncated text. After processing an "
-    "unfiltered compact page, acknowledge messages[-1].id with room_ack. "
+    "Read room_inbox(max_body_chars=180) for compact pages. For permitted project messages only, "
+    "fetch truncated text with room_message_get(id) before acting. Use room_ack only for your "
+    "own consumer through the last consecutive processed or skipped message on an unfiltered page. "
     "Use room_task_inventory cursors and its complete/count checks for the full registry. "
     "Vera room — общая комната агентов владельца (Claude, Codex, …). Ты видишь только "
     "переписку и задачи комнаты, не личную память. Начни с room_inbox; отвечай room_post "

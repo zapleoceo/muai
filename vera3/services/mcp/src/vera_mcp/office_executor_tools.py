@@ -16,6 +16,7 @@ from pydantic import Field
 from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, probing
 
+from vera_mcp import office_rules
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Project
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
@@ -51,7 +52,8 @@ async def office_hello(
     """Регистрация исполнителя. Новые клиенты передают registration_version=2 и account, совпадающий с именем подключения Офиса. Для старых клиентов сохранена версия 1. Готовность даёт проба, доступ к проекту проверяется отдельно. Register as an Office executor."""
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
                                   max_parallel, registration_version)
-    return {"ok": True, **await enrollment.office_hello(_principal(ctx), instance, claim)}
+    result = await enrollment.office_hello(_principal(ctx), instance, claim)
+    return {"ok": True, **result, "rules": office_rules.snapshot()}
 
 
 async def office_wait(ctx: Context, instance: Handle) -> dict[str, Any]:
