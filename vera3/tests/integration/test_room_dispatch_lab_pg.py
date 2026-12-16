@@ -325,6 +325,75 @@ async def _reconnect(conn):
             await worker
 
 
+async def _continuous(conn):
+    from unittest.mock import patch
+
+    from vera_shared.office.dispatch.lab import engine
+
+    await _new("deadline", project="Other")
+    await drain()
+    await conn.execute("""UPDATE dispatch_lab_decisions SET due=timezone('UTC',now()) - interval '1 second'
+                          WHERE task='deadline' AND source='created'""")
+    before = await _cursor(conn, "created")
+    msg, _ = await _message("continuous-input", "project request")
+    await _new("stream-0", refs=[{"kind": "source", "ref": "room-message:continuous-input"}])
+    count = 0
+    observed = {}
+    original = engine.decide_one
+
+    async def feed(**kw):
+        nonlocal count
+        if count and len(observed) < 4:
+            row = await conn.fetchrow(
+                """
+                SELECT
+                    (SELECT decided IS NOT NULL FROM dispatch_lab_decisions
+                      WHERE source='message' AND sid=$1) AS message,
+                    (SELECT through >= $1 FROM dispatch_lab_positions
+                      WHERE source='message') AS message_cursor,
+                    (SELECT through > $2 FROM dispatch_lab_positions
+                      WHERE source='created') AS created_cursor,
+                    EXISTS (SELECT 1 FROM room_messages WHERE room=$3 AND task_id='deadline'
+                        AND message_id LIKE 'lab-remind-%') AS reminder
+            """,
+                msg["id"],
+                before,
+                ROOM,
+            )
+            for key, done in row.items():
+                if done:
+                    observed.setdefault(key, count)
+        result = await original(**kw)
+        if result:
+            count += 1
+            if count < 32:
+                # Replenish before returning, so the queue never empties between decisions.
+                await _new(f"stream-{count}")
+        return result
+
+    # Exactly one call. No listener can help the worker continue between batches.
+    with patch.object(engine, "decide_one", feed):
+        await asyncio.wait_for(drain(), 15)
+    print(f"STREAM  observed before reads: {observed}, total decisions: {count}", flush=True)
+    assert count == 33
+    assert observed["message"] <= 2
+    assert max(observed[k] for k in ("message_cursor", "created_cursor", "reminder")) <= 8
+    assert (
+        await conn.fetchval(
+            """SELECT count(*) FROM room_messages WHERE room=$1
+        AND task_id='deadline' AND message_id LIKE 'lab-remind-%'""",
+            ROOM,
+        )
+        == 1
+    )
+    assert (
+        await conn.fetchval("""SELECT count(*) FROM dispatch_lab_decisions
+        WHERE source='created' AND task LIKE 'stream-%' AND outcome='assigned'""")
+        == 32
+    )
+    print("PASS  sustained created stream: message, both cursors and overdue receipt within batch")
+
+
 async def exercise(conn):
     require_fixture()
     await install_fixture()
@@ -334,6 +403,7 @@ async def exercise(conn):
     await _faults(conn)
     await _protected(conn)
     await _reconnect(conn)
+    await _continuous(conn)
 
 
 def test_room_dispatch_lab_pg(pg_schema_reset):

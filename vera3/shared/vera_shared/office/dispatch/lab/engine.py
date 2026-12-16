@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.messages import add_message
 from vera_shared.timeutil import utc_naive_now
 
@@ -15,16 +16,22 @@ from .requests import Classifier, fixture_topic, link_pending, receive
 from .schema import ROOM, SERVICE, Decision, Position, require_fixture
 
 SLA = timedelta(seconds=15)
+BATCH_SIZE = 8
 
 
-async def decide_one(*, pick: Picker = least_busy, classify: Classifier = fixture_topic) -> bool:
+async def decide_one(
+    *, pick: Picker = least_busy, classify: Classifier = fixture_topic, prefer_message: bool = False
+) -> bool:
     """One commit for decision + assignment + wake. Checkpoint intentionally separate."""
     require_fixture()
+    # Ascending source starts with created, descending starts with message.
+    # Either order can use the other stream when the preferred one is empty.
+    first = Decision.source.desc() if prefer_message else Decision.source.asc()
     async with get_session() as db:
         decision = await db.scalar(
             select(Decision)
             .where(Decision.decided.is_(None))
-            .order_by(Decision.source, Decision.sid)
+            .order_by(first, Decision.sid)
             .limit(1)
             .with_for_update(skip_locked=True)
         )
@@ -71,19 +78,37 @@ async def drain(*, now: datetime | None = None) -> datetime | None:
     """Replay queued rows even below a checkpoint (late commit). Return the next timer."""
     require_fixture()
     while True:
-        while await decide_one():
-            pass
+        exhausted = False
+        for turn in range(BATCH_SIZE):
+            if not await decide_one(prefer_message=bool(turn % 2)):
+                exhausted = True
+                break
+        # Never require an empty queue to persist progress or handle a deadline.
         await checkpoint()
         async with get_session() as db:
-            if await link_pending(db, now or utc_naive_now()):
-                continue
+            created = await link_pending(db, now or utc_naive_now())
         async with get_session() as db:
+            instant = now or utc_naive_now()
+            claimed = (
+                select(RoomTaskRow.task_id)
+                .where(
+                    RoomTaskRow.room == ROOM,
+                    RoomTaskRow.task_id == Decision.task,
+                    RoomTaskRow.lease_holder.is_not(None),
+                )
+                .exists()
+            )
             checks = await db.scalars(
                 select(Decision)
-                .where(Decision.receipt.in_(("waiting", "reminded")))
-                .order_by(Decision.sid)
+                .where(
+                    Decision.receipt.in_(("waiting", "reminded")),
+                    or_(Decision.due <= instant, claimed),
+                )
+                .order_by(Decision.due, Decision.sid)
                 .with_for_update(skip_locked=True)
             )
             for item in checks:
-                await check_receipt(db, item, now or utc_naive_now())
-            return await db.scalar(select(func.min(Decision.due)))
+                await check_receipt(db, item, instant)
+            if exhausted and not created:
+                return await db.scalar(select(func.min(Decision.due)))
+        # Full batch or a generated card: continue even if NOTIFY was coalesced.
