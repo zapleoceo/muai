@@ -413,16 +413,43 @@ export function financeView(root,ctx) {
     return div("block",pair(bold("AIbroker · Вера"),bold(money(broker.usd,"USD"))),
       note(date(broker.start)+" – "+date(broker.through)+" по UTC. Начисления сервиса показаны отдельно от списаний со счёта."));
   }
+  function proposalRow(item) {
+    const status=item.classification;
+    const kind=stopped(item)?status:item.kind;
+    const label={hold:"Удержание",declined:"Отказ",bill:"К оплате",transfer:"Перевод",
+      refund:"Возврат",income:"Доход",expense:"Расход",unknown:"Уточнить направление"}[kind]||kinds[kind]||"Сверить";
+    const outside=item.payer==="other"||item.account_owner==="other";
+    const direction=outside||status==="unverified"?"neutral":kind;
+    const sign=direction==="income"?"+ ":direction==="expense"?"− ":"";
+    const info=[date(item.day),item.source,item.possible_duplicate?"Возможный повтор":"",
+      outside?"Другой участник":""].filter(Boolean).join(" · ");
+    const text=status==="unverified"&&["expense","income"].includes(kind)?label+"?":label;
+    return btn(div("line",div("label",bold(text),h("small",{},info)),
+      div("value",sign+money(item.amount,item.currency)),h("span",{"aria-hidden":"true"},"›")),
+      ()=>edit(item,true),"fin-proposal",{"data-direction":direction,
+        "aria-label":"Сверить · "+text+" · "+money(item.amount,item.currency)+" · "+info});
+  }
+  function proposalPanel(coverage,firstPass) {
+    // All currencies remain visible even if the ledger has no entries in the selected currency.
+    return div("card fin-proposals",pair(title("Предложения за месяц"),coverage),
+      note("До подтверждения не входят в баланс. Выберите операцию для сверки."),
+      div("recent",...drafts.slice(0,4).map(proposalRow)),
+      pair(note("Последние операции · все валюты"),firstPass));
+  }
   function preview() {
     if(!drafts) return note(sourceError || "Ищем суммы и проверяем повторы…");
     const items=drafts.filter(r=>r.currency===code&&!r.possible_duplicate&&!stopped(r)&&r.classification!=="unverified"&&r.payer!=="other"&&r.account_owner!=="other");
-    if(!items.length) return note("Нет новых операций в "+code+". Выберите другую валюту или добавьте запись.");
+    if(!items.length) return drafts.length?note("По выбранной валюте нет предложений для предварительного расчёта."):null;
     const bySource=new Map();
     for (const r of items) bySource.set(r.source,(bySource.get(r.source)||0)+1);
-    const expense=items.filter(r=>r.kind==="expense");
-    const sum=expense.reduce((s,r)=>s+Number(r.amount),0);
+    function estimate(kind,label) {
+      const selected=items.filter(r=>r.kind===kind);
+      if(!selected.length)return null;
+      const sum=selected.reduce((total,r)=>total+Number(r.amount),0);
+      return div("metric fin-estimate",h("span",{},label),bold(money(sum,code)));
+    }
     return div("block",bold("Предварительно · "+code+" · операций "+items.length+(next?"+":"")),
-      expense.length>0 && div("metric total",h("span",{},"Возможные расходы"),bold(money(sum,code))),
+      estimate("income","Возможные доходы"),estimate("expense","Возможные расходы"),
       ...[...bySource].sort((a,b)=>b[1]-a[1]).map(([key,n])=>
         div("category",pair(key,bold(String(n))),bar(n,items.length,key))),
       note("Без возможных повторов. Подтвердите записи, чтобы учесть их в остатках."));
@@ -437,18 +464,21 @@ export function financeView(root,ctx) {
       ? note("Бюджет · нет разрешённых источников. Доступен ручной журнал.") : null;
     const openCount=due.filter(r=>r.day<data.today).length;
     const firstPass=btn("Разобрать историю",history,"ghost");
-    if (!s) return div("split",card(title("Сверка по источникам"),
-      note("Нет подтверждённых операций в "+code+". Остаток бюджета пока не рассчитан."),preview(),coverage,notice,firstPass,
+    const proposals=drafts?.length?proposalPanel(coverage,firstPass):null;
+    const layout=(metrics,...sections)=>div("overview",metrics,proposals,...sections);
+    if (!s) return layout(null,div("split",card(title("Сверка по источникам"),
+      note("Нет подтверждённых операций в "+code+". Остаток бюджета пока не рассчитан."),preview(),
+      !proposals&&coverage,notice,!proposals&&firstPass,
       pair(btn("Начальный остаток",()=>add("opening")),btn("Добавить расход",()=>add("expense")))),
-      card(title("Начисления и операции"),service(),...((drafts||[]).slice(0,3).map(r=>line(r,true)))));
+      card(title("Начисления сервиса"),service())));
     const budget=s.left!=null;
     const left=budget ? sum(Number(s.left)<0?"Сверх бюджета":"Остаток бюджета",Math.abs(Number(s.left)),"total") :
       sum("Разница",s.net,"total");
-    return div("overview",div("metrics",sum("Потрачено",s.expense,"minus"),left,sum("Доходы",s.income,"plus")),
+    return layout(div("metrics",sum("Потрачено",s.expense,"minus"),left,sum("Доходы",s.income,"plus")),
       !budget&&pair(note("Общий бюджет на месяц не задан."),btn("Задать лимит",()=>add("budget"),"ghost")),
       div("split",monthly(s,code,jump),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("plan"),"ghost")),
         openCount>0&&div("warning","Просрочено · "+openCount),
-        list(due.slice(0,3),"Неисполненных платежей нет."),coverage,notice,firstPass)),
+        list(due.slice(0,3),"Неисполненных платежей нет."),!proposals&&coverage,notice,!proposals&&firstPass)),
       div("split",card(pair(title("Счета"),btn("Перевод",()=>add("transfer"),"ghost")),
         ...s.accounts.map(a=>pair(a.account||"Без счёта",bold(money(a.balance,code)))),
         note("Остатки рассчитаны по записям по конец выбранного месяца, без будущих списаний."),
@@ -474,16 +504,16 @@ export function financeView(root,ctx) {
       {month:"long",year:"numeric",timeZone:"UTC"}).replace(/ г\.$/,"");
     const periodPicker = h("label",{class:"fin-month"},h("span",{},stamp),icon("down",14),period);
     period.onclick=()=>period.showPicker?.();
-    page.replaceChildren(div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
+    page.replaceChildren(...[div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
       div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
       div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
       tab==="home"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
         data.balances=resp;code=newCode;draw();
       }}),
       tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),
-      drafts?.length>0&&tab==="home"&&btn("Неразобрано · "+drafts.length+(next?" +":""),history,"fin-remaining"),
       sourceError&&tab!=="review"&&div("warning",sourceError),
-      ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]());
+      ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]()
+    ].filter(Boolean));
   }
   function repaint() {
     if (editing || ["plan","budget","history"].includes(tab)) return;
