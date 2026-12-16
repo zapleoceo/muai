@@ -35,7 +35,8 @@ async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
     now = utc_naive_now()
     async with get_session() as s:
         waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
-                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
+                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH,
+                                               shadow_due=True)
     written = 0
     for task in waiting:
         written += await _record_due(router, task)

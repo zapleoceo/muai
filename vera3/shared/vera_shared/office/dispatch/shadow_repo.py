@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow, OfficeTaskDispatchRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch.schedule import ROUND_OFFSETS_S
 
 START_EPOCH = 1
 WAITING_STATUSES = ("open", "in_progress")  # blocked ждёт решения, не исполнителя
@@ -26,14 +27,30 @@ class Candidate:
 
 
 async def candidates(s: AsyncSession, *, room: str, since: datetime, now: datetime,
-                     dispatcher_agent: str, limit: int) -> list[Candidate]:
-    """Ждущие задачи окна без исполнителя: свободные или у старого диспетчера."""
-    free = or_(RoomTaskRow.lease_holder.is_(None), RoomTaskRow.lease_until.is_(None),
-               RoomTaskRow.lease_until <= now, RoomTaskRow.lease_holder == dispatcher_agent)
-    rows = (await s.execute(select(RoomTaskRow).where(
-        RoomTaskRow.room == room, RoomTaskRow.status.in_(WAITING_STATUSES),
-        RoomTaskRow.created_at >= since, free,
-    ).order_by(RoomTaskRow.created_at).limit(limit))).scalars().all()
+                     dispatcher_agent: str, limit: int, shadow_due: bool = False) -> list[Candidate]:
+    """Только в тени отсекаем до LIMIT задачи без пропущенных или новых раундов."""
+    task = RoomTaskRow
+    free = or_(task.lease_holder.is_(None), task.lease_until.is_(None),
+               task.lease_until <= now, task.lease_holder == dispatcher_agent)
+    query = select(task).where(
+        task.room == room, task.status.in_(WAITING_STATUSES), task.created_at >= since, free,
+    ).order_by(task.created_at)
+    if shadow_due:
+        dispatch, decision = OfficeTaskDispatchRow, OfficeDispatchShadowRow
+        epoch = func.coalesce(dispatch.offer_epoch, START_EPOCH)
+        thresholds = [(task.created_at <= now - timedelta(seconds=seconds), number)
+                      for number, seconds in enumerate(ROUND_OFFSETS_S, 1)]
+        due = case(*reversed(thresholds), else_=0)
+        # Уникальный индекс (room, task_id, offer_epoch, round) покрывает подсчёт.
+        # Более поздний раунд не должен скрыть пропуск в уже наступивших.
+        recorded = select(func.count()).where(
+            decision.room == task.room, decision.task_id == task.task_id,
+            decision.offer_epoch == epoch, decision.round <= due,
+        ).correlate(task, dispatch).scalar_subquery()
+        query = query.outerjoin(dispatch, and_(
+            dispatch.room == task.room, dispatch.task_id == task.task_id,
+        )).where(recorded < due).order_by(task.task_id)
+    rows = (await s.execute(query.limit(limit))).scalars().all()
     return [Candidate(r.room, r.task_id, r.project, r.created_at,
                       r.lease_holder if r.lease_until and r.lease_until > now else None)
             for r in rows]
