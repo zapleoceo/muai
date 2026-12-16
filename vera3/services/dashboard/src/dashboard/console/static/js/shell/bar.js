@@ -3,7 +3,7 @@
 import { editAgent } from "../../studio/agents.js";
 import { newTask } from "../../studio/office.js";
 import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../../studio/ui.js";
-import { APPS } from "../apps.js";
+import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";
 import { signOut } from "../signout.js";
@@ -36,7 +36,7 @@ export function topBar(ctx) {
     function filter() {
       const term = q.value.toLowerCase().trim();
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
-        app.sections.map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
+        menuSections(id, ctx.agents.some(a => a.active)).map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
       const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
         ...sessions.map(({ label }) => [label, "exec", () => {
           ctx.openExecutor(label);

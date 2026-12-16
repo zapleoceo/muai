@@ -1,9 +1,10 @@
 /** Сессии Офиса в общем справочнике Агентов. Метка подключения не определяет руководителя. */
+import { details } from "../../studio/agent-data.js";
 import { bars } from "../charts.js";
 import { agentColor, agentName } from "../ui.js";
 import { box, button, h, icon, modal, span, stamp, sub } from "../../studio/ui.js";
 
-function placement(session) {
+export function placement(session) {
   if (session.machine) return session.machine;
   // Имена старых клиентов — только подсказка, а не запись реестра устройств.
   const parts = (session.session || "").toLowerCase().split(/[_ .-]+/);
@@ -34,16 +35,19 @@ function workList(ctx, e) {
     () => ctx.task(task.room, task.task_id), "record", "tasks")));
 }
 
-export function passport(ctx, e) {
+export function passport(ctx, e, registration, pulse) {
+  const { model, served } = details(registration || e);
   const principal = agentName(e.agent);
   modal(e.label || e.session || principal, box("stack ag-passport",
-    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(status(e), "tag " + (e.online ? "ok" : ""))),
+    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(pulse || status(e), "tag " + ((pulse ? pulse === "На связи" : e.online) ? "ok" : ""))),
     facts([["Сессия", e.session || "Без имени"], ["Подключение", principal],
       ["Окружение", e.runtime || "Офис · клиент не указан"], ["Устройство или облако", placement(e)],
       ["Источник статуса", e.tasks.length ? "Аренда задачи" : "Активность в Офисе"],
+      ["Модель", model || "Модель не сообщена"], ["Ответила фактически", served || "Нет данных"],
       ["Остаток квоты провайдера", "Нет данных"],
       ["Активность", e.last_seen_at ? stamp(e.last_seen_at) : "Нет отметки"],
       ["Закрыто за 7 дней", String(e.done_7d)]]),
+    registration && registrationNode(registration),
     h("h3", {}, "Задачи"), workList(ctx, e)));
 }
 
@@ -57,30 +61,39 @@ const registrySource = {
   report: "Самоотчёт сессии", registry: "Реестр Офиса",
 };
 
+const reports = { exhausted: "По отчёту исчерпана", low: "По отчёту на исходе", ok: "Ограничений не заявлено" };
+export function quotaReport(r) {
+  return reports[r?.quota_report];
+}
+
 export function registrationNode(r) {
   const status = registryStatus[r.status] || "Нет данных";
   const source = registrySource[r.status_source] || "Нет данных";
-  const reports = { exhausted: "По отчёту исчерпана", low: "По отчёту на исходе", ok: "Ограничений не заявлено" };
-  function details() {
-    modal(r.label, box("stack ag-passport", h("h3", {}, "Паспорт экземпляра"),
+  return h("button", {
+    class: "ag-node", type: "button", "data-registration": r.reference,
+    "data-state": r.status === "ready" ? "online" : r.status, onclick: () => registrationPassport(r),
+  }, span(icon("exec", 17), "ag-avatar"), box("ag-name", h("b", {}, r.label),
+    sub([agentName(r.principal), r.reference].join(" · ")), sub(status + " · " + source)),
+  icon("next", 14));
+}
+
+export function registrationPassport(r) {
+  const { model, served } = details(r);
+  const status = registryStatus[r.status] || "Нет данных";
+  const source = registrySource[r.status_source] || "Нет данных";
+  modal(r.label, box("stack ag-passport", h("h3", {}, "Паспорт экземпляра"),
       facts([["Экземпляр", r.reference], ["Подключение", agentName(r.principal)],
         ["Подтверждённая учётка", r.account || "Не подтверждена"], ["Статус", status],
         ["Источник статуса", source], ["Последняя отметка", stamp(r.last_seen_at)],
         ...(r.ready_until ? [["Готовность до", stamp(r.ready_until)]] : []),
         ["Окружение", r.runtime], ["Устройство или облако", r.machine],
+        ["Модель", model || "Модель не сообщена"], ["Ответила фактически", served || "Нет данных"],
         ["Остаток квоты провайдера", "Нет данных"],
         ...(reports[r.quota_report] ? [["Самоотчёт о квоте", reports[r.quota_report]]] : [])]),
       h("h3", {}, "Проекты"),
       facts([["Заявлены сессией", r.claimed_projects.join(", ") || "Нет заявок"],
         ["Доступ подтверждён", r.verified_projects.join(", ") || "Нет подтверждения"]]),
       sub("Готовность и доступ проверяются отдельно. Назначения и аренды видны в активности Офиса.")));
-  }
-  return h("button", {
-    class: "ag-node", type: "button", "data-registration": r.reference,
-    "data-state": r.status === "ready" ? "online" : r.status, onclick: details,
-  }, span(icon("exec", 17), "ag-avatar"), box("ag-name", h("b", {}, r.label),
-    sub([agentName(r.principal), r.reference].join(" · ")), sub(status + " · " + source)),
-  icon("next", 14));
 }
 
 export function sessionNode(ctx, e, grouped = false) {

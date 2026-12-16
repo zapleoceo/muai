@@ -1,6 +1,7 @@
 /** Агенты: штат, карточка сотрудника, структура, коннекторы и правила департамента. */
 import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "./ui.js";
 import {budget,control} from "./center.js";
+import {roles} from "./roles.js";
 import {teamMap} from "./team-map.js";
 import {facts} from "../js/views/executors.js";
 import {departmentView,dutyPanel,toolPanel} from "./department.js";
@@ -122,12 +123,13 @@ function policies(ctx,data){
 }
 
 export async function teamView(ctx,section){
-  if(section==="department"||section==="people")return teamMap(ctx,section);
+  if(["department","disconnected","people"].includes(section))return teamMap(ctx,section);
   if(section==="org"){
-    const queue=await ctx.load("queue?tab=active");
+    const [queue]=await Promise.all([ctx.load("queue?tab=active"),ctx.teamData().catch(()=>null)]);
     return box("pad ag-team",h("h1",{},"Структура по проектам"),structure(ctx,queue));
   }
-  if(["duties","dispatch","tools","knowledge"].includes(section))return departmentView(ctx,section);
+  if(section==="duties")return roles(ctx);
+  if(["dispatch","tools","knowledge"].includes(section))return departmentView(ctx,section);
   const data=await ctx.teamData();
   return ({access,policy:policies})[section]?.(ctx,data)??flowView(ctx,section,data);
 }

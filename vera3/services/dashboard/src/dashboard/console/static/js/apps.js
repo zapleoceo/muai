@@ -81,10 +81,9 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["department", "Структура", "overview"], ["people", "Участники", "team"], ["org", "Проекты", "zones"],
-      ["dispatch", "Журнал агентов", "jobs"], ["duties", "Обязанности", "links"],
-      ["tools", "Инструменты", "settings"], ["knowledge", "Центр правды", "links"],
-      ["flows", "Процессы", "links"],
+      ["department", "Команда", "team"], ["disconnected", "Отключились", "clock"],
+      ["people", "Участники", "overview"], ["org", "Проекты", "zones"],
+      ["duties", "Роли и дежурства", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
@@ -117,15 +116,24 @@ export const APPS = {
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
   sla: "tasks", events: "settings",
-  people: "department", org: "department", policy: "department", access: "tools",
-  schedule: "flows", approvals: "flows", log: "flows", assignment: "models",
+  disconnected: "department", people: "department", org: "department", assignment: "models",
   processing: "sources", hublog: "hub", connected: "hub",
 };
 export const parentOf = key => PARENT[key] ?? key;
 
-export const appOf = (section) => Object.keys(APPS).find((id) => APPS[id].sections.some(([key]) => key === section));
+// Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
+const legacyTeam = [
+  ["dispatch", "Журнал агентов", "jobs"], ["tools", "Инструменты", "settings"],
+  ["knowledge", "Центр правды", "links"], ["flows", "Процессы", "links"],
+];
+const studioOnly = new Set(["schedule", "approvals", "access", "policy", "log"]);
+export const menuSections = (id, enabled) => APPS[id].sections.filter(
+  ([key]) => id !== "team" || enabled || !studioOnly.has(key));
 
-export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section);
+export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section)
+  ?? (id === "team" ? legacyTeam.find(([key]) => key === section) : undefined);
+
+export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, section));
 
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {

@@ -6,7 +6,7 @@ import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, toast } from "./ui.js";
 
 const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department"];
+const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department", "disconnected"];
 const STILL_SECTIONS = ["models", "hublog", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).
@@ -43,6 +43,7 @@ export function studioContext(desk, { task }) {
     const catalog = data.agents.map(splitAgent);
     const hidden = data.templates || { agents: [], plans: [] };
     ctx.agents = catalog.filter(a => !hidden.agents.includes(a.agent_def_id));
+    ctx.studioMenu(ctx.agents.some(a => a.active));
     const plans = data.plans.filter(p => !hidden.plans.includes(p.id));
     ctx.team = { ...data, agents: ctx.agents, plans, catalog, allPlans: data.plans,
       scheduler_enabled: schedulerEnabled(data, settings) };

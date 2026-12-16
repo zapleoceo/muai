@@ -3,7 +3,7 @@
  * заголовок и тянется за угол, место помнит браузер; уже — окно во весь стол, разделы строкой.
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
 import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../../studio/ui.js";
-import { APPS, appOf, parentOf, sectionOf } from "../apps.js";
+import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 
 const NARROW = 851;
@@ -23,7 +23,7 @@ export function desktop({ render, mount, onChange }) {
   const stage = document.getElementById("stage");
   let active = null;
   const state = {
-    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible,
+    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible, studioMenu,
     focus: () => active, section: () => wins.get(active)?.section,
   };
 
@@ -103,6 +103,29 @@ export function desktop({ render, mount, onChange }) {
     }
   }
 
+  let studioEnabled = false;
+  function fillMenu(w) {
+    const sections = menuSections(w.id, studioEnabled);
+    for (const item of w.side.querySelectorAll("[data-section]")) item.remove();
+    w.sections.replaceChildren();
+    for (const [key, label, sym] of sections) {
+      const item = button(label, () => open(w.id, key), "item", sym);
+      item.dataset.section = key;
+      if (parentOf(key) !== key) item.classList.add("nested");
+      w.side.append(item);
+      w.sections.append(h("option", { value: key }, label));
+    }
+    w.sections.value = w.section;
+    highlight(w);
+  }
+
+  function studioMenu(enabled) {
+    if (studioEnabled === enabled) return;
+    studioEnabled = enabled;
+    const team = wins.get("team");
+    if (team) fillMenu(team);
+  }
+
   function create(id) {
     const app = APPS[id];
     const w = {
@@ -123,15 +146,8 @@ export function desktop({ render, mount, onChange }) {
     const sections = box("section-strip", w.side);
     w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
     w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
-    for (const [key, label, sym] of app.sections) {
-      const item = button(key === "department" ? "Команда" : label, () => open(id, key), "item", sym);
-      item.dataset.section = key;
-      if (parentOf(key) !== key) item.classList.add("nested");
-      w.side.append(item);
-    }
-    // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
-    w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
-      ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
+    w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) });
+    fillMenu(w);
     if (app.sections.length === 1) sections.hidden = true;
     sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
