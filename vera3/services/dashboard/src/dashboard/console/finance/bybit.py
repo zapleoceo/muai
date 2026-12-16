@@ -120,7 +120,7 @@ class _Reader:
             result["errors"].append("portfolio")
         try:
             wallet = await self.query(_WALLET, accountType="UNIFIED")
-            unified, = [a for a in _rows(wallet["list"]) if a["accountType"] == "UNIFIED"]
+            unified, = (a for a in _rows(wallet["list"]) if a["accountType"] == "UNIFIED")
             result.update(scope="unified", total_usd=_amount(unified["totalEquity"]))
         except _FAILURES:
             result["errors"].append("unified")
