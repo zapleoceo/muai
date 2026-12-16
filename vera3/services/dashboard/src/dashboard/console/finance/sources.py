@@ -33,9 +33,10 @@ SIGNALS = (
     ("receivable", r"мне долж(?:ен|на|ны)|должн(?:ик|ица)|owes me"),
     ("payable", r"я долж(?:ен|на)|мой долг|i owe"),
     ("bill", r"к оплате|оплатить до|сч[её]т на оплату|срок оплаты|payment due|due date|amount due|invoice due"),
-    ("income", r"зачисл|поступлен|получил[аи]? перевод|credited|payment received|tiền vào|ghi có|nhận tiền|\+\s*[0-9]"),
+    ("income", r"входящий перевод|received (?:a )?transfer|incoming transfer|credit amount|amount credited|зачисл|поступлен|получил[аи]? перевод|credited|payment received|tiền vào|ghi có|nhận tiền"),
     ("expense", r"списан|оплатил|оплачен|потратил|покупка|чек за|плат[её]ж|перев[её]л|перевод|"
-                r"paid|receipt|charged|purchase|payment|debited|spent|transaction|thanh toán|ghi nợ|chuyển tiền|giao dịch|-\s*[0-9]"),
+                r"paid|receipt|charged|purchase|payment|debited|spent|transaction|thanh toán|ghi nợ|chuyển tiền|giao dịch|debit amount|outgoing transfer|tiền ra"),
+    ("unknown", r"[+−-]\s*(?:[0-9]|" + CODES + r")"),
     ("bill", r"invoice|сч[её]т за|надо оплатить"),
     ("expense", r"удержан|холд|заблокирова|отклон[её]н|on hold|authorization|declined|tạm giữ|từ chối"),
 )
@@ -43,7 +44,7 @@ PATTERNS = [(k, re.compile(p, re.I)) for k, p in SIGNALS]
 SENSITIVE = re.compile(r"\b(?:otp|pin|cvv|cvc)\b|одноразов|код подтверждения|verification code|mã xác thực", re.I)
 SKIP = re.compile(r"unsubscribe|отписаться|промокод|скидк[аи]|promo code", re.I)
 MASK = re.compile(r"(?<!\w)(?:\d[ -]?){9,19}(?!\d)|[^\s@]+@[^\s@]+|https?://\S+")
-TITLES = {"refund": "Возврат", "income": "Поступление", "expense": "Расход", "bill": "К оплате",
+TITLES = {"unknown": "Уточнить направление", "refund": "Возврат", "income": "Поступление", "expense": "Расход", "bill": "К оплате",
           "payable": "Я должен", "receivable": "Мне должны", "transfer": "Перевод"}
 
 
@@ -178,6 +179,53 @@ def _proof(reference: str, kind: str, currency: str, amount: Decimal) -> str:
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+BALANCE = re.compile(
+    r"(?:balance|остаток|баланс|số dư|so du|лимит|limit|доступно|available funds)"
+    r"(?:\s+(?:after transaction|после операции|khả dụng|hiện tại))?\s*[:=]?\s*$", re.I)
+CREDIT = re.compile(r"\bcredit(?:ed)?\s+amount\b|\bamount credited\b|ghi có|tiền vào|входящий перевод|incoming transfer", re.I)
+DEBIT = re.compile(r"\bdebit(?:ed)?\s+amount\b|\bamount debited\b|ghi nợ|tiền ra|исходящий перевод|outgoing transfer", re.I)
+SIGNED = re.compile(r"(?<![\w./:+-])([+−-])[ \t]*$")
+GENERIC = re.compile(r"\btransaction\b|giao dịch|\bpayment\b|перевод|плат[её]ж", re.I)
+OUT = re.compile(r"списан|покупка|оплатил|оплачен|потратил|перев[её]л|charged|debited|purchase|paid|spent|thanh toán|chuyển tiền", re.I)
+
+
+def _direction(before: str, local: str, subject: str) -> str | None:
+    # A sign belongs only to its own money token. Never infer it from a phone,
+    # date, reference or an unrelated line of the bank notification.
+    sign = SIGNED.search(before)
+    label = before.rstrip().split("\n")[-1]
+    incoming, outgoing = bool(CREDIT.search(label)), bool(DEBIT.search(label))
+    for primary, context in ((True, local), (False, subject)):
+        kinds = [k for k, rx in PATTERNS if k != "unknown" and rx.search(context)]
+        if kinds and kinds[0] in ("transfer", "refund", "bill", "receivable", "payable"):
+            return kinds[0]
+        if primary and (sign or incoming or outgoing):
+            if sign:
+                incoming |= sign[1] == "+" or "income" in kinds
+                outgoing |= sign[1] != "+" or bool(OUT.search(local))
+            if incoming and outgoing:
+                return "unknown"
+            return "income" if incoming else "expense"
+        if "income" in kinds:
+            return "unknown" if OUT.search(context) else "income"
+        if kinds and (not GENERIC.search(context) or OUT.search(context) or CONFIRM.search(context)
+                      or HOLD.search(context) or DECLINE.search(context)):
+            return kinds[0]
+    return "unknown" if GENERIC.search(local + " " + subject) else None
+
+
+def _transfer_pair(body: str, subject: str, matches: list[re.Match]) -> bool:
+    """One two-sided bank receipt, not two independent ledger entries."""
+    if len(matches) != 2 or not re.search(r"transfer|chuyển (?:tiền|khoản)|перевод", subject, re.I):
+        return False
+    first, second = matches
+    if parse_money(first) != parse_money(second):
+        return False
+    left = body[:first.start()][-100:]
+    right = body[first.end():second.start()][-100:]
+    return bool((DEBIT.search(left) and CREDIT.search(right)) or (CREDIT.search(left) and DEBIT.search(right)))
+
+
 def extract(row: dict, chats: set[str]) -> list[dict]:
     if (row["source"], row["account"]) not in _scope():
         return []
@@ -194,21 +242,35 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
     pos = -1
     for body, attachment in _parts(row):
         unsafe = SENSITIVE.search(body) or SKIP.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
-        for match in MONEY.finditer(body):
+        matches = list(MONEY.finditer(body))
+        pair = _transfer_pair(body, subject, matches)
+        # Preserve original match positions: saved proposals use evt-<event>-<position>.
+        for index, match in enumerate(matches):
             pos += 1
             money = parse_money(match)
-            if unsafe or not money:
+            if unsafe or not money or (pair and index):
                 continue
-            before = body[max(0, match.start()-95):match.start()]
-            if re.search(r"(?:balance|остаток|баланс|số dư|лимит|limit)\s*[:=]?\s*$", before, re.I):
+            left = matches[index-1].end() if index else 0
+            right = matches[index+1].start() if index+1 < len(matches) else len(body)
+            before = body[max(left, match.start()-95):match.start()]
+            after = body[match.end():min(right, match.end()+90)]
+            if match["suffix"] and re.match(r"\w", body[match.end():match.end()+1]):
                 continue
-            nearby = before.split("\n")[-1] + body[match.start():match.end()+90].split("\n")[0]
-            context = nearby + " " + subject
-            if not any(rx.search(context) for _, rx in PATTERNS):
-                context += " " + body[:100]
-            kind = next((k for k, rx in PATTERNS if rx.search(context)), None)
+            if BALANCE.search(before):
+                continue
+            line = before.rstrip().split("\n")[-1]
+            nearby = line + " " + match[0] + after.split("\n")[0]
+            local = line + " " + (after.split("\n")[0] if index+1 == len(matches) else "")
+            if not index and not any(rx.search(local) for k, rx in PATTERNS if k != "unknown"):
+                local = before + " " + local
+            kind = _direction(before, local, subject)
+            if pair:
+                kind = "transfer" if any(rx.search(subject) for k, rx in PATTERNS if k == "transfer") else "unknown"
+            if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
+                kind = _direction("", body[:matches[0].start()][-95:], subject)
             if not kind:
                 continue
+            context = local + " " + subject
             cur, amount = money
             tail = body[match.end():match.end()+90].split("\n")[0]
             following = MONEY.search(tail)
@@ -217,6 +279,10 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
                 ref = REFERENCE.search(before.split("\n")[-1])
             reference = ref[1] if ref else str(meta.get("transaction_id") or "").strip()
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
+            if kind == "unknown":
+                status = "unverified"
+            elif kind in ("income", "expense") and (CREDIT.search(line) or DEBIT.search(line)):
+                status = "receipt"
             if DECLINE.search(context):
                 status = "declined"
             elif HOLD.search(context):
@@ -225,6 +291,10 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             payer = "other" if OTHER_PAYER.search(context) else _party(meta.get("payer"))
             key = f"evt-{row['id']}-{pos}"
             reason = [REASONS[status]]
+            if pair and kind == "unknown" and status == "unverified":
+                reason = ["В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
+            elif kind == "unknown":
+                reason.append("Выберите направление по выписке")
             if owner == "other" or payer == "other":
                 reason.append("Чужой счёт или другой плательщик, исключено из личного баланса")
             elif owner == "unknown" or payer == "unknown":

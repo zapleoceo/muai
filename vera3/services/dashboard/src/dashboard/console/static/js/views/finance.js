@@ -105,8 +105,13 @@ function editor(record, draft, data, save, back, undo) {
   const currency = val => input(val, {maxLength:3,pattern:"[A-Za-z]{3}",placeholder:"USD"});
   const cur = currency(record.currency), toCur = currency(record.target_currency);
   cur.required = true;
-  const kind = choose(kinds,record.kind,{"aria-label":"Тип"});
+  const unclear = record.kind==="unknown";
+  const kind = choose(unclear ? {"":"Выберите направление",...kinds} : kinds,
+    unclear ? "" : record.kind,{"aria-label":"Тип",required:true});
   const name = input(record.title,{required:true,maxLength:160,placeholder:"На что или от кого"});
+  if (unclear) kind.addEventListener("change",()=>{
+    if (name.value===record.title) name.value="";
+  });
   const day = input(record.day,{type:"date",required:true});
   const account = input(record.account,{placeholder:"Название без номера карты"});
   const target = input(record.target);
@@ -289,7 +294,7 @@ export function financeView(root,ctx) {
   function line(r,draft=false) {
     const due = plans.includes(r.kind) && !r.settled;
     const late = due && r.day<data.today;
-    const detail = [kinds[r.kind],r.category,r.account,r.source,date(r.day),
+    const detail = [kinds[r.kind]||"Уточнить направление",r.category,r.account,r.source,date(r.day),
       r.repeat==="monthly" ? "Ежемесячно" : "",
       (due||r.settled||!personal(r)) ? "Владелец счёта · "+parties[r.account_owner||"self"]+" · Плательщик · "+parties[r.payer||"self"] : "",
       !personal(r) && !draft ? "Вне баланса" : "",
