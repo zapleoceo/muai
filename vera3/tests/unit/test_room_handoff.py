@@ -75,11 +75,12 @@ async def test_decline_and_cancel_clear_pending_and_keep_the_sender(sqlite_db):
     t = await handoff.decline(room="main", task_id="H1", agent="codex", reason="занят")
     assert (t["pending_handoff_to"], t["lease_holder"], t["fencing_token"]) == (
         None, "claude", 1)
-    await handoff.offer(room="main", task_id="H1", agent="claude", fencing_token=1,
-                        to_agent="codex")
+    repeated = await handoff.offer(room="main", task_id="H1", agent="claude", fencing_token=1,
+                                   to_agent="codex")
     with pytest.raises(StaleLease):
         await handoff.cancel(room="main", task_id="H1", agent="codex", fencing_token=1)
-    t = await handoff.cancel(room="main", task_id="H1", agent="claude", fencing_token=1)
+    t = await handoff.cancel(room="main", task_id="H1", agent="claude", fencing_token=1,
+                             offer_id=repeated["offer_id"])
     assert t["pending_handoff_to"] is None
     evs = await task_progress.history(room="main", task_id="H1", since_id=None, limit=50)
     actions = [e["data"]["action"] for e in evs if e["kind"] == "handoff_offer"]
@@ -112,3 +113,47 @@ async def test_accept_rejected_for_done_cancelled_and_paused(sqlite_db):
                 (await s.get(RoomTaskRow, ("main", tid))).status = how
         with pytest.raises(handoff.HandoffError, match=how):
             await handoff.accept(room="main", task_id=tid, agent="codex")
+
+
+async def test_retry_identifies_the_offer_and_notifies_original_creator(sqlite_db):
+    await held()
+    params = {"room": "main", "task_id": "H1", "agent": "claude", "fencing_token": 1}
+    target = {"room": "main", "task_id": "H1", "agent": "codex"}
+    old = await handoff.offer(**params, to_agent="codex")
+    await handoff.decline(**target, offer_id=old["offer_id"])
+    new = await handoff.offer(**params, to_agent="codex")
+    assert old["offer_id"] != new["offer_id"]
+    for fn in (handoff.accept, handoff.decline):
+        for stale in (None, old["offer_id"]):
+            with pytest.raises(handoff.HandoffError, match="offer_id"):
+                await fn(**target, offer_id=stale)
+    await handoff.accept(**target, offer_id=new["offer_id"], session="receiver")
+    with pytest.raises(handoff.HandoffError):
+        await handoff.accept(**target, offer_id=new["offer_id"])
+    onward = await handoff.offer(**target, fencing_token=2, to_agent="other")
+    await handoff.accept(room="main", task_id="H1", agent="other", offer_id=onward["offer_id"])
+    items, _ = await messages.inbox(agent="claude", room="main", consumer="default",
+                                    limit=10, since_id=None)
+    receipts = [m for m in items if m["status"] == "info" and m["message_id"].startswith("accepted-")]
+    assert [m["in_reply_to"] for m in receipts] == [new["offer_id"], onward["offer_id"]]
+    assert [m["from"] for m in receipts] == ["codex", "other"]
+    assert all(m["to"] == "claude" for m in receipts)
+    assert "receiver" in receipts[0]["body"] and "№2" in receipts[0]["body"]
+
+
+async def test_accept_rolls_back_when_receipt_fails(sqlite_db, monkeypatch):
+    await held()
+    item = await handoff.offer(room="main", task_id="H1", agent="claude", fencing_token=1,
+                               to_agent="codex")
+
+    async def fail_receipt(*args, **kwargs):
+        raise RuntimeError("synthetic error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(handoff, "add_message", fail_receipt)
+        with pytest.raises(RuntimeError, match="synthetic error"):
+            await handoff.accept(room="main", task_id="H1", agent="codex", offer_id=item["offer_id"])
+    task = await handoff.accept(room="main", task_id="H1", agent="codex", offer_id=item["offer_id"])
+    assert task["fencing_token"] == 2
+    events = await task_progress.history(room="main", task_id="H1", since_id=None, limit=50)
+    assert len([e for e in events if e["kind"] == "handoff_accept"]) == 1

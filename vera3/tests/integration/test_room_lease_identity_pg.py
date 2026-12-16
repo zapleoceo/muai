@@ -233,3 +233,24 @@ async def test_next_task_binds_the_lease_to_the_instance(pg_db):
     with pytest.raises(StaleLease):
         await update(room=ROOM, task_id=TASK, agent="claude",
                      fencing_token=got["fencing_token"], note="b", instance=b["instance"])
+
+
+async def test_one_handoff_receipt_for_two_accepting_instances(pg_db):
+    from vera_shared.room import handoff, messages, tasks
+
+    origin = await _hello()
+    first, second = await _hello("dot"), await _hello("dot")
+    for index in range(10):
+        tid = TASK + str(index)
+        await tasks.claim(room=ROOM, task_id=tid, agent="claude", lease_seconds=600, instance=origin["instance"])
+        item = await handoff.offer(room=ROOM, task_id=tid, agent="claude", fencing_token=1,
+                                   instance=origin["instance"], to_agent="dot")
+        results = await asyncio.gather(*(
+            handoff.accept(room=ROOM, task_id=tid, agent="dot", instance=peer["instance"],
+                           offer_id=item["offer_id"]) for peer in (first, second)
+        ), return_exceptions=True)
+        assert sum(isinstance(r, handoff.HandoffError) for r in results) == 1
+        assert sum(isinstance(r, dict) and r["fencing_token"] == 2 for r in results) == 1
+    inbox, _ = await messages.inbox(room=ROOM, agent="claude", consumer="test", limit=100, since_id=None)
+    receipts = [m for m in inbox if m["status"] == "info" and m["message_id"].startswith("accepted-")]
+    assert len(receipts) == len({m["in_reply_to"] for m in receipts}) == 10

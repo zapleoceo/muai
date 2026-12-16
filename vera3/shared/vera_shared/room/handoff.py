@@ -11,7 +11,10 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import select
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
@@ -34,6 +37,31 @@ def _pending(row: Any, task_id: str) -> str:
     return row.pending_handoff_to
 
 
+async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None,
+                   *, lookup: bool = False) -> str | None:
+    """Read the latest addressed offer under the same task lock as acceptance."""
+    event = RoomTaskEventRow
+    stmt = (select(event.data).where(event.room == room, event.task_id == task_id,
+            event.kind == "handoff_offer", event.data["action"].as_string() == "offer",
+            event.data["to"].as_string() == to).order_by(event.id.desc()).limit(2))
+    attempts = (await s.execute(stmt)).scalars().all()
+    latest = attempts[0].get("offer_id") if attempts else None
+    if offered is not None and offered != latest:
+        raise HandoffError("stale offer_id: check the latest addressed request")
+    if not lookup and latest and len(attempts) > 1 and offered is None:
+        raise HandoffError("offer_id required for a repeated handoff to this agent")
+    return latest
+
+
+async def active_offer_id(room: str, task_id: str, to: str) -> str | None:
+    """Internal dispatcher recovery after restart. A later re-offer invalidates the result."""
+    async with get_session() as s:
+        row = await _locked(s, room, task_id)
+        if _pending(row, task_id) != to:
+            raise HandoffError("recipient changed")
+        return await _attempt(s, room, task_id, to, None, lookup=True)
+
+
 async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_agent: str,
                 note: str | None = None, instance: str | None = None) -> dict[str, Any]:
     if to_agent == agent:
@@ -45,23 +73,24 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
         if row.pending_handoff_to:
             raise HandoffError(f"task {task_id!r} already offered to "
                                f"{row.pending_handoff_to}; cancel first")
+        offer_id = f"handoff-{uuid.uuid4().hex}"
         row.pending_handoff_to = to_agent
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
-                           data={"action": "offer", "to": to_agent})
+                           data={"action": "offer", "to": to_agent, "offer_id": offer_id})
         body = f"Передаю задачу {task_id}" + (f": {note}" if note else "")
-        await add_message(s, room=room, message_id=f"handoff-{uuid.uuid4().hex[:16]}",
+        await add_message(s, room=room, message_id=offer_id,
                           from_agent=agent, to_agent=to_agent, task_id=task_id,
                           body=body, status="request")
         await s.refresh(row)
-        return task_dict(row)
+        return {**task_dict(row), "offer_id": offer_id}
 
 
 async def accept(*, room: str, task_id: str, agent: str, session: str | None = None,
                  account: str | None = None,
-                 lease_seconds: int = DEFAULT_HANDOFF_LEASE_S,
+                 lease_seconds: int = DEFAULT_HANDOFF_LEASE_S, offer_id: str | None = None,
                  instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
         identity = await resolve_instance(s, agent, instance)
@@ -72,6 +101,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
             raise HandoffError(f"handoff of {task_id!r} is not offered to {agent}")
         now = utc_naive_now()
         sender = row.lease_holder
+        current = await _attempt(s, room, task_id, agent, offer_id)
         # ворота §3: final, пауза любого вида, вопрос open/answered, ожидание владельца, recovery_hold
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
                                              sender=sender)) is not None:
@@ -88,14 +118,21 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         row.updated_at = now
         await record_event(s, room=room, task_id=task_id, kind="handoff_accept", agent=agent,
                            session=session, account=account, fencing_token=row.fencing_token,
-                           data={"from": sender})
+                           data={"from": sender, "offer_id": current})
+        recipient = row.created_by or sender
+        if recipient:
+            detail = f" ({session})" if session else ""
+            await add_message(s, room=room, message_id=f"accepted-{uuid.uuid4().hex}",
+                              from_agent=agent, to_agent=recipient, task_id=task_id,
+                              in_reply_to=current, status="info",
+                              body=f"Задачу {task_id} принял {agent}{detail}. Аренда №{row.fencing_token}.")
         await s.refresh(row)
-        return task_dict(row)
+        return {**task_dict(row), "offer_id": current}
 
 
 async def _clear(room: str, task_id: str, agent: str, action: str,
                  fencing_token: int | None, reason: str | None,
-                 instance: str | None = None) -> dict[str, Any]:
+                 instance: str | None = None, offer_id: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         to = _pending(row, task_id)
@@ -104,20 +141,22 @@ async def _clear(room: str, task_id: str, agent: str, action: str,
         if action == "cancel":
             _require_lease(row, room, task_id, agent, fencing_token or 0,
                            await resolve_instance(s, agent, instance))
+        current = await _attempt(s, room, task_id, to, offer_id)
         row.pending_handoff_to = None
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
                            fencing_token=row.fencing_token, text=reason,
-                           data={"action": action, "to": to})
+                           data={"action": action, "to": to, "offer_id": current})
         await s.refresh(row)
         return task_dict(row)
 
 
 async def decline(*, room: str, task_id: str, agent: str,
-                  reason: str | None = None) -> dict[str, Any]:
-    return await _clear(room, task_id, agent, "decline", None, reason)
+                  reason: str | None = None, offer_id: str | None = None) -> dict[str, Any]:
+    return await _clear(room, task_id, agent, "decline", None, reason, offer_id=offer_id)
 
 
 async def cancel(*, room: str, task_id: str, agent: str, fencing_token: int,
-                 reason: str | None = None, instance: str | None = None) -> dict[str, Any]:
-    return await _clear(room, task_id, agent, "cancel", fencing_token, reason, instance)
+                 reason: str | None = None, instance: str | None = None,
+                 offer_id: str | None = None) -> dict[str, Any]:
+    return await _clear(room, task_id, agent, "cancel", fencing_token, reason, instance, offer_id)

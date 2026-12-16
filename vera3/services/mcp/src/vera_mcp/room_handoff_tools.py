@@ -36,13 +36,14 @@ async def room_task_handoff_accept(
     lease_seconds: Annotated[int, Field(ge=60, le=MAX_LEASE_S)] = handoff.DEFAULT_HANDOFF_LEASE_S,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
-    receive_voice_dispatch: bool = False,
+    receive_voice_dispatch: bool = False, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Accept an offered handoff. For an authenticated Dot on a verified help-vc ready event,
     receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
     acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
+    Use the addressed request message_id as offer_id. Required on repeated offers.
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
@@ -64,8 +65,10 @@ async def room_task_handoff_accept(
                 return {"ok": False, "state": state}
             await asyncio.sleep(min(0.4, remaining))
     try:
+        if receive_voice_dispatch and offer_id is None:
+            offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
-                                    account=account, lease_seconds=lease_seconds,
+                                    account=account, lease_seconds=lease_seconds, offer_id=offer_id,
                                     instance=instance)
     except handoff.HandoffError:
         if receive_voice_dispatch:
@@ -79,20 +82,20 @@ async def room_task_handoff_accept(
 async def room_task_handoff_decline(
     task_id: Ident, ctx: Context, room: Room = "main",
     fencing_token: Annotated[int | None, Field(ge=1)] = None, cancel: bool = False,
-    reason: Annotated[str | None, Field(max_length=4000)] = None,
+    reason: Annotated[str | None, Field(max_length=4000)] = None, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Получатель отказывается от передачи; cancel=true — отправитель отзывает своё предложение (нужен его fencing_token). Задача остаётся у отправителя. Decline an offer, or cancel your own."""
+    """Получатель отказывается от передачи; cancel=true — отправитель отзывает своё предложение (нужен его fencing_token). Задача остаётся у отправителя. Use request message_id as offer_id when declining or cancelling repeated offers."""
     me = client_of(ctx)
     if cancel:
         if fencing_token is None:
             raise ValueError("cancel requires fencing_token")
         task = await handoff.cancel(room=_room(room), task_id=task_id, agent=me,
                                     fencing_token=fencing_token, instance=instance,
-                                    reason=reason)
+                                    reason=reason, offer_id=offer_id)
     else:
         task = await handoff.decline(room=_room(room), task_id=task_id, agent=me,
-                                     reason=reason)
+                                     reason=reason, offer_id=offer_id)
     return {"ok": True, "task": task_view(task)}
 
 

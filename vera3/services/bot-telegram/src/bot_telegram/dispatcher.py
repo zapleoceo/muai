@@ -52,6 +52,7 @@ ATTEMPTS_PREFIX = "dispatch_attempts:"
 NEXT_AT_PREFIX = "dispatch_next_at:"
 OWNER_OFFICE_REF = "owner_dispatch: dot"
 OFFERED_PREFIX = "handoff_offered:"
+OFFER_ID_PREFIX = "handoff_offer_id:"
 OFFER_RETRY_PREFIX = "offer_retry:"
 RECIPIENT_PREFIX = RESULT_RECIPIENT_REF.split(":")[0] + ":"
 MAX_ATTEMPTS = 3
@@ -160,16 +161,21 @@ async def _offer(task: dict[str, Any]) -> bool:
     to = recipient_of(task["refs"])
     if task.get("pending_handoff_to") != to:  # уже предложено (рестарт) — второй раз не шлём
         try:
-            await handoff.offer(room=room, task_id=task_id, agent=AGENT,
+            offered = await handoff.offer(room=room, task_id=task_id, agent=AGENT,
                                 fencing_token=token, to_agent=to,
                                 note="доставка подтверждена, берите задачу")
+            offer_id = offered["offer_id"]
         except handoff.HandoffError as e:
             await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                                 status="blocked", note=f"передача невозможна: {e}")
             log.warning("dispatcher: %s — передача невозможна (%s)", task_id, e)
             return True
+    else:
+        offer_id = await handoff.active_offer_id(room, task_id, to)
     pause = RECEIPT_WAIT_S
     refs = _with(_without(task["refs"], OFFER_RETRY_PREFIX), OFFERED_PREFIX, to)
+    if offer_id:
+        refs = _with(refs, OFFER_ID_PREFIX, offer_id)
     refs = _with(refs, NEXT_AT_PREFIX, (utc_naive_now() + timedelta(seconds=pause)).isoformat())
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
@@ -185,7 +191,8 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     try:
         if task.get("pending_handoff_to"):
             task = await handoff.cancel(room=room, task_id=task_id, agent=AGENT,
-                                        fencing_token=token, reason="не принято к сроку")
+                                        fencing_token=token, reason="не принято к сроку",
+                                        offer_id=_ref_value(task["refs"], OFFER_ID_PREFIX))
     except (handoff.HandoffError, tasks.StaleLease) as e:  # accept успел раньше — не трогаем
         log.warning("dispatcher: %s — приём обогнал отмену, оставляю (%s)", task_id, e)
         return True
@@ -199,6 +206,7 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     attempts += 1
     pause = backoff_s(attempts)
     refs = _with(_without(task["refs"], OFFERED_PREFIX), OFFER_RETRY_PREFIX, "1")
+    refs = _without(refs, OFFER_ID_PREFIX)
     refs = _with(refs, ATTEMPTS_PREFIX, str(attempts))
     refs = _with(refs, NEXT_AT_PREFIX, (utc_naive_now() + timedelta(seconds=pause)).isoformat())
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
