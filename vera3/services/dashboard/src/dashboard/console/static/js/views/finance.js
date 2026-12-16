@@ -1,5 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { h } from "../dom.js";
+import { historyView } from "./finance-history.js";
 import { icon } from "../../studio/ui.js";
 
 const kinds = {expense:"Расход", refund:"Возврат", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
@@ -61,7 +62,7 @@ function trend(summary, code, month) {
       ...rows.map(r=>pair(date(r.day),money(r.income,code)+" / "+money(r.expense,code)))));
 }
 
-function monthly(summary, code) {
+function monthly(summary, code, jump) {
   const months=summary.months;
   const peak=Math.max(0.01,...months.flatMap(r=>[Math.abs(Number(r.income)),Math.abs(Number(r.expense))]));
   const chart=div("months",...months.map(row=>{
@@ -73,7 +74,7 @@ function monthly(summary, code) {
       if (Number(row[k])<0) el.classList.add("negative");
       return el;
     }));
-    return h("div",{class:"fin-month-col",title:label,"aria-label":label},bars,h("small",{},stamp));
+    return h("button",{type:"button",class:"fin-month-col",title:label,"aria-label":label,onclick:()=>jump(row.month)},bars,h("small",{},stamp));
   }));
   return card(pair(title("За полгода"),div("legend",h("span",{},"Доход"),h("span",{},"Расход"))),chart,
     months.some(r=>Number(r.expense)<0) && note("Штриховка — возвраты превысили расходы."),
@@ -115,6 +116,8 @@ function editor(record, draft, data, save, back, undo) {
   const owner=choose(parties,record.account_owner||(draft?"unknown":"self"),{"aria-label":"Владелец счёта"});
   const repeat=choose({once:"Один раз",monthly:"Ежемесячно"},record.repeat||"once",{"aria-label":"Повтор"});
   const separate=h("input",{type:"checkbox"});
+  const recipient=input("",{minLength:4,maxLength:64,placeholder:"Ваш условный код, без реквизитов"});
+  const removeLink=h("input",{type:"checkbox"});
   const field = (label, el) => h("label",{},h("span",{},label),el);
   const destination = div("fields",field("На счёт",target),field("Валюта зачисления",toCur),
     field("Зачислено при обмене",targetAmount));
@@ -127,6 +130,8 @@ function editor(record, draft, data, save, back, undo) {
   const status = div("warning");
   status.setAttribute("role","alert");
   function mode() {
+    if(record.rule && category.value===record.rule.category &&
+        (kind.value!==record.kind||owner.value!=="self"||payer.value!=="self")) category.value="";
     people.hidden=kind.value==="budget";
     excluded.hidden=people.hidden || (payer.value==="self" && owner.value==="self");
     repeatField.hidden=kind.value!=="bill";
@@ -153,7 +158,13 @@ function editor(record, draft, data, save, back, undo) {
     pair(title(draft ? "Проверить запись" : record.rev ? "Изменить запись" : "Новая запись"),btn("Отмена",back,"ghost")),
     draft && note(record.source+" · "+record.preview),
     draft && record.reason && div("warning",record.reason),
+    record.rule && note("Подсказка правила · "+record.rule.name+" → "+record.rule.category),
+    record.applied_rule && note("Применено правило · "+record.applied_rule),
     record.id.startsWith("evt-") && evidence(record),
+    record.id.startsWith("evt-") && h("details",{},h("summary",{},"Уточнить получателя"),
+      note("Если в источнике нет кода магазина, укажите один и тот же условный код для его операций на этом счёте. Не вводите номера карт или личные данные."),
+      field("Подтверждённый код получателя",recipient),
+      record.verified_recipient && field("Отвязать условный код",removeLink)),
     record.series_start && note("Серия с "+date(record.series_start)+". Дата погашения относится к выбранному сроку. Остальные изменения затронут всю серию."),
     record.monthly_hint && note("Похоже на ежемесячный платёж. Проверьте периодичность."),
     draft && note("Дата сообщения может отличаться от даты операции. Проверьте сумму и направление."),
@@ -183,7 +194,8 @@ function editor(record, draft, data, save, back, undo) {
     Object.assign(data, {
       payer:original ? record.payer||"self" : people.hidden ? "self" : payer.value,
       account_owner:original ? record.account_owner||"self" : people.hidden ? "self" : owner.value,
-      repeat:recurring?"monthly":"once",separate:separate.checked,payments:{}
+      repeat:recurring?"monthly":"once",separate:separate.checked,payments:{},
+      recipient_code:original?"":recipient.value.trim(),remove_link:!original&&removeLink.checked
     });
     if(recurring){
       const key=data.day.slice(0,7);
@@ -207,12 +219,48 @@ function editor(record, draft, data, save, back, undo) {
 export function financeView(root,ctx) {
   let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
+  let report=null,jumpFilter=null;
+  async function history(){
+    const seq=generation;
+    tab="history";report=null;editing=false;draw();
+    try {
+      const answer=await finance("/history?"+new URLSearchParams({month}));
+      if(seq===generation&&tab==="history"){report=answer;draw();}
+    } catch(err) {
+      if(seq===generation&&tab==="history")page.replaceChildren(div("warning",err.message),btn("Назад",()=>go("home")));
+    }
+  }
+  async function reviewAgain(path,payload){
+    await finance(path,payload);
+    tab="home";
+    await refresh();
+    if(data)await history();
+  }
+  function historyPanel(){
+    if(!report)return note("Сверяем историю и доступность источников…");
+    return historyView(report,{
+      coverage:data.coverage||[],back:()=>go("home"),
+      apply:payload=>reviewAgain("/history/apply",payload),
+      forget:(id,m,rev)=>reviewAgain("/history/forget/"+encodeURIComponent(id)+"?"+new URLSearchParams({month:m}),{rev}),
+      undo:(m,rev)=>reviewAgain("/history/undo?"+new URLSearchParams({month:m}),{rev}),
+      open:item=>{
+        const result=item.posted?data.items:drafts;
+        const r=result?.find(row=>row.id===item.id);
+        if(r)edit(r,!item.posted);else go(item.posted?"book":"review");
+      },
+    });
+  }
+  function jump(m,filter={}) {
+    jumpFilter=filter;
+    tab="book";
+    if(m!==month){month=m;refresh();}else draw();
+  }
   const page = div("page");
   const costs = new Map();
   const seen=new Set(), signatures=new Set();
   const visible=()=>!document.hidden && page.isConnected && !!page.getClientRects().length;
   root.replaceChildren(page);
-  const go = name=>{tab=name;day="";editing=false;draw();};
+  const go = name=>{jumpFilter=null;tab=name;day="";editing=false;draw();};
   const add = kind => edit({id:crypto.randomUUID(),kind,day:day||(month===data.today.slice(0,7) ?
     data.today : month+"-01"),currency:code||"VND"});
   function edit(r,draft=false) {
@@ -220,6 +268,7 @@ export function financeView(root,ctx) {
     const form = editor(r,draft,data,async (id,payload)=>{
       const saved=await finance("/"+encodeURIComponent(id),payload);
       editing=false;
+      if (tab==="history" && saved.archived) tab="review";
       if (!draft || !saved.archived) {
         code=saved.currency; month=(r.series_start ? r.day : saved.settled||saved.day).slice(0,7);
         tab=plans.includes(saved.kind) ? "plan" : saved.kind==="budget" ? "budget" : "book";
@@ -327,14 +376,23 @@ export function financeView(root,ctx) {
     function find(){
       const q=search.value.toLocaleLowerCase().trim();
       const items=rows().filter(r=>r.kind!=="budget"&&(!kind.value||r.kind===kind.value)&&
+        (!jumpFilter||(["expense","income","refund","bill"].includes(r.kind)&&(r.settled||r.day).startsWith(month)&&
+          (!jumpFilter.category||(["expense","bill","refund"].includes(r.kind)&&(r.category||"Без категории").toLowerCase()===jumpFilter.category.toLowerCase()))&&
+          (!jumpFilter.origin||(r.purpose||r.title)===jumpFilter.origin)))&&
         (!category.value||r.category===category.value)&&(!personalOnly.value||((personal(r)&&
         (!plans.includes(r.kind)||!!r.settled))===(personalOnly.value==="yes")))&&[r.title,r.account,r.target,r.category,r.source,kinds[r.kind]]
         .join(" ").toLocaleLowerCase().includes(q));
       result.replaceChildren(list(items,"Нет подходящих записей."));
     }
-    search.oninput=kind.onchange=category.onchange=personalOnly.onchange=find;find();
+    if(jumpFilter) {
+      kind.value=jumpFilter.kind||"";
+      personalOnly.value="yes";
+    }
+    search.oninput=kind.onchange=category.onchange=personalOnly.onchange=()=>{jumpFilter=null;find();};
+    find();
     const past=data.archived.filter(matching);
-    return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),search,div("filters",kind,category,personalOnly),result,
+    return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),
+      jumpFilter&&btn("Снять отбор · "+(jumpFilter.category||jumpFilter.origin||month),()=>go("book"),"ghost"),search,div("filters",kind,category,personalOnly),result,
       past.length>0&&h("details",{},h("summary",{},"Архив · "+past.length),list(past)));
   }
   function service() {
@@ -366,8 +424,9 @@ export function financeView(root,ctx) {
     const notice=(!sourceError&&drafts&&!data.coverage?.length&&!drafts.length)
       ? note("Бюджет · нет разрешённых источников. Доступен ручной журнал.") : null;
     const openCount=due.filter(r=>r.day<data.today).length;
+    const firstPass=btn("Разобрать историю",history,"ghost");
     if (!s) return div("split",card(title("Сверка по источникам"),
-      note("Нет подтверждённых операций в "+code+". Остаток бюджета пока не рассчитан."),preview(),coverage,notice,
+      note("Нет подтверждённых операций в "+code+". Остаток бюджета пока не рассчитан."),preview(),coverage,notice,firstPass,
       pair(btn("Начальный остаток",()=>add("opening")),btn("Добавить расход",()=>add("expense")))),
       card(title("Начисления и операции"),service(),...((drafts||[]).slice(0,3).map(r=>line(r,true)))));
     const budget=s.left!=null;
@@ -375,40 +434,43 @@ export function financeView(root,ctx) {
       sum("Разница",s.net,"total");
     return div("overview",div("metrics",sum("Потрачено",s.expense,"minus"),left,sum("Доходы",s.income,"plus")),
       !budget&&pair(note("Общий бюджет на месяц не задан."),btn("Задать лимит",()=>add("budget"),"ghost")),
-      div("split",monthly(s,code),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("plan"),"ghost")),
+      div("split",monthly(s,code,jump),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("plan"),"ghost")),
         openCount>0&&div("warning","Просрочено · "+openCount),
-        list(due.slice(0,3),"Неисполненных платежей нет."),coverage,notice)),
+        list(due.slice(0,3),"Неисполненных платежей нет."),coverage,notice,firstPass)),
       div("split",card(pair(title("Счета"),btn("Перевод",()=>add("transfer"),"ghost")),
         ...s.accounts.map(a=>pair(a.account||"Без счёта",bold(money(a.balance,code)))),
         note("Остатки рассчитаны по записям по конец выбранного месяца, без будущих списаний."),
         btn("Указать остаток",()=>add("opening"),"ghost")),
         card(pair(title("Категории"),btn("Бюджеты",()=>go("budget"),"ghost")),
           !s.categories.length&&note("Пока нет расходов."),
-          ...s.categories.slice(0,6).map(r=>div("category",pair(r.category,bold(money(r.amount,code))),
+          ...s.categories.map(r=>div("category",pair(btn(r.category,()=>jump(month,{category:r.category}),"ghost"),bold(money(r.amount,code))),
             bar(Math.abs(Number(r.amount)),Math.max(Math.abs(Number(s.expense)),Math.abs(Number(r.amount))),r.category))))),
-      div("split",trend(s,code,month),card(service())));
+      div("split",trend(s,code,month),card(title("Источники дохода"),
+        ...s.origins.map(r=>pair(btn(r.name,()=>jump(month,{kind:"income",origin:r.name}),"ghost"),bold(money(r.amount,code)))),
+        !s.origins.length&&note("За месяц нет подтверждённых доходов."),service())));
   }
   function draw(){
     if (editing || !data) return;
     const available=[...new Set([...Object.keys(data.summaries),...data.archived.map(r=>r.currency),
       ...(drafts||[]).map(r=>r.currency),code])];
     const period=h("input",{type:"month",value:month,"aria-label":"Период",min:"0002-01",max:"9999-11",
-      onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";refresh();}}});
+      onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";jumpFilter=null;if(tab==="history")tab="home";refresh();}}});
     const currency=choose(Object.fromEntries(available.map(k=>[k,k])),code,{"aria-label":"Валюта",
-      onchange:ev=>{code=ev.target.value;draw();}});
+      onchange:ev=>{code=ev.target.value;jumpFilter=null;draw();}});
     const tabs={home:"Обзор",book:"Журнал",plan:"Календарь и долги",budget:"Бюджет",review:"Источники"};
     const stamp = new Date(month+"-01T12:00:00Z").toLocaleDateString("ru-RU",
       {month:"long",year:"numeric",timeZone:"UTC"}).replace(/ г\.$/,"");
     const periodPicker = h("label",{class:"fin-month"},h("span",{},stamp),icon("down",14),period);
     period.onclick=()=>period.showPicker?.();
     page.replaceChildren(div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
-      div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();refresh();},"",{"aria-label":"Обновить финансы"}))),
+      div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
       div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
+      drafts?.length>0&&tab==="home"&&btn("Неразобрано · "+drafts.length+(next?" +":""),history,"fin-remaining"),
       sourceError&&tab!=="review"&&div("warning",sourceError),
-      ({home,book,plan:schedule,budget:budgets,review})[tab]());
+      ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]());
   }
   function repaint() {
-    if (editing || ["book","plan","budget"].includes(tab)) return;
+    if (editing || ["book","plan","budget","history"].includes(tab)) return;
     if (tab==="home" && page.querySelector("details[open]")) return;
     draw();
   }
@@ -432,6 +494,11 @@ export function financeView(root,ctx) {
                 merged[field]="unknown";
                 merged.reason="У источников разные сведения об участниках. Проверьте их перед подтверждением.";
               }
+            }
+            if (item.merchant?.mixed||merged.merchant?.id!==item.merchant?.id||
+                merged.merchant?.category!==item.merchant?.category||merged.payer!=="self"||merged.account_owner!=="self") {
+              if (merged.rule) {delete merged.rule;delete merged.category;}
+              merged.reason="В подтверждениях есть расхождения. Проверьте их по отдельности.";
             }
             seen.add(item.id);continue;
           }

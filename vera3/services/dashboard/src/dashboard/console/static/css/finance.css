@@ -113,3 +113,15 @@ body.dark .fin-page { --fin-income: #66d7b9; --fin-expense: #ff9d87; }
 @container (max-width: 640px) {
   .fin-page .fin-filters { grid-template-columns: minmax(0,1fr); }
 }
+
+.fin-page button.fin-month-col { padding: 2px; border: 0; background: transparent; }
+.fin-page button.fin-month-col:is(:hover,:focus-visible) { background: var(--tint); }
+.fin-page .fin-group-form { width: 100%; scroll-margin-top: 12px; }
+.fin-page :is(.fin-group,.fin-group-form) label:has(input[type=checkbox]) {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-height: 40px; }
+.fin-page :is(.fin-group,.fin-group-form) input[type=checkbox] {
+  width: 18px; height: 18px; min-height: 18px; flex-shrink: 0; accent-color: var(--accent); }
+.fin-page .fin-group .fin-pair { border-top: 1px solid var(--line); padding-top: 6px; }
+.fin-page .fin-group .fin-pair:first-child { border-top: 0; }
+.fin-page button.fin-remaining { background: var(--tint); color: var(--accent); border: 0;
+  min-height: 40px; font-weight: 650; text-align: left; padding-inline: 14px; }

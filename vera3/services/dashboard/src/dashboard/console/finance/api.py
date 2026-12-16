@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 
 from dashboard.console import actions, session, studio_broker
-from dashboard.console.finance import ledger, sources
+from dashboard.console.finance import history, ledger, sources
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
@@ -31,6 +31,26 @@ async def evidence(key: Key) -> dict:
     if not item:
         raise HTTPException(404, "Источник больше недоступен")
     return {k: item[k] for k in ("source", "preview", "excerpt")}
+
+
+@router.get("/history")
+async def review_month(month: Month) -> dict:
+    return await history.history_preview(month)
+
+
+@router.post("/history/apply", dependencies=[Depends(actions.require_same_origin)])
+async def classify_history(choice: history.HistoryChoice) -> dict:
+    return await history.apply_history(choice)
+
+
+@router.post("/history/forget/{key}", dependencies=[Depends(actions.require_same_origin)])
+async def drop_rule(key: Key, month: Month, rev: int = Body(embed=True, ge=1)) -> dict:
+    return await history.forget_rule(month, rev, key)
+
+
+@router.post("/history/undo", dependencies=[Depends(actions.require_same_origin)])
+async def restore_history(month: Month, rev: int = Body(embed=True, ge=1)) -> dict:
+    return await history.undo_history(month, rev)
 
 
 @router.get("/broker")
@@ -81,6 +101,24 @@ async def save(key: Key, record: ledger.Record) -> dict:
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
         body = {**record.clean(), "source": original.get("source", "Вручную"),
                 "proof": original.get("proof", ""), "classification": original.get("classification")}
+        if old and not old.get("reopened"):
+            for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
+                if field in old:
+                    body[field] = old[field]
+        if record.remove_link:
+            body.pop("verified_recipient", None)
+        elif record.recipient_code and not record.archived:
+            candidate = await sources.proposal(key) if key.startswith("evt-") else None
+            if not candidate:
+                raise HTTPException(422, "Нужен доступный первоисточник")
+            body["verified_recipient"] = sources.bind_recipient(candidate, record.recipient_code)
+        if not record.archived and key.startswith("evt-") and (not old or old.get("reopened")):
+            state = await st.find(history.STORE, history.KEY) or {}
+            rule = sources.rule_for(original, body, state)
+            if rule and not record.separate and body["kind"] == original["kind"] and body["category"] in ("", rule["category"]):
+                body.update(category=rule["category"], purpose=rule["name"], applied_rule=rule["name"])
+        if old and (old.get("category") != body["category"] or record.remove_link or record.recipient_code):
+            body.pop("applied_rule", None)
         if body["classification"] in ("declined", "hold") and not record.archived:
             raise HTTPException(422, "Удержания и отказы нельзя провести в журнале")
         if old and not old.get("reopened"):

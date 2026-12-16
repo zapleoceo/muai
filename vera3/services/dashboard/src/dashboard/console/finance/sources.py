@@ -74,7 +74,7 @@ REASONS = {"declined": "Операция отклонена", "hold": "Удер�
            "refund": "Возврат уменьшает расходы", "bill": "Счёт к оплате, подтверждения оплаты нет",
            "transfer": "Проверьте оба своих счёта", "unverified": "Упоминание суммы без подтверждения операции",
            "receipt": "Проверьте сумму, дату и участников операции"}
-CONFIRM = re.compile(r"списан|оплачен|оплатил|покупка|чек|зачисл|поступлен|paid|charged|receipt|debited|credited|ghi nợ|thanh toán", re.I)
+CONFIRM = re.compile(r"списан|оплачен|оплатил|покупка|чек|зачисл|поступлен|paid|charged|receipt|payment received|debited|credited|ghi nợ|thanh toán", re.I)
 
 
 def _scope() -> set[tuple[str, str]]:
@@ -88,6 +88,65 @@ def _scope() -> set[tuple[str, str]]:
     return {(entry[0], entry[1]) for entry in entries
             if isinstance(entry, list) and len(entry) == 2 and all(isinstance(v, str) for v in entry)
             and entry[0] in SOURCES and entry[1].strip() and "*" not in entry[1]}
+
+
+def enabled() -> bool:
+    return bool(_scope())
+
+
+def _merchant(row: dict) -> dict:
+    meta = row["meta"] or {}
+    gateway = meta.get("is_aggregator") or meta.get("payment_gateway") or meta.get("is_gateway")
+    gateway = gateway or str(meta.get("merchant_type", "")).casefold() in ("processor", "gateway", "aggregator")
+    gateway = gateway or str(meta.get("merchant_name", "")).strip().casefold() in {
+        "paypal", "stripe", "square", "payoneer", "momo", "google pay", "apple pay",
+    }
+    field = "submerchant_id" if gateway else "merchant_id"
+    if not gateway and not meta.get(field):
+        field = "counterparty_id"
+        if not meta.get(field) and meta.get("counterparty_verified") is True:
+            field = "counterparty_mask"
+    ident = meta.get(field)
+    name = meta.get("submerchant_name") if gateway else meta.get("merchant_name") or meta.get("counterparty_name")
+    if not isinstance(ident, (str, int)) or str(ident).strip().casefold() in ("unknown", "n/a", "none", "null", "0"):
+        ident = None
+    processor = str(meta.get("merchant_id") or meta.get("payment_gateway") or "") if gateway else ""
+    scope = [row["source"], row["account"], field, processor, str(ident).strip()]
+    key = hashlib.sha256(json.dumps(scope).encode()).hexdigest() if ident and str(ident).strip() else ""
+    return {"id": key, "scope": hashlib.sha256(json.dumps(scope[:2]).encode()).hexdigest(),
+            "name": MASK.sub("•••", redact_view(str(name or "")))[:80],
+            "category": redact_view(str(meta.get("receipt_category") or ""))[:80],
+            "mixed": bool(meta.get("mixed_merchant") or meta.get("mixed_receipt"))}
+
+
+def group_key(item: dict, record: dict) -> str:
+    ident = record.get("verified_recipient") or item["merchant"]["id"]
+    if not ident or record.get("payer") != "self" or record.get("account_owner") != "self":
+        return ""
+    return hashlib.sha256(json.dumps([ident, record["kind"], "self", "self"]).encode()).hexdigest()
+
+
+def bind_recipient(item: dict, code: str) -> str:
+    return hashlib.sha256(json.dumps([item["merchant"]["scope"], "verified", code.strip().casefold()]).encode()).hexdigest()
+
+
+def rule_for(item: dict, record: dict, state: dict) -> dict | None:
+    key = group_key(item, record)
+    if not key or item["merchant"]["mixed"] or item["classification"] in ("declined", "hold", "unverified", "bill"):
+        return None
+    rule = state.get("rules", {}).get(state.get("links", {}).get(key, key))
+    category = item["merchant"]["category"]
+    return rule if rule and (not category or category == rule["category"]) else None
+
+
+def merge_evidence(merged: dict, item: dict) -> None:
+    merged["evidence"].append(item["id"])
+    for field in ("payer", "account_owner"):
+        if item[field] != merged[field]:
+            merged[field] = "unknown"
+            merged["reason"] = "В источниках разные сведения об участниках. Сверьте владельца счёта и плательщика."
+    if merged["merchant"] != item["merchant"]:
+        merged["merchant"]["mixed"] = True
 
 
 def _name(source: str) -> str:
@@ -172,7 +231,7 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
                 reason.append("Уточните владельца счёта и плательщика")
             # A hold and the later settlement can share an ID. Never suppress the latter.
             proof = _proof(reference, status if status in ("declined", "hold") else kind, cur, amount)
-            found.append({"id": key, "rev": 0, "source": src, "day": when.date().isoformat(),
+            found.append({"id": key, "rev": 0, "source": src, "merchant": _merchant(row), "day": when.date().isoformat(),
                           "amount": str(amount), "currency": cur, "kind": kind, "title": f"{TITLES[kind]} · {src}",
                           "payer": payer, "account_owner": owner, "classification": status,
                           "monthly_hint": bool(MONTHLY.search(context)), "reason": ". ".join(reason),
@@ -269,6 +328,7 @@ class BudgetAgent:
         seen = {r["id"]: r for r in rows}
         posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
         known = known_signatures(rows)
+        state = await st.find("finance_review", "groups") or {}
         groups = {}
         for row in batch[:200]:
             records = extract(dict(row), chats)
@@ -284,16 +344,18 @@ class BudgetAgent:
                 item.pop("excerpt")
                 ident = item["proof"] or item["id"]
                 if ident in groups:
-                    merged = groups[ident]
-                    merged["evidence"].append(item["id"])
-                    for field in ("payer", "account_owner"):
-                        if item[field] != merged[field]:
-                            merged[field] = "unknown"
-                            merged["reason"] = "В источниках разные сведения об участниках. Сверьте владельца счёта и плательщика."
+                    merge_evidence(groups[ident], item)
                     continue
                 item["rev"] = old["rev"] if old else 0
                 item["possible_duplicate"] = signature(item) in known
                 known.add(signature(item))
                 groups[ident] = item
+        for item in groups.values():
+            rule = rule_for(item, item, state)
+            if rule and not item["possible_duplicate"]:
+                item["rule"] = rule
+                item["category"] = rule["category"]
+            elif item["merchant"]["category"]:
+                item["category"] = item["merchant"]["category"]
         return {"items": list(groups.values()), "next": str(batch[199]["id"]) if len(batch) > 200 else None,
                 "channels": channels, "coverage": list(coverage.values())}

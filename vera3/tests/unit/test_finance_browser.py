@@ -166,3 +166,54 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_finance_history_preview_drilldown_and_undo(served, chromium, monkeypatch, width):
+    async def fake(**kwargs):
+        return {"total": {"cost_usd": 0}}
+
+    monkeypatch.setattr(studio_broker, "usage", fake)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    async with get_session() as db:
+        for n in range(3):
+            db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
+                            occurred_at=utc_naive_now(), triage_status="done",
+                            metadata_={"merchant_id": "one" if n < 2 else "two", "merchant_name": "Магазин",
+                                       "payer": "self", "account_owner": "self"},
+                            content_text=f"Receipt charged {10+n} USD transaction ID D50{n}"))
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    page.set_default_timeout(12000)
+    view = browser.window(page, "finance").locator(".fin-page")
+    try:
+        await view.get_by_text("На проверку · 3", exact=True).wait_for()
+        await view.get_by_text("Разобрать историю", exact=True).click()
+        await view.get_by_text("Неразобрано · 3", exact=True).wait_for()
+        assert await view.locator(".fin-group").count() == 2
+        group = view.locator(".fin-group").filter(has_text="2 оп.")
+        await group.get_by_label("Выбрать группу").check()
+        await view.get_by_label("Основная категория").fill("Дом")
+        await view.get_by_label("Запомнить для будущих").check()
+        await view.get_by_text("Предварительный просмотр").click()
+        await view.get_by_text("Сначала проверьте факт", exact=False).wait_for()
+        await view.get_by_label("Подтверждаю факт").check()
+        await view.get_by_text("Предварительный просмотр").click()
+        await view.get_by_text("добавится · 2", exact=False).wait_for()
+        assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        await browser.shot(page, f"history-{width}")
+        await view.get_by_text("Применить к выбранным").click()
+        await view.get_by_text("Неразобрано · 1", exact=True).wait_for()
+        await view.get_by_role("button", name="Назад", exact=True).click()
+        await view.get_by_role("button", name="дом", exact=True).click()
+        assert await view.locator(".fin-entry").count() == 2
+        await view.get_by_text("Обзор", exact=True).click()
+        await view.locator(".fin-month-col").last.click()
+        assert await view.locator(".fin-entry").count() == 2
+        await view.get_by_text("Обзор", exact=True).click()
+        await view.get_by_text("Разобрать историю", exact=True).click()
+        await view.get_by_text("Отменить изменение группы").click()
+        await view.get_by_text("Неразобрано · 3", exact=True).wait_for()
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
