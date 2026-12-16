@@ -132,6 +132,8 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "executors") key = "people";
   if (key === "cloudflare") key = "sites";
+  const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
+  if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

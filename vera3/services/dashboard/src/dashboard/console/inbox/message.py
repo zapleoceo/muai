@@ -10,7 +10,15 @@ from fastapi import HTTPException, Request, Response
 
 from dashboard.console.inbox import mail_parts, repo
 from dashboard.console.inbox import media_source as media
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM, Row, visible, work
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    NAMES,
+    SYSTEM,
+    Row,
+    channel,
+    visible,
+    work,
+)
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"
@@ -48,7 +56,8 @@ async def detail(request: Request, event_id: int) -> dict:
     except media.Unavailable:
         files, _ = media.stored(row, None)
         problem = _UNAVAILABLE
-    return {"text": media.display(row["content"] or ""),
+    return {"source": NAMES[channel(row["source"])], "at": row["at"].isoformat() + "Z",
+            "text": media.display(row["content"] or ""),
             "transcript": media.display(row["transcript_text"] or ""),
             "attachments": [file.public() for file in files], "problem": problem}
 

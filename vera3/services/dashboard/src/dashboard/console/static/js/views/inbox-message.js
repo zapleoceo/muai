@@ -1,6 +1,7 @@
 /** Private content is loaded only while a personal event is open. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { when } from "../format.js";
 
 function size(bytes) {
   if (!(bytes > 0)) return "";
@@ -47,7 +48,17 @@ function fileView(id, file, index) {
   return block;
 }
 
-export function bindMessage(card, row, container) {
+// Open the private message directly, independent of the live page, filters and archive age.
+export function eventView(root, id) {
+  const heading = h("h1", {}, "Входящее сообщение");
+  const container = h("div", {class:"inbox-message"});
+  root.replaceChildren(h("div", {class:"page inbox-screen"}, heading, container));
+  bindMessage(root, {id}, container, heading);
+  // No refetch of private files on unrelated live task events.
+  return {refresh: () => true};
+}
+
+export function bindMessage(card, row, container, heading = null) {
   if (!/^[0-9]+$/.test(row.id) || row.decision === "work") return;
   const original = [...container.childNodes];
   let current;
@@ -55,13 +66,14 @@ export function bindMessage(card, row, container) {
     current?.abort();
     const request = current = new AbortController();
     container.replaceChildren(...original);
-    if (!card.open) return;
+    if (!heading && !card.open) return;
     const status = h("div", {class:"muted", role:"status"}, "Загрузка сообщения…");
     container.append(status);
     try {
       const result = await api.inboxMessage(row.id, request.signal);
       if (request.signal.aborted || !card.isConnected) return;
       if (typeof result.text !== "string" || !Array.isArray(result.attachments)) throw new Error();
+      if (heading) heading.textContent = result.source + " · " + when(result.at);
       const text = result.text || row.text;
       container.replaceChildren();
       if (text && text !== row.title) container.append(h("div", {class:"inbox-text"}, text));
@@ -73,7 +85,10 @@ export function bindMessage(card, row, container) {
         container.append(h("ul", {class:"inbox-files", "aria-label":"Вложения"},
           ...result.attachments.map((file, i) => fileView(row.id, file, i))));
       }
-      if (!result.problem) return;
+      if (!result.problem) {
+        if (heading && !container.childNodes.length) container.append("У сообщения нет текста или вложений.");
+        return;
+      }
       status.textContent = "Не удалось получить вложения.";
       container.append(status);
     } catch {
@@ -82,5 +97,6 @@ export function bindMessage(card, row, container) {
     }
     status.append(" ", h("button", {type:"button", class:"ghost", onclick:load}, "Повторить"));
   }
-  card.addEventListener("toggle", load);
+  if (heading) load();
+  else card.addEventListener("toggle", load);
 }

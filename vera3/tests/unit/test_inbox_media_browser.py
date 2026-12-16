@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
 from dashboard.console.inbox import mail_parts, media_source
 from test_inbox_dispatch import add, event
 from test_inbox_message import telegram
+from vera_shared.timeutil import utc_naive_now
 
 served = browser.served
 chromium = browser.chromium
@@ -103,3 +105,32 @@ async def test_private_inbox_files(served, chromium, sqlite_db, monkeypatch, wid
         await browser.shot(page, f"{width}-attachment-{ident}")
         await item.locator("summary").click()
     await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
+    ident = 9007199254740993
+    old = event(ident, source="whatsapp", at=utc_naive_now() - timedelta(days=45))
+    old.content_text = "Архивное сообщение по прямой ссылке"
+    old.transcript_text = "Тестовая стенограмма"
+    await add(sqlite_db, old, event(5, source="whatsapp"))
+    page, problems = await browser.open_console(chromium, served, width, f"#event:{ident}")
+    page.set_default_timeout(6500)
+    try:
+        card = page.locator(f"[data-card='event:{ident}']")
+        await card.get_by_text(old.content_text, exact=True).wait_for()
+        await card.get_by_text("Стенограмма", exact=True).click()
+        await card.get_by_text(old.transcript_text, exact=True).wait_for()
+        assert page.url.endswith(f"#event:{ident}")
+        assert await browser.no_sideways_scroll(page)
+        await page.reload()
+        await card.get_by_text(old.content_text, exact=True).wait_for()
+        await page.keyboard.press("Escape")
+        await page.wait_for_function("location.hash === '#inbox'")
+        row = page.locator(".inbox-item[data-id='5']")
+        await row.locator("summary").click()
+        await row.get_by_text("Открыть сообщение", exact=True).click()
+        await page.locator("[data-card='event:5']").get_by_text("private 5", exact=True).wait_for()
+        assert not problems
+    finally:
+        await page.context.close()
