@@ -61,8 +61,8 @@ class SqlLocationStore:
 
     async def purge_expired(self, now: datetime) -> int:
         async with get_session() as s:
-            days = {d: n for d, n in (await s.execute(
-                select(DeviceTokenRow.device_id, DeviceTokenRow.retention_days))).all()}
+            days = dict((await s.execute(
+                select(DeviceTokenRow.device_id, DeviceTokenRow.retention_days))).all())
             total = 0
             for device_id, n in days.items():
                 res = await s.execute(delete(DeviceLocationRow).where(
