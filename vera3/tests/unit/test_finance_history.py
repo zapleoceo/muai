@@ -111,7 +111,7 @@ async def test_aliases_individual_exceptions_and_future_confirmation(sqlite_db):
         await _receipt("op-303", "two", "15", receipt_category="Здоровье")
         await _receipt("op-304", "one", "14")
         view = (await c.get(VIEW)).json()
-        a, b = [r for r in view["items"] if r["posted"]]
+        a, b = (r for r in view["items"] if r["posted"])
         assert a["group"] == b["group"] and a["alias"] and b["alias"]
         special = next(r for r in view["items"] if r["amount"] == "15")
         assert special["reason"] and special["category"] == "Здоровье"
