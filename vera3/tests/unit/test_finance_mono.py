@@ -80,7 +80,8 @@ async def test_two_owners_and_no_double_count(sqlite_db, bank):
             assert len(a["items"]) == 2 and a["items"][0]["transfer"] and a["items"][1]["hold"]
         view = (await balances.read("2026-01"))["currencies"]["UAH"]
         assert len(view["accounts"]) == 2
-        assert view["totals"][-2:] == ["-5.00", "-5.00"]
+        assert view["totals"][-2:] == [None, "-5.00"]
+        assert all(a["estimated"][-2:] == [True, False] for a in view["accounts"])
         assert not await st.rows(ledger.STORE)
         assert len(bank) == 6
 
@@ -94,3 +95,35 @@ async def test_statement_boundary(monkeypatch, bank):
         await mono.statement("synthetic", account, 0, NOW)
     with pytest.raises(ValueError):
         await mono.statement("synthetic", {**account, "ref": "../other"}, NOW-1, NOW)
+
+async def test_limit_history_and_ambiguous_closing(sqlite_db, bank):
+    account = {"account": "test", "currency": "UAH", "key": "test", "credit": 2500,
+               "limits": {"2026-01-07": 1000}}
+    one = {"day": "2026-01-07", "at": NOW - 86400, "balance": "12.00"}
+    async with st.atomic():
+        await mono_sync._archive(account, {"a": one})
+    data = (await balances.read("2026-01"))["currencies"]["UAH"]
+    assert data["totals"][6] == "2.00"
+    async with st.atomic():
+        await mono_sync._archive(account, {"b": {**one, "balance": "15.00"}})
+    data = (await balances.read("2026-01"))["currencies"]["UAH"]
+    assert data["totals"][6] is None
+    assert data["accounts"][0]["values"][6] is None
+
+
+async def test_resume_after_offline_month(sqlite_db, bank, monkeypatch):
+    await mono_sync.connect("self", PAYLOAD["token"], date(2026, 1, 1))
+    await mono_sync.tick("self", NOW)
+    past = NOW + mono.WINDOW * 2 + 90
+    calls = []
+
+    async def archive(token, account, start, end):
+        calls.append((start, end))
+        assert end-start <= mono.WINDOW
+        return {}, start-1
+
+    monkeypatch.setattr(mono, "statement", archive)
+    for delta in (0, 65, 130, 195, 260):
+        await mono_sync.tick("self", past + delta)
+    assert len(calls) >= 3 and calls[-1][0] < NOW
+    assert all(later[0] == earlier[1] + 1 for later, earlier in zip(calls, calls[1:], strict=False))

@@ -44,12 +44,14 @@ async def _points(a: dict, values: dict) -> None:
     doc = await st.find(balances.STORE, a["currency"]) or {}
     points = {(p["account"].casefold(), p["day"]): p for p in doc.get("snapshots", [])}
     changed = False
-    for day, (ts, amount) in values.items():
+    for day, (ts, amount, estimated) in values.items():
         index = a["account"].casefold(), day
         old = points.get(index)
         if old and (old.get("mono") != a["key"] or old["ts"] > ts):
             continue
-        points[index] = {"account": a["account"], "day": day, "balance": amount, "mono": a["key"],
+        if old and old["ts"] == ts and old.get("profile") and estimated:
+            continue
+        points[index] = {"estimated": estimated, "profile": a.get("profile", False), "account": a["account"], "day": day, "balance": amount, "mono": a["key"],
                          "ts": ts, "observed_at": datetime.fromtimestamp(ts, st.TZ).isoformat()}
         changed = True
     if changed:
@@ -73,7 +75,9 @@ async def _save_profile(owner: str, token: str, person: str, rows: list, now: in
             key = row["key"]
             a = accounts.setdefault(key, {"cursor": now, "recent": 0, "account": row["account"]})
             a.update(currency=row["currency"], active=True, credit=row["credit"], net=row["net"])
-            await _points({**a, "key": key}, {_day(now).isoformat(): (now, row["net"])})
+            day = _day(now).isoformat()
+            a.setdefault("limits", {})[day] = row["credit"]
+            await _points({**a, "key": key, "profile": True}, {day: (now, row["net"], False)})
         await st.put(STORE, owner, {**doc, "person": person, "accounts": accounts, "profile": now,
                                     "since": min(doc.get("since", since), since), "retry": False,
                                     "encrypted": _seal(token, rows)})
@@ -100,11 +104,21 @@ async def _archive(a: dict, items: dict) -> None:
         rows.update({k: r for k, r in items.items() if r["day"].startswith(month)})
         await st.put(CACHE, key, {"items": rows})
         closing = {}
+        grouped = {}
         for row in rows.values():
-            day, ts = row["day"], row["at"]
-            if day not in closing or closing[day][0] < ts:
-                net = Decimal(row["balance"]) - Decimal(mono.money(a["credit"]))
-                closing[day] = (ts, format(net, "f"))
+            grouped.setdefault(row["day"], []).append(row)
+        for day, daily in grouped.items():
+            ts = max(r["at"] for r in daily)
+            terminal = {r["balance"] for r in daily if r["at"] == ts}
+            # JSONB order is undefined. Conflicting balances at the same second
+            # cannot establish the closing balance without another observation.
+            if len(terminal) != 1:
+                closing[day] = (ts, None, True)
+                continue
+            limits = a.get("limits", {})
+            credit = limits.get(day, a["credit"])
+            net = Decimal(terminal.pop()) - Decimal(mono.money(credit))
+            closing[day] = (ts, format(net, "f"), day not in limits)
         await _points(a, closing)
 
 
