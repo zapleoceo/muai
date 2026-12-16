@@ -32,6 +32,7 @@ async def test_request_needs_card() -> None:
                                     body="Review the draft", status="request")
 
 
+PREFIXED = "Астра, просьба от команды (16.12): нарисуй пять портретов"
 ACTOR = SimpleNamespace(request_context=SimpleNamespace(
     request=SimpleNamespace(scope={"mcp_client": "author"})))
 
@@ -70,6 +71,9 @@ async def test_manual_card_preserves_p0_and_replay_is_read_only(sqlite_db) -> No
 
 
 @pytest.mark.parametrize(("to", "body"), [
+    ("agent", PREFIXED), (None, PREFIXED),
+    ("agent", "Поручение от отдела — подготовь презентацию"),
+    ("agent", "Астра, просьба команды: пожалуйста, проверь сборку"),
     ("editor", "Можешь, пожалуйста, проверить карточку?"), (None, "Редактор — прошу проверить макет"),
     ("editor", "Нарисуй портреты для сайта"), ("editor", "Пожалуйста, проверь релиз"),
     ("editor", "Можешь подготовить макет?"), ("editor", "Задача: проверить загрузку"),
@@ -82,6 +86,12 @@ def test_explicit_directives(to: str | None, body: str) -> None:
 
 
 @pytest.mark.parametrize("body", [
+    "Астра, отчёт команды (16.12): нарисовали пять портретов",
+    "Астра, просьба от команды (16.12): уже выполнена",
+    "Астра, просьба от команды (16.12): «нарисуй пять портретов»",
+    "Цитата: «Астра, просьба от команды (16.12): нарисуй пять портретов»",
+    "Вчера писали «Привет! Астра, нарисуй пять портретов». Автор уже получил ответ.",
+    "Астра, задача: выполнена", "Цитата: нарисуй пять портретов",
     "Спасибо!", "Получил, беру в работу", "Статус известен?", "Когда будет готово?",
     "Last build completed", "В примере было «проверь файл»", "Я проверил отчёт", "Review complete", "Build failed",
     "Нужно ли дополнительное согласование?", "OFFICE_RUNTIME_V1\n{}",
@@ -91,7 +101,12 @@ def test_notes_and_status_questions_are_not_assignments(body: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_work_requires_existing_local_card_and_notifies_once(sqlite_db, monkeypatch) -> None:
+@pytest.mark.parametrize(("status", "body"), [
+    ("request", "Проверь отчёт"), ("info", "Проверь отчёт"),
+    ("info", PREFIXED), ("question", PREFIXED),
+])
+async def test_direct_work_requires_existing_local_card_and_notifies_once(
+        sqlite_db, monkeypatch, status: str, body: str) -> None:
     monkeypatch.setenv("ROOM_NAMES", "main,other")
     wake, push = AsyncMock(), Mock()
     monkeypatch.setattr(room.room_wake, "bump", wake)
@@ -101,11 +116,10 @@ async def test_direct_work_requires_existing_local_card_and_notifies_once(sqlite
     push.reset_mock()
     with pytest.raises(ToolError, match="body"):
         await room.room_post("   ", ACTOR)
-    for status in ("info", "question", "request"):
-        for ident in (None, "  ", "example"):
-            with pytest.raises(ToolError, match="task_required"):
-                await room.room_post("Проверь отчёт", ACTOR, to="editor", status=status,
-                                     message_id="once", task_id=ident)
+    params = {"to": "agent", "message_id": "once", "status": status}
+    for ident in (None, "  ", "example"):
+        with pytest.raises(ToolError, match="task_required"):
+            await room.room_post(body, ACTOR, task_id=ident, **params)
     assert not (await room.room_history())["messages"]
     wake.assert_not_awaited()
     push.assert_not_called()
@@ -113,9 +127,9 @@ async def test_direct_work_requires_existing_local_card_and_notifies_once(sqlite
     assert created["task"]["priority"] == 2
     wake.reset_mock()
     push.reset_mock()
-    params = {"task_id": "example", "to": "editor", "message_id": "once"}
-    first = await room.room_post("Проверь отчёт", ACTOR, **params)
-    second = await room.room_post("Проверь отчёт", ACTOR, **params)
+    first = await room.room_post(body, ACTOR, task_id="example", **params)
+    second = await room.room_post(body, ACTOR, task_id="example", **params)
+    assert first["message"]["body"] == body and first["message"]["status"] == status
     assert first["message"]["id"] == second["message"]["id"] and second["deduped"]
     wake.assert_awaited_once()
     push.assert_called_once()
