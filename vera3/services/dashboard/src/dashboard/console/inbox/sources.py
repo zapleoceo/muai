@@ -1,0 +1,52 @@
+"""Подключение проверяется независимо от истории сообщений."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from dashboard.console.inbox.policy import NAMES
+from dashboard.console.studio_team import state as st
+from dashboard.source_state import PROVIDERS, state_of
+
+
+async def whatsapp_signal() -> tuple[str, int]:
+    status = await st.find("connector", "whatsapp")
+    if not status:
+        return "new", 0
+    lag = (datetime.now(UTC) - datetime.fromisoformat(status["updated_at"])).total_seconds()
+    if lag > 300 or lag < -60:
+        return "stale", 0
+    return status["state"], status.get("pending", 0)
+
+
+async def whatsapp_state() -> tuple[bool | None, str]:
+    try:
+        state, pending = await whatsapp_signal()
+    except Exception:
+        return None, "Статус Acer недоступен"
+    if state == "new":
+        return False, "Откройте WhatsApp Веры на Acer для привязки устройства"
+    if state == "stale":
+        return None, "Нет свежего подтверждения от Acer"
+    if state == "connected":
+        return True, f"Личный WhatsApp · к доставке {pending}"
+    return False, "На Acer ожидается привязка" if state == "pairing" else "Проверьте связь с Acer"
+
+
+async def tiles(last: dict, counts: dict) -> list:
+    result = []
+    for key, title in NAMES.items():
+        flag, detail = None, "Источник памяти Веры"
+        if key in PROVIDERS:
+            state = await state_of(key)
+            flag = None if state.broken else state.connected
+            detail = "Состояние подключения недоступно" if state.broken else NAMES[key]
+        elif key == "whatsapp":
+            flag, detail = await whatsapp_state()
+        elif key in ("office", "vera"):
+            flag, detail = True, "Карточки и поручения владельца" if key == "office" else "Чаты и записи памяти Веры"
+        elif key not in last and not key.startswith("voice"):
+            continue
+        result.append({"id": key, "title": title, "connected": flag, "detail": detail,
+                       "last_at": last[key].isoformat() + "Z" if key in last else None,
+                       "count_24h": counts.get(key, 0)})
+    return result

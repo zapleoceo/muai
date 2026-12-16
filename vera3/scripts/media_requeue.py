@@ -43,6 +43,7 @@ from vera_shared.media_policy import (
     SKIP_NO_PARTICIPATION,
     media_skip_reason,
 )
+from vera_shared.telegram_peer import peer_sql
 
 log = logging.getLogger("media-requeue")
 
@@ -109,9 +110,9 @@ async def _verdicts(rows: list[dict], min_own: int) -> dict[int, str | None]:
 
 async def sweep(min_own: int, dry_run: bool) -> dict[str, int]:
     """Шаг 1: выкинуть из очереди то, что политика не пропускает."""
-    rows = await _rows("""
+    rows = await _rows(f"""
         SELECT id,
-               CAST(metadata->>'chat_id' AS TEXT) AS chat_id,
+               {peer_sql()} AS chat_id,
                metadata->>'chat_kind'  AS chat_kind,
                metadata->>'media_kind' AS media_kind
         FROM events WHERE triage_status = 'media_pending'
@@ -132,9 +133,9 @@ async def sweep(min_own: int, dry_run: bool) -> dict[str, int]:
 
 async def revisit(min_own: int, dry_run: bool) -> int:
     """Шаг 2: вернуть пропущенное по «нет участия», если участие появилось."""
-    rows = await _rows("""
+    rows = await _rows(f"""
         SELECT id,
-               CAST(metadata->>'chat_id' AS TEXT) AS chat_id,
+               {peer_sql()} AS chat_id,
                metadata->>'chat_kind'  AS chat_kind,
                metadata->>'media_kind' AS media_kind
         FROM events
@@ -177,20 +178,20 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     # помечает выкинутое именно им, а не `media_recognition`, и без этого
     # условия доливка тут же тянула бы выкинутое обратно. Вид медиа — из
     # политики: иначе стикеры и документы без метки забили бы окно LIMIT.
-    candidates = await _rows("""
+    candidates = await _rows(f"""
         WITH own AS (
-            SELECT CAST(metadata->>'chat_id' AS TEXT) AS chat_id, COUNT(*) AS n
+            SELECT {peer_sql()} AS chat_id, COUNT(*) AS n
             FROM events
             WHERE source = 'telegram'
               AND CAST(metadata->>'direction' AS TEXT) = 'sent'
             GROUP BY 1
         )
         SELECT e.id,
-               CAST(e.metadata->>'chat_id' AS TEXT) AS chat_id,
+               {peer_sql(aliased=True)} AS chat_id,
                e.metadata->>'chat_kind'  AS chat_kind,
                e.metadata->>'media_kind' AS media_kind
         FROM events e
-        LEFT JOIN own ON own.chat_id = CAST(e.metadata->>'chat_id' AS TEXT)
+        LEFT JOIN own ON own.chat_id = {peer_sql(aliased=True)}
         WHERE (
                 e.metadata->>'media_recognition' = 'failed'
              OR (e.metadata->>'media_recognition' IS NULL
@@ -241,8 +242,8 @@ async def measure(min_own: int, dry_run: bool) -> tuple[int, int]:
     владельца), поэтому сотня строк вместо десятков тысяч, и `own_message_count`
     спрашивается по разу на чат.
     """
-    rows = await _rows("""
-        SELECT CAST(metadata->>'chat_id' AS TEXT) AS chat_id,
+    rows = await _rows(f"""
+        SELECT {peer_sql()} AS chat_id,
                metadata->>'chat_kind'  AS chat_kind,
                metadata->>'media_kind' AS media_kind,
                COUNT(*) AS n

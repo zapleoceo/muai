@@ -21,6 +21,7 @@ from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.ingest.envelope import message_body
 from vera_shared.links.filters import EventFilter, build_where
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_peer import chat_filter, marked_chat_id
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +35,6 @@ TIMEOUT_SQL = text("SET LOCAL statement_timeout = '2s'")
 # Выражения обязаны совпадать с индексом `ix_events_tg_chat_time`, а source —
 # стоять литералом, иначе планировщик частичный индекс не возьмёт.
 _TG_SOURCE = text("events.source = 'telegram'")
-_TG_CHAT = "CAST(events.metadata->>'chat_id' AS TEXT) = :chat"
 _SL_SOURCE = text("events.source = 'slack'")
 _SL_CHANNEL = "CAST(events.metadata->>'channel_id' AS TEXT) = :channel"
 _SL_THREAD = ("(CAST(events.metadata->>'thread_ts' AS TEXT) = :root "
@@ -47,7 +47,11 @@ _SL_FEED = ("(COALESCE(CAST(events.metadata->>'thread_ts' AS TEXT), '') "
 def _chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None:
     """Условия «тот же чат» для события; None — у источника нет понятия чата."""
     if source == "telegram" and meta.get("chat_id") is not None:
-        return [_TG_SOURCE, text(_TG_CHAT).bindparams(chat=str(meta["chat_id"]))]
+        key = marked_chat_id(meta)
+        if key is None:
+            return None
+        sql, params = chat_filter(key)
+        return [_TG_SOURCE, text(sql).bindparams(**params)]
     if source != "slack" or not meta.get("channel_id"):
         return None
     scope = [_SL_SOURCE, text(_SL_CHANNEL).bindparams(channel=str(meta["channel_id"]))]

@@ -1,16 +1,15 @@
-/** Сводка (окно по умолчанию): вывод заголовком, вопросы к владельцу, три цифры и один график.
- * Каждый элемент отвечает на «что мне сделать» или «что идёт не так»; остальное — в разделах. */
+/** Очередь и ответы владельца на рабочем столе. */
 import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
-import { invalidate, snapshot } from "../store.js";
-import { agentName, plural, statusPill } from "../ui.js";
+import { invalidate, overviewData, snapshot, taskData } from "../store.js";
+import { agentName, actorName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
 const ANSWERABLE = ["open"];
-const WRONG_LIMIT = 3;
+
 
 function hourLabel(iso) {
   const at = new Date(`${iso}Z`);
@@ -18,19 +17,14 @@ function hourLabel(iso) {
 }
 
 async function questions(items) {
-  const cards = await Promise.all(items.filter((i) => i.asks_owner).map((i) => api.task(i.room, i.task_id)));
+  const cards = await Promise.all(items.filter((i) => i.asks_owner).map((i) => taskData(i.room, i.task_id)));
   return cards.flatMap((card) => card.questions.filter((q) => ANSWERABLE.includes(q.status)).map((q) => ({ card, q })));
 }
 
-function headline(asks, groups, sla) {
+function headline(asks, groups) {
   const n = asks.length;
-  const title = n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
-  // застрявшие уже видны крупной цифрой ниже: здесь только то, чего на экране больше нет
-  const slow = sla.share_pct !== null && sla.share_pct < sla.target_pct;
-  const line = slow
-    ? `За 15 секунд в работу взяли ${Math.round(sla.share_pct)}% задач при цели ${sla.target_pct}%.`
-    : groups.stuck.length ? "Посмотри застрявшие задачи." : "Всё идёт по плану.";
-  return h("header", { class: "lead" }, h("h1", {}, title), h("p", {}, line));
+  const title = !n && groups.me.length ? `Ждут решения — ${groups.me.length}` : n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
+  return h("header", { class: "lead" }, h("h2", {}, title));
 }
 
 function ask({ card, q }, reload) {
@@ -39,12 +33,37 @@ function ask({ card, q }, reload) {
     invalidate();
     await reload();
   }, { caption: `${agentName(q.asked_by)} · ${card.item.title}`, hint: "Твой ответ" });
-  return h("li", { class: "ask" }, h("p", { class: "question" }, q.question), form);
+  return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
-function figure(value, caption, tone, onclick) {
-  return h("button", { type: "button", class: "bigfig", onclick, "data-figure": caption },
-    h("b", { class: tone ? `tone-${tone}` : "" }, String(value)), h("span", {}, caption));
+function board(groups, closed, open, area) {
+  const lanes = [
+    ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"], ["stuck", "Застряли"], ["done", "За 24 ч"],
+  ];
+  function lane([group, title]) {
+    const cards = groups[group];
+    const total = group === "done" ? closed : cards.length;
+    const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
+    const go = () => { saveArea(loadArea()); open("tasks", { group }); };
+    return h("section", { class: "lane", "data-key": group, "data-lane": group },
+      h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
+        h("span", {}, title), h("b", {}, String(total))),
+      ...cards.slice(0, 2).map(item => {
+        const owner = item.holder ? actorName(item.holder) : item.responsible;
+        return h("button", { class: "ticket", type: "button", title: item.title,
+          "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
+            open("task", { room: item.room, taskId: item.task_id }) },
+          h("small", {}, [item.project, owner].filter(Boolean).join(" · ") || "Без исполнителя"),
+          h("span", {}, item.title || item.task_id));
+      }),
+      total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
+      total === 0 && h("span", { class: "lane-empty" }, "Свободно"));
+  }
+  return h("section", { class: "desk-kanban" },
+    h("div", { class: "desk-toolbar" },
+      h("button", { class: "all-tasks", onclick: () => open("tasks") }, "Все задачи ↗"),
+      areaSwitch(area, saveArea)),
+    h("div", { class: "lane-grid", "aria-label": "Доска задач" }, ...lanes.map(lane)));
 }
 
 const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
@@ -52,8 +71,9 @@ const total = (flow, key) => flow.reduce((sum, f) => sum + f[key], 0);
 /** Заголовок графика — вывод, а не повтор цифры над ним. */
 function flowFinding(flow) {
   const gap = total(flow, "created") - total(flow, "done");
+  if (!total(flow, "created") && !total(flow, "done")) return "За 24 ч нет новых задач и закрытий";
   if (gap > 0) return `Задач ставят больше, чем закрывают: за 24 ч на ${gap} больше`;
-  if (gap < 0) return `Закрывают быстрее, чем ставят: за 24 ч очередь меньше на ${-gap}`;
+  if (gap < 0) return `За 24 ч закрытий больше, чем новых задач, на ${-gap}`;
   return "Сколько поставили, столько и закрыли";
 }
 
@@ -62,7 +82,9 @@ function flow(overview) {
     h("h2", {}, flowFinding(overview.flow)),
     columns({
       caption: "Задачи по часам за 24 ч",
-      labels: overview.flow.map((f) => hourLabel(f.hour)),
+      labels: overview.flow.map((f) => new Date(`${f.hour}Z`).toLocaleString("ru-RU", {
+        day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+      })),
       tick: (i) => (i % 6 === 0 ? hourLabel(overview.flow[i].hour) : null),
       height: 200,
       series: [
@@ -72,51 +94,26 @@ function flow(overview) {
     }));
 }
 
-function wrong(groups, open) {
-  if (!groups.stuck.length) return null;
-  const rows = groups.stuck.slice(0, WRONG_LIMIT).map((item) => h("li", {},
-    h("button", { type: "button", class: "row-link", onclick: () => open("task", { room: item.room, taskId: item.task_id }) },
-      h("span", { class: "row-title" }, item.title), statusPill(item))));
-  const more = groups.stuck.length - WRONG_LIMIT;
-  return h("section", {}, h("h2", {}, "Что идёт не так"), h("ul", { class: "bare" }, ...rows),
-    more > 0 ? h("button", { type: "button", class: "ghost", onclick: () => open("tasks", { group: "stuck" }) }, `и ещё ${more}`) : null);
-}
-
-function people(overview) {
-  const busy = overview.executors.filter((e) => e.state === "busy")
-    .map((e) => `${agentName(e.agent)} — ${e.tasks.length} ${plural(e.tasks.length, "задача", "задачи", "задач")}`);
-  const away = overview.executors.filter((e) => e.state === "offline").map((e) => agentName(e.agent));
-  const parts = [busy.length ? `Задачи в аренде: ${busy.join(", ")}` : "Нет задач с активной арендой"];
-  if (away.length) parts.push(`без событий больше 15 минут: ${away.join(", ")}`);
-  return h("p", { class: "muted" }, `${parts.join("; ")}.`);
-}
-
 function only(groups, area) {
   return Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.filter((i) => inArea(i, area))]));
 }
 
 export function homeView(root, ctx) {
   return liveView(root, async () => {
-    const data = await snapshot();
+    const [data, overview] = await Promise.all([snapshot(), overviewData().catch(() => null)]);
     const area = loadArea();
-    return { ...data, area, groups: only(data.groups, area), asks: await questions(only(data.groups, area).me) };
-  }, ({ groups, overview, sla, asks, area, doneDay }, reload) => {
-    const go = (group) => () => ctx.open("tasks", { group });
-    const s = groups.stuck.length;
-    // тот же счёт, что в шапке колонки «Готово за 24 ч» на доске: сервер, вся вкладка done, до обрезки
+    const groups = only(data.groups, area);
+    return { ...data, overview, area, groups, asks: await questions(groups.me) };
+  }, ({ groups, overview, asks, area, doneDay }, reload) => {
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
-      h("div", { class: "toolbar" }, areaSwitch(area, (next) => { saveArea(next); reload(); })),
-      headline(asks, groups, sla),
-      asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
-      h("div", { class: "figures3" },
-        figure(s, plural(s, "застряла", "застряли", "застряли"), s ? "serious" : "", go("stuck")),
-        figure(groups.work.length, "в работе", "", go("work")),
-        figure(closed, "закрыто за 24 ч", "", go("done"))),
-      wrong(groups, ctx.open),
-      area === "all" ? null : h("p", { class: "faint", "data-area-note": "" },
-        "График и строка об исполнителях ниже — по всем задачам."),
-      flow(overview),
-      people(overview))];
+      board(groups, closed, ctx.open, area),
+      h("section", { class: "desk-actions" },
+        headline(asks, groups),
+        asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,
+        h("details", { "data-key": "history", open: !asks.length },
+          h("summary", {}, "Задачи за 24 часа"),
+          area === "all" ? null : h("p", { class: "faint", "data-area-note": "" }, "График по всем задачам."),
+          overview ? flow(overview) : h("p", {}, "Нет данных о потоке задач"))))];
   });
 }

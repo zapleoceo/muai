@@ -127,16 +127,22 @@ export function attemptList(ctx,rows){
       sub((x.run?"Этап "+(x.index+1):"Разовое задание")+" · источников "+x.sources.length+(x.previous?" · от №"+x.previous:""))),icon("next",14))),!rows.length&&empty("Запросов пока нет"));
 }
 export function flowView(ctx,k,data){
-  const add=button("Новый процесс",()=>editFlow(ctx),"primary","plus");
-  if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
-    ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Укажите этапы и правила передачи результата."));
+  const add=ctx.agents.length?button("Новый процесс",()=>editFlow(ctx),"primary","plus"):button("К агентам",()=>ctx.open("people"),"plain","team");
+  if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
+    ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Нет настроенных процессов."));
+  const daily=(data.schedules||[]).map(d=>box("tile row between wrap",
+    box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
+      sub(!d.enabled?"Выключено":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий · "+next(d):"Планировщик выключен")),
+    button("Обязанности",()=>ctx.open("duties"),"text","links")));
+  if(k==="schedule"&&!daily.length&&!data.plans.length)return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),empty("Расписание пусто"));
   if(k==="schedule")return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),sub("Хошимин · UTC+7. Автозапуск включается в настройках процесса."),!planned(ctx)&&box("note",PLANNER_OFF),
-    ...data.plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),sub(!p.enabled?"Выключено":planned(ctx)?"Следующий · "+next(p):"Ждёт включения планировщика"),p.last_skip&&sub("Ожидание предыдущего запуска · "+stamp(p.last_skip))),
-      p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),button("Настроить",()=>editFlow(ctx,p),"plain","edit"))),!data.plans.length&&empty("Расписание пусто"));
+    ...daily,...data.plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),sub(!p.enabled?"Выключено":planned(ctx)?"Следующий · "+next(p):"Ждёт включения планировщика"),p.last_skip&&sub("Ожидание предыдущего запуска · "+stamp(p.last_skip))),
+      p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),button("Настроить",()=>editFlow(ctx,p),"plain","edit"))),!daily.length&&!data.plans.length&&empty("Расписание пусто"));
   if(k==="approvals"){
     const rows=data.runs.filter(r=>r.state==="review");
     return box("pad",h("h1",{},"Согласования"),...rows.map(r=>runLine(ctx,r)),!rows.length&&empty("Нет передач, ожидающих вашего решения."));
   }
+  if(!data.runs.length&&!data.attempts.length)return box("pad",h("h1",{},"Журнал работы"),empty("В Studio ещё не было запусков."));
   const filter=select([["","Все сотрудники"],...ctx.agents.map(a=>[a.agent_def_id,a.name])],ctx.logFilter||"");
   const list=box("stack");
   filter.onchange=()=>{

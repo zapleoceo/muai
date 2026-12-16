@@ -2,10 +2,13 @@
  * (закрыть, свернуть, развернуть) и боковой панелью разделов. От 851 px окно двигается за
  * заголовок и тянется за угол, место помнит браузер; уже — окно во весь стол, разделы строкой.
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
-import { box, button, empty, errorPanel, getStored, h, hide, icon, mark, remember, span, tool } from "../../studio/ui.js";
-import { APPS, appOf, sectionOf } from "../apps.js";
+import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../../studio/ui.js";
+import { APPS, appOf, parentOf, sectionOf } from "../apps.js";
+import { patchChildren } from "../patch.js";
 
 const NARROW = 851;
+const primaryTab = { sources: "Состояние", hub: "Серверы", tasks: "Доска", settings: "Режимы",
+  tools: "Каталог", flows: "Сценарии", models: "Каталог" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
 /**
@@ -61,6 +64,7 @@ export function desktop({ render, mount, onChange }) {
       el.setAttribute("aria-pressed", String(el.dataset.id === active));
     });
     launcher.hidden = Boolean(active);
+    if (!active) state.onReveal?.();
   }
 
   function reveal() {
@@ -88,10 +92,13 @@ export function desktop({ render, mount, onChange }) {
   function paintBadges() {
     for (const [key, n] of counters) {
       const [id, section] = key.split(":");
-      for (const slot of [dock.querySelector(`[data-id="${id}"]`), wins.get(id)?.side.querySelector(`[data-section="${section}"]`)]) {
+      const app = id === "office" && dock.querySelector(`[data-id="${id}"]`);
+      for (const slot of [app, wins.get(id)?.side.querySelector(`[data-section="${parentOf(section)}"]`)]) {
         if (!slot) continue;
-        slot.querySelector(".counter")?.remove();
-        if (n) slot.append(span(String(n), "counter"));
+        const counter = slot.querySelector(".counter");
+        if (!n) counter?.remove();
+        else if (!counter) slot.append(span(String(n), "counter"));
+        else if (counter.textContent !== String(n)) counter.textContent = String(n);
       }
     }
   }
@@ -103,7 +110,8 @@ export function desktop({ render, mount, onChange }) {
       body: box("content"), rendered: box("rendered"), mounted: new Map(),
       side: h("aside", { "aria-label": "Разделы" }), panel: h("dialog", { class: "inspector" }),
     };
-    w.body.append(w.rendered);
+    w.tabs = h("nav", { class: "subsections", "aria-label": "Вкладки", hidden: true });
+    w.body.append(w.tabs, w.rendered);
     const close = () => { wins.delete(id); w.el.remove(); reveal(); };
     const max = () => { w.max = !w.max; bounds(w); };
     const lights = box("lights", ...[["Закрыть", "close", close], ["Свернуть", "min", reveal], ["Развернуть", "max", max]]
@@ -112,18 +120,20 @@ export function desktop({ render, mount, onChange }) {
       box("row", tool("Обновить раздел", "refresh", () => state.reload())));
     title.ondblclick = (e) => { if (!e.target.closest("button")) max(); };
     const grip = box("grip");
-    w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", w.side, w.body, w.panel), grip);
+    const sections = box("section-strip", w.side);
+    w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
     w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
     for (const [key, label, sym] of app.sections) {
-      const item = button(label, () => open(id, key), "item", sym);
+      const item = button(key === "department" ? "Команда" : label, () => open(id, key), "item", sym);
       item.dataset.section = key;
+      if (parentOf(key) !== key) item.classList.add("nested");
       w.side.append(item);
     }
-    w.side.append(span("", "space"), box("side-foot", icon("lock", 14), span("Пульт владельца")));
     // На узком экране можно выбрать любой раздел, даже за пределами видимой строки.
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) },
       ...app.sections.map(([key, label]) => h("option", { value: key }, label)));
-    w.side.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
+    if (app.sections.length === 1) sections.hidden = true;
+    sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
     stage.append(w.el);
@@ -137,6 +147,9 @@ export function desktop({ render, mount, onChange }) {
 
   /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
   function open(id, section, params) {
+    if (id === "executors" || section === "executors") return open("team", "people");
+    if (id === "cloudflare") id = "sites";
+    if (section === "cloudflare") section = "sites";
     if (!APPS[id]) {
       section = id;
       id = appOf(section);
@@ -162,8 +175,8 @@ export function desktop({ render, mount, onChange }) {
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
     const slot = w.mounted.get(w.section);
     if (slot) {
-      if (params) slot.view.aim?.(params);
-      slot.view.refresh({ keepInput: !force });
+      if ((params?.group || params?.search !== undefined || params?.key) && slot.view.aim) slot.view.aim(params);
+      else slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });
       w.body.append(node);
@@ -173,34 +186,78 @@ export function desktop({ render, mount, onChange }) {
     w.updated = Date.now();
   }
 
+  function updateStudio(w, current, next) {
+    // Во время запроса могли открыть диалог или начать редактирование.
+    if (active !== w.id || document.hidden || w.panel.open || w.body.contains(document.activeElement)
+      || current.querySelector("details[open]") || !document.getElementById("popover").hidden) return;
+    const fields = "input, select, textarea";
+    if (current.querySelector(fields) || next.querySelector(fields)) {
+      // В Studio фильтры и их списки связаны замыканиями. Сохраняем виджет,
+      // если он не изменился или содержит локальные значения.
+      if (current.isEqualNode(next)) return;
+      const controls = [...next.querySelectorAll(fields)];
+      if ([...current.querySelectorAll(fields)].some((f, i) =>
+        f.value !== controls[i]?.value || f.checked !== controls[i]?.checked)) return;
+      current.replaceChildren(...next.childNodes);
+    } else {
+      patchChildren(w.rendered, [next], true);
+    }
+  }
+
+  function highlight(w) {
+    const key = innerWidth < NARROW ? w.section : parentOf(w.section);
+    for (const btn of w.side.querySelectorAll("button[data-section]")) {
+      btn.classList.toggle("selected", btn.dataset.section === key);
+    }
+  }
+
   async function refresh(id = active, quiet = false, params = null, force = false) {
     const w = wins.get(id);
     if (!w) return;
     const version = ++w.version;
     const section = w.section;
-    w.sections.value = section;
-    w.side.querySelectorAll("button").forEach((btn) => btn.classList.toggle("selected", btn.dataset.section === section));
+    if (w.sections.value !== section) w.sections.value = section;
+    const parent = parentOf(section);
+    highlight(w);
+    if (w.tabs.dataset.parent !== parent) {
+      const group = APPS[id].sections.filter(([key]) => parentOf(key) === parent);
+      w.tabs.dataset.parent = parent;
+      w.tabs.hidden = group.length < 2;
+      w.tabs.replaceChildren(...group.map(([key, label]) => {
+        const tab = button(primaryTab[key] || label, () => open(id, key), "subtab");
+        tab.dataset.tab = key;
+        return tab;
+      }));
+    }
+    for (const btn of w.tabs.children) btn.setAttribute("aria-pressed", String(btn.dataset.tab === section));
+    if (!quiet && !w.tabs.hidden) w.tabs.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (!quiet) w.side.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const view = sectionOf(id, section)[3];
     if (view) return showMounted(w, view, quiet, params, force);
     for (const slot of w.mounted.values()) slot.node.hidden = true;
-    w.rendered.hidden = false;
+    if (w.rendered.hidden) w.rendered.hidden = false;
+    const current = w.rendered.firstElementChild;
+    const background = quiet && !force && current?.dataset.studioSection === section;
     const scroll = w.body.scrollTop;
     const timer = setTimeout(() => { if (version === w.version && !quiet) w.rendered.replaceChildren(empty("Загрузка…")); }, 180);
     try {
       const node = await render(id, section);
       if (version !== w.version) return;
-      w.rendered.replaceChildren(node);
-      w.body.scrollTop = quiet ? scroll : 0;
+      node.dataset.studioSection = section;
+      if (background) updateStudio(w, current, node);
+      else {
+        w.rendered.replaceChildren(node);
+        w.body.scrollTop = quiet ? scroll : 0;
+      }
       w.updated = Date.now();
     } catch (err) {
-      if (version === w.version) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
+      if (version === w.version && !background) w.rendered.replaceChildren(errorPanel(err, () => state.reload()));
     } finally {
       clearTimeout(timer);
     }
   }
 
-  /** Все смонтированные экраны окна, и скрытые: смена области перерисовывает сводку и доску вместе. */
+  /** Все смонтированные экраны окна, и скрытые. */
   function views(id) {
     return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
   }
@@ -208,11 +265,12 @@ export function desktop({ render, mount, onChange }) {
   /** Живое событие очереди: видимый экран Офиса, без потери набранного. */
   function refreshVisible() {
     const w = wins.get(active);
-    w?.mounted.get(w.section)?.view.refresh({ keepInput: true });
+    if (!w || !["inbox", "tasks", "sla", "finance"].includes(w.section)) return;
+    return w.mounted.get(w.section)?.view.refresh({ keepInput: true });
   }
 
-  addEventListener("resize", () => { for (const w of wins.values()) bounds(w); });
-  const launcher = box("launch", mark(), h("h1", {}, "Vera OS"), button("Открыть Офис", () => open("office", "summary"), "plain", "tasks"));
+  addEventListener("resize", () => { for (const w of wins.values()) { bounds(w); highlight(w); } });
+  const launcher = box("desktop");
   launcher.id = "launcher";
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {

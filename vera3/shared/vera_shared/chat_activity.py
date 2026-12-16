@@ -22,6 +22,7 @@ from sqlalchemy import text
 from vera_shared.control import MEDIA_MIN_OWN_MESSAGES, get_int_setting
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.telegram_peer import chat_filter
 
 log = logging.getLogger(__name__)
 
@@ -68,12 +69,15 @@ async def own_message_count(chat_id: str | int | None) -> int:
             # CAST обязателен: в Postgres `->>` всегда отдаёт текст, а в
             # SQLite (на нём гоняются тесты) сохраняет тип JSON-значения, и
             # число 111 никогда не сравнится со строкой '111'.
+            chat_sql, binds = chat_filter(key)
             count = (await s.execute(text(f"""
-                SELECT COUNT(*) FROM events
+                SELECT COUNT(DISTINCT COALESCE(
+                    'msg:' || CAST(metadata->>'msg_id' AS TEXT), 'row:' || CAST(id AS TEXT)))
+                FROM events
                 WHERE source = 'telegram' AND {NOT_HIDDEN_SQL}
-                  AND CAST(metadata->>'chat_id' AS TEXT) = :cid
+                  AND {chat_sql}
                   AND CAST(metadata->>'direction' AS TEXT) = 'sent'
-            """), {"cid": key})).scalar_one_or_none() or 0
+            """), binds)).scalar_one_or_none() or 0
     except Exception as e:
         log.warning("участие в чате %s не посчиталось (%s) — считаю нулём", key, e)
         return 0

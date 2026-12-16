@@ -3,8 +3,8 @@
 Включается `OFFICE_MAIL_INTAKE=on`; `dry` — сухой прогон: всё то же, но вместо события, побудки
 и карточки только запись в журнал «что сделал бы». Первый проход ставит курсор на последнее письмо.
 Границы доверия (`trust`), по порядку: ящик из `OFFICE_MAIL_ACCOUNTS` — фильтр прямо в SQL;
-отправитель notifications@github.com; репозиторий из `OFFICE_MAIL_REPOS` — до любого запроса к
-GitHub и поиска карточек, чужой репозиторий только пишется в журнал. В комнату идут только
+отправитель notifications@github.com; репозиторий из `OFFICE_MAIL_REPOS` — до чтения текста,
+запроса к GitHub, поиска карточек и записи в журнал. В комнату идут только
 факты API GitHub. Сверка — до транзакции; журнал, событие, побудка и
 курсор — одной транзакцией на письмо. Исчерпан общий лимит GitHub — проход стоит; отдельный
 прогон недоступен — `MAX_ATTEMPTS` попыток, затем письмо пропускается с отметкой в журнале.
@@ -24,7 +24,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.mail_intake import ci_github, ci_rules, trust
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable, RunFacts
-from vera_shared.office.mail_intake.ci_mail import CiMail, parse_ci_mail
+from vera_shared.office.mail_intake.ci_mail import CiMail, failure_repo, run_from_text
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -34,15 +34,6 @@ MAX_CARDS = 5
 MAX_ATTEMPTS = 3
 NEXT_ACTION = "Разобрать падение CI по ссылке на прогон и починить."
 _attempts: dict[int, int] = {}  # письмо → неудачные сверки; сбрасывается рестартом, не копится
-
-
-@dataclass(frozen=True)
-class Mail:
-    event_id: int
-    source_key: str
-    metadata: dict[str, Any] | None
-    text: str
-    account: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,26 +94,28 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     return "card_opened", [row.task_id], None
 
 
-async def _record(mail: Mail, key: str, v: Verified | None, reason: str | None,
+async def _record(event_id: int, key: str, v: Verified | None, reason: str | None,
                   dry: bool = False) -> str:
-    """v=None — прогон не сверяли (чужой репозиторий) или не смогли: журнал и сдвиг курсора."""
+    """v=None — прогон недоступен после повторов: журнал и сдвиг курсора."""
     now = utc_naive_now()
     async with get_session() as s:
         at = await repo.lock_cursor(s, CONSUMER)
-        if at is not None and at >= mail.event_id:
+        if at is not None and at >= event_id:
             return "duplicate"
-        if await repo.seen(s, key):
-            decision, tasks = "duplicate", []
+        prior = await repo.seen(s, key)
+        if prior is not None:
+            decision = "duplicate"
+            tasks = list(prior.task_ids) if prior.decision in ("notified", "card_opened") else []
         elif v is None or v.skip:
             decision, tasks, reason = "ignored", [], reason or (v.skip if v else None)
         else:
             decision, tasks, reason = await _route(s, v, key, now, dry)
         if decision != "duplicate":
-            await repo.add_item(s, key=key, kind="ci", event_id=mail.event_id,
-                                source_key=mail.source_key, decision=decision, reason=reason,
-                                task_ids=tasks, now=now,
-                                data={"run": v.run.url, "prs": list(v.prs)} if v else None)
-        await repo.set_cursor(s, CONSUMER, mail.event_id, now)
+            await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
+                                task_ids=tasks, now=now)
+        if not dry:
+            await repo.bind_attempt(s, event_id, key, tasks, now)
+        await repo.set_cursor(s, CONSUMER, event_id, now)
     return decision
 
 
@@ -131,7 +124,7 @@ async def _advance(event_id: int) -> None:
         await repo.set_cursor(s, CONSUMER, event_id, utc_naive_now())
 
 
-async def _batch() -> list[Mail] | int:
+async def _batch() -> list[repo.Mail] | int:
     """Письма после курсора; число — курсора не было, он поставлен на это письмо."""
     async with get_session() as s:
         at = await repo.cursor(s, CONSUMER)
@@ -139,16 +132,18 @@ async def _batch() -> list[Mail] | int:
             newest = await repo.newest_event_id(s)
             await repo.set_cursor(s, CONSUMER, newest, utc_naive_now())
             return newest
-        rows = await repo.events_after(s, at, BATCH, trust.personal_accounts())
-        return [Mail(r.id, f"gmail:{r.account}:{r.source_event_id}", r.metadata_,
-                     r.content_text or "", r.account) for r in rows]
+        return await repo.events_after(s, at, BATCH, trust.personal_accounts())
 
 
-def _signal(mail: Mail) -> CiMail | None:
-    """Только письмо GitHub в доверенном ящике (SQL уже отфильтровал, здесь — вторая проверка)."""
+async def _signal(mail: repo.Mail) -> CiMail | None:
     if not trust.trusted_mailbox(mail.account):
         return None
-    return parse_ci_mail(mail.metadata, mail.text)
+    repository = failure_repo(mail.sender, mail.subject)
+    if not repository or repository not in trust.office_repos():
+        return None
+    async with get_session() as s:
+        text = await repo.mail_text(s, mail)
+    return run_from_text(repository, text) if text else None
 
 
 async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
@@ -161,33 +156,29 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
     done: dict[str, int] = {}
     async with ci_github.client(transport) as http:
         for mail in batch:
-            ci = _signal(mail)
+            event_id = mail.id
+            ci = await _signal(mail)
             if ci is None:
-                await _advance(mail.event_id)
-                continue
-            if ci.repo not in trust.office_repos():
-                decision = await _record(mail, f"ci-repo:{ci.repo}:{ci.run_id}", None,
-                                         "unknown_repo")
-                done[decision] = done.get(decision, 0) + 1
+                await _advance(event_id)
                 continue
             try:
                 verified: Verified | None = await _verify(http, ci)
             except GithubRateLimited as e:
                 log.warning("office mail intake: GitHub rate limit, retry next pass: %s", e)
-                done["stopped"] = mail.event_id
+                done["stopped"] = event_id
                 break
             except GithubUnavailable as e:
-                tries = _attempts[mail.event_id] = _attempts.get(mail.event_id, 0) + 1
+                tries = _attempts[event_id] = _attempts.get(event_id, 0) + 1
                 log.warning("office mail intake: run %s/%s unavailable (%d/%d): %s",
                             ci.repo, ci.run_id, tries, MAX_ATTEMPTS, e)
                 if tries < MAX_ATTEMPTS:
-                    done["stopped"] = mail.event_id
+                    done["stopped"] = event_id
                     break
                 verified = None
-            _attempts.pop(mail.event_id, None)
+            _attempts.pop(event_id, None)
             key = f"ci-unverified:{ci.repo}:{ci.run_id}" if verified is None else \
                 ci_rules.ci_key(verified.run)
-            decision = await _record(mail, key, verified,
+            decision = await _record(event_id, key, verified,
                                      "run_unavailable" if verified is None else None,
                                      dry=current == "dry")
             done[decision] = done.get(decision, 0) + 1

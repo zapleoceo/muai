@@ -3,17 +3,29 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
-ROWS_LIMIT = 500
+CLOSED_LIMIT = 500
 EVENTS_LIMIT = 200
 GANTT_EVENTS_LIMIT = 20000
 
 
 async def all_tasks(s: AsyncSession) -> list[RoomTaskRow]:
-    q = select(RoomTaskRow).order_by(RoomTaskRow.updated_at.desc()).limit(ROWS_LIMIT)
+    # Ограничиваем только архив. Задачу нельзя вытеснить из очереди потоком закрытий.
+    t = RoomTaskRow
+    closed = t.status.in_(("done", "cancelled"))
+    order = (t.updated_at.desc(), t.room, t.task_id)
+    archive = select(t.room, t.task_id).where(closed).order_by(*order).limit(CLOSED_LIMIT)
+    q = select(t).where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
+    return list((await s.execute(q)).scalars().all())
+
+
+async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
+    # Terminal attention uses updated_at for its state_since.
+    t = RoomTaskRow
+    q = select(t).where(t.status == "done", t.updated_at >= since)
     return list((await s.execute(q)).scalars().all())
 
 

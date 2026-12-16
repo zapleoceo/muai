@@ -47,6 +47,7 @@ class QueueItem(BaseModel):
     progress_text: str | None
     progress_age_s: int | None
     holder: Holder | None
+    responsible: str | None = None
     next_step: str | None
     janitor: JanitorNote | None = None
 
@@ -57,6 +58,8 @@ class QueueView(BaseModel):
     counts: dict[str, int]
     # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
     done_day: dict[str, int] = {}
+    # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
+    done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
 
 

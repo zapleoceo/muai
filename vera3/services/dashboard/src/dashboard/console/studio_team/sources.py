@@ -10,6 +10,7 @@ from vera_shared import control
 from vera_shared.db.engine import get_session
 
 from dashboard.console import studio_broker
+from dashboard.console.inbox.sources import whatsapp_state
 from dashboard.console.overview import overview
 from dashboard.console.queue_view import queue_view
 from dashboard.console.sla import sla_view
@@ -28,10 +29,13 @@ async def inputs() -> list[dict[str, Any]]:
                     "title": source.title,
                     "key": source.key,
                     "connected": state.connected,
-                    "how": source.how,
+                    "how": "Состояние подключения недоступно" if state.broken else source.how,
                     "broken": state.broken,
                 }
             )
+    connected, detail = await whatsapp_state()
+    result.append({"title": "WhatsApp", "key": "whatsapp", "connected": connected,
+                   "how": detail, "broken": connected is None})
     return result
 
 

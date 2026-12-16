@@ -15,6 +15,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
 from dashboard.console import studio_broker
+from dashboard.console.department import worker
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
 
@@ -99,9 +100,11 @@ def schedule_enabled() -> bool:
 
 
 async def tick(*, schedule: bool | None = None) -> None:
-    if schedule_enabled() if schedule is None else schedule:
+    enabled = schedule_enabled() if schedule is None else schedule
+    if enabled:
         await due()
     await advance_runs()
+    await worker.tick(schedule=enabled)
 
 
 async def loop() -> None:

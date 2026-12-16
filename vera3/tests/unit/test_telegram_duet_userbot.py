@@ -10,10 +10,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
-from ingestor_telegram import duet_dialogs, duet_direct
+from ingestor_telegram import duet_dialogs, duet_direct, duet_pages
 from ingestor_telegram.duet_http import router
 from sqlalchemy import select
 from telegram_duet_support import bearer, connect, register, revoke, rpc, synthetic_app
+from telethon import functions, types
 from vera_mcp import telegram_tools
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_pending, duet_usage
@@ -43,6 +44,11 @@ class TelegramDouble:
     async def iter_dialogs(self):
         for peer, name in [(11, "First"), (CHAT, "Private title")]:
             yield SimpleNamespace(id=peer, name=name, input_entity=peer)
+
+    async def __call__(self, request):
+        assert isinstance(request, functions.messages.GetPeerDialogsRequest)
+        peers = [types.PeerUser(11), types.PeerChat(-CHAT)]
+        return SimpleNamespace(chats=[], dialogs=[SimpleNamespace(peer=p, top_message=1) for p in peers])
 
     async def iter_messages(self, peer, *, limit, offset_id=0, search=None):
         rows = [(FOREIGN, 6), (CHAT, 5), (11, 4), (CHAT, 3)]
@@ -179,6 +185,32 @@ async def test_private_boundary_validates_permissions_before_touching_account(mo
         assert (await revoke(apps.public, apps.client_id, read)).status_code == 200
         assert (await apps.private.post("/duet/chats", json={}, headers=bearer(read))).status_code == 401
         assert apps.telegram.account_checks == 0 and not apps.telegram.sends
+
+
+async def test_search_continuations_over_mcp_and_revocation(monkeypatch, sqlite_db):
+    monkeypatch.setattr(duet_pages, "_STEPS", 1)
+    async with in_process_apps(monkeypatch) as apps:
+        token = (await connect(apps.public, apps.client_id))["access_token"]
+        first = await invoke(apps, token, "chats", query="private")
+        assert first["partial"] and first["dialogs"] == [] and first["next_cursor"]
+        tail = await invoke(apps, token, "chats", query="private", cursor=first["next_cursor"])
+        assert tail["dialogs"] == [{"chat_id": CHAT, "title": "Private title"}]
+        replay = await invoke(apps, token, "chats", query="private", cursor=first["next_cursor"])
+        assert replay["status"] == "restart" and not replay["dialogs"]
+        search = await invoke(apps, token, "search", query=QUERY)
+        for _ in range(4):
+            assert search["partial"] and not search["messages"]
+            search = await invoke(apps, token, "search", query=QUERY, cursor=search["next_cursor"])
+        assert [m["id"] for m in search["messages"]] == [5]
+        args = {"query": QUERY, "cursor": search["next_cursor"]}
+        apps.telegram.owner = 0
+        denied = await apps.private.post("/duet/search", json=args, headers=bearer(token))
+        assert denied.status_code == 403 and TEXT not in denied.text
+        apps.telegram.owner = 123456
+        await revoke(apps.public, apps.client_id, token)
+        denied = await apps.private.post("/duet/search", json=args, headers=bearer(token))
+        assert denied.status_code == 401 and TEXT not in denied.text
+        assert all(row.args == {} for row in await audit_rows())
 
 
 async def test_existing_dialog_correct_owner_and_guard_required(monkeypatch, sqlite_db):

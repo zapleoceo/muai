@@ -16,6 +16,7 @@ Page = Annotated[int, Field(ge=1, le=50)]
 Offset = Annotated[int, Field(ge=0, le=2_147_483_647)]
 Peer = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
+Cursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Text = Annotated[str, Field(min_length=1, max_length=3500)]
 DirectText = Annotated[str, Field(min_length=1, max_length=4096)]
 RequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")]
@@ -69,9 +70,11 @@ def _reason(result: httpx.Response) -> str:
 
 
 async def telegram_chats(ctx: Context, limit: Page = 30, after_chat_id: Peer | None = None,
-                         query: Query | None = None) -> dict[str, Any]:
-    """List the owner's Telegram dialogs. Pass next_chat_id as the next cursor."""
-    return await _call(ctx, "chats", limit=limit, after_chat_id=after_chat_id, query=query)
+                         query: Query | None = None, cursor: Cursor | None = None) -> dict[str, Any]:
+    """List live dialogs. On partial, even if empty, repeat the query with next_cursor as cursor
+    and omit after_chat_id. On restart discard the cursor. Live order can change between pages."""
+    return await _call(ctx, "chats", limit=limit, after_chat_id=after_chat_id, query=query,
+                       cursor=cursor)
 
 
 async def telegram_history(ctx: Context, chat_id: Peer, limit: Page = 30,
@@ -81,9 +84,10 @@ async def telegram_history(ctx: Context, chat_id: Peer, limit: Page = 30,
 
 
 async def telegram_search(ctx: Context, query: Query, chat_id: Peer | None = None,
-                          limit: Page = 30) -> dict[str, Any]:
-    """Search Telegram messages in one existing dialog or across the owner's dialogs."""
-    return await _call(ctx, "search", query=query, chat_id=chat_id, limit=limit)
+                          limit: Page = 30, cursor: Cursor | None = None) -> dict[str, Any]:
+    """Search one or all owner dialogs. On partial, even if empty, pass next_cursor as cursor
+    with the same query and chat_id. On restart start over. Live results are not a snapshot."""
+    return await _call(ctx, "search", query=query, chat_id=chat_id, limit=limit, cursor=cursor)
 
 
 async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,

@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES
@@ -45,24 +49,60 @@ async def newest_event_id(s: AsyncSession) -> int:
     return (await s.scalar(select(func.max(EventRow.id)).where(EventRow.source == SOURCE))) or 0
 
 
+@dataclass(frozen=True)
+class Mail:
+    id: int
+    account: str
+    sender: str | None
+    subject: str | None
+
+
+_sender = EventRow.metadata_["from"].as_string()
+_subject = EventRow.metadata_["subject"].as_string()
+
+
 async def events_after(s: AsyncSession, after_id: int, limit: int,
-                       accounts: frozenset[str]) -> list[EventRow]:
-    """Только письма доверенных ящиков: чужие строки и их тела даже не читаются."""
+                       accounts: frozenset[str]) -> list[Mail]:
+    """Только поля предварительного отбора. Не загружаем всю строку или весь JSON."""
     if not accounts:
         return []
-    return list((await s.execute(select(EventRow).where(
+    headers = select(EventRow.id, EventRow.account, _sender, _subject).where(
         EventRow.source == SOURCE, EventRow.id > after_id,
         func.lower(EventRow.account).in_(sorted(accounts)),
-    ).order_by(EventRow.id).limit(limit))).scalars())
+    ).order_by(EventRow.id).limit(limit)
+    return [Mail(*row) for row in await s.execute(headers)]
 
 
-async def seen(s: AsyncSession, key: str) -> bool:
-    return await s.get(OfficeMailItemRow, key) is not None
+async def mail_text(s: AsyncSession, mail: Mail) -> str | None:
+    """Между отбором и чтением строка могла измениться."""
+    return await s.scalar(select(EventRow.content_text).where(
+        EventRow.source == SOURCE, EventRow.id == mail.id, EventRow.account == mail.account,
+        _sender == mail.sender, _subject == mail.subject,
+    ))
 
 
-async def add_item(s: AsyncSession, *, key: str, kind: str, event_id: int, source_key: str,
+async def seen(s: AsyncSession, key: str) -> OfficeMailItemRow | None:
+    """Вернуть ранее принятое решение вместе со ссылками, если сигнал уже проверен."""
+    return await s.get(OfficeMailItemRow, key)
+
+
+async def bind_attempt(s: AsyncSession, event_id: int, key: str, tasks: list[str], now: datetime) -> None:
+    """Фиксируем проверенную попытку и для копии письма. В общий журнал не попадают реквизиты письма."""
+    body = {"decision": "action" if tasks else "memory", "id": str(event_id), "ci_key": key,
+            "task_ids": tasks, "task_id": tasks[0] if tasks else None, "at": now.isoformat() + "Z",
+            "reason": ("CI · попытка проверена, исполнитель указан в карточке" if tasks else
+                       "CI · нет подтверждённого сбоя, требующего отдельного поручения")}
+    insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(Item).values(kind="inbox_receipt", id=str(event_id), body=body)
+    await s.execute(stmt.on_conflict_do_update(
+        index_elements=[Item.kind, Item.id], set_={"body": stmt.excluded.body},
+        where=Item.body["task_id"].as_string().is_(None)))
+
+
+async def add_item(s: AsyncSession, *, key: str, kind: str,
                    decision: str, reason: str | None, task_ids: list[str],
-                   data: dict[str, Any] | None, now: datetime) -> None:
+                   now: datetime, event_id: int | None = None, source_key: str | None = None,
+                   data: dict[str, Any] | None = None) -> None:
     s.add(OfficeMailItemRow(key=key, kind=kind, event_id=event_id, source_key=source_key,
                               decision=decision, reason=reason, task_ids=task_ids, data=data,
                               created_at=now))

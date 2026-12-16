@@ -2,6 +2,7 @@
 import { h } from "../js/dom.js";
 export { h };
 const glyphs = {
+  wallet:"M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 5h-5a2 2 0 0 0 0 4h5",
   team:"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 4a3.5 3.5 0 0 1 0 7m1 4q4 1 4 5",
   zones:"M12 3 1.8 8.5 12 14l10.2-5.5ZM2 13l10 5 10-5M2 17l10 5 10-5",
   overview:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",

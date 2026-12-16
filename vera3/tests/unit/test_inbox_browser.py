@@ -1,0 +1,129 @@
+"""Входящие владельца в рабочем окне Офиса. Интеграция с Офисом и записью коннектора."""
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import test_console_browser as browser
+
+served = browser.served
+chromium = browser.chromium
+pytestmark = pytest.mark.asyncio
+
+AT = "2026-12-15T04:00:00"
+TASK = {"room": "main", "task_id": "T-free", "title": "Запрос в офисе", "state": "in_progress",
+        "holder": "PM_Astra_Acer", "responsible": "dot"}
+ITEM = {"id": "1", "source": "gmail", "at": AT, "title": "Запрос от команды", "text": "<b>Документ</b>",
+        "decision": "action", "reason": "Ждут ответа", "importance": 0, "project": "Vera", "topics": ["Сверка"],
+        "context": [{"id": "report", "title": "Отчёт за ноябрь"}], "memory": "В памяти", "task": None,
+        "can_create": True}
+
+
+def payload(task, older):
+    sources = [
+        {"id": source, "title": title, "connected": connected, "last_at": AT, "count_24h": 3,
+         "detail": f"Источник {title}", "link": link}
+        for source, title, connected, link in [
+            ("gmail", "Почта", True, "/console/#sources"), ("telegram", "Telegram", False, None),
+            ("office", "Офис", None, "https://outside.invalid"), ("vera", "Вера", True, None),
+        ]
+    ]
+    return {
+        "sources": sources, "next": None if older else "cursor-1",
+        "counts": {"pending": 0, "action": 2, "memory": 1, "noise": 3, "work": 1,
+                   "open": 3, "unclaimed": 1, "stuck": 1},
+        "items": [{**ITEM, "task": task, "can_create": not task}] if not older else [
+            {**ITEM, "id": "2", "title": "Старое сообщение", "task": TASK, "can_create": False}],
+        "automation": {"enabled": True, "detail": "Приём включён"},
+    }
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_inbox_route_filter_and_enqueue(served, chromium, width):
+    context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce",
+                                         is_mobile=width < 500, has_touch=width < 500)
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    calls, posts, problems = [], [], []
+
+    async def inbox(route):
+        request = route.request
+        if request.method == "POST":
+            posts.append(urlsplit(request.url).path)
+            await route.fulfill(json={"room": "main", "task_id": "T-free"})
+            return
+        query = parse_qs(urlsplit(request.url).query)
+        calls.append(query)
+        await route.fulfill(json=payload(TASK if posts else None, query.get("before")))
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    await view.locator(".inbox-item").wait_for()
+    assert page.url.endswith("#inbox")
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await browser.shot(page, f"{width}-inbox")
+    await view.locator(".inbox-source", has_text="Офис").click()
+    await view.get_by_text("Источник Офис", exact=True).wait_for()
+    assert not await view.locator(".inbox-info a").count()
+    await view.locator(".inbox-source", has_text="Почта").click()
+    await view.get_by_text("Источник Почта", exact=True).wait_for()
+    await view.locator('[data-filter="action"]').click()
+    search = view.get_by_role("searchbox")
+    async with page.expect_response(lambda r: "q=" in r.url and "/api/inbox" in r.url):
+        await search.fill("запрос")
+    assert calls[-1] == {"source": ["gmail"], "decision": ["action"], "q": ["запрос"]}
+    await view.get_by_role("button", name="Старее").click()
+    await view.get_by_text("Старое сообщение", exact=True).first.wait_for()
+    assert calls[-1]["before"] == ["cursor-1"]
+    await view.get_by_role("button", name="Новее").click()
+    await view.locator('[data-id="1"] summary').click()
+    await view.get_by_text("<b>Документ</b>", exact=True).wait_for()
+    await view.get_by_text("Отчёт за ноябрь", exact=True).wait_for()
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    async with page.expect_response(re.compile(r"/api/inbox")):
+        await page.get_by_role("button", name="Обновить раздел").click()
+    assert await search.input_value() == "запрос"
+    await view.get_by_role("button", name="Поставить в очередь").click()
+    await page.locator('[data-card="task:main:T-free"]').wait_for()
+    assert posts == ["/console/api/inbox/1/task"]
+    await page.get_by_role("button", name="Назад", exact=True).click()
+    await view.get_by_text("PM_Astra_Acer", exact=True).wait_for()
+    await view.get_by_text("Dot", exact=True).wait_for()
+    assert not await view.get_by_role("button", name="Поставить в очередь").count()
+    await view.get_by_role("button", name="Открыть карточку").click()
+    await page.locator('[data-card="task:main:T-free"]').wait_for()
+    await page.get_by_role("button", name="Назад", exact=True).click()
+    await view.get_by_role("button", name="Новая задача").click()
+    await page.get_by_placeholder("Что нужно сделать?").fill("Поручение владельца")
+    await page.get_by_placeholder("Как понять, что задача выполнена?").fill("Подготовлен отчёт")
+    async with page.expect_request("**/api/studio/tasks") as saved:
+        await page.get_by_role("button", name="Добавить в очередь").click()
+    assert (await saved.value).post_data_json["title"] == "Поручение владельца"
+    await page.locator('[data-card="task:main:T-free"]').wait_for()
+    assert not problems
+    await context.close()
+
+
+async def test_owner_task_in_real_inbox(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 375, "#inbox")
+    page.set_default_timeout(5000)
+    view = browser.view(page, "inbox")
+    row = view.locator('[data-id="office:main:T-free"]')
+    await row.locator("summary").wait_for()
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await browser.shot(page, "375-inbox-office")
+    await view.locator(".inbox-source", has_text="Telegram").click()
+    await view.locator(".inbox-source[aria-pressed=true]").wait_for()
+    await view.locator('[data-filter="unclaimed"]').click()
+    await row.locator("summary").click()
+    await row.get_by_text("Нет действующего захвата", exact=False).wait_for()
+    assert not await view.locator(".inbox-source[aria-pressed=true]").count()
+    await row.get_by_role("button", name="Открыть карточку").click()
+    await page.locator('[data-card="task:main:T-free"]').wait_for()
+    assert not errors
+    await page.context.close()

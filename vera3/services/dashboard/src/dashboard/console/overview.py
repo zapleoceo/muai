@@ -1,7 +1,7 @@
 """Сводка пульта: поток задач, исполнители и SLA по дням — одним ответом."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from vera_shared.db.engine import get_session
@@ -16,10 +16,12 @@ from dashboard.console.overview_contracts import (
     Overview,
     SlaDay,
 )
+from dashboard.console.overview_repo import Actor, actor
 from dashboard.console.sla import TARGET_S
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
-HOURS = 24
+WINDOW = timedelta(hours=24)
+HOURS = 25  # 23 полных часа и два края окна, включая текущий час.
 SLA_DAYS = 14
 ONLINE = timedelta(minutes=15)
 
@@ -29,8 +31,10 @@ def _hour(at: datetime) -> datetime:
 
 
 def flow(created: list[datetime], done: list[datetime], now: datetime) -> list[HourFlow]:
-    start = _hour(now) - timedelta(hours=HOURS - 1)
-    made, closed = Counter(map(_hour, created)), Counter(map(_hour, done))
+    since = now - WINDOW
+    start = _hour(since)
+    made = Counter(_hour(at) for at in created if since <= at <= now)
+    closed = Counter(_hour(at) for at in done if since <= at <= now)
     hours = [start + timedelta(hours=i) for i in range(HOURS)]
     return [HourFlow(hour=h, created=made[h], done=closed[h]) for h in hours]
 
@@ -51,40 +55,75 @@ def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> li
     return [SlaDay(day=d, total=t, within=w) for d, (t, w) in days.items()]
 
 
-def executors(leases: list[tuple[str, ActiveTask]], done: list[tuple[str | None, datetime]],
-              seen: dict[str, datetime], now: datetime,
-              kinds: dict[str, frozenset[str]] | None = None) -> list[Executor]:
+def _names(key: Actor) -> tuple[str, str | None]:
+    return (key, None) if isinstance(key, str) else key
+
+
+def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | None, datetime]],
+              seen: dict[Actor, datetime], now: datetime,
+              kinds: dict[str, frozenset[str]] | None = None,
+              assignments: list[ActiveTask] | None = None) -> list[Executor]:
     kinds = kinds or {}
-    held: dict[str, list[ActiveTask]] = {}
-    for agent, task in leases:
-        held.setdefault(agent, []).append(task)
+    held: dict[Actor, list[ActiveTask]] = defaultdict(list)
+    for key, task in leases:
+        held[key].append(task)
     week = now - timedelta(days=7)
-    done_7d = Counter(agent for agent, at in done if agent and at >= week)
-    agents = {a for a in set(held) | set(done_7d) | set(seen) if is_executor(a, kinds.get(a))}
+    done_7d = Counter(key for key, at in done if key and week <= at <= now)
+    actors = {k for k in set(held) | set(done_7d) | set(seen)
+              if is_executor(_names(k)[0], kinds.get(_names(k)[0]))}
+    # responsible — свободная метка. Не создавать по ней фиктивную сессию
+    # и не приписывать задачу сразу нескольким одноимённым участникам.
+    labels: dict[str, list[Actor]] = defaultdict(list)
+    # При наличии dot/Dot метка DOT принадлежит явной сессии.
+    # Строки dot/NULL по-прежнему видны отдельно и сохраняют свою историю.
+    named = {agent for agent, session in map(_names, actors)
+             if session and session.casefold() == agent.casefold()}
+    for key in actors:
+        agent, session = _names(key)
+        if session or agent not in named:
+            labels[(session or agent).casefold()].append(key)
+    assigned: dict[Actor, list[ActiveTask]] = defaultdict(list)
+    for task in assignments or []:
+        matches = labels.get((task.responsible or "").strip().casefold(), [])
+        if len(matches) == 1:
+            assigned[matches[0]].append(task)
     result = []
-    for agent in agents:
-        last = seen.get(agent)
-        state = ("busy" if agent in held
-                 else "online" if last is not None and now - last <= ONLINE else "offline")
-        result.append(Executor(agent=agent, state=state, last_seen_at=last,
-                               tasks=held.get(agent, []), done_7d=done_7d[agent]))
+    for key in actors:
+        agent, session = _names(key)
+        last = seen.get(key)
+        online = last is not None and now - ONLINE <= last <= now
+        state = "busy" if key in held else "online" if online else "offline"
+        result.append(Executor(agent=agent, session=session, state=state, online=online,
+                               last_seen_at=last, tasks=held[key], assigned=assigned[key],
+                               done_7d=done_7d[key]))
     order = {"busy": 0, "online": 1, "offline": 2}
-    return sorted(result, key=lambda e: (order[e.state], -e.done_7d, e.agent))
+    return sorted(result, key=lambda e: (order[e.state], -e.done_7d, e.agent, e.session or ""))
 
 
 async def overview() -> Overview:
     now = utc_naive_now()
-    day = now - timedelta(hours=HOURS)
+    day = now - WINDOW
     async with get_session() as s:
         created = await overview_repo.created_since(s, day)
         done = await overview_repo.done_since(s, now - timedelta(days=7))
         seen = await overview_repo.last_seen(s, now - timedelta(days=7))
         kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
-        leases = [(r.lease_holder, ActiveTask(room=r.room, task_id=r.task_id,
-                                              title=redact_view(r.title or r.task_id)))
-                  for r in await repo.live_leases(s, now)]
+        live = await repo.live_leases(s, now)
+        environments = await overview_repo.environments(s, live)
+        leases = [(actor(r.lease_holder, r.holder_session),
+                   ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                              responsible=redact_view(r.responsible) if r.responsible else None))
+                  for r in live]
+        assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                               responsible=redact_view(r.responsible))
+                    for r in await overview_repo.assigned_tasks(s)]
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=SLA_DAYS))
+    people = executors(leases, done, seen, now, kinds, assigned)
+    for person in people:
+        env = environments.get(actor(person.agent, person.session))
+        if env:
+            person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
-        executors=executors(leases, done, seen, now, kinds),
+        executors=people,
         sla_days=sla_days(pairs, now))

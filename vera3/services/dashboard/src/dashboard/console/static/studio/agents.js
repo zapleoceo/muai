@@ -1,3 +1,4 @@
+import { splitAgent } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
 import {h,sub,box,span,button,modal,form,label,input,select,toast,api} from "./ui.js";
 
@@ -10,10 +11,6 @@ const presets=[
   ["prism","Призма","Расходы ИИ","Сопоставь присланные расходы Брокера с лимитами. Предложи способы снизить стоимость."],
 ];
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
-export function splitAgent(a){
-  const m=(a.persona||"").match(/^Зона ответственности: ([^\n]+)\n([\s\S]*)$/);
-  return m?{...a,zone:m[1],persona:m[2]}:a;
-}
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
 export function editAgent(ctx,a={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
@@ -85,8 +82,9 @@ export function run(ctx,a){
   let request_id=crypto.randomUUID();
   prompt.oninput=priority.onchange=()=>request_id=crypto.randomUUID();
   modal("Задание для "+a.name,form("Запустить",async close=>{
-    const job=await api("studio/agents/"+a.agent_def_id+"/run",{prompt:prompt.value,policy_rev:a.policy.rev,version:a.version,priority:priority.value,request_id});
-    if(!close())return;ctx.reload("broker");ctx.job(job.job_id);
+    const event=await api("department/manual",{agent:a.agent_def_id,prompt:prompt.value,version:a.version,priority:priority.value,request_id});
+    if(!close())return;
+    ctx.dispatchFilter="";ctx.dispatchSource="";ctx.dispatchOpen=event.id;ctx.open("team","dispatch");
   },label("Задание",prompt),label("Приоритет",priority),sub(a.model+" · версия "+a.version),
-    box("note",ctx.inputSummary(a)+" Результат останется в журнале. Передачи другим агентам нет.")));
+    box("note",ctx.inputSummary(a)+" Агент сможет вызвать назначенные инструменты. Ход работы и результат появятся в «Событиях».")));
 }

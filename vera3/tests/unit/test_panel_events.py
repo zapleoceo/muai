@@ -38,8 +38,8 @@ async def test_events_come_from_every_alias_newest_first_and_skip_hidden(sqlite_
                 "From: me@x.example\nSubject: Ответ\n---\nя ему",
                 {"from": "me@x.example", "to": "ivan@corp.example"})
     await event(sqlite_db, 3, "telegram", now - timedelta(days=1), "---\nя в личку",
-                {"sender_id": "169510539", "chat_id": "42"})
-    await event(sqlite_db, 4, "telegram", now, "---\nон в личку", {"sender_id": "42", "chat_id": "42"})
+                {"sender_id": "169510539", "chat_id": "42", "chat_type": "user"})
+    await event(sqlite_db, 4, "telegram", now, "---\nон в личку", {"sender_id": "42", "chat_id": "42", "chat_type": "user"})
     await event(sqlite_db, 5, "telegram", now, "---\nскрытое", {"sender_id": "42"}, status="hidden")
     await event(sqlite_db, 6, "telegram", now, "---\nчужой чат", {"sender_id": "7", "chat_id": "-100"})
     events = (await panel.entity_panel(a))["events"]

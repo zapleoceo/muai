@@ -24,7 +24,20 @@ const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
-  queue: (tab, area = null) => request(`api/queue?tab=${enc(tab)}${area ? `&area=${enc(area)}` : ""}`),
+  connectors: () => request("api/connectors"),
+  disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
+  inbox: (options = {}) => {
+    const query = new URLSearchParams();
+    for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
+    return request("api/inbox?" + query);
+  },
+  inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
+  queue: (tab, area = null, project = null) => {
+    const query = new URLSearchParams({ tab });
+    if (area) query.set("area", area);
+    if (project !== null) query.set("project", project);
+    return request(`api/queue?${query}`);
+  },
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),

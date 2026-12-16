@@ -1,0 +1,366 @@
+/** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
+import { h } from "../dom.js";
+import { icon } from "../../studio/ui.js";
+
+const kinds = {expense:"Расход", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
+  payable:"Я должен", receivable:"Мне должны", budget:"Бюджет", opening:"Начальный остаток"};
+const plans = ["bill","payable","receivable"];
+const digits = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
+const money = (v, code) => digits.format(v) + " " + code;
+const date = value => value.split("-").reverse().join(".");
+const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
+const dayOf = x => x.settled || x.day;
+const div = (cls, ...children) => h("div", {class:"fin-" + cls}, ...children);
+const title = text => h("h2", {}, text);
+const note = text => h("p", {class:"fin-note"}, text);
+const bold = text => h("strong", {}, text);
+const btn = (label, onclick, cls="", props={}) => h("button",{type:"button",class:cls,onclick,...props},label);
+const option = (value, name, selected) => h("option",{value, selected},name);
+const choose = (values, selected, props) => h("select",props,...Object.entries(values).map(
+  ([id, label]) => option(id, label, id === selected)));
+const bar = (value, max, label) => h("progress", {max:Math.max(max,1e-8),value,"aria-label":label});
+const card = (...children) => div("card", ...children);
+const pair = (left,right) => div("pair",left,right);
+
+async function finance(path, payload) {
+  const res = await fetch("api/finance" + path, {credentials:"same-origin",cache:"no-store",
+    ...(payload ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)} : {})});
+  if (res.status === 401) throw new Error("Сессия завершена. Войдите в пульт заново.");
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    const detail = data?.detail;
+    throw new Error(typeof detail === "string" ? detail :
+      detail?.[0]?.msg?.replace(/^Value error, /, "") || "Не удалось загрузить данные");
+  }
+  return data;
+}
+
+function trend(summary, code, month) {
+  const graph = div("bars");
+  const rows = summary.days;
+  const max = Math.max(...rows.flatMap(x=>[Number(x.income), Number(x.expense)]), 0.01);
+  const [y,m] = month.split("-").map(Number);
+  const count = new Date(y,m,0).getDate();
+  for (let i=1; i<=count; i++) {
+    const row = rows.find(x=>Number(x.day.slice(-2))===i);
+    const hint = row ? date(row.day)+" · Доход "+money(row.income, code)+" · Расход "+money(row.expense,code) : "";
+    const bars = div("bar",...["income","expense"].map(k=>{
+      const el = h("i",{class:"fin-"+k});
+      if (row && Number(row[k])) el.style.height = Math.max(4,100*Number(row[k])/max)+"%";
+      return el;
+    }));
+    bars.title = hint;
+    graph.append(bars);
+  }
+  return card(pair(title("Движение за месяц"),div("legend",h("span",{},"Доход"),h("span",{},"Расход"))),
+    rows.length ? graph : note("Подтверждённых доходов и расходов пока нет."),
+    rows.length > 0 && div("axis",...[1,8,15,22,count].map(d=>h("span",{},String(d)))),
+    rows.length > 0 && h("details",{},h("summary",{},"По дням"),
+      ...rows.map(r=>pair(date(r.day),money(r.income,code)+" / "+money(r.expense,code)))));
+}
+
+function editor(record, draft, data, save, back) {
+  const input = (value, attrs={}) => h("input", {type:"text", value:value||"",maxLength:100,...attrs});
+  const amount = input(record.amount, {required:true,inputMode:"decimal",placeholder:"0,00"});
+  const targetAmount = input(record.target_amount,{inputMode:"decimal",placeholder:"Сумма зачисления"});
+  const currency = val => input(val, {maxLength:3,pattern:"[A-Za-z]{3}",placeholder:"USD"});
+  const cur = currency(record.currency), toCur = currency(record.target_currency);
+  cur.required = true;
+  const kind = choose(kinds,record.kind,{"aria-label":"Тип"});
+  const name = input(record.title,{required:true,maxLength:160,placeholder:"На что или от кого"});
+  const day = input(record.day,{type:"date",required:true});
+  const account = input(record.account,{placeholder:"Название без номера карты"});
+  const target = input(record.target);
+  const category = input(record.category,{placeholder:"Например, дом"});
+  const settled = input(record.settled,{type:"date",max:data.today});
+  const field = (label, el) => h("label",{},h("span",{},label),el);
+  const destination = div("fields",field("На счёт",target),field("Валюта зачисления",toCur),
+    field("Зачислено при обмене",targetAmount));
+  const paid = field("Дата погашения · пусто, если ожидается",settled);
+  const categoryField = field("Категория",category), accountField=field("Счёт",account);
+  const dateField = field("Дата",day);
+  const status = div("warning");
+  status.setAttribute("role","alert");
+  function mode() {
+    destination.hidden = kind.value !== "transfer";
+    paid.hidden = !plans.includes(kind.value);
+    accountField.hidden = kind.value === "budget";
+    categoryField.hidden = ["opening","transfer"].includes(kind.value);
+    categoryField.firstChild.textContent = kind.value === "budget" ? "Категория · пусто для общего лимита" : "Категория";
+    dateField.firstChild.textContent = !paid.hidden ? "Срок" : "Дата";
+    day.max = !paid.hidden || kind.value==="budget" ? "" : data.today;
+    account.required = ["opening","transfer"].includes(kind.value);
+    target.required = !destination.hidden;
+  }
+  kind.onchange=mode;
+  mode();
+  const submit = h("button",{type:"submit",class:"primary"},draft ? "Подтвердить запись" :
+    record.archived ? "Вернуть из архива" : "Сохранить");
+  const archive = btn(draft ? "Не учитывать" : "В архив", () => send(true,true), "ghost");
+  const form = h("form",{class:"fin-form",autocomplete:"off"},
+    pair(title(draft ? "Проверить запись" : record.rev ? "Изменить запись" : "Новая запись"),btn("Отмена",back,"ghost")),
+    draft && note(record.source+" · "+record.preview),
+    draft && note("Дата сообщения может отличаться от даты операции. Проверьте сумму и направление."),
+    draft && record.possible_duplicate && div("warning","Есть такая же сумма в этот день. Проверьте возможный повтор."),
+    field("Название",name),div("fields",field("Тип",kind),dateField,field("Сумма",amount),field("Валюта",cur),
+      accountField, categoryField), destination, paid, status,
+    div("actions",submit,(record.rev || draft) && !record.archived ? archive : null),
+    note("Изменится только журнал Веры. Перевод денег или оплата не выполняются."));
+  const num = el => el.value.trim().replace(/\s/g,"").replace(",",".");
+  async function send(archived,original=false) {
+    const transfer = kind.value==="transfer";
+    const data = {kind:kind.value,title:name.value.trim(),amount:num(amount),currency:cur.value.toUpperCase(),
+      day:day.value,account:accountField.hidden ? "" : account.value.trim(),
+      category:categoryField.hidden ? "" : category.value.trim(),settled:paid.hidden ? null : settled.value || null,
+      target:transfer ? target.value.trim() : "",target_currency:transfer ? toCur.value.toUpperCase() || null : null,
+      target_amount:transfer ? num(targetAmount) || null : null};
+    if (original) for (const k in data) data[k]=record[k]??(["target_amount","target_currency","settled"].includes(k)?null:"");
+    submit.disabled=archive.disabled=true;
+    status.textContent="";
+    try {
+      await save(record.id,{...data,archived,rev:record.rev||0});
+    } catch(err) { status.textContent=err.message; }
+    finally { submit.disabled=archive.disabled=false; }
+  }
+  form.onsubmit = ev=>{ev.preventDefault();send(false);};
+  return form;
+}
+
+export function financeView(root,ctx) {
+  let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,next=null;
+  let generation=0,editing=false,checked=0,sourceError="",busy=false;
+  const page = div("page");
+  const costs = new Map();
+  const seen=new Set(), signatures=new Set();
+  const visible=()=>!document.hidden && page.isConnected && !!page.getClientRects().length;
+  root.replaceChildren(page);
+  const go = name=>{tab=name;day="";editing=false;draw();};
+  const add = kind => edit({id:crypto.randomUUID(),kind,day:day||(month===data.today.slice(0,7) ?
+    data.today : month+"-01"),currency:code||"VND"});
+  function edit(r,draft=false) {
+    editing=true;
+    const form = editor(r,draft,data,async (id,payload)=>{
+      const saved=await finance("/"+encodeURIComponent(id),payload);
+      editing=false;
+      if (!draft || !saved.archived) {
+        code=saved.currency; month=(saved.settled||saved.day).slice(0,7);
+        tab=plans.includes(saved.kind) ? "plan" : saved.kind==="budget" ? "budget" : "book";
+        day="";
+      }
+      await refresh();
+    },()=>{editing=false;draw();loadSources(generation);});
+    page.replaceChildren(form);
+    form.querySelector("input").focus({preventScroll:true});
+    page.closest(".body")?.scrollTo(0,0);
+  }
+  const matching = r => r.currency===code || r.target_currency===code;
+  const rows = () => data.items.filter(matching);
+  function line(r,draft=false) {
+    const due = plans.includes(r.kind) && !r.settled;
+    const late = due && r.day<data.today;
+    const detail = [kinds[r.kind],r.category,r.account,r.source,date(r.day),
+      r.settled ? "Исполнено "+date(r.settled) : late ? "Просрочено" : due ? "Ожидается" : ""].filter(Boolean).join(" · ");
+    const label=div("line",div("label",bold(r.title),h("small",{},detail)),
+      div("value",money(r.amount,r.currency),r.target_amount && h("small",{},"→ "+r.target+" · "+money(r.target_amount,r.target_currency))));
+    return btn(label,()=>edit(r,draft),"fin-entry"+(late?" fin-late":""),{"data-kind":r.kind});
+  }
+  const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
+  function review() {
+    if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
+    return card(pair(title("На проверку"),bold(String(drafts.length)+(next?" +":""))),
+      note("Предложения во всех валютах. Суммы не влияют на остатки, пока вы их не подтвердите."),
+      !drafts.length && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
+      ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.possible_duplicate&&div("warning","Возможный повтор"),
+        btn("Проверить",()=>edit(r,true),"ghost"))),
+      sourceError && div("warning",sourceError),
+      next && !sourceError && note("Проверяем более ранние сообщения…"),
+      note("Отбор по личным сообщениям и заметкам за месяц. Каналы · "+(data.channels||[]).join(", ")+"."),
+      service());
+  }
+  function schedule() {
+    const plansForMonth=rows().filter(r=>plans.includes(r.kind)&&r.day.startsWith(month));
+    const [year,m] = month.split("-").map(Number);
+    const first=(new Date(year,m-1,1).getDay()+6)%7;
+    const grid=div("calendar",...["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(v=>h("small",{},v)));
+    for(let i=0;i<first;i++) grid.append(h("span"));
+    for(let i=1;i<=new Date(year,m,0).getDate();i++) {
+      const d=month+"-"+String(i).padStart(2,"0");
+      const set=plansForMonth.filter(r=>r.day===d);
+      const waiting=set.filter(r=>!r.settled).length;
+      const tone=waiting ? d<data.today?"late":"future" : set.length?"paid":"";
+      grid.append(btn(String(i),()=>{day=day===d?"":d;draw();},"fin-day "+tone,
+        {"aria-label":date(d)+" · платежей "+set.length, "aria-pressed":String(d===day),
+         "aria-current":d===data.today?"date":null}));
+    }
+    const pending=data.pending.filter(matching);
+    return div("split",card(pair(title("Сроки платежей"),btn("Запланировать",()=>add("bill"),"ghost")),
+      grid,div("keys","● Просрочено",h("span",{},"● Ожидается"),h("span",{},"● Исполнено")),
+      day && pair(bold(date(day)),btn("Весь месяц",()=>{day="";draw();},"ghost")),
+      list(plansForMonth.filter(r=>!day||r.day===day).sort((a,b)=>a.day.localeCompare(b.day)),
+        "Платежей на эти даты нет.")),
+      card(title("Непогашенные долги"),note("Все сроки · "+code),
+        ...["payable","receivable"].map(k=>{
+          const items=pending.filter(r=>r.kind===k);
+          return div("block",pair(bold(kinds[k]),btn("Добавить",()=>add(k),"ghost")),
+            items.length>0&&bold(money(items.reduce((s,x)=>s+Number(x.amount),0),code)),list(items,"Нет открытых долгов."));
+        }),title("Другие месяцы"),list(pending.filter(r=>r.kind==="bill"&&!r.day.startsWith(month)),
+          "Других предстоящих платежей нет.")));
+  }
+  function budgets() {
+    const limits=rows().filter(r=>r.kind==="budget");
+    return card(pair(title("Лимиты на месяц"),btn("Новый бюджет",()=>add("budget"),"ghost")),
+      !limits.length&&note("Создайте общий бюджет или задайте лимиты по категориям."),
+      ...limits.map(r=>{
+        const left=Number(r.amount)-Number(r.spent);
+        return div("block",line(r),pair(r.category||"Все расходы",bold(money(r.spent,code)+" из "+money(r.amount,code))),
+          bar(Number(r.spent),Number(r.amount),r.title),div(left<0?"warning":"note",
+            (left<0?"Сверх бюджета ":"Осталось ")+money(Math.abs(left),code)));
+      }),note("В лимит входят расходы и оплаченные счета. Переводы и погашение основного долга исключены."));
+  }
+  function book() {
+    const result=div("results");
+    const search=h("input",{type:"search",placeholder:"Название, счёт, категория","aria-label":"Найти запись"});
+    function find(){
+      const q=search.value.toLocaleLowerCase().trim();
+      const items=rows().filter(r=>r.kind!=="budget"&&[r.title,r.account,r.target,r.category,r.source,kinds[r.kind]]
+        .join(" ").toLocaleLowerCase().includes(q));
+      result.replaceChildren(list(items,"Нет подходящих записей."));
+    }
+    search.oninput=find;find();
+    const past=data.archived.filter(matching);
+    return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),search,result,
+      past.length>0&&h("details",{},h("summary",{},"Архив · "+past.length),list(past)));
+  }
+  function service() {
+    if (!broker) return note("Загрузка расходов AIbroker…");
+    if (!broker.available) return note(broker.reason);
+    return div("block",pair(bold("AIbroker · Вера"),bold(money(broker.usd,"USD"))),
+      note(date(broker.start)+" – "+date(broker.through)+" по UTC. Начисления сервиса показаны отдельно от списаний со счёта."));
+  }
+  function preview() {
+    if(!drafts) return note(sourceError || "Ищем суммы и проверяем повторы…");
+    const items=drafts.filter(r=>r.currency===code&&!r.possible_duplicate);
+    if(!items.length) return note("Нет новых операций в "+code+". Выберите другую валюту или добавьте запись.");
+    const bySource=new Map();
+    for (const r of items) bySource.set(r.source,(bySource.get(r.source)||0)+1);
+    const expense=items.filter(r=>r.kind==="expense");
+    const sum=expense.reduce((s,r)=>s+Number(r.amount),0);
+    return div("block",bold("Предварительно · "+code+" · операций "+items.length+(next?"+":"")),
+      expense.length>0 && div("metric total",h("span",{},"Возможные расходы"),bold(money(sum,code))),
+      ...[...bySource].sort((a,b)=>b[1]-a[1]).map(([key,n])=>
+        div("category",pair(key,bold(String(n))),bar(n,items.length,key))),
+      note("Без возможных повторов. Подтвердите записи, чтобы учесть их в остатках."));
+  }
+  function home() {
+    const s=data.summaries[code];
+    const due=data.pending.filter(matching);
+    const sum=(name,amount,cls="")=>div("metric "+cls,h("span",{},name),bold(money(amount,code)));
+    const coverage=btn(sourceError?"Повторить проверку":drafts?
+      "На проверку · "+drafts.length+(next?" +":""):"Ищем операции…",()=>sourceError?refresh():go("review"),"fin-check");
+    const openCount=due.filter(r=>r.day<data.today).length;
+    if (!s) return div("split",card(title("Сверка по источникам"),preview(),coverage,
+      pair(btn("Начальный остаток",()=>add("opening")),btn("Добавить расход",()=>add("expense")))),
+      card(title("Начисления и операции"),service(),...((drafts||[]).slice(0,3).map(r=>line(r,true)))));
+    return div("overview",div("metrics",sum("Доходы",s.income,"plus"),sum("Расходы",s.expense,"minus"),
+      sum("Разница",s.net,"total")),
+      div("split",trend(s,code,month),card(pair(title("Предстоящие"),btn("Календарь",()=>go("plan"),"ghost")),
+        openCount>0&&div("warning","Просрочено · "+openCount),
+        list(due.slice(0,3),"Неисполненных платежей нет."),coverage)),
+      div("split",card(pair(title("Счета"),btn("Перевод",()=>add("transfer"),"ghost")),
+        ...s.accounts.map(a=>pair(a.account||"Без счёта",bold(money(a.balance,code)))),
+        note("Остатки рассчитаны по записям по конец выбранного месяца, без будущих списаний."),
+        btn("Указать остаток",()=>add("opening"),"ghost")),
+        card(pair(title("Категории"),btn("Бюджеты",()=>go("budget"),"ghost")),
+          !s.categories.length&&note("Пока нет расходов."),
+          ...s.categories.slice(0,6).map(r=>div("category",pair(r.category,bold(money(r.amount,code))),
+            bar(Number(r.amount),Number(s.expense),r.category))))),
+      card(service()));
+  }
+  function draw(){
+    if (editing || !data) return;
+    const available=[...new Set([...Object.keys(data.summaries),...data.archived.map(r=>r.currency),
+      ...(drafts||[]).map(r=>r.currency),code])];
+    const period=h("input",{type:"month",value:month,"aria-label":"Период",min:"0002-01",max:"9999-11",
+      onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";refresh();}}});
+    const currency=choose(Object.fromEntries(available.map(k=>[k,k])),code,{"aria-label":"Валюта",
+      onchange:ev=>{code=ev.target.value;draw();}});
+    const tabs={home:"Обзор",book:"Журнал",plan:"Календарь и долги",budget:"Бюджет",review:"Источники"};
+    const stamp = new Date(month+"-01T12:00:00Z").toLocaleDateString("ru-RU",
+      {month:"long",year:"numeric",timeZone:"UTC"}).replace(/ г\.$/,"");
+    const periodPicker = h("label",{class:"fin-month"},h("span",{},stamp),icon("down",14),period);
+    period.onclick=()=>period.showPicker?.();
+    page.replaceChildren(div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
+      div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();refresh();},"",{"aria-label":"Обновить финансы"}))),
+      div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
+      sourceError&&tab!=="review"&&div("warning",sourceError),
+      ({home,book,plan:schedule,budget:budgets,review})[tab]());
+  }
+  function repaint() {
+    if (editing || ["book","plan","budget"].includes(tab)) return;
+    if (tab==="home" && page.querySelector("details[open]")) return;
+    draw();
+  }
+  async function loadSources(seq){
+    if (busy || !visible() || !data || editing || sourceError || (drafts && !next)) return;
+    busy=true;
+    try {
+      do {
+        const before=next||"";
+        const r=await finance("/suggestions?"+new URLSearchParams({month,before}));
+        if (seq!==generation) return;
+        drafts ??= [];
+        const first=drafts.length===0;
+        for (const item of r.items) {
+          if (seen.has(item.id)) continue;
+          const key=[item.day,item.currency,Number(item.amount)].join("/");
+          drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)});
+          signatures.add(key);seen.add(item.id);
+        }
+        if (before && before===r.next) throw new Error();
+        next=r.next;data.channels=r.channels;
+        if (first && drafts.length && !Object.keys(data.summaries).length) code=drafts[0].currency;
+        if (next && !before) repaint();
+      } while (next && visible() && !editing);
+    } catch {
+      if (seq===generation) sourceError="Источники Веры недоступны. Повторите проверку.";
+    } finally {
+      if(seq===generation){busy=false;repaint();}
+    }
+  }
+  async function refresh({keepInput=false}={}){
+    if (editing || (keepInput&&(!visible()||busy||Date.now()-checked<120000||tab!=="home"))) return;
+    const seq=++generation;
+    data=null;
+    checked=Date.now();
+    page.replaceChildren(note("Загружаем финансы…"));
+    try {
+      const result=await finance("?month="+month);
+      if(seq!==generation)return;
+      data=result;month=result.month;broker=null;sourceError="";drafts=null;next=null;
+      busy=false;seen.clear();signatures.clear();
+      if(!code) code=Object.keys(data.summaries)[0]||"VND";
+      draw();
+      loadSources(seq);
+      const hit=costs.get(month);
+      const b=hit && Date.now()-hit.at<120000 ? hit.value :
+        await finance("/broker?month="+month).catch(()=>({available:false,reason:"Начисления AIbroker недоступны."}));
+      if(seq===generation) {
+        if(b.available && b!==hit?.value) costs.set(month,{value:b,at:Date.now()});
+        broker=b;repaint();
+      }
+    } catch(err) {
+      if(seq===generation)page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
+    }
+  }
+  const resume=()=>{
+    if(!page.isConnected) {
+      document.removeEventListener("visibilitychange",resume);
+      observer.disconnect();
+    } else if(visible()) loadSources(generation);
+  };
+  const observer=new ResizeObserver(resume);
+  observer.observe(page);
+  document.addEventListener("visibilitychange",resume);
+  refresh();
+  return {refresh};
+}

@@ -14,13 +14,16 @@ from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
+from vera_shared.db.duet_grants import DuetGrant
 
 from ingestor_telegram import duet_dialogs as telegram
+from ingestor_telegram.duet_pages import DialogPages
 
 log = logging.getLogger(__name__)
 Peer = Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
+Cursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Operation = Literal["chats", "history", "search", "prepare", "status"]
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
@@ -30,6 +33,7 @@ class _Arguments(BaseModel):
 
 
 class _Chats(_Arguments):
+    cursor: Cursor | None = None
     limit: Limit = 30
     after_chat_id: Peer | None = None
     query: Query | None = None
@@ -42,6 +46,7 @@ class _History(_Arguments):
 
 
 class _Search(_Arguments):
+    cursor: Cursor | None = None
     query: Query
     chat_id: Peer | None = None
     limit: Limit = 30
@@ -69,14 +74,23 @@ _MODELS = {"chats": _Chats, "history": _History, "search": _Search, "prepare": _
            "status": _Status}
 
 
-async def _execute(client: TelegramClient, args: _Arguments, token: str) -> dict[str, Any]:
-    await telegram.check_account(client)
+async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
+                   grant: DuetGrant) -> dict[str, Any]:
+    owner = await telegram.check_account(client)
     if isinstance(args, _Chats):
-        return await telegram.dialogs(client, args.limit, args.after_chat_id, args.query)
+        result = await telegram.dialogs(pages, owner, grant, args.limit, args.after_chat_id,
+                                        args.query, args.cursor)
+    elif isinstance(args, _Search):
+        result = await telegram.search(pages, owner, grant, args.query, args.chat_id,
+                                       args.limit, args.cursor)
+    else:
+        result = None
+    if result is not None:
+        if await telegram.check_account(client) != owner:
+            raise usage.Denied(403, "wrong_telegram_account")
+        return result
     if isinstance(args, _History):
         return await telegram.history(client, args.chat_id, args.limit, args.before_id)
-    if isinstance(args, _Search):
-        return await telegram.search(client, args.query, args.chat_id, args.limit)
     if isinstance(args, _Prepare):
         return await telegram.preview(client, args.chat_id)
     if isinstance(args, _Status):
@@ -158,6 +172,7 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
 
 def router(client: TelegramClient) -> APIRouter:
     routes = APIRouter()
+    pages = DialogPages(client)
 
     # Registered before /duet/{operation}, which would otherwise claim the path.
     @routes.post("/duet/execute", include_in_schema=False)
@@ -180,7 +195,7 @@ def router(client: TelegramClient) -> APIRouter:
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "invalid_grant")
         try:
-            await usage.check_scope(token, operation)
+            initial = await usage.check_scope(token, operation)
             try:
                 args = _MODELS[operation].model_validate(await request.json())
             except ValueError:
@@ -188,8 +203,10 @@ def router(client: TelegramClient) -> APIRouter:
             audit_id = await usage.reserve(token, operation, getattr(args, "chat_id", None))
             try:
                 async with asyncio.timeout(25):
-                    result = await _execute(client, args, token)
+                    result = await _execute(client, args, pages, initial)
                     grant = await usage.check_scope(token, operation)
+                    if grant != initial:
+                        raise usage.Denied(403, "grant_changed")
             except usage.Denied:
                 await usage.finish(audit_id, "denied")
                 raise

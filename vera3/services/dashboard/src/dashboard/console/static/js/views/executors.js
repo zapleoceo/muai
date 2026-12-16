@@ -1,51 +1,66 @@
-/** Исполнители: кто сейчас работает и над чем, и один график — кто сколько сделал за неделю. */
+/** Сессии Офиса в общем справочнике Агентов. Метка подключения не определяет руководителя. */
 import { bars } from "../charts.js";
-import { h } from "../dom.js";
-import { duration } from "../format.js";
-import { snapshot } from "../store.js";
-import { agentColor, agentName, plural, since } from "../ui.js";
-import { liveView } from "../view.js";
+import { agentColor, agentName } from "../ui.js";
+import { box, button, h, icon, modal, span, stamp, sub } from "../../studio/ui.js";
 
-const SHOWN_TASKS = 2;
-const STATE = {
-  busy: { word: "работает", tone: "good" },
-  online: { word: "на связи, без задач", tone: "neutral" },
-  offline: { word: "не на связи", tone: "neutral" },
-};
-
-function lead(executors) {
-  const busy = executors.filter((e) => e.state === "busy").length;
-  const title = busy ? `${plural(busy, "Работает", "Работают", "Работают")} ${busy} из ${executors.length}` : "Сейчас никто не работает";
-  return h("header", { class: "lead small" }, h("h1", {}, title));
+function placement(session) {
+  if (session.machine) return session.machine;
+  // Имена старых клиентов — только подсказка, а не запись реестра устройств.
+  const parts = (session.session || "").toLowerCase().split(/[_ .-]+/);
+  if (parts.includes("acer")) return "Acer · по имени сессии";
+  if (parts.includes("cloud")) return "Облако · по имени сессии";
+  return "Не указано";
 }
 
-function person(e, open) {
-  const state = STATE[e.state];
-  const seen = e.state === "offline" && e.last_seen_at ? `, был ${duration(since(e.last_seen_at))} назад` : "";
-  const more = e.tasks.length - SHOWN_TASKS;
-  const work = e.tasks.slice(0, SHOWN_TASKS).map((t) => h("li", {}, h("button", {
-    type: "button", class: "row-link", onclick: () => open("task", { room: t.room, taskId: t.task_id }),
-  }, h("span", { class: "row-title" }, t.title))));
-  return h("li", { class: "person", "data-agent": e.agent },
-    h("p", {}, h("b", {}, agentName(e.agent)), " ", h("span", { class: `status tone-${state.tone}` }, state.word + seen)),
-    work.length ? h("ul", { class: "bare" }, ...work) : null,
-    more > 0 ? h("p", { class: "faint" }, `и ещё ${more}`) : null);
+function status(e) {
+  return e.tasks.length ? "В работе" : e.online ? "На связи" : "Вне сети";
 }
 
-function weekChart(executors) {
-  const items = executors.filter((e) => e.done_7d > 0).sort((a, b) => b.done_7d - a.done_7d)
-    .map((e) => ({ label: agentName(e.agent), value: e.done_7d, hint: "сделано за неделю", color: agentColor(e.agent) }));
+export function facts(rows) {
+  return h("dl", { class: "ag-facts" }, ...rows.map(([caption, value]) =>
+    box("", h("dt", {}, caption), h("dd", {}, value || "Не указано"))));
+}
+
+function workList(ctx, e) {
+  const key = t => JSON.stringify([t.room, t.task_id]);
+  const tasks = new Map(e.tasks.map(t => [key(t), [t, "В работе"]]));
+  for (const task of e.assigned || []) {
+    const id = key(task);
+    tasks.set(id, [task, tasks.has(id) ? "В работе · отвечает" : "Отвечает"]);
+  }
+  if (!tasks.size) return sub("Открытых задач нет");
+  return box("ag-work", ...Array.from(tasks.values(), ([task, role]) => button(
+    box("copy", h("b", {}, task.title || task.task_id), sub(role)),
+    () => ctx.task(task.room, task.task_id), "record", "tasks")));
+}
+
+export function passport(ctx, e) {
+  const principal = agentName(e.agent);
+  modal(e.label || e.session || principal, box("stack ag-passport",
+    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(status(e), "tag " + (e.online ? "ok" : ""))),
+    facts([["Сессия", e.session || "Без имени"], ["Подключение", principal],
+      ["Окружение", e.runtime || "Офис · клиент не указан"], ["Устройство или облако", placement(e)],
+      ["Активность", e.last_seen_at ? stamp(e.last_seen_at) : "Нет отметки"],
+      ["Закрыто за 7 дней", String(e.done_7d)]]),
+    h("h3", {}, "Задачи"), workList(ctx, e)));
+}
+
+export function sessionNode(ctx, e, grouped = false) {
+  const label = e.session || e.label;
+  const info = [!grouped && e.session && agentName(e.agent), e.runtime, e.machine, status(e),
+    e.tasks.length, e.assigned?.length && "Назначено · " + e.assigned.length].filter(Boolean);
+  return h("button", {
+    class: "ag-node", type: "button", "data-agent": e.agent, "data-session": e.session || "",
+    "data-state": e.tasks.length ? "busy" : e.online ? "online" : "offline",
+    onclick: () => passport(ctx, e),
+  }, span(icon("exec", 17), "ag-avatar"), box("ag-name", h("b", {}, label),
+    sub(info.join(" · "))), icon("next", 14));
+}
+
+export function weekChart(executors) {
+  const items = executors.filter(e => e.done_7d > 0).sort((a, b) => b.done_7d - a.done_7d)
+    .map(e => ({ label: e.label, value: e.done_7d, hint: "сделано за неделю", color: agentColor(e.label) }));
   if (!items.length) return null;
-  return h("section", {}, h("h2", {}, `Больше всех за неделю сделал ${items[0].label}`),
+  return h("details", { class: "ag-week" }, h("summary", {}, "Закрытия за неделю"),
     bars({ caption: "Сделано задач за неделю по исполнителям", items }));
-}
-
-export function executorsView(root, { open }) {
-  return liveView(root, () => snapshot(), ({ overview }) => {
-    const people = overview.executors;
-    if (!people.length) return [h("div", { class: "page" }, h("p", { class: "muted" }, "За неделю никто не работал."))];
-    return [h("div", { class: "page" }, lead(people),
-      h("ul", { class: "bare people" }, ...people.map((e) => person(e, open))),
-      weekChart(people))];
-  });
 }

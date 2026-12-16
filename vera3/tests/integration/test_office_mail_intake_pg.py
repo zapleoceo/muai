@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy import text as sa_text
+from vera_shared.db.models_console import ConsoleStudioItemRow as Receipt
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -94,7 +95,9 @@ async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
         row.status, row.lease_holder, row.fencing_token = "in_progress", "claude", 2
         row.lease_until = utc_naive_now() + timedelta(minutes=30)
     github.runs[21] = run_body(21)
-    await add_mail(pg_db, 21, "g21")
+    await add_mail(pg_db, 21, "foreign", repo="someone/else")
+    first = await add_mail(pg_db, 21, "g21")
+    copy = await add_mail(pg_db, 21, "g21-copy")
     await asyncio.gather(*(ci_service.run_once(github.transport()) for _ in range(3)))
     async with pg_db() as s:
         events = (await s.execute(select(RoomTaskEventRow).where(
@@ -102,6 +105,11 @@ async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
         msgs = (await s.execute(select(RoomMessageRow).where(
             RoomMessageRow.from_agent == "intake"))).scalars().all()
         items = (await s.execute(select(OfficeMailItemRow))).scalars().all()
+        receipts = (await s.scalars(select(Receipt).where(Receipt.kind == "inbox_receipt"))).all()
+    assert {r.id for r in receipts} == {str(first), str(copy)}
+    assert all(r.body["task_ids"] == ["fix-191"] and r.body["ci_key"] == "ci:zapleoceo/muai:21:1"
+               for r in receipts)
     assert [e.task_id for e in events] == ["fix-191"]
     assert [m.to_agent for m in msgs] == ["claude"]
     assert [i.decision for i in items] == ["notified"]
+    assert items[0].event_id is items[0].source_key is items[0].data is None

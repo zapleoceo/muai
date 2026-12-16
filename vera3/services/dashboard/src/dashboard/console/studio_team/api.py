@@ -11,7 +11,7 @@ from vera_shared import control
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
-from dashboard.console.studio_team import engine, plans, scheduler, sources
+from dashboard.console.studio_team import catalog, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -37,13 +37,29 @@ class Revision(plans.Form):
     rev: int = Field(ge=1)
 
 
+async def directory() -> st.Row:
+    """Common directory without retrieving Broker attempts, prompts or workflow histories."""
+    agents = await plans.roster()
+    profiles = [{**a, "policy": await st.policy(k)} for k, a in agents.items()]
+    flows = [p for p in await st.rows("plan") if not p.get("archived")]
+    used, launched = await st.studio_usage()
+    duties = await st.rows("dep_duty")
+    used.update(d["agent"] for d in duties)
+    grants = await st.rows("dep_grant")
+    used.update(g["id"] for g in grants)
+    return {"agents": profiles, "plans": flows, "duties": duties, "grants": grants,
+            "templates": catalog.templates(profiles, flows, used, launched)}
+
+
 @router.get("/team")
 async def team() -> st.Row:
-    agents = await plans.roster()
+    data = await directory()
     return {
-        "agents": [{**a, "policy": await st.policy(k), "used": await st.used_today(k)}
-                   for k, a in agents.items()],
-        "plans": [p for p in await st.rows("plan") if not p.get("archived")],
+        "agents": [{**a, "used": await st.used_today(a["agent_def_id"])} for a in data["agents"]],
+        "schedules": [{k: v for k, v in d.items() if k != "prompt"}
+                      for d in data["duties"] if d["source"] == "schedule"],
+        "plans": data["plans"],
+        "templates": data["templates"],
         "runs": await st.recent_runs(),
         "attempts": [{k: v for k, v in row.items() if k != "digest"}
                      for row in await st.rows("attempt", 150)],
