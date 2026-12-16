@@ -300,3 +300,22 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
         monkeypatch.delenv("VERA_FINANCE_SOURCES")
         assert (await c.get(URL + "/suggestions" + MONTH)).json()["items"] == []
         assert not processed
+
+
+async def test_coverage_counts_each_gap_once_and_respects_ready_attachments(sqlite_db):
+    await seed_receipts([
+        {"content_text": "Receipt", "content_extra": {"attachments": [{"ocr_text": "Receipt charged 12 USD"}]}},
+        {"content_text": "Invoice", "content_extra": {"attachments": [{"text": "Payment due 7 USD"}]}},
+        {"content_text": "Receipt", "content_extra": {"attachments": [{"media_kind": "image"}]}},
+        {"content_text": "Payment", "triage_status": "error"},
+        {"content_text": "Receipt charged 9 USD", "triage_status": "pending"},
+        {"content_text": "Payment", "account": "other"},
+        {"content_text": "Payment", "occurred_at": datetime(2025, 12, 1)},
+    ])
+    async with client(console_app()) as c:
+        result = (await c.get(URL + "/suggestions" + MONTH)).json()
+        assert len(result["items"]) == 2
+        coverage, = result["coverage"]
+        assert coverage["unfinished"] == 2 and coverage["missing_amount"] == 1
+        assert coverage["gaps"] == 3 and coverage["latest"]
+        assert not (await c.get(URL + MONTH)).json()["items"]
