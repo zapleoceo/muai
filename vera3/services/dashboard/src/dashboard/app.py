@@ -18,6 +18,7 @@ from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
+from dashboard.console.finance import bybit_worker
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.mount import mount_console
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
@@ -55,10 +56,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
+    app.state.bybit_wake = asyncio.Event()
+    bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield
     finally:
+        await stop_scheduler(bybit_task)
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)

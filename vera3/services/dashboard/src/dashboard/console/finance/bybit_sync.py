@@ -1,0 +1,138 @@
+"""Bybit sync stores only owner-scoped review candidates, never postings."""
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, time
+from decimal import Decimal
+
+from fastapi import HTTPException
+
+from dashboard.console.finance import balances, bybit, ledger, sources
+from dashboard.console.studio_team import state as st
+
+STORE = "finance_bybit"
+CHANNEL = "Bybit Card"
+
+
+async def status() -> dict:
+    scope = bybit.account_scope()
+    result = await st.find(STORE, scope) if scope else None
+    if result:
+        return {k: v for k, v in result.items() if k != "id"}
+    return {"configured": bybit.configured(), "last_sync": None, "scope": None, "errors": [],
+            "counts": {"received": 0, "added": 0, "pending": 0, "declined": 0, "ignored": 0},
+            "snapshot_saved": False}
+
+
+def _candidate(tx: dict, moment: datetime) -> dict:
+    kind = tx["kind"]
+    key = f"bybit-{moment:%Y%m}" + tx["id"][:26]
+    title = "Возврат по карте" if kind == "refund" else "Покупка по карте"
+    return {"id": key, "source": CHANNEL, "day": moment.date().isoformat(),
+            "currency": tx["currency"], "amount": tx["amount"], "kind": kind,
+            "title": title + " · Bybit", "payer": "unknown", "account_owner": "unknown",
+            "merchant": {"name": "", "category": "", "id": "", "scope": "", "mixed": False},
+            "classification": "refund" if kind == "refund" else "receipt",
+            "reason": "Сверьте сумму, плательщика и владельца счёта",
+            "preview": moment.strftime("Bybit Card · %d.%m.%Y %H:%M"), "proof": tx["id"],
+            "evidence": [key], "monthly_hint": False}
+
+
+async def _snapshot(total: str, errors: list) -> bool:
+    state = await st.find(balances.STORE, "USD") or {}
+    day = ledger.today().isoformat()
+    points = state.get("snapshots", [])
+    for point in points:
+        if point["account"].casefold() == "bybit" and point["day"] == day:
+            if point.get("provider") != "bybit":
+                errors.append("manual_snapshot")
+                return False
+            if Decimal(point["balance"]) == Decimal(total):
+                return True
+            point["balance"] = total
+            break
+    else:
+        points.append({"account": "Bybit", "day": day, "balance": total, "provider": "bybit"})
+    await st.edit(balances.STORE, "USD", state.get("rev", 0), {**state, "snapshots": points})
+    return True
+
+
+async def sync(month: str, *, rollover: bool = False) -> dict:
+    start, end = ledger.period(month)
+    if start > ledger.today():
+        raise HTTPException(422, "Выберите текущий или прошедший месяц")
+    scope = bybit.account_scope()
+    if not scope:
+        return {**await status(), "errors": ["config"]}
+    left, right = (int(datetime.combine(d, time(), st.TZ).timestamp()*1000) for d in (start, end))
+    right = min(right, int(datetime.now(UTC).timestamp()*1000))
+    result = await bybit.snapshot(left, right)
+    errors = list(result["errors"])
+    counts = {k: result.get(k, 0) for k in ("pending", "declined", "ignored")}
+    counts.update(received=len(result["transactions"]), added=0)
+    async with st.atomic():
+        if bybit.account_scope() != scope:
+            raise HTTPException(409, "Подключение изменилось. Повторите сверку")
+        month_key = f"{scope}/{start:%Y-%m}"
+        cache = await st.find(STORE, month_key) or {"items": {}}
+        items = cache["items"]
+        for tx in result["transactions"]:
+            if (tx["kind"] not in ("expense", "refund") or not left <= tx["at"] < right
+                    or not re.fullmatch("[0-9a-f]{64}", tx["id"])):
+                counts["ignored"] += 1
+                continue
+            moment = datetime.fromtimestamp(tx["at"]/1000, st.TZ)
+            record = _candidate(tx, moment)
+            if record["id"] in items:
+                continue
+            items[record["id"]] = record
+            counts["added"] += 1
+        if items or not errors:
+            await st.put(STORE, month_key, {"items": items, "at": st.clock()})
+        saved = False
+        if not rollover and result["scope"] == "all" and result.get("total_usd") is not None:
+            saved = await _snapshot(result["total_usd"], errors)
+        report = {"configured": result["configured"], "last_sync": st.clock(), "scope": result["scope"],
+                  "counts": counts, "errors": errors, "snapshot_saved": saved}
+        if not rollover:
+            await st.put(STORE, scope, report)
+        return report
+
+
+async def proposal(key: str) -> dict | None:
+    if key.startswith("evt-"):
+        return await sources.proposal(key)
+    scope = bybit.account_scope()
+    if not scope or not key.startswith("bybit-"):
+        return None
+    doc = await st.find(STORE, scope + "/" + key[6:10] + "-" + key[10:12])
+    if not doc or key not in doc["items"]:
+        return None
+    item = doc["items"][key]
+    return {**item, "excerpt": item["title"] + " · " + item["amount"] + " " + item["currency"]}
+
+
+async def append_review(page: dict, month: str) -> dict:
+    scope = bybit.account_scope()
+    if not scope:
+        return page
+    first, _ = ledger.period(month)
+    cache = await st.find(STORE, f"{scope}/{first:%Y-%m}")
+    if not cache:
+        return page
+    rows = await st.rows(ledger.STORE)
+    known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
+    existing = {r["id"]: r for r in rows}
+    for key, item in cache["items"].items():
+        old = existing.get(key)
+        if old and not old.get("reopened"):
+            continue
+        signature = sources.signature(item)
+        page["items"].append({**item, "possible_duplicate": signature in known,
+                              "rev": old["rev"] if old else 0})
+        known.add(signature)
+    page["items"].sort(key=lambda item: item["day"], reverse=True)
+    page["channels"].append(CHANNEL)
+    page["coverage"].append({"source": CHANNEL, "latest": cache["at"],
+                             "gaps": 0, "missing_amount": 0, "unfinished": 0})
+    return page

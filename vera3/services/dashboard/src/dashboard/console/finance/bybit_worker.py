@@ -1,0 +1,64 @@
+"""Hourly Bybit reads. Persist scheduling across dashboard replicas and restarts."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import suppress
+from datetime import timedelta
+
+from dashboard.console.finance import bybit, bybit_setup, bybit_sync, ledger
+from dashboard.console.studio_team import state as st
+
+log = logging.getLogger(__name__)
+STORE = "finance_bybit_schedule"
+HOUR = 3600
+RETRY = 300
+
+
+async def _run(scope: str, month: str, interval: int) -> int:
+    key = f"{scope}/{month}"
+    async with st.atomic():
+        now = int(time.time())
+        record = await st.find(STORE, key)
+        if record and record["due"] > now:
+            return record["due"] - now
+        # A crash releases the reservation automatically at the retry deadline.
+        await st.put(STORE, key, {"due": now + RETRY})
+    async with asyncio.timeout(RETRY - 30):
+        result = await bybit_sync.sync(month, rollover=interval > HOUR)
+    if not result["configured"] or result["scope"] is None:
+        return RETRY
+    async with st.atomic():
+        await st.put(STORE, key, {"due": int(time.time()) + interval})
+    return interval
+
+
+async def tick() -> int:
+    async with bybit_setup.active():
+        scope = bybit.account_scope()
+        if not scope:
+            return RETRY
+        today = ledger.today()
+        delay = await _run(scope, today.strftime("%Y-%m"), HOUR)
+        if today.day <= 2:
+            # Recheck late settlements once per day; always leave the current
+            # month's report visible even if the rollover request failed.
+            previous = today.replace(day=1) - timedelta(days=1)
+            try:
+                await _run(scope, previous.strftime("%Y-%m"), 24 * HOUR)
+            except Exception as exc:
+                log.warning("Bybit rollover: %s", type(exc).__name__)
+        return delay
+
+
+async def loop(wake: asyncio.Event) -> None:
+    while True:
+        wake.clear()
+        try:
+            delay = await tick()
+        except Exception as exc:
+            log.warning("Bybit refresh: %s", type(exc).__name__)
+            delay = RETRY
+        with suppress(TimeoutError):
+            await asyncio.wait_for(wake.wait(), timeout=delay)

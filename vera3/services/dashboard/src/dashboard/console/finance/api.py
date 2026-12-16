@@ -4,15 +4,22 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
 from dashboard.console import actions, session, studio_broker
-from dashboard.console.finance import history, ledger, sources
+from dashboard.console.finance import (
+    balances,
+    bybit_setup,
+    bybit_sync,
+    history,
+    ledger,
+    sources,
+)
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
-Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
+Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 
 
 @router.get("")
@@ -20,14 +27,53 @@ async def get_dashboard(month: Month = "") -> dict:
     return ledger.dashboard(await st.rows(ledger.STORE), month)
 
 
-@router.get("/suggestions")
+@router.get("/balances")
+async def get_balances(month: Month = "") -> dict:
+    return await balances.read(month)
+
+
+@router.post("/balances/selection", dependencies=[Depends(actions.require_same_origin)])
+async def select_accounts(change: balances.Selection) -> dict:
+    return await balances.save(change)
+
+
+@router.post("/balances/snapshot", dependencies=[Depends(actions.require_same_origin)])
+async def save_balance(change: balances.Snapshot) -> dict:
+    return await balances.save(change)
+
+
+@router.post("/bybit/prepare", dependencies=[Depends(actions.require_same_origin)])
+async def prepare_bybit() -> dict:
+    return await bybit_setup.prepare()
+
+
+@router.post("/bybit/connect", dependencies=[Depends(actions.require_same_origin)])
+async def connect_bybit(request: Request) -> dict:
+    result = await bybit_setup.connect(request)
+    if wake := getattr(request.app.state, "bybit_wake", None):
+        wake.set()
+    return result
+
+
+@router.get("/bybit/status", dependencies=[Depends(bybit_setup.settings)])
+async def bybit_status() -> dict:
+    return await bybit_sync.status()
+
+
+@router.post("/bybit/sync", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
+async def sync_bybit(month: str = Body(embed=True, pattern=r"^[0-9]{4}-[0-9]{2}$")) -> dict:
+    return await bybit_sync.sync(month)
+
+
+@router.get("/suggestions", dependencies=[Depends(bybit_setup.settings)])
 async def suggestions(month: Month = "", before: str = Query("", pattern=r"^[0-9]{0,18}$")) -> dict:
-    return await sources.collect(month, before)
+    page = await sources.collect(month, before)
+    return page if before else await bybit_sync.append_review(page, month)
 
 
-@router.get("/evidence/{key}")
+@router.get("/evidence/{key}", dependencies=[Depends(bybit_setup.settings)])
 async def evidence(key: Key) -> dict:
-    item = await sources.proposal(key) if key.startswith("evt-") else None
+    item = await bybit_sync.proposal(key)
     if not item:
         raise HTTPException(404, "Источник больше недоступен")
     return {k: item[k] for k in ("source", "preview", "excerpt")}
@@ -84,15 +130,16 @@ def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict]
         raise HTTPException(409, "Уже есть запись с этой суммой. Подтвердите отдельную операцию")
 
 
-@router.post("/{key}", dependencies=[Depends(actions.require_same_origin)])
+@router.post("/{key}", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
 async def save(key: Key, record: ledger.Record) -> dict:
     async with st.atomic():
         old = await st.find(ledger.STORE, key)
         if (old["rev"] if old else 0) != record.rev:
             raise HTTPException(409, "Запись изменилась. Обновите страницу")
         original = old or {}
-        if key.startswith("evt-") and (not old or old.get("reopened")):
-            candidate = await sources.proposal(key)
+        proposal = key.startswith(("evt-", "bybit-"))
+        if proposal and (not old or old.get("reopened")):
+            candidate = await bybit_sync.proposal(key)
             if not candidate:
                 raise HTTPException(404, "Предложение недоступно. Обновите список")
             _validate_candidate(record, candidate, await st.rows(ledger.STORE))
@@ -123,9 +170,9 @@ async def save(key: Key, record: ledger.Record) -> dict:
             raise HTTPException(422, "Удержания и отказы нельзя провести в журнале")
         if old and not old.get("reopened"):
             await st.put("finance_undo", key, old)
-        elif key.startswith("evt-"):
+        elif proposal:
             await st.put("finance_undo", key, {"reopened": True, "archived": True})
-        body["can_undo"] = bool(old or key.startswith("evt-"))
+        body["can_undo"] = bool(old or proposal)
         return await st.edit(ledger.STORE, key, record.rev, body)
 
 

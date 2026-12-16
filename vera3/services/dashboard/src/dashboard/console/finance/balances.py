@@ -1,0 +1,151 @@
+"""Daily balances by account. A closing snapshot is not a ledger posting."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Annotated
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.redact_view import redact_view
+
+from dashboard.console.finance import ledger
+from dashboard.console.studio_team import state as st
+
+STORE = "finance_balances"
+Account = Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class Change(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    month: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}$")
+    currency: ledger.Currency
+    rev: int = Field(ge=0)
+
+
+class Selection(Change):
+    excluded: list[Account]
+
+
+class Snapshot(Change):
+    account: Account
+    day: date
+    balance: Decimal = Field(max_digits=23, decimal_places=8, allow_inf_nan=False)
+
+
+@dataclass
+class AccountDays:
+    name: str
+    opening: dict[date, Decimal] = field(default_factory=dict)
+    times: dict[str, str] = field(default_factory=dict)
+    closing: dict[date, Decimal] = field(default_factory=dict)
+    movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
+
+    def series(self, days: list[date], excluded: bool) -> dict:
+        anchors = self.opening.keys() | self.closing.keys()
+        current = None
+        values = []
+        for day in sorted(set(days) | anchors | self.movements.keys()):
+            if day in self.opening:
+                current = self.opening[day]
+            if current is not None:
+                current += self.movements.get(day, Decimal(0))
+            if day in self.closing:
+                current = self.closing[day]
+            if day in days:
+                values.append(None if current is None else format(current, "f"))
+        return {"account": self.name, "excluded": excluded, "values": values,
+                "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
+
+
+def _total(accounts: list[dict], index: int) -> str | None:
+    items = [a["values"][index] for a in accounts if not a["excluded"]]
+    if not items or None in items:
+        return None
+    return format(sum(Decimal(v) for v in items), "f")
+
+
+def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
+    start, end = ledger.period(month)
+    today = ledger.today()
+    end = min(end, today + timedelta(days=1))
+    days = [start + timedelta(days=n) for n in range((end-start).days)]
+    groups: dict[str, dict[str, AccountDays]] = defaultdict(dict)
+
+    def account(currency: str, name: str) -> AccountDays:
+        label = name or "Без счёта"
+        return groups[currency].setdefault(label.casefold(), AccountDays(label))
+
+    for row in rows:
+        if row.get("archived") or row.get("reopened") or row["kind"] == "budget":
+            continue
+        if any(row.get(k, "self") != "self" for k in ("payer", "account_owner")):
+            continue
+        for entry in ledger._occurrences(row, start):
+            kind = entry["kind"]
+            actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
+            if not actual or (day := date.fromisoformat(actual)) >= end:
+                continue
+            source = account(entry["currency"], entry["account"])
+            amount = Decimal(entry["amount"])
+            if kind == "opening":
+                source.opening[day] = amount
+                continue
+            source.movements[day] += amount if kind in ("income", "refund", "receivable") else -amount
+            if kind == "transfer":
+                target = account(entry["target_currency"], entry["target"])
+                target.movements[day] += Decimal(entry["target_amount"])
+
+    docs = {doc["id"]: doc for doc in settings}
+    for cur, doc in docs.items():
+        for point in doc.get("snapshots", []):
+            day = date.fromisoformat(point["day"])
+            if day < end:
+                centre = account(cur, point["account"])
+                centre.closing[day] = Decimal(point["balance"])
+                if day >= start and point.get("observed_at"):
+                    centre.times[day.isoformat()] = point["observed_at"]
+
+    currencies = {}
+    for cur in sorted(docs.keys() | groups.keys()):
+        config = docs.get(cur, {})
+        excluded = set(config.get("excluded", []))
+        accounts = [a.series(days, key in excluded) for key, a in sorted(groups[cur].items())]
+        currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
+                           "totals": [_total(accounts, i) for i in range(len(days))]}
+    return {"month": start.isoformat()[:7], "today": today.isoformat(),
+            "days": [d.isoformat() for d in days], "currencies": currencies}
+
+
+async def read(month: str) -> dict:
+    return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
+
+
+async def save(change: Selection | Snapshot) -> dict:
+    async with st.atomic():
+        state = await st.find(STORE, change.currency) or {}
+        if state.get("rev", 0) != change.rev:
+            raise HTTPException(409, "Остатки изменились. Обновите страницу")
+        start, end = ledger.period(change.month)
+        if isinstance(change, Snapshot):
+            if not start <= change.day < end or change.day > ledger.today():
+                raise HTTPException(422, "Укажите прошедший или текущий день выбранного месяца")
+            name = redact_view(change.account)
+            if not name or name != change.account:
+                raise HTTPException(422, "Укажите название счёта без реквизитов")
+            day = change.day.isoformat()
+            points = [p for p in state.get("snapshots", [])
+                      if (p["account"].casefold(), p["day"]) != (name.casefold(), day)]
+            points.append({"account": name, "day": day, "balance": format(change.balance, "f")})
+            state["snapshots"] = points
+        else:
+            group = (await read(change.month))["currencies"].get(change.currency, {})
+            visible = {a["account"].casefold() for a in group.get("accounts", [])}
+            selected = {name.casefold() for name in change.excluded}
+            if not selected <= visible:
+                raise HTTPException(409, "Список счетов изменился. Обновите страницу")
+            state["excluded"] = sorted((set(state.get("excluded", [])) - visible) | selected)
+        await st.edit(STORE, change.currency, change.rev, state)
+        return await read(change.month)

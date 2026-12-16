@@ -1,4 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
+import { balanceChart } from "./finance-balances.js";
+import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
 import { icon } from "../../studio/ui.js";
@@ -160,7 +162,7 @@ function editor(record, draft, data, save, back, undo) {
     draft && record.reason && div("warning",record.reason),
     record.rule && note("Подсказка правила · "+record.rule.name+" → "+record.rule.category),
     record.applied_rule && note("Применено правило · "+record.applied_rule),
-    record.id.startsWith("evt-") && evidence(record),
+    (record.id.startsWith("evt-") || record.id.startsWith("bybit-")) && evidence(record),
     record.id.startsWith("evt-") && h("details",{},h("summary",{},"Уточнить получателя"),
       note("Если в источнике нет кода магазина, укажите один и тот же условный код для его операций на этом счёте. Не вводите номера карт или личные данные."),
       field("Подтверждённый код получателя",recipient),
@@ -456,7 +458,7 @@ export function financeView(root,ctx) {
   }
   function draw(){
     if (editing || !data) return;
-    const available=[...new Set([...Object.keys(data.summaries),...data.archived.map(r=>r.currency),
+    const available=[...new Set([...Object.keys(data.balances?.currencies||{}),...Object.keys(data.summaries),...data.archived.map(r=>r.currency),
       ...(drafts||[]).map(r=>r.currency),code])];
     const period=h("input",{type:"month",value:month,"aria-label":"Период",min:"0002-01",max:"9999-11",
       onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";jumpFilter=null;if(tab==="history")tab="home";refresh();}}});
@@ -470,6 +472,10 @@ export function financeView(root,ctx) {
     page.replaceChildren(div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
       div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
       div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
+      tab==="home"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
+        data.balances=resp;code=newCode;draw();
+      }}),
+      tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),
       drafts?.length>0&&tab==="home"&&btn("Неразобрано · "+drafts.length+(next?" +":""),history,"fin-remaining"),
       sourceError&&tab!=="review"&&div("warning",sourceError),
       ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]());
@@ -477,7 +483,7 @@ export function financeView(root,ctx) {
   function repaint() {
     if (editing || ["plan","budget","history"].includes(tab)) return;
     if (tab==="book") {updateReviewLink();return;}
-    if (tab==="home" && page.querySelector("details[open]")) return;
+    if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus")) return;
     draw();
   }
   async function loadSources(seq){
@@ -519,7 +525,7 @@ export function financeView(root,ctx) {
           const prev=data.coverage.find(x=>x.source===c.source);
           if(prev) prev.latest ||= c.latest;
         }
-        if (first && drafts.length && !Object.keys(data.summaries).length) code=drafts[0].currency;
+        if (first && drafts.length && !Object.keys(data.summaries).length && !Object.keys(data.balances?.currencies||{}).length) code=drafts[0].currency;
         if (next && !before) repaint();
       } while (next && visible() && !editing);
     } catch {
@@ -529,17 +535,20 @@ export function financeView(root,ctx) {
     }
   }
   async function refresh({keepInput=false}={}){
-    if (editing || (keepInput&&(!visible()||busy||Date.now()-checked<120000||tab!=="home"))) return;
+    if (editing || (keepInput&&(page.querySelector("details[open]")||!visible()||busy||Date.now()-checked<120000||tab!=="home"))) return;
     const seq=++generation;
     data=null;
     checked=Date.now();
     page.replaceChildren(note("Загружаем финансы…"));
     try {
-      const result=await finance("?month="+month);
+      const [result,balances,bybit]=await Promise.all([
+        finance("?month="+month),finance("/balances?month="+month).catch(()=>null),
+        finance("/bybit/status").catch(()=>null)
+      ]);
       if(seq!==generation)return;
-      data=result;month=result.month;broker=null;sourceError="";drafts=null;next=null;
+      data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;next=null;
       busy=false;seen.clear();signatures.clear();
-      if(!code) code=Object.keys(data.summaries)[0]||"VND";
+      if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
       draw();
       loadSources(seq);
       const hit=costs.get(month);
