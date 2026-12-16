@@ -1,6 +1,7 @@
 """Учёт по дате фактического движения. Все суммы передаются десятичными строками."""
 from __future__ import annotations
 
+from calendar import monthrange
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -23,7 +24,7 @@ Name = Annotated[str, Field(max_length=100)]
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     rev: int = Field(ge=0)
-    kind: Literal["expense", "income", "transfer", "opening", "budget", "bill", "payable", "receivable"]
+    kind: Literal["expense", "refund", "income", "transfer", "opening", "budget", "bill", "payable", "receivable"]
     day: date
     amount: Amount
     currency: Currency
@@ -35,12 +36,28 @@ class Record(BaseModel):
     target_currency: Currency | None = None
     settled: date | None = None
     archived: bool = False
+    payer: Literal["self", "other", "unknown"] = "self"
+    account_owner: Literal["self", "other", "unknown"] = "self"
+    repeat: Literal["once", "monthly"] = "once"
+    payments: dict[str, date] = Field(default_factory=dict)
+    separate: bool = False
 
     @model_validator(mode="after")
     def check(self) -> Record:
         if self.archived:
             # Предложение можно отклонить без заполнения обоих счетов.
             return self
+        if self.repeat == "monthly":
+            if self.kind != "bill" or self.settled or self.day.year < 2 or self.day >= date(9999, 12, 1):
+                raise ValueError("Для ежемесячного платежа укажите дату исполнения по месяцам")
+            for month, paid in self.payments.items():
+                if (len(month) != 7 or month < self.day.isoformat()[:7]
+                        or period(month)[0].isoformat()[:7] != month or paid > today()):
+                    raise ValueError("Некорректный месяц или дата исполнения")
+        elif self.payments:
+            raise ValueError("Разовый платёж не может иметь несколько дат исполнения")
+        if self.kind == "budget" and (self.payer != "self" or self.account_owner != "self"):
+            raise ValueError("Для бюджета доступны только личные записи")
         if self.kind == "transfer":
             if not self.account or not self.target:
                 raise ValueError("Укажите оба счёта")
@@ -64,7 +81,7 @@ class Record(BaseModel):
         return self
 
     def clean(self) -> dict:
-        data = self.model_dump(mode="json")
+        data = self.model_dump(mode="json", exclude={"separate"})
         for name in ("account", "target", "title", "category"):
             data[name] = redact_view(data[name])
         return data
@@ -99,6 +116,59 @@ def validate_unique(record: Record, key: str, rows: list[dict]) -> None:
             raise HTTPException(409, "Бюджет уже существует. Измените его в списке бюджетов")
 
 
+def _month(day: date, offset: int = 0) -> str:
+    year, index = divmod(day.year * 12 + day.month - 1 + offset, 12)
+    return f"{year:04d}-{index+1:02d}"
+
+
+def _occurrences(row: dict, start: date):
+    """Вычисляем сроки, но не создаём проводки. День 31 возвращается после февраля."""
+    if row.get("repeat") != "monthly":
+        yield row
+        return
+    first = date.fromisoformat(row["day"])
+    paid = row.get("payments", {})
+    months = set(paid)
+    if _month(start) >= _month(first):
+        months.add(_month(start))
+    # Помимо выбранного месяца показываем самый старый открытый срок.
+    for offset in range(len(paid) + 1):
+        candidate = _month(first, offset)
+        if candidate not in paid:
+            months.add(candidate)
+            break
+    for month in sorted(months):
+        year, number = map(int, month.split("-"))
+        due = date(year, number, min(first.day, monthrange(year, number)[1]))
+        yield {**row, "day": due.isoformat(), "series_start": row["day"], "settled": paid.get(month)}
+
+
+def _recurring(rows: list[dict], start: date) -> list[dict]:
+    """Два соседних месяца с сопоставимой датой. Подсказка не меняет календарь."""
+    groups = defaultdict(dict)
+    scheduled = set()
+    for row in rows:
+        if (row["archived"] or row.get("payer", "self") != "self"
+                or row.get("account_owner", "self") != "self" or not row.get("account")):
+            continue
+        key = (row["title"].casefold(), row["account"].casefold(), row["currency"], Decimal(row["amount"]))
+        if row.get("repeat") == "monthly":
+            scheduled.add(key)
+        elif row["kind"] == "expense" and not row["title"].startswith("Расход · "):
+            groups[key][row["day"][:7]] = row
+    suggestions = []
+    for key, charges in groups.items():
+        current, previous = charges.get(_month(start)), charges.get(_month(start, -1))
+        if key in scheduled or not current or not previous:
+            continue
+        day = date.fromisoformat(current["day"]).day
+        if abs(day - date.fromisoformat(previous["day"]).day) <= 3:
+            next_month = _month(start, 1)
+            next_day = min(day, monthrange(*map(int, next_month.split("-")))[1])
+            suggestions.append({"id": current["id"], "day": f"{next_month}-{next_day:02d}"})
+    return suggestions
+
+
 def dashboard(rows: list[dict], month: str) -> dict:
     """Движения за месяц и остатки на его конец в исходных валютах."""
     start, end = period(month)
@@ -115,7 +185,12 @@ def dashboard(rows: list[dict], month: str) -> dict:
         display = names.setdefault(account.casefold(), account)
         balances[currency, display] += amount
 
-    for r in rows:
+    history = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
+    months = [_month(start, offset) for offset in range(-5, 1)]
+    limits = {}
+    for r in (instance for row in rows for instance in _occurrences(row, start)):
+        if r.get("reopened"):
+            continue
         due = date.fromisoformat(r["day"])
         planned = r["kind"] in PLANS
         actual = date.fromisoformat(r["settled"]) if r.get("settled") else None
@@ -131,22 +206,32 @@ def dashboard(rows: list[dict], month: str) -> dict:
             currencies.add(r["target_currency"])
         if active:
             shown.append(r)
+        if r.get("payer", "self") != "self" or r.get("account_owner", "self") != "self":
+            if planned and not actual:
+                pending.append(r)
+            continue
         if kind == "budget":
             if active:
                 budgets.append(r)
+                if not r["category"]:
+                    limits[cur] = amount
             continue
         if planned and not actual:
             pending.append(r)
             continue
         if day is None or day >= end or day > current:
             continue
-        sign = 1 if kind in ("income", "opening", "receivable") else -1
+        sign = 1 if kind in ("income", "opening", "receivable", "refund") else -1
         post(r["account"], cur, sign * amount)
         if kind == "transfer":
             post(r["target"], r["target_currency"], Decimal(r["target_amount"]))
+        bucket = "expense" if kind in ("bill", "refund") else kind
+        if kind == "refund":
+            amount = -amount
+        if bucket in ("income", "expense") and _month(day) in months:
+            history[cur][_month(day)][bucket] += amount
         if day < start or kind == "opening":
             continue
-        bucket = "expense" if kind == "bill" else kind
         totals[cur][bucket] += amount
         if bucket in ("income", "expense"):
             days[cur][day.isoformat()][bucket] += amount
@@ -162,6 +247,10 @@ def dashboard(rows: list[dict], month: str) -> dict:
         v = totals[cur]
         summaries[cur] = {
             **{k: str(v[k]) for k in ("income", "expense", "transfer", *DEBTS)},
+            "months": [{"month": m, "income": str(history[cur][m]["income"]),
+                        "expense": str(history[cur][m]["expense"])} for m in months],
+            "limit": str(limits[cur]) if cur in limits else None,
+            "left": str(limits[cur] - v["expense"]) if cur in limits else None,
             "net": str(v["income"] - v["expense"]),
             "accounts": [{"account": account, "balance": str(b)}
                          for (c, account), b in balances.items() if c == cur],
@@ -170,6 +259,6 @@ def dashboard(rows: list[dict], month: str) -> dict:
             "days": [{"day": d, "income": str(x["income"]), "expense": str(x["expense"])}
                      for d, x in sorted(days[cur].items())],
         }
-    return {"month": start.isoformat()[:7], "today": current.isoformat(),
+    return {"month": start.isoformat()[:7], "today": current.isoformat(), "recurring": _recurring(rows, start),
             "summaries": summaries, "items": sorted(shown, key=lambda r: r["settled"] or r["day"], reverse=True),
             "pending": sorted(pending, key=lambda r: r["day"]), "archived": archived}

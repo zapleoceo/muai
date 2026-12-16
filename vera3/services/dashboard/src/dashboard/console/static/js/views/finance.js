@@ -2,14 +2,16 @@
 import { h } from "../dom.js";
 import { icon } from "../../studio/ui.js";
 
-const kinds = {expense:"Расход", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
+const kinds = {expense:"Расход", refund:"Возврат", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
   payable:"Я должен", receivable:"Мне должны", budget:"Бюджет", opening:"Начальный остаток"};
 const plans = ["bill","payable","receivable"];
 const digits = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const money = (v, code) => digits.format(v) + " " + code;
 const date = value => value.split("-").reverse().join(".");
 const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
-const dayOf = x => x.settled || x.day;
+const parties = {unknown:"Неизвестно",self:"Я",other:"Другой"};
+const personal = r => (!r.payer || r.payer==="self") && (!r.account_owner || r.account_owner==="self");
+const stopped = r => ["declined","hold"].includes(r.classification);
 const div = (cls, ...children) => h("div", {class:"fin-" + cls}, ...children);
 const title = text => h("h2", {}, text);
 const note = text => h("p", {class:"fin-note"}, text);
@@ -38,7 +40,7 @@ async function finance(path, payload) {
 function trend(summary, code, month) {
   const graph = div("bars");
   const rows = summary.days;
-  const max = Math.max(...rows.flatMap(x=>[Number(x.income), Number(x.expense)]), 0.01);
+  const max = Math.max(...rows.flatMap(x=>[Math.abs(Number(x.income)), Math.abs(Number(x.expense))]), 0.01);
   const [y,m] = month.split("-").map(Number);
   const count = new Date(y,m,0).getDate();
   for (let i=1; i<=count; i++) {
@@ -46,7 +48,7 @@ function trend(summary, code, month) {
     const hint = row ? date(row.day)+" · Доход "+money(row.income, code)+" · Расход "+money(row.expense,code) : "";
     const bars = div("bar",...["income","expense"].map(k=>{
       const el = h("i",{class:"fin-"+k});
-      if (row && Number(row[k])) el.style.height = Math.max(4,100*Number(row[k])/max)+"%";
+      if (row && Number(row[k])) el.style.height = Math.max(4,100*Math.abs(Number(row[k]))/max)+"%";
       return el;
     }));
     bars.title = hint;
@@ -59,7 +61,43 @@ function trend(summary, code, month) {
       ...rows.map(r=>pair(date(r.day),money(r.income,code)+" / "+money(r.expense,code)))));
 }
 
-function editor(record, draft, data, save, back) {
+function monthly(summary, code) {
+  const months=summary.months;
+  const peak=Math.max(0.01,...months.flatMap(r=>[Math.abs(Number(r.income)),Math.abs(Number(r.expense))]));
+  const chart=div("months",...months.map(row=>{
+    const stamp=new Date(row.month+"-01T12:00:00Z").toLocaleDateString("ru-RU",{month:"short"}).replace(".","");
+    const label=row.month+" · доход "+money(row.income,code)+" · расходы "+money(row.expense,code);
+    const bars=div("bar",...["income","expense"].map(k=>{
+      const el=h("i",{class:"fin-"+k});
+      if (Number(row[k])) el.style.height=Math.max(3,100*Math.abs(Number(row[k]))/peak)+"%";
+      if (Number(row[k])<0) el.classList.add("negative");
+      return el;
+    }));
+    return h("div",{class:"fin-month-col",title:label,"aria-label":label},bars,h("small",{},stamp));
+  }));
+  return card(pair(title("За полгода"),div("legend",h("span",{},"Доход"),h("span",{},"Расход"))),chart,
+    months.some(r=>Number(r.expense)<0) && note("Штриховка — возвраты превысили расходы."),
+    h("details",{},h("summary",{},"Суммы по месяцам"),...months.map(r=>pair(r.month,money(r.income,code)+" / "+money(r.expense,code)))));
+}
+
+function evidence(record) {
+  const result=div("block");
+  const sources=record.evidence || [record.id];
+  const show=btn(sources.length>1 ? "Сверить источники · "+sources.length : "Сверить первоисточник",async ()=>{
+    show.disabled=true;
+    result.replaceChildren();
+    for(const id of sources) {
+      try {
+        const r=await finance("/evidence/"+encodeURIComponent(id));
+        result.append(note(r.source+" · "+r.preview),h("p",{},r.excerpt));
+      } catch(err) { result.append(note(err.message)); }
+    }
+    show.disabled=false;
+  },"ghost");
+  return div("block",show,result);
+}
+
+function editor(record, draft, data, save, back, undo) {
   const input = (value, attrs={}) => h("input", {type:"text", value:value||"",maxLength:100,...attrs});
   const amount = input(record.amount, {required:true,inputMode:"decimal",placeholder:"0,00"});
   const targetAmount = input(record.target_amount,{inputMode:"decimal",placeholder:"Сумма зачисления"});
@@ -73,15 +111,29 @@ function editor(record, draft, data, save, back) {
   const target = input(record.target);
   const category = input(record.category,{placeholder:"Например, дом"});
   const settled = input(record.settled,{type:"date",max:data.today});
+  const payer=choose(parties,record.payer||(draft?"unknown":"self"),{"aria-label":"Плательщик"});
+  const owner=choose(parties,record.account_owner||(draft?"unknown":"self"),{"aria-label":"Владелец счёта"});
+  const repeat=choose({once:"Один раз",monthly:"Ежемесячно"},record.repeat||"once",{"aria-label":"Повтор"});
+  const separate=h("input",{type:"checkbox"});
   const field = (label, el) => h("label",{},h("span",{},label),el);
   const destination = div("fields",field("На счёт",target),field("Валюта зачисления",toCur),
     field("Зачислено при обмене",targetAmount));
+  const people=div("fields",field("Плательщик",payer),field("Владелец счёта",owner));
+  const repeatField=field("Повтор",repeat);
+  const excluded=div("warning","Запись с другим или неизвестным участником не изменит личный баланс.");
   const paid = field("Дата погашения · пусто, если ожидается",settled);
   const categoryField = field("Категория",category), accountField=field("Счёт",account);
   const dateField = field("Дата",day);
   const status = div("warning");
   status.setAttribute("role","alert");
   function mode() {
+    people.hidden=kind.value==="budget";
+    excluded.hidden=people.hidden || (payer.value==="self" && owner.value==="self");
+    repeatField.hidden=kind.value!=="bill";
+    if(record.series_start){
+      day.readOnly=true;
+      repeat.disabled=kind.disabled=true;
+    }
     destination.hidden = kind.value !== "transfer";
     paid.hidden = !plans.includes(kind.value);
     accountField.hidden = kind.value === "budget";
@@ -92,7 +144,7 @@ function editor(record, draft, data, save, back) {
     account.required = ["opening","transfer"].includes(kind.value);
     target.required = !destination.hidden;
   }
-  kind.onchange=mode;
+  kind.onchange=payer.onchange=owner.onchange=mode;
   mode();
   const submit = h("button",{type:"submit",class:"primary"},draft ? "Подтвердить запись" :
     record.archived ? "Вернуть из архива" : "Сохранить");
@@ -100,14 +152,26 @@ function editor(record, draft, data, save, back) {
   const form = h("form",{class:"fin-form",autocomplete:"off"},
     pair(title(draft ? "Проверить запись" : record.rev ? "Изменить запись" : "Новая запись"),btn("Отмена",back,"ghost")),
     draft && note(record.source+" · "+record.preview),
+    draft && record.reason && div("warning",record.reason),
+    record.id.startsWith("evt-") && evidence(record),
+    record.series_start && note("Серия с "+date(record.series_start)+". Дата погашения относится к выбранному сроку. Остальные изменения затронут всю серию."),
+    record.monthly_hint && note("Похоже на ежемесячный платёж. Проверьте периодичность."),
     draft && note("Дата сообщения может отличаться от даты операции. Проверьте сумму и направление."),
     draft && record.possible_duplicate && div("warning","Есть такая же сумма в этот день. Проверьте возможный повтор."),
     field("Название",name),div("fields",field("Тип",kind),dateField,field("Сумма",amount),field("Валюта",cur),
-      accountField, categoryField), destination, paid, status,
-    div("actions",submit,(record.rev || draft) && !record.archived ? archive : null),
+      accountField, categoryField), people,excluded,destination,repeatField,paid,
+    draft && record.possible_duplicate && field("Подтверждаю отдельную операцию", separate),status,
+    div("actions",!stopped(record) && submit,(record.rev || draft) && !record.archived ? archive : null),
+    record.can_undo && btn("Отменить последнее изменение",async ()=>{
+      try { await undo(record); } catch(err) { status.textContent=err.message; }
+    },"ghost"),
     note("Изменится только журнал Веры. Перевод денег или оплата не выполняются."));
   const num = el => el.value.trim().replace(/\s/g,"").replace(",",".");
   async function send(archived,original=false) {
+    if(draft&&!archived&&record.possible_duplicate&&!separate.checked){
+      status.textContent="Сверьте совпадение и отметьте отдельную операцию либо выберите «Не учитывать».";
+      return;
+    }
     const transfer = kind.value==="transfer";
     const data = {kind:kind.value,title:name.value.trim(),amount:num(amount),currency:cur.value.toUpperCase(),
       day:day.value,account:accountField.hidden ? "" : account.value.trim(),
@@ -115,6 +179,20 @@ function editor(record, draft, data, save, back) {
       target:transfer ? target.value.trim() : "",target_currency:transfer ? toCur.value.toUpperCase() || null : null,
       target_amount:transfer ? num(targetAmount) || null : null};
     if (original) for (const k in data) data[k]=record[k]??(["target_amount","target_currency","settled"].includes(k)?null:"");
+    const recurring=original ? record.repeat==="monthly" : kind.value==="bill" && repeat.value==="monthly";
+    Object.assign(data, {
+      payer:original ? record.payer||"self" : people.hidden ? "self" : payer.value,
+      account_owner:original ? record.account_owner||"self" : people.hidden ? "self" : owner.value,
+      repeat:recurring?"monthly":"once",separate:separate.checked,payments:{}
+    });
+    if(recurring){
+      const key=data.day.slice(0,7);
+      data.payments={...record.payments};
+      if(data.settled) data.payments[key]=data.settled;
+      else delete data.payments[key];
+      data.settled=null;
+      data.day=record.series_start||data.day;
+    }
     submit.disabled=archive.disabled=true;
     status.textContent="";
     try {
@@ -143,12 +221,16 @@ export function financeView(root,ctx) {
       const saved=await finance("/"+encodeURIComponent(id),payload);
       editing=false;
       if (!draft || !saved.archived) {
-        code=saved.currency; month=(saved.settled||saved.day).slice(0,7);
+        code=saved.currency; month=(r.series_start ? r.day : saved.settled||saved.day).slice(0,7);
         tab=plans.includes(saved.kind) ? "plan" : saved.kind==="budget" ? "budget" : "book";
         day="";
       }
       await refresh();
-    },()=>{editing=false;draw();loadSources(generation);});
+    },()=>{editing=false;draw();loadSources(generation);},async row=>{
+      const result=await finance("/"+encodeURIComponent(row.id)+"/undo",{rev:row.rev});
+      editing=false;tab=result.reopened?"review":"book";
+      await refresh();
+    });
     page.replaceChildren(form);
     form.querySelector("input").focus({preventScroll:true});
     page.closest(".body")?.scrollTo(0,0);
@@ -159,6 +241,9 @@ export function financeView(root,ctx) {
     const due = plans.includes(r.kind) && !r.settled;
     const late = due && r.day<data.today;
     const detail = [kinds[r.kind],r.category,r.account,r.source,date(r.day),
+      r.repeat==="monthly" ? "Ежемесячно" : "",
+      (due||r.settled||!personal(r)) ? "Владелец счёта · "+parties[r.account_owner||"self"]+" · Плательщик · "+parties[r.payer||"self"] : "",
+      !personal(r) && !draft ? "Вне баланса" : "",
       r.settled ? "Исполнено "+date(r.settled) : late ? "Просрочено" : due ? "Ожидается" : ""].filter(Boolean).join(" · ");
     const label=div("line",div("label",bold(r.title),h("small",{},detail)),
       div("value",money(r.amount,r.currency),r.target_amount && h("small",{},"→ "+r.target+" · "+money(r.target_amount,r.target_currency))));
@@ -168,13 +253,21 @@ export function financeView(root,ctx) {
   function review() {
     if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
     return card(pair(title("На проверку"),bold(String(drafts.length)+(next?" +":""))),
+      !data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),
       note("Предложения во всех валютах. Суммы не влияют на остатки, пока вы их не подтвердите."),
-      !drafts.length && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
-      ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.possible_duplicate&&div("warning","Возможный повтор"),
+      !drafts.length && data.coverage?.length>0 && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
+      ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
+        r.evidence?.length>1&&bold("Объединено подтверждений · "+r.evidence.length),
+        r.monthly_hint&&note("Возможный ежемесячный платёж"),r.possible_duplicate&&div("warning","Возможный повтор"),
         btn("Проверить",()=>edit(r,true),"ghost"))),
       sourceError && div("warning",sourceError),
       next && !sourceError && note("Проверяем более ранние сообщения…"),
-      note("Отбор по личным сообщениям и заметкам за месяц. Каналы · "+(data.channels||[]).join(", ")+"."),
+      title("Бюджет · источники"),
+      note("Учитываются только явно разрешённые личные источники. Изображения без распознанного текста могут быть пропущены."),
+      !data.coverage?.length && note("Доступен ручной журнал."),
+      ...(data.coverage||[]).map(c=>div("block",bold(c.source),
+        note(c.latest ? "Последнее распознанное событие · "+new Date(c.latest).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"})+" UTC+7" : "За выбранный месяц распознанных операций нет."),
+        c.gaps>0&&div("warning","Нужна проверка, не хватает данных · "+c.gaps))),
       service());
   }
   function schedule() {
@@ -193,12 +286,19 @@ export function financeView(root,ctx) {
          "aria-current":d===data.today?"date":null}));
     }
     const pending=data.pending.filter(matching);
+    const hints=(data.recurring||[]).flatMap(hint=>{
+      const r=rows().find(item=>item.id===hint.id);
+      if(!r) return [];
+      return [div("block",bold(r.title+" · "+money(r.amount,code)),note("Похожие расходы два месяца подряд. Возможный срок "+date(hint.day)),
+        btn("Создать ежемесячный план",()=>edit({id:crypto.randomUUID(),kind:"bill",repeat:"monthly",
+          day:hint.day,title:r.title,category:r.category,account:r.account,amount:r.amount,currency:r.currency}),"ghost"))];
+    });
     return div("split",card(pair(title("Сроки платежей"),btn("Запланировать",()=>add("bill"),"ghost")),
       grid,div("keys","● Просрочено",h("span",{},"● Ожидается"),h("span",{},"● Исполнено")),
       day && pair(bold(date(day)),btn("Весь месяц",()=>{day="";draw();},"ghost")),
       list(plansForMonth.filter(r=>!day||r.day===day).sort((a,b)=>a.day.localeCompare(b.day)),
         "Платежей на эти даты нет.")),
-      card(title("Непогашенные долги"),note("Все сроки · "+code),
+      card(hints.length>0&&title("Возможные повторы"),...hints,title("Непогашенные долги"),note("Все сроки · "+code),
         ...["payable","receivable"].map(k=>{
           const items=pending.filter(r=>r.kind===k);
           return div("block",pair(bold(kinds[k]),btn("Добавить",()=>add(k),"ghost")),
@@ -220,15 +320,21 @@ export function financeView(root,ctx) {
   function book() {
     const result=div("results");
     const search=h("input",{type:"search",placeholder:"Название, счёт, категория","aria-label":"Найти запись"});
+    const kind=choose({"":"Все операции",...Object.fromEntries(Object.entries(kinds).filter(([k])=>k!=="budget"))},"",{"aria-label":"Тип операции"});
+    const categories=[...new Set(rows().map(r=>r.category).filter(Boolean))];
+    const category=choose(Object.fromEntries([["","Все категории"],...categories.map(c=>[c,c])]),"",{"aria-label":"Фильтр категорий"});
+    const personalOnly=choose({"":"Все записи",yes:"В балансе",no:"Вне баланса"},"",{"aria-label":"Учёт в балансе"});
     function find(){
       const q=search.value.toLocaleLowerCase().trim();
-      const items=rows().filter(r=>r.kind!=="budget"&&[r.title,r.account,r.target,r.category,r.source,kinds[r.kind]]
+      const items=rows().filter(r=>r.kind!=="budget"&&(!kind.value||r.kind===kind.value)&&
+        (!category.value||r.category===category.value)&&(!personalOnly.value||((personal(r)&&
+        (!plans.includes(r.kind)||!!r.settled))===(personalOnly.value==="yes")))&&[r.title,r.account,r.target,r.category,r.source,kinds[r.kind]]
         .join(" ").toLocaleLowerCase().includes(q));
       result.replaceChildren(list(items,"Нет подходящих записей."));
     }
-    search.oninput=find;find();
+    search.oninput=kind.onchange=category.onchange=personalOnly.onchange=find;find();
     const past=data.archived.filter(matching);
-    return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),search,result,
+    return card(pair(title("Журнал"),btn("Указать остаток",()=>add("opening"),"ghost")),search,div("filters",kind,category,personalOnly),result,
       past.length>0&&h("details",{},h("summary",{},"Архив · "+past.length),list(past)));
   }
   function service() {
@@ -239,7 +345,7 @@ export function financeView(root,ctx) {
   }
   function preview() {
     if(!drafts) return note(sourceError || "Ищем суммы и проверяем повторы…");
-    const items=drafts.filter(r=>r.currency===code&&!r.possible_duplicate);
+    const items=drafts.filter(r=>r.currency===code&&!r.possible_duplicate&&!stopped(r)&&r.classification!=="unverified"&&r.payer!=="other"&&r.account_owner!=="other");
     if(!items.length) return note("Нет новых операций в "+code+". Выберите другую валюту или добавьте запись.");
     const bySource=new Map();
     for (const r of items) bySource.set(r.source,(bySource.get(r.source)||0)+1);
@@ -256,16 +362,22 @@ export function financeView(root,ctx) {
     const due=data.pending.filter(matching);
     const sum=(name,amount,cls="")=>div("metric "+cls,h("span",{},name),bold(money(amount,code)));
     const coverage=btn(sourceError?"Повторить проверку":drafts?
-      "На проверку · "+drafts.length+(next?" +":""):"Ищем операции…",()=>sourceError?refresh():go("review"),"fin-check");
+      "На проверку · "+drafts.length+(next?" +":""):"Ищем операции…",()=>sourceError?refresh():go("review"),"fin-check",{"aria-live":"polite"});
+    const notice=(!sourceError&&drafts&&!data.coverage?.length&&!drafts.length)
+      ? note("Бюджет · нет разрешённых источников. Доступен ручной журнал.") : null;
     const openCount=due.filter(r=>r.day<data.today).length;
-    if (!s) return div("split",card(title("Сверка по источникам"),preview(),coverage,
+    if (!s) return div("split",card(title("Сверка по источникам"),
+      note("Нет подтверждённых операций в "+code+". Остаток бюджета пока не рассчитан."),preview(),coverage,notice,
       pair(btn("Начальный остаток",()=>add("opening")),btn("Добавить расход",()=>add("expense")))),
       card(title("Начисления и операции"),service(),...((drafts||[]).slice(0,3).map(r=>line(r,true)))));
-    return div("overview",div("metrics",sum("Доходы",s.income,"plus"),sum("Расходы",s.expense,"minus"),
-      sum("Разница",s.net,"total")),
-      div("split",trend(s,code,month),card(pair(title("Предстоящие"),btn("Календарь",()=>go("plan"),"ghost")),
+    const budget=s.left!=null;
+    const left=budget ? sum(Number(s.left)<0?"Сверх бюджета":"Остаток бюджета",Math.abs(Number(s.left)),"total") :
+      sum("Разница",s.net,"total");
+    return div("overview",div("metrics",sum("Потрачено",s.expense,"minus"),left,sum("Доходы",s.income,"plus")),
+      !budget&&pair(note("Общий бюджет на месяц не задан."),btn("Задать лимит",()=>add("budget"),"ghost")),
+      div("split",monthly(s,code),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("plan"),"ghost")),
         openCount>0&&div("warning","Просрочено · "+openCount),
-        list(due.slice(0,3),"Неисполненных платежей нет."),coverage)),
+        list(due.slice(0,3),"Неисполненных платежей нет."),coverage,notice)),
       div("split",card(pair(title("Счета"),btn("Перевод",()=>add("transfer"),"ghost")),
         ...s.accounts.map(a=>pair(a.account||"Без счёта",bold(money(a.balance,code)))),
         note("Остатки рассчитаны по записям по конец выбранного месяца, без будущих списаний."),
@@ -273,8 +385,8 @@ export function financeView(root,ctx) {
         card(pair(title("Категории"),btn("Бюджеты",()=>go("budget"),"ghost")),
           !s.categories.length&&note("Пока нет расходов."),
           ...s.categories.slice(0,6).map(r=>div("category",pair(r.category,bold(money(r.amount,code))),
-            bar(Number(r.amount),Number(s.expense),r.category))))),
-      card(service()));
+            bar(Math.abs(Number(r.amount)),Math.max(Math.abs(Number(s.expense)),Math.abs(Number(r.amount))),r.category))))),
+      div("split",trend(s,code,month),card(service())));
   }
   function draw(){
     if (editing || !data) return;
@@ -312,12 +424,28 @@ export function financeView(root,ctx) {
         const first=drafts.length===0;
         for (const item of r.items) {
           if (seen.has(item.id)) continue;
+          const merged=item.proof&&drafts.find(d=>d.proof===item.proof);
+          if(merged){
+            merged.evidence.push(...item.evidence);
+            for(const field of ["payer","account_owner"]) {
+              if(merged[field]!==item[field]){
+                merged[field]="unknown";
+                merged.reason="У источников разные сведения об участниках. Проверьте их перед подтверждением.";
+              }
+            }
+            seen.add(item.id);continue;
+          }
           const key=[item.day,item.currency,Number(item.amount)].join("/");
           drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)});
           signatures.add(key);seen.add(item.id);
         }
         if (before && before===r.next) throw new Error();
-        next=r.next;data.channels=r.channels;
+        next=r.next;
+        if(!before) data.coverage=r.coverage||[];
+        else for(const c of r.coverage||[]) {
+          const prev=data.coverage.find(x=>x.source===c.source);
+          if(prev) prev.latest ||= c.latest;
+        }
         if (first && drafts.length && !Object.keys(data.summaries).length) code=drafts[0].currency;
         if (next && !before) repaint();
       } while (next && visible() && !editing);

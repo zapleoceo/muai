@@ -11,6 +11,7 @@ from vera_shared import control
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
+from dashboard.console.finance.sources import BudgetAgent
 from dashboard.console.studio_team import catalog, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 
@@ -55,6 +56,7 @@ async def directory() -> st.Row:
 async def team() -> st.Row:
     data = await directory()
     return {
+        "local_agents": [BudgetAgent.profile()],
         "agents": [{**a, "used": await st.used_today(a["agent_def_id"])} for a in data["agents"]],
         "schedules": [{k: v for k, v in d.items() if k != "prompt"}
                       for d in data["duties"] if d["source"] == "schedule"],
