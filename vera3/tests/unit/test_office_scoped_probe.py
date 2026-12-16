@@ -89,4 +89,3 @@ async def test_real_probe_does_not_route_another_granted_project(monkeypatch, tm
                 assert decision.executor_ids == (registered["instance_id"],)
         await tool("room_executor_register", model="fixture-1", resume=handle)
         assert not await directory.snapshots(datetime.now(UTC))
-
