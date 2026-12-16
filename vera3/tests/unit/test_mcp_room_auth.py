@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+from room_kit import ROUTING
 from vera_mcp.auth import (
     WeakTokenError,
     allowed_rooms,
@@ -223,8 +224,17 @@ async def test_message_round_trip_between_agents_over_http(room_client):
             headers=_auth(ROOM_CLAUDE))
         assert rejected.json()["result"]["isError"] is True
         assert "task_required" in rejected.text
+        minimal = {"task_id": "hello-task", "title": "Greeting"}
+        incomplete = await c.post("/mcp", json=_rpc("tools/call", {
+            "name": "room_task_open", "arguments": minimal}), headers=_auth(ROOM_CLAUDE))
+        assert incomplete.json()["result"]["isError"] is True
+        assert all(key in incomplete.text for key in ("task_incomplete", *ROUTING))
+        direct = await c.post("/mcp", json=_rpc("tools/call", {
+            "name": "room_post", "arguments": {"to": "codex", "body": "Нарисуй портрет"}}),
+            headers=_auth(ROOM_CLAUDE))
+        assert direct.json()["result"]["isError"] is True and "task_required" in direct.text
         opened = await c.post("/mcp", json=_rpc("tools/call", {
-            "name": "room_task_open", "arguments": {"task_id": "hello-task", "title": "Greeting"}}),
+            "name": "room_task_open", "arguments": minimal | ROUTING}),
             headers=_auth(ROOM_CLAUDE))
         assert opened.json()["result"]["structuredContent"]["created"] is True
         r = await c.post("/mcp", json=_rpc("tools/call", {

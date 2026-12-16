@@ -78,10 +78,15 @@ async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, t
                  "room_message_get for bytes and SHA-256; image clients may also use "
                  "room_task_image, indexes "
                  + ", ".join(map(str, image_indexes)) + ".")
+    pickup = not dashboard_upload and (owner_message or auto_pickup())
+    # Assignment for triage confers neither owner authority nor automatic pickup.
+    receiver = DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else "dot" if owner_message else "Acer_Dispatcher"
+    manual = ("Ожидается приём вложения адресатом" if dashboard_upload
+              else "Автоподбор внешних задач отключён, требуется разбор диспетчером")
     await open_task(
         room=room, task_id=task_id, agent=principal.name, title=title[:MAX_TITLE], paths=None,
-        project=principal.project, auto_pickup=not dashboard_upload and (owner_message or auto_pickup()),
-        responsible=DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else "dot" if owner_message else None,
+        project=principal.project, auto_pickup=pickup, responsible=receiver,
+        waiting_reason=None if pickup else manual, require_assignment=True,
         next_action=f"{clean[:BODY_ACTION_CHARS]}\n\n{note}",
         refs=[{"kind": "source", "ref": f"office:{principal.name}:{client_task_id}"},
               *([{"kind": "source", "ref": "owner_dispatch: dot"},

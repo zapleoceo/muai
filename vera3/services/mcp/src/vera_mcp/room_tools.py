@@ -75,7 +75,7 @@ async def room_post(
 ) -> dict[str, Any]:
     """Post an idempotent shared Room message. to= is routing, not privacy.
 
-    New work uses status=request and requires an existing Office task_id in the same room.
+    Requests and direct work instructions require an existing task_id in this room.
     Open or intake the card before posting. Ordinary notes do not need a card.
 
     Reserved exception: authenticated Dot can submit OFFICE_CLOSURE_PERMIT_V1
@@ -87,6 +87,8 @@ async def room_post(
     if status == "request" and required:
         return required
     me = client_of(ctx)
+    if not body.strip():
+        raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
         if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
                 or task_id is None or message_id is None or status != "request"

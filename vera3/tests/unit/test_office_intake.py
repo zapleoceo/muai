@@ -114,7 +114,8 @@ async def test_other_group_author_cannot_auto_dispatch(monkeypatch):
     from vera_shared.db.engine import get_session
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
-    assert not task.auto_pickup and task.responsible is None
+    assert not task.auto_pickup and task.responsible == "Acer_Dispatcher"
+    assert task.waiting_reason
 
 
 @pytest.mark.parametrize("origin,recipient", [
@@ -130,7 +131,8 @@ async def test_non_owner_or_non_allowed_chat_is_not_auto_routed(monkeypatch, ori
     from vera_shared.db.engine import get_session
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
-    assert not task.auto_pickup and task.responsible is None
+    assert not task.auto_pickup and task.responsible == "Acer_Dispatcher"
+    assert task.waiting_reason
     assert not any(r["ref"].startswith(("owner_dispatch:", "owner_claim:"))
                    for r in task.refs)
 
@@ -338,6 +340,7 @@ async def test_invalid_input_is_rejected(kw):
 
 async def test_repeat_create_does_not_repost_and_flag_enables_auto_pickup(monkeypatch):
     from vera_shared.db.models_room import RoomMessageRow
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "0")
     made = await _create()
     before = await _count(RoomMessageRow)
     await _create()
@@ -346,7 +349,11 @@ async def test_repeat_create_does_not_repost_and_flag_enables_auto_pickup(monkey
     other = await _create(cid="c-2")
     from vera_shared.db.engine import get_session
     async with get_session() as s:
-        assert (await s.get(RoomTaskRow, (ROOM, other["task_id"]))).auto_pickup is True
+        manual = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
+        automatic = await s.get(RoomTaskRow, (ROOM, other["task_id"]))
+        assert manual.responsible == automatic.responsible == "Acer_Dispatcher"
+        assert manual.waiting_reason and not manual.auto_pickup
+        assert automatic.auto_pickup and automatic.waiting_reason is None
     assert made["task_id"] != other["task_id"]
 
 

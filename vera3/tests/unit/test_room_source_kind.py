@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from room_kit import ROUTING
 from sqlalchemy import select
 from vera_mcp.room_oauth import RESOURCE, RoomOAuthProvider
 from vera_mcp.room_source_kind import parse_source_kinds, static_source_kind
@@ -80,7 +81,7 @@ async def _client():
 
 async def _open(c: httpx.AsyncClient, token: str, task_id: str) -> None:
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-           "params": {"name": "room_task_open", "arguments": {"task_id": task_id}}}
+           "params": {"name": "room_task_open", "arguments": {"task_id": task_id, **ROUTING}}}
     r = await c.post("/mcp", json=rpc, headers={**HEADERS, "Authorization": f"Bearer {token}"})
     assert r.status_code == 200 and r.json()["result"].get("isError") is not True, r.text
 
@@ -158,7 +159,7 @@ async def test_a_tool_argument_cannot_set_the_kind(monkeypatch, sqlite_db):
     monkeypatch.setenv("ROOM_TOKENS", f"claude:{ROOM_CLAUDE}")
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "room_task_open",
-        "arguments": {"task_id": "T-forged", "source_kind": "service"}}}
+        "arguments": {"task_id": "T-forged", "source_kind": "service", **ROUTING}}}
     async with _client() as c:
         r = await c.post("/mcp", json=rpc,
                          headers={**HEADERS, "Authorization": f"Bearer {ROOM_CLAUDE}"})
