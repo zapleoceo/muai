@@ -56,14 +56,25 @@ function keepDrafts(root, page) {
 export function liveView(root, load, draw) {
   let sequence = 0;
   let previous;
+  const board = root.matches("[data-view=tasks]");
+  let opening = false;
+  let pending = false;
   async function refresh({ keepInput = false } = {}) {
+    // Пока доска пуста, поток событий не должен отменять первую отрисовку.
+    // Ручная смена фильтра по-прежнему немедленно заменяет текущую загрузку.
+    if (keepInput && opening) {
+      pending = true;
+      return;
+    }
     const background = keepInput && previous !== undefined;
     const editable = root.matches("[data-view=settings], [data-view=events], [data-view=sites]");
     if (background && editable && isEditing(root)) return;
     const current = ++sequence;
+    opening = board && previous === undefined;
+    pending = false;
     try {
       const data = await load();
-      if (current !== sequence || (background && editable && isEditing(root))) return;
+      if ((board && !root.isConnected) || current !== sequence || (background && editable && isEditing(root))) return;
       const version = JSON.stringify(data);
       root.querySelector(":scope > .load-error")?.remove();
       if (background && previous === version) return;
@@ -80,12 +91,20 @@ export function liveView(root, load, draw) {
       }
       previous = version;
     } catch (error) {
-      if (current !== sequence) return;
+      if ((board && !root.isConnected) || current !== sequence) return;
       if (!background) {
         root.querySelector(":scope > .load-error")?.remove();
+        if (opening) root.replaceChildren();
         root.prepend(h("p", { class: "error load-error", role: "alert" }, error.message));
       }
       return false;
+    } finally {
+      if (current === sequence && opening) {
+        opening = false;
+        if (pending && root.isConnected && !root.closest("[hidden]")) {
+          void refresh({ keepInput: true });
+        }
+      }
     }
   }
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
