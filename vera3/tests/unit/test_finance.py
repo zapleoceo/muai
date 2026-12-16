@@ -273,3 +273,30 @@ async def test_recurring_deadlines_are_not_postings(sqlite_db, monkeypatch):
         assert [r["day"] for r in page["pending"]] == ["2026-02-28", "2026-03-31"]
         assert (await c.post(URL + "/" + row["id"] + "/undo", json={"rev": 2})).status_code == 200
         assert not (await c.get(URL + "?month=2026-03")).json()["summaries"]["USD"]["accounts"]
+
+
+async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
+    from dashboard.console.finance import sources
+
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","one"],["telegram","two"]]')
+    await seed_receipts([
+        {"source": channel, "account": account, "content_extra": {
+            "attachments": [{"text": "Receipt charged 11 USD transaction ID R123"}]}}
+        for channel in ("gmail", "telegram") for account in ("one", "two")
+    ])
+    processed = []
+    original = sources.extract
+
+    def trace(row, chats):
+        processed.append((row["source"], row["account"]))
+        return original(row, chats)
+
+    monkeypatch.setattr(sources, "extract", trace)
+    async with client(console_app()) as c:
+        response = (await c.get(URL + "/suggestions" + MONTH)).json()
+        assert sorted(processed) == [("gmail", "one"), ("telegram", "two")]
+        assert len(response["items"]) == 1 and len(response["items"][0]["evidence"]) == 2
+        processed.clear()
+        monkeypatch.delenv("VERA_FINANCE_SOURCES")
+        assert (await c.get(URL + "/suggestions" + MONTH)).json()["items"] == []
+        assert not processed
