@@ -40,27 +40,35 @@ class AccountDays:
     name: str
     opening: dict[date, Decimal] = field(default_factory=dict)
     times: dict[str, str] = field(default_factory=dict)
-    closing: dict[date, Decimal] = field(default_factory=dict)
+    approximate: set[date] = field(default_factory=set)
+    closing: dict[date, Decimal | None] = field(default_factory=dict)
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
 
     def series(self, days: list[date], excluded: bool) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
         current = None
         values = []
+        estimated = []
+        uncertain = False
         for day in sorted(set(days) | anchors | self.movements.keys()):
             if day in self.opening:
                 current = self.opening[day]
+                uncertain = False
             if current is not None:
                 current += self.movements.get(day, Decimal(0))
             if day in self.closing:
                 current = self.closing[day]
+                uncertain = day in self.approximate
             if day in days:
+                estimated.append(uncertain)
                 values.append(None if current is None else format(current, "f"))
         return {"account": self.name, "excluded": excluded, "values": values,
-                "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
+                "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
 
 
 def _total(accounts: list[dict], index: int) -> str | None:
+    if any(a["estimated"][index] for a in accounts if not a["excluded"]):
+        return None
     items = [a["values"][index] for a in accounts if not a["excluded"]]
     if not items or None in items:
         return None
@@ -104,7 +112,9 @@ def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
             day = date.fromisoformat(point["day"])
             if day < end:
                 centre = account(cur, point["account"])
-                centre.closing[day] = Decimal(point["balance"])
+                centre.closing[day] = None if point["balance"] is None else Decimal(point["balance"])
+                if point.get("estimated"):
+                    centre.approximate.add(day)
                 if day >= start and point.get("observed_at"):
                     centre.times[day.isoformat()] = point["observed_at"]
 

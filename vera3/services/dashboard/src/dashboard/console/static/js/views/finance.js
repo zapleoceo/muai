@@ -1,5 +1,6 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { balanceChart } from "./finance-balances.js";
+import { monoPanel } from "./finance-mono.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
@@ -510,6 +511,7 @@ export function financeView(root,ctx) {
       tab==="home"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
         data.balances=resp;code=newCode;draw();
       }}),
+      tab==="review"&&monoPanel({finance,month,today:data.today,refresh}),
       tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),
       sourceError&&tab!=="review"&&div("warning",sourceError),
       ({home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]()

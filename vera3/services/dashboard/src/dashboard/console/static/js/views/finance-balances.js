@@ -38,7 +38,7 @@ function plot(days,accounts,totals,initial,show) {
   }
   for(const [d,i,a,b] of bands){
     graph.append(svg("rect",{x:d*width/n+.8,width:width/n-1.6,y:y(Math.max(a,b)),height:Math.abs(y(a)-y(b)),
-      fill:palette[i%palette.length],opacity:.8}));
+      fill:palette[i%palette.length],opacity:accounts[i].estimated?.[d] ? .35 : .8}));
   }
   graph.append(svg("line",{x1:0,x2:width,y1:y(0),y2:y(0),stroke:"var(--line-strong)"}));
   let path="";
@@ -150,11 +150,12 @@ export function balanceChart({data,code,finance,onChange}){
     stamp.textContent=date(days[d])+(times.length===1?" · "+times[0]:"");
     total.textContent=(totals[d]==null?"—":amount.format(totals[d]))+" "+code;
     hint.textContent=!active.length?"Выберите счета для расчёта.":totals[d]==null?
+      active.some(a=>a.estimated?.[d])?"Нет точного итога. Для mono не подтверждён лимит или остаток на эту дату. Оценки отмечены ≈.":
       "Итог неизвестен. Для счетов с прочерком нужен остаток на эту дату или раньше.":
       "Линия показывает сумму выбранных счетов. Галочки сохраняются.";
     outputs.forEach((el,i)=>{
       const v=accounts[i].values[d];
-      el.textContent=v==null?"—":amount.format(v);
+      el.textContent=v==null?"—":(accounts[i].estimated?.[d]?"≈ ":"")+amount.format(v);
       el.classList.toggle("negative",Number(v)<0);
       el.title=accounts[i].anchors.includes(days[d])?"Остаток на дату":"";
     });
