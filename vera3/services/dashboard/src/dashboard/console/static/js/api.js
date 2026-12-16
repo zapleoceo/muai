@@ -6,7 +6,10 @@ async function request(path, options) {
     location.reload();
     throw new Error("Сессия закончилась");
   }
-  const body = await response.json().catch(() => null);
+  const body = await response.json().catch((error) => {
+    if (options?.signal?.aborted) throw error;
+    return null;
+  });
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
     throw new Error(detail);
@@ -32,11 +35,20 @@ export const api = {
     return request("api/inbox?" + query);
   },
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
-  queue: (tab, area = null, project = null) => {
+  queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
     if (project !== null) query.set("project", project);
-    return request(`api/queue?${query}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      return await request(`api/queue?${query}`, { signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   },
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),

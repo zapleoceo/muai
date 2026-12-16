@@ -1265,6 +1265,69 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     assert errors == []
 
 
+async def test_tasks_first_paint_timeout_and_retry(served, chromium):
+    page = await chromium.new_page()
+    await page.goto(f"{served}/console/static/js/view.js")
+    await page.evaluate("""async () => {
+      const { liveView } = await import("/console/static/js/view.js");
+      const { api } = await import("/console/static/js/api.js");
+      const root = document.createElement("div");
+      root.dataset.view = "tasks";
+      document.body.replaceChildren(root);
+      const timer = window.setTimeout;
+      window.setTimeout = (fn, delay) => timer(fn, delay === 25000 ? 0 : delay);
+      window.fetch = (_, {signal}) => new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+      window.view = liveView(root, () => api.queue("done"), data => [document.createTextNode(data.title)]);
+    }""")
+    await page.locator(".load-error").wait_for(timeout=3000)
+    board = page.locator("[data-view=tasks]")
+    assert await board.inner_text() == "Задачи не загрузились за 25 с. Обновите доску."
+    await page.evaluate("""async () => {
+      window.fetch = async () => Response.json({title: "Готово"});
+      await view.refresh();
+    }""")
+    assert await board.inner_text() == "Готово"
+    await page.close()
+
+
+async def test_tasks_first_paint_survives_live_updates(served, chromium):
+    page = await chromium.new_page()
+    await page.goto(f"{served}/console/static/js/view.js")
+    result = await page.evaluate("""async () => {
+      const { liveView } = await import("/console/static/js/view.js");
+      const root = document.createElement("div");
+      root.dataset.view = "tasks";
+      document.body.append(root);
+      const reads = [];
+      const rendered = [];
+      const view = liveView(root, () => new Promise(resolve => reads.push(resolve)), value => {
+        rendered.push(value);
+        const row = document.createElement("div");
+        row.textContent = value;
+        return [row];
+      });
+      const auto = () => view.refresh({ keepInput: true });
+      const finish = async value => { reads.shift()(value); await Promise.resolve(); };
+      auto();
+      auto();
+      await finish("first");
+      if (root.textContent !== "first" || reads.length !== 1) return "starved";
+      await finish("latest");
+      auto();
+      view.refresh();  // ручная смена фильтра
+      await finish("stale");
+      await finish("manual");
+      auto();
+      root.remove();
+      await finish("detached");
+      return [rendered, reads.length];
+    }""")
+    assert result == [["first", "latest", "manual"], 0]
+    await page.close()
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_background_patch_keeps_board_card_and_cursor(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]},
