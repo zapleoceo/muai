@@ -53,7 +53,7 @@ STUDIO = {
 STUDIO_SECTIONS = {
     "broker": ["usage", "models", "assignment", "jobs", "pool"],
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
-    "team": ["people", "org", "flows", "schedule", "approvals", "access", "policy", "log"],
+    "team": ["department", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "sla", "settings", "events", "sites"]
 
@@ -852,7 +852,7 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
             "Плановые запуски на этом сервере выключены").wait_for()
         await page.keyboard.press("Escape")
     # запуск вручную доступен в любом случае
-    await go(page, "team", "flows")
+    await page.goto(f"{served}/console/#flows")
     await window(page, "team").get_by_role("button", name="Запустить").wait_for()
     assert problems == []
 
@@ -1028,14 +1028,17 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await row.click()
     await page.wait_for_url("**/#task:main:shared", timeout=5000)
     await page.keyboard.press("Escape")
+    for section in ("flows", "schedule", "approvals", "log", "access", "policy"):
+        assert not await window(page, "team").locator(f"aside [data-section='{section}']").count()
+    # Старые ссылки и шаблоны доступны и без включённых профилей.
     for section in ("flows", "schedule", "approvals", "log", "access", "assignment"):
         app = "broker" if section == "assignment" else "team"
-        await go(page, app, section)
+        await page.goto(f"{served}/console/#{section}")
         node = window(page, app).locator(".content")
         await node.locator(f'[data-studio-section="{section}"] h1').first.wait_for(timeout=5000)
         assert "Атлас" not in await node.inner_text()
         assert "Утренняя планёрка" not in await node.inner_text()
-    await go(page, "team", "policy")
+    await page.goto(f"{served}/console/#policy")
     await content.get_by_text("Стартовые шаблоны Studio").click(timeout=5000)
     assert "Утренняя планёрка" in await content.inner_text()
     assert "Атлас" in await content.inner_text()
@@ -1324,7 +1327,7 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await panel.get_by_role("button", name="Сохранить обязанность").click()
     await body.get_by_text("Проверка очереди", exact=True).wait_for()
     await check("duties")
-    await go(page, "team", "dispatch")
+    await page.goto(f"{served}/console/#dispatch")
     await body.get_by_role("button", name="Отправить событие").click()
     await panel.get_by_placeholder("Название события").fill("custom")
     await panel.get_by_role("button", name="Отправить", exact=True).click()
@@ -1332,9 +1335,9 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await check("dispatch")
     await body.get_by_role("button", name="Остановить").click()
     await body.locator(".dept-event .tag").filter(has_text="Остановлено").first.wait_for()
-    await go(page, "team", "tools")
+    await page.goto(f"{served}/console/#tools")
     await check("tools")
-    await go(page, "team", "knowledge")
+    await page.goto(f"{served}/console/#knowledge")
     await body.get_by_role("button", name="Новый документ").click()
     await panel.get_by_placeholder("Название документа").fill("Инструкция")
     await panel.locator("textarea").fill("Первая версия")
@@ -1352,7 +1355,7 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     for app in ["office", "broker", "vera"]:
         await page.locator(f"#dock [data-id='{app}']").click()
         assert await window(page, app).locator("aside").get_by_role("button", name="События агентов").count() == 0
-    await go(page, "team", "dispatch")
+    await page.goto(f"{served}/console/#dispatch")
     await body.get_by_label("Источник события", exact=True).wait_for()
     assert errors == []
 
@@ -1641,4 +1644,88 @@ async def test_broker_admin(served, chromium, width):
     assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert await frame.evaluate("e => e.clientHeight > 260")
     assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
+    page, problems = await open_console(chromium, served, width)
+    page.set_default_timeout(9000)
+    now = "2026-12-16T10:00:00"
+    task = {"room": "main", "task_id": "demo", "title": "Проверить макет страницы"}
+    sample = {"verified": True, "remaining_percent": 64, "measured_at": now,
+              "resets_at": "2026-12-16T12:00:00Z"}
+    subscription = {"verified": True, "reference": "shared", "label": "Демонстрация",
+                    "limits": {"window": sample, "week": {**sample, "remaining_percent": 12}}}
+    base = {"principal": "test", "label": "Север", "last_seen_at": now, "status": "enrolling",
+            "runtime": "CLI", "claimed_projects": [], "verified_projects": [], "machine": "Ноутбук",
+            "account": "test", "reference": "a", "quota_report": "low"}
+    person = {"agent": "test", "session": "Север", "tasks": [task], "assigned": [], "online": True,
+              "done_7d": 0, "last_seen_at": "2026-12-16T09:58:01", "registration_reference": "a"}
+    data = {
+        "generated_at": now,
+        "executors": [person, {**person, "registration_reference": None, "session": "Запад",
+                               "last_seen_at": "2026-12-16T09:58:00"}],
+        "registrations": [
+            {**base, "configured_model": "gpt-5.2", "model_served": "gpt-5.1", "run_id": "test",
+             "response_evidence": {"source": "response", "run_id": "test"}, "subscription": subscription},
+            {**base, "reference": "b", "label": "Восток", "machine": "Облако", "quota_report": None,
+             "configured_model": "gpt-5.2", "model_served": "gpt-4.1", "run_id": "test",
+             "response_evidence": {"source": "response", "run_id": "other"}, "subscription": subscription},
+            {**base, "reference": "e", "label": "Юг", "configured_model": "claude-sonnet-4-5",
+             "subscription": {**subscription, "reference": "second", "label": "Резерв",
+                              "limits": {"window": {**sample, "verified": False},
+                                         "week": {**sample, "resets_at": now}}}},
+            {**base, "reference": "f", "label": "Студия", "model_family": "Новая",
+             "configured_model": "Codex", "subscription": {**subscription, "verified": False}},
+            {**base, "reference": "c", "status": "offline"},
+            {**base, "reference": "d", "last_seen_at": "2026-12-16T09:55:00"},
+        ],
+    }
+    await page.route(re.compile("/api/overview$"), lambda route: route.fulfill(json=data))
+    await page.route(re.compile("/api/studio/team$"), lambda route: route.fulfill(
+        json={**STUDIO["team"], "agents": [{**ATLAS, "active": False}]}))
+    await page.goto(f"{served}/console/?agents=1#department")
+    team = window(page, "team")
+    content = team.locator(".content")
+    await content.locator(".ag-card").first.wait_for()
+    assert await content.locator(".ag-card").count() == 5
+    assert await content.locator(".ag-account").count() == 4
+    assert await content.locator(".ag-family").count() == 4
+    assert await content.locator("[data-pulse=lost]").count() == 1
+    assert await content.locator(".ag-spec .ag-changed").inner_text() == "gpt-5.1"
+    assert await content.locator("meter").count() == 2
+    assert await content.locator(".ag-unknown").count() == 6
+    copy = await content.inner_text()
+    for word in ("Север", "Восток", "64%", "Сброс", "Самоотчёт", "Ответила фактически",
+                 "OpenAI", "Anthropic", "Новая", "Модель не сообщена", "Лимит меньше 15% · 1",
+                 "Проверить макет страницы", "Нет данных", "2 мин", "5 мин"):
+        assert word in copy
+    assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
+    assert await team.locator("aside [data-section]").evaluate_all(
+        "items => items.map(x => x.dataset.section)") == ["department", "disconnected", "people", "org", "duties"]
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-activity")
+    await content.locator(".ag-card").first.scroll_into_view_if_needed()
+    await shot(page, f"{width}-models")
+    await content.locator("[data-session='Север']").click()
+    await team.locator(".inspector").get_by_text("Паспорт сессии").wait_for()
+    await page.keyboard.press("Escape")
+    await go(page, "team", "disconnected")
+    await content.locator("[data-pulse=offline]").first.wait_for()
+    assert await content.locator("[data-pulse=lost]").count() == 0
+    assert await content.locator("[data-pulse=offline]").count() == 2
+    assert await content.locator("[data-pulse=live]").count() == 0
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-disconnected")
+    await go(page, "team", "duties")
+    await content.get_by_role("heading", name="Роли и дежурства").wait_for()
+    assert await content.locator(".ag-roles article").count() == 6
+    assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    assert await content.locator(".ag-roles .copy > span").evaluate_all(
+        "rows => rows.every(e => e.scrollWidth <= e.clientWidth + 1)")
+    await shot(page, f"{width}-roles")
+    await content.get_by_role("button", name="Память Веры").click()
+    await page.wait_for_url("**#sources")
+    assert not problems
     await page.context.close()

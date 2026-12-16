@@ -24,7 +24,7 @@ function duties(ctx, data, id) {
   const rows = data.duties.filter(d => !id || d.agent === id).sort((a,b) => a.priority - b.priority || (a.id < b.id ? -1 : 1));
   const add = button("Новая обязанность", () => editDuty(ctx, data, id), "primary", "plus");
   return box(id ? "stack department" : "pad department",
-    box("row between wrap", h(id ? "h3" : "h1", {}, "Обязанности"), (id || data.agents.length > 0) && add),
+    box("row between wrap", h(id ? "h3" : "h2", {}, "Обязанности Studio"), (id || data.agents.length > 0) && add),
     !id && !data.agents.some(a => a.active) && box("note",
       data.agents.length ? "Для обработки событий включите агента." : "Для назначения обязанностей добавьте агента.",
       button("К участникам", () => ctx.open("team", "people"), "text", "team")),

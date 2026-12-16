@@ -1,7 +1,9 @@
 /** Профили связаны руководителями, сессии — подключениями. Имена никогда не служат ключом объединения. */
 import { overviewData } from "../js/store.js";
-import { agentName, executorLabels } from "../js/ui.js";
+import { executorLabels } from "../js/ui.js";
 import { registrationNode, sessionNode, weekChart } from "../js/views/executors.js";
+import { activity } from "./activity.js";
+import { memoryLink } from "./roles.js";
 import { editAgent } from "./agents.js";
 import { editFlow } from "./flows.js";
 import { box, button, empty, face, h, icon, input, select, span, sub } from "./ui.js";
@@ -42,33 +44,9 @@ function branches(ctx, profiles) {
   return h("ul", { class: "ag-tree" }, ...tree);
 }
 
-function connections(ctx, sessions) {
-  const groups = new Map();
-  for (const e of sessions) {
-    if (!groups.has(e.agent)) groups.set(e.agent, []);
-    groups.get(e.agent).push(e);
-  }
-  return box("ag-groups", ...Array.from(groups, ([principal, members]) =>
-    h("section", { class: "ag-group" },
-      h("h3", {}, icon("links", 16), agentName(principal), span(String(members.length), "ag-count")),
-      h("ul", { class: "ag-tree" }, ...members.map(e => h("li", {}, sessionNode(ctx, e, true)))))));
-}
-
 function registry(rows) {
   return h("section", { class: "stack" }, h("h2", {}, "Регистрации · " + rows.length),
     box("ag-grid", ...rows.map(registrationNode)));
-}
-
-function graph(ctx, profiles, sessions, registered) {
-  const working = e => e.online || e.tasks.length || e.assigned?.length;
-  const current = sessions.filter(working), past = sessions.filter(e => !working(e));
-  return box("ag-graph",
-    profiles.length > 0 && h("section", {}, h("h2", {}, "Связи агентов"), branches(ctx, profiles)),
-    registered.length > 0 && registry(registered),
-    sessions.length > 0 && h("section", {}, h("h2", {}, "Сессии по подключениям"),
-      connections(ctx, current.length ? current : past),
-      current.length > 0 && past.length > 0 && h("details", { class: "ag-week" },
-        h("summary", {}, "Вне сети без задач · " + past.length), connections(ctx, past))));
 }
 
 function directory(ctx, profiles, sessions, registered) {
@@ -115,33 +93,36 @@ function directory(ctx, profiles, sessions, registered) {
 }
 
 export async function teamMap(ctx, section) {
-  const map = section === "department";
-  const [office, studio, dispatch] = await Promise.allSettled([
-    overviewData(), ctx.teamData(), map ? ctx.load("department") : null,
-  ]);
-  const profiles = [...(studio.value?.agents || []), ...(studio.value?.local_agents || [])];
+  const list = section === "people";
+  const [office, studio] = await Promise.allSettled([overviewData(), ctx.teamData()]);
+  const profiles = studio.value?.agents || [];
   const sessions = executorLabels(office.value?.executors || []);
   const registered = office.value?.registrations || [];
   const warning = source => box("row between wrap ag-warning", source + " не отвечает. Данные недоступны.",
     button("Повторить", () => ctx.reload(), "text", "refresh"));
-  const data = dispatch.value;
-  const missing = data?.events.filter(e => e.state === "unmatched").length;
-  const facts = [];
-  if (office.value) facts.push("Регистрации · " + registered.length);
-  if (office.value) facts.push("На связи · " + sessions.filter(e => e.online).length,
-    "В работе · " + sessions.filter(e => e.tasks.length).length, "За 7 дней · " + sessions.length);
-  if (studio.value) facts.push("Профили · " + profiles.length);
-  return box("pad ag-team",
-    box("row between wrap", h("h1", {}, map ? "Команда" : "Участники"),
-      studio.value && box("row wrap", !map && profiles.length > 0 && button("Новый процесс", () => editFlow(ctx), "plain", "links"),
-        button("Новый агент", () => editAgent(ctx), "primary", "plus"))),
-    facts.length > 0 && box("ag-totals", ...facts.map(f => span(f)),
-      missing > 0 && button("Без исполнителя · " + missing, () => {
-        ctx.dispatchSource = ""; ctx.dispatchFilter = "unmatched"; ctx.dispatchOpen = null; ctx.open("dispatch");
-      }, "text")),
+  const header = box("row between wrap", h("h1", {},
+    list ? "Участники" : section === "department" ? "Команда" : "Отключились"),
+    list ? studio.value && box("row wrap",
+      profiles.length > 0 && button("Новый процесс", () => editFlow(ctx), "plain", "links"),
+      button("Новый агент", () => editAgent(ctx), "primary", "plus")) : memoryLink(ctx));
+  const page = box("pad ag-team", header,
     office.status === "rejected" && warning("Офис"),
-    studio.status === "rejected" && warning("Studio"),
-    dispatch.status === "rejected" && warning("Журнал"),
-    !profiles.length && !sessions.length && !registered.length ? office.value && studio.value && empty("Участников пока нет. Создайте агента или подключите сессию Офиса.") :
-      map ? graph(ctx, profiles, sessions, registered) : directory(ctx, profiles, sessions, registered));
+    studio.status === "rejected" && warning("Studio"));
+  if (list) {
+    page.append(sub("Полный справочник, включая историю подключений. Активные исполнители показаны в команде."),
+      directory(ctx, [...profiles, ...(studio.value?.local_agents || [])], sessions, registered));
+  } else {
+    if (office.value) page.append(activity(ctx, office.value, sessions, section === "disconnected"));
+    // Локальная сверка доступна отдельно и не учитывается в числе живых сессий.
+    const budget = studio.value?.local_agents?.find(a => a.agent_def_id === "office-budget" && a.active);
+    if (section === "department" && budget) {
+      page.append(h("button", { type: "button", class: "text", "data-profile": budget.agent_def_id,
+        onclick: () => ctx.open("finance", "finance") }, icon("wallet"), "Бюджет · локальная сверка"));
+    }
+    const enabled = profiles.filter(a => a.active);
+    if (section === "department" && enabled.length) {
+      page.append(box("ag-graph", h("section", {}, h("h2", {}, "Включённые профили Studio"), branches(ctx, enabled))));
+    }
+  }
+  return page;
 }
