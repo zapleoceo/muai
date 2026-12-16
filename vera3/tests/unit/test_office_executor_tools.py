@@ -1,6 +1,7 @@
 """Инструменты реестра включаются поимённо: OFFICE_EXECUTOR_TOOLS — список принципалов."""
 from __future__ import annotations
 
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -54,7 +55,29 @@ async def test_verified_account_uses_authenticated_principal(sqlite_db, monkeypa
     new = await register_instance(principal="claude", resume=issued["instance"])
     args = (_ctx("claude"), new["instance"], "test", "box")
     verified = await tools.office_hello(*args, account="claude", registration_version=2)
+    assert verified["rules"] == legacy["rules"]
     assert verified["account_checked"] and verified["status"] == "enrolling"
     with pytest.raises(ValueError, match="downgrade"):
         await tools.office_hello(*args)
     assert (await tools.office_state(_ctx("claude"), new["instance"], "offline"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_hello_includes_rules_only_after_authorized_enrollment(monkeypatch) -> None:
+    monkeypatch.setenv(tools.ENV, "claude")
+    calls = []
+
+    async def hello(principal, instance, claim):
+        calls.append(principal)
+        return {"executor_id": "e", "status": "enrolling", "epoch": 1}
+
+    monkeypatch.setattr(tools.enrollment, "office_hello", hello)
+    with pytest.raises(PermissionError):
+        await tools.office_hello(_ctx("codex"), "li_x~s", "cli", "test")
+    reply = await tools.office_hello(_ctx("claude"), "li_x~s", "cli", "test")
+    assert calls == ["claude"]
+    rules = reply.pop("rules")
+    assert reply == {"ok": True, "executor_id": "e", "status": "enrolling", "epoch": 1}
+    assert rules["version"] >= 1 and rules["text"]
+    assert rules["sha256"] == sha256(rules["text"].encode("utf-8")).hexdigest()
+    assert "in_reply_to" in rules["text"] and "fencing_token" in rules["text"]
