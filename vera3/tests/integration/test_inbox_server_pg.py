@@ -134,7 +134,19 @@ async def _checks(conn, monkeypatch):
         assert await server.run_one(jobs.DELIVERY)
         assert await lookup() == state
     assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 3
-    print("PASS preassigned task, deadline, one reminder and escalation")
+    await _due(conn)
+    for _ in range(10):
+        if not await server.run_one(jobs.DELIVERY):
+            break
+    assert await lookup() == "escalated"
+    assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 3
+    await claim(room=ROOM, task_id="assigned", agent="dot", session="Acer_Inbox", lease_seconds=300)
+    await _due(conn)
+    for _ in range(10):
+        if not await server.run_one(jobs.DELIVERY):
+            break
+    assert await lookup() == "accepted"
+    print("PASS preassigned task, deadline, one reminder and escalation, verified late claim")
 
     async def classify(rows, **kw):
         return {rows[0]["id"]: {"route": "ops"}}
@@ -153,6 +165,14 @@ async def _checks(conn, monkeypatch):
         assert await server.run_one(jobs.INPUT)
     assert await conn.fetchval("SELECT count(*) FROM room_tasks") == before
     assert not await st.find(repo.RECEIPT, str(retry_id))
+    assert not await conn.fetchval(
+        "SELECT count(*) FROM room_task_events WHERE kind='created' AND task_id=$1",
+        f"vera-inbox-{retry_id}",
+    )
+    assert not await conn.fetchval(
+        "SELECT count(*) FROM console_studio_items WHERE kind='inbox_delivery' AND body->>'task'=$1",
+        f"vera-inbox-{retry_id}",
+    )
     assert not await conn.fetchval(
         "SELECT count(*) FROM room_messages WHERE task_id=$1", f"vera-inbox-{retry_id}"
     )
@@ -173,7 +193,22 @@ async def _checks(conn, monkeypatch):
     await rapid.process_event(old)
     assert not await st.find(repo.RECEIPT, str(retry_id))
     await rapid.process_event(new)
+    await rapid.process_event(new)
     assert await conn.fetchval("SELECT count(*) FROM room_tasks") == before + 1
+    assert (
+        await conn.fetchval(
+            "SELECT count(*) FROM room_task_events WHERE kind='created' AND task_id=$1",
+            f"vera-inbox-{retry_id}",
+        )
+        == 1
+    )
+    assert (
+        await conn.fetchval(
+            "SELECT count(*) FROM room_messages WHERE task_id=$1", f"vera-inbox-{retry_id}"
+        )
+        == 1
+    )
+    assert (await st.find(repo.RECEIPT, str(retry_id)))["task_id"] == f"vera-inbox-{retry_id}"
     print("PASS rollback, stale reservation fenced, retry after restart")
 
     calls = []

@@ -160,10 +160,16 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
     if details.get("target") and task.responsible != details["target"]:
         jobs.finish(item, "reassigned")
         return
+    if details.get("escalated_at"):
+        # Continue observing the real lease without repeating the escalation.
+        jobs.finish(item, details["state"], due=now + timedelta(seconds=30))
+        return
     if task.responsible not in PRINCIPALS:
         # No guessing an account from a label. Alert the known coordinator once.
         await issue(db, task, 2, reserve=True)
-        jobs.finish(item, "unroutable", escalated_at=jobs.stamp(now))
+        jobs.finish(
+            item, "unroutable", due=now + timedelta(seconds=30), escalated_at=jobs.stamp(now)
+        )
         return
     if "sent_at" not in details:
         deadline = now + ACK
@@ -213,7 +219,9 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
         )
     else:
         await issue(db, task, 2, reserve=True)
-        jobs.finish(item, "escalated", escalated_at=jobs.stamp(now))
+        jobs.finish(
+            item, "escalated", due=now + timedelta(seconds=30), escalated_at=jobs.stamp(now)
+        )
 
 
 async def deliver(ticket: Row) -> None:
