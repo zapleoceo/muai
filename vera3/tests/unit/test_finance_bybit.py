@@ -1,0 +1,157 @@
+"""Synthetic data only. Replace the HTTP transport even in missing-key cases."""
+import base64
+import hmac
+import json
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from dashboard.console.finance import bybit
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def api(monkeypatch):
+    for name in ("PRIVATE_KEY_B64", "PRIVATE_KEY_FILE"):
+        monkeypatch.delenv("VERA_BYBIT_" + name, raising=False)
+    monkeypatch.setenv("VERA_BYBIT_API_KEY", "fixture")
+    monkeypatch.setenv("VERA_BYBIT_API_SECRET", "fixture-sign")
+    client = httpx.AsyncClient
+    calls = []
+
+    def replace(handler=None, public=None):
+        def check(request):
+            assert request.url.host == "api.bybit.com" and request.url.scheme == "https"
+            assert request.method == ("POST" if request.url.path == bybit._CARD else "GET")
+            headers = request.headers
+            assert headers["x-bapi-api-key"] == "fixture"
+            signed = (headers["x-bapi-timestamp"] + "fixture5000").encode()
+            signed += request.content if request.method == "POST" else request.url.query
+            signature = headers["x-bapi-sign"]
+            if public:
+                public.verify(base64.b64decode(signature), signed, padding.PKCS1v15(), hashes.SHA256())
+            else:
+                assert signature == hmac.digest(b"fixture-sign", signed, "sha256").hex()
+            calls.append(request.url.path)
+            assert handler is not None
+            result = handler(request)
+            if isinstance(result, httpx.Response):
+                return result
+            return httpx.Response(200, json={"retCode": 0, "result": result})
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(check), **kw))
+        return calls
+
+    replace()
+    return replace
+
+
+def card(ref, side="3", **fields):
+    return {"txnId": ref, "txnCreate": 11, "tradeStatus": "1", "status": "1", "side": side,
+            "basicAmount": "12.30", "basicCurrency": "USD", "pan4": "9876", "merchName": "Cafe", **fields}
+
+
+async def test_total_includes_unified_and_card_clearing_only(api):
+    def respond(request):
+        if request.url.path == bybit._TOTAL:
+            return {"total": "12.345678912345", "stat": 0, "quoteTotal": "1",
+                    "list": [{"stat": 0, "items": [{"type": "ACCOUNT_TYPE_UNIFIED", "origb": "10"}]}]}
+        assert request.url.path == bybit._CARD
+        params = request.url.params
+        assert params["createBeginTime"] == "10" and params["createEndTime"] == "19"
+        refund = card("refund", "5", basicAmount="-1.50")
+        if params["type"] == "SIDE_QUERY_FINANCIAL_ALL":
+            batch = [card("one"), refund] if params["page"] == "1" else [card("two", "7"), card("one")]
+            return {"totalCount": 4, "data": batch}
+        if params["type"] == "SIDE_QUERY_FINANCIAL_REFUND":
+            return {"totalCount": 2, "data": [refund, card("unsettled", "4")]}
+        assert params["type"] == "SIDE_QUERY_AUTH_ALL"
+        return {"totalCount": 3, "data": [card("auth", "1"), card("d", tradeStatus="2"), card("p", status="0")]}
+
+    calls = api(respond)
+    result = await bybit.snapshot(10, 20)
+    assert not result["errors"] and result["scope"] == "all" and result["total_usd"] == "12.34567891"
+    assert len(calls) == 5 and bybit._WALLET not in calls
+    assert result["pending"] == result["declined"] == result["ignored"] == 1
+    assert "9876" not in json.dumps(result)
+    rows = result["transactions"]
+    assert [(r["kind"], r["amount"]) for r in rows] == [("expense", "12.3"), ("refund", "1.5"), ("expense", "12.3")]
+    assert len({r["id"] for r in rows}) == 3
+    assert rows == (await bybit.snapshot(10, 20))["transactions"]
+
+
+async def test_incomplete_snapshot_and_failed_second_page(api):
+    def respond(request):
+        if request.url.path == bybit._TOTAL:
+            return {"total": "0", "stat": 0, "list": [{"stat": 1}]}
+        if request.url.path == bybit._WALLET:
+            assert request.url.query == b"accountType=UNIFIED"
+            return {"list": [{"accountType": "UNIFIED", "totalEquity": "8.00"}]}
+        params = request.url.params
+        if params["type"] == "SIDE_QUERY_FINANCIAL_ALL":
+            if params["page"] == "1":
+                return {"totalCount": 2, "data": [card("partial")]}
+            raise httpx.ReadTimeout("fixture-sign")
+        if params["type"] == "SIDE_QUERY_FINANCIAL_REFUND":
+            return httpx.Response(403, text="sensitive")
+        return {"totalCount": 0, "data": []}
+
+    api(respond)
+    result = await bybit.snapshot(10, 20)
+    assert result["scope"] == "unified" and result["total_usd"] == "8"
+    assert result["errors"] == ["portfolio", "purchases", "refunds"]
+    assert not result["transactions"] and "fixture" not in json.dumps(result)
+
+
+async def test_json_post_and_bad_rows(api):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"retCode": 10005, "retMsg": "private"})
+        if request.url.query:
+            return httpx.Response(200, json={"retCode": 10001})
+        params = json.loads(request.content)
+        if params["type"] != "SIDE_QUERY_FINANCIAL_ALL":
+            return {"totalCount": 0, "data": []}
+        rows = [card("outside", txnCreate=20), card("r", tradeStatus="3"), card("bad", basicAmount="NaN"),
+                card("bad-currency", basicCurrency=""), card("ok")]
+        return {"totalCount": len(rows), "data": rows}
+
+    api(respond)
+    result = await bybit.snapshot(10, 20)
+    assert result["errors"] == ["portfolio", "unified"] and result["total_usd"] is None
+    assert result["ignored"] == 3 and len(result["transactions"]) == 1
+    assert "private" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("encoded", [True, False])
+async def test_rsa_signature(api, monkeypatch, tmp_path, encoded):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    monkeypatch.delenv("VERA_BYBIT_API_SECRET")
+    if encoded:
+        monkeypatch.setenv("VERA_BYBIT_PRIVATE_KEY_B64", base64.b64encode(pem).decode())
+    else:
+        path = tmp_path / "fixture.pem"
+        path.write_bytes(pem)
+        monkeypatch.setenv("VERA_BYBIT_PRIVATE_KEY_FILE", str(path))
+    api(lambda req: {"stat": 0, "total": "0"} if req.method == "GET" else {"totalCount": 0, "data": []},
+        key.public_key())
+    assert (await bybit.snapshot(10, 20))["errors"] == []
+
+
+async def test_misconfiguration_never_sends(api, monkeypatch):
+    original = bybit.account_scope()
+    monkeypatch.setenv("VERA_BYBIT_API_KEY", "rotated")
+    assert original and original != bybit.account_scope()
+    monkeypatch.setenv("VERA_BYBIT_PRIVATE_KEY_B64", "invalid")
+    assert not bybit.configured() and not bybit.account_scope()
+    assert (await bybit.snapshot(10, 20))["errors"] == ["config"]
+    monkeypatch.delenv("VERA_BYBIT_API_SECRET")
+    assert (await bybit.snapshot(10, 20))["errors"] == ["config"]
+    monkeypatch.delenv("VERA_BYBIT_API_KEY")
+    monkeypatch.delenv("VERA_BYBIT_PRIVATE_KEY_B64")
+    result = await bybit.snapshot(10, 20)
+    assert not result["configured"] and not result["errors"]
