@@ -170,3 +170,6 @@ body.dark .fin-page { --fin-income: #66d7b9; --fin-expense: #ff9d87; }
 }
 
 .fin-bybit summary{cursor:pointer;padding:.25rem 0}.fin-bybit :is(input,textarea){box-sizing:border-box;width:100%;min-width:0;font:inherit}.fin-bybit textarea{font:12px/1.45 monospace;overflow-wrap:anywhere;resize:vertical}.fin-bybit[aria-busy=true] button{opacity:.55;pointer-events:none}
+
+.fin-mono summary{cursor:pointer;padding:.25rem 0}.fin-mono input{box-sizing:border-box;min-width:0;max-width:100%}.fin-mono input[type=password]{width:100%}
+.fin-mono input[type=checkbox]{width:auto;vertical-align:middle}
