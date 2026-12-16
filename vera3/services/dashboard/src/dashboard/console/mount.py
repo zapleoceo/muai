@@ -7,12 +7,14 @@ from fastapi.staticfiles import StaticFiles
 from dashboard.console import (
     actions,
     auth_routes,
+    broker_management,
     cf_routes,
     connectors,
     listener_devices,
     routes,
     studio,
     studio_tasks,
+    whatsapp,
 )
 from dashboard.console.department import api as department
 from dashboard.console.department import documents
@@ -26,8 +28,8 @@ from dashboard.console.studio_team import api as studio_team
 def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     for router in (auth_routes.router, routes.router, routes.api, actions.router,
-                   cf_routes.router, studio.api, studio_team.router, studio_tasks.router,
+                   cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router,
                    department.router, documents.router, inbox.router, connectors.router,
-                   listener_devices.owner, listener_devices.signals, finance.router):
+                   listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")

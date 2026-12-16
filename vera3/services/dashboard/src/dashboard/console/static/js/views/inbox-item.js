@@ -93,6 +93,8 @@ export function inboxItem(row, source, actions) {
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
     row.source!=="office" && message, path(row),
+    /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
+      h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create, error);
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);

@@ -122,6 +122,6 @@ def closure_report(task: RoomTaskRow, event: RoomTaskEventRow, first: datetime |
                   f"До закрытия прошло {hours:02}:{minutes:02}:{seconds:02}")
     # usage_log.event_id identifies a memory event, not a Room task event. Do not
     # treat an accidental numeric match or calendar time as a billable expense.
-    link = "https://dima.veranda.my/office/hourly/detail/main/" + quote(task.task_id, safe="")
+    link = "https://my.zapleo.com/#task:main:" + quote(task.task_id, safe="")
     return (f"✅ {title}\n\n{result}\n\n{actor}\n{timing}\n"
             f"{_expense(event.text)}\n\nПодробности в карточке\n{link}")

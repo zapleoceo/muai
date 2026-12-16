@@ -18,7 +18,7 @@ from vera_shared.db.models_sources import (
 )
 from vera_shared.events.visibility import HIDDEN_STATUS
 
-from dashboard.console import listener_devices, session, zalo
+from dashboard.console import listener_devices, session, whatsapp, zalo
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_service import gmail_oauth_configured
@@ -96,11 +96,15 @@ async def connector_list() -> list[dict]:
             "connect": f"{session.dashboard_base_url()}/sources/{key}/connect" if can_start else None,
             "disconnect": can_disconnect(key) and state["active"] > 0,
         })
-    try:
-        whatsapp, _, seen = await whatsapp_signal()
-    except Exception:
-        whatsapp, seen = "unknown", None
-    result.append({"key": "whatsapp", "title": "WhatsApp", "state": whatsapp, "last_seen": seen})
+    if whatsapp.enabled():
+        wa = await whatsapp.summary()
+    else:
+        try:
+            state, _, seen = await whatsapp_signal()
+        except Exception:
+            state, seen = "unknown", None
+        wa = {"state": state, "last_seen": seen}
+    result.append({"key": "whatsapp", "title": "WhatsApp", **wa})
     result.append(await zalo.zalo_summary())
     try:
         listeners = await listener_devices.devices() or [await _legacy_listener()]

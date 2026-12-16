@@ -62,17 +62,26 @@ async def test_authenticated_sync_without_automatic_posting(sqlite_db, exchange,
         assert page["channels"] == ["Bybit Card"]
         assert len(page["items"]) == 2
         assert {item["kind"] for item in page["items"]} == {"expense", "refund"}
+        history = BASE + "/history?month=2026-01"
+        review = (await c.get(history)).json()
+        assert review["enabled"] and len(review["items"]) == 2
+        assert all(not r["posted"] and r["reason"] for r in review["items"])
+        assert {r["id"] for r in review["items"]} == {r["id"] for r in page["items"]}
         key = page["items"][0]["id"]
         assert (await c.get(BASE + "/evidence/" + key)).status_code == 200
         payload = {"kind": "expense", "amount": "12.50", "title": "Тест", "day": "2026-01-01",
                    "account": "Bybit", "currency": "USD", "rev": 0, "payer": "self", "account_owner": "self"}
         assert (await c.post(BASE + "/" + key, json=payload)).status_code == 200
         assert len((await c.get(URL)).json()["items"]) == 1
+        rows = (await c.get(history)).json()["items"]
+        assert len(rows) == 2 and [r["id"] for r in rows if r["posted"]] == [key]
         assert (await c.post(BASE + "/" + key + "/undo", json={"rev": 1})).status_code == 200
         assert len((await c.get(URL)).json()["items"]) == 2
+        assert not any(r["posted"] for r in (await c.get(history)).json()["items"])
         assert len(calls) == 2
         monkeypatch.setattr(bybit, "account_scope", lambda: "b"*64)
         assert not (await c.get(URL)).json()["items"]
+        assert not (await c.get(history)).json()["items"]
         assert (await c.get(BASE + "/evidence/" + key)).status_code == 404
         assert (await c.get(STATUS)).json()["last_sync"] is None
         monkeypatch.setattr(bybit, "account_scope", lambda: "")

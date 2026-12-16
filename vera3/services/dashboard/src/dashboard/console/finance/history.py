@@ -15,7 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import ledger, sources
+from dashboard.console.finance import bybit, bybit_sync, ledger, sources
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
@@ -92,10 +92,32 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
                             entry["currency"], entry["amount"], reason)}
 
 
+def _enabled() -> bool:
+    return sources.enabled() or bool(bybit.account_scope())
+
+
+async def _card_candidates(month: str, existing: dict) -> dict:
+    """Use only cached records of the active account, including corrections across months."""
+    scope = bybit.account_scope()
+    if not scope:
+        return {}
+    periods = {month} | {key[6:10] + "-" + key[10:12] for key, entry in existing.items()
+                         if key.startswith("bybit-") and not entry["archived"] and entry["day"].startswith(month)}
+    items = {}
+    for period in sorted(periods):
+        doc = await st.find(bybit_sync.STORE, f"{scope}/{period}") or {}
+        for key, item in doc.get("items", {}).items():
+            row = existing.get(key, item)
+            if not row.get("archived") and row["day"].startswith(month):
+                items[key] = {**item, "rev": 0}
+    return items
+
+
 async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
     start, end = ledger.period(month)
-    if not sources.enabled():
+    if not _enabled():
         return [], {}
+    month = start.strftime("%Y-%m")
     book = await st.rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
     confirmed = {r["proof"] for r in existing.values() if r.get("proof")}
@@ -122,6 +144,7 @@ async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
+    candidates.update(await _card_candidates(month, existing))
     counts = defaultdict(int)
     for item in candidates.values():
         if item["id"] not in existing:
@@ -146,8 +169,8 @@ async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
 async def history_preview(month: str) -> dict:
     state = await _state()
     rows, _ = await _month(month, state)
-    return {"month": month, "rev": state["rev"], "items": rows, "enabled": sources.enabled(),
-            "can_undo": bool(state.get("undo") and state["undo"]["month"] == month and sources.enabled())}
+    return {"month": month, "rev": state["rev"], "items": rows, "enabled": _enabled(),
+            "can_undo": bool(state.get("undo") and state["undo"]["month"] == month and _enabled())}
 
 
 def _validate(choice: HistoryChoice, rows: list[dict]) -> None:
@@ -248,7 +271,7 @@ async def undo_history(month: str, rev: int) -> dict:
     async with st.atomic():
         state = await _state()
         backup = state.get("undo")
-        if not sources.enabled() or not backup or state["rev"] != rev or month != backup["month"]:
+        if not _enabled() or not backup or state["rev"] != rev or month != backup["month"]:
             raise HTTPException(409, "Отменить можно только последнее изменение группы")
         report, _ = await _month(month, state)
         if not set(backup["rows"]).issubset({r["id"] for r in report}):

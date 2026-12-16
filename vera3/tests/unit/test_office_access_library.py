@@ -1,0 +1,102 @@
+"""Only the lease recipient gets a guide. A public link never carries task data."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.exc import SQLAlchemyError
+from vera_mcp import room_handoff_tools as handoff
+from vera_mcp import room_tools as room
+from vera_shared.office.access_library import access_guide, assignment_view
+from vera_shared.office.executors.broker_adapter import task_prompt
+from vera_shared.office.executors.broker_repo import OfferedTask
+from vera_shared.office.routing import policy_repo
+from vera_shared.office.routing.grants_service import set_project_grants
+
+URL = "https://github.com/zapleoceo/muai/blob/master/vera3/docs/office-access-library.md"
+
+
+def _ctx(agent: str) -> SimpleNamespace:
+    return SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={"mcp_client": agent})))
+
+
+@pytest.mark.parametrize(("name", "anchor"), [
+    ("Vera", "muai"), ("muai", "muai"), ("  OFFICE ", "office"), ("my.zapleo.com", "office"),
+    ("AIbroker", "aibroker"), ("SIM", "sim"), ("Veranda", "veranda"),
+    ("Cloudflare", "cloudflare"), ("mail", "connectors"), ("connectors", "connectors"),
+    (None, "запрос-доступа"), ("private-name", "запрос-доступа"),
+    ("#x?query=private", "запрос-доступа"), ("https://example.invalid/", "запрос-доступа"),
+])
+def test_links_are_public_fixed_and_have_real_sections(name, anchor):
+    doc = Path(__file__).resolve().parents[2] / "docs" / "office-access-library.md"
+    guide = access_guide(name)
+    assert guide["url"] == URL + "#" + anchor
+    assert "карточке" in guide["request"]
+    assert "## " + anchor.replace("-", " ") in doc.read_text(encoding="utf-8").lower().splitlines()
+    assert set(guide) == {"url", "request"}
+
+
+def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
+    task = OfferedTask("offer", 1, "main", "test", "SIM", "title", "x" * 30_000)
+    prompt = task_prompt(task)
+    assert len(prompt) == 20_000 and URL + "#sim" in prompt and "title" in prompt
+    assert "office_routing_contacts" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_claim_next_handoff_revocation_and_no_persistent_disclosure(sqlite_db, monkeypatch):
+    monkeypatch.setenv("ROOM_NAMES", "main")
+    owner, recipient, guest = _ctx("owner"), _ctx("dot"), _ctx("guest")
+    await set_project_grants(room="main", project="vera", principals=["dot", "claude", "other"],
+                             changed_by="owner", reason="test")
+    opened = await room.room_task_open("t", owner, project="Vera", auto_pickup=True)
+    assert "access_guide" not in opened["task"]
+    task = (await room.room_task_next(recipient))["task"]
+    guide = task["access_guide"]
+    assert guide["url"] == URL + "#muai"
+    assert guide["office_routing_contacts"] == ["Dot", "Claude"]
+    assert "other" not in json.dumps(guide)
+    assert (await room.room_task_next(guest))["task"] is None
+    assert "access_guide" not in json.dumps(await room.room_tasks())
+    assert "access_guide" not in json.dumps(await room.room_task_history("t"))
+    await set_project_grants(room="main", project="vera", principals=["claude"],
+                             changed_by="owner", reason="test revoke")
+    renewed = (await room.room_task_claim("t", recipient))["task"]
+    assert renewed["access_guide"] == access_guide("Vera")
+    assert renewed["fencing_token"] == task["fencing_token"] and not renewed["refs"]
+    await handoff.room_task_handoff("t", task["fencing_token"], "guest", recipient)
+    accepted = (await handoff.room_task_handoff_accept("t", guest))["task"]
+    assert accepted["access_guide"] == access_guide("Vera")
+    assert accepted["lease_holder"] == "guest"
+
+
+@pytest.mark.asyncio
+async def test_scope_uses_exact_grant_and_authenticated_recipient(sqlite_db):
+    await set_project_grants(room="main", project="vera", principals=["dot"],
+                             changed_by="owner", reason="test")
+    task = {"lease_holder": "dot", "room": "main", "project": "Vera"}
+    assert await assignment_view(task, "guest") == task
+    for override in ({"room": "other"}, {"project": "muai"}, {"project": "unknown"},
+                     {"lease_holder": "guest", "holder_session": "dot"}):
+        request = {**task, **override}
+        result = await assignment_view(request, request["lease_holder"])
+        assert result["access_guide"] == access_guide(request["project"])
+        assert "access_guide" not in request
+
+
+@pytest.mark.asyncio
+async def test_guide_failure_cannot_hide_a_successful_claim(sqlite_db, monkeypatch, caplog):
+    async def unavailable(*args):
+        raise SQLAlchemyError("sensitive details")
+
+    monkeypatch.setenv("ROOM_NAMES", "main")
+    monkeypatch.setattr(policy_repo, "current_grant", unavailable)
+    actor = _ctx("dot")
+    await room.room_task_open("a", actor, project="office")
+    result = await room.room_task_claim("a", actor)
+    assert result["ok"] and result["task"]["fencing_token"] == 1
+    assert result["task"]["access_guide"] == access_guide("office")
+    assert "sensitive details" not in caplog.text

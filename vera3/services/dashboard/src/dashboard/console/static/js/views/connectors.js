@@ -5,12 +5,13 @@ import { icon } from "../../studio/ui.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
+import { whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
 const descriptions = {
   listener: ["Listener", "Статус устройства в пульте.", "Для старых установок без кода статус устройства неизвестен. Голосовой сервис работает отдельно."],
-  whatsapp: ["Личный аккаунт", "Приём сообщений через связанное устройство на Acer.",
-    "Откройте WhatsApp Веры на Acer. На телефоне выберите «Связанные устройства» → «Привязка устройства» и отсканируйте код с экрана Acer."],
+  whatsapp: ["Личный аккаунт", "Приём сообщений на сервере, даже когда ноутбук выключен.",
+    "Подключите WhatsApp с телефона через QR-код в пульте."],
   telegram: ["Личный аккаунт", "Новые сообщения из диалогов Telegram.",
     "Введите настроенный на сервере номер, затем код Telegram и пароль, если он включён. Для смены работающей сессии может потребоваться перезапуск сервиса."],
   gmail: ["Аккаунт Google", "Проверка почты в подключённых ящиках.",
@@ -50,10 +51,11 @@ function hint(s, guide) {
     return s.trusted ? "Подпись установки проверена." : guide;
   }
   if (s.key === "whatsapp") {
-    if (s.state === "connected") return "Acer подтвердил связь за последние 5 минут. Для отключения выйдите из устройства в WhatsApp на телефоне.";
-    if (s.state === "stale") return "Проверьте, что Acer в сети и WhatsApp Веры запущен. Затем обновите статус.";
-    if (s.state === "connecting") return "Дождитесь завершения проверки на Acer и обновите статус.";
-    if (s.state === "disconnected" || s.state === "error") return "Откройте WhatsApp Веры на Acer и проверьте связь с телефоном.";
+    if (!s.server) return "Серверная привязка пока недоступна.";
+    if (s.delivery_error) return "Доставка задерживается. Приёмник повторит попытку автоматически.";
+    if (s.state === "connected") return "Сведения о доступной истории — в данных устройства. Для отключения выйдите из связанного устройства на телефоне.";
+    if (s.state === "connecting") return "Устанавливаем связь. Обновите статус через несколько секунд.";
+    if (s.linked) return "Проверьте связанные устройства на телефоне и обновите статус.";
     return guide;
   }
   if (s.key === "trello") return (s.usable ? "Активных досок — " + s.usable + ". " : "") + guide;
@@ -85,6 +87,9 @@ function entry(s, view) {
     return panel;
   }
   const actions = line();
+  if (s.key === "whatsapp" && s.server && !s.linked && s.state !== "unknown") {
+    actions.append(btn("Подключить WhatsApp", () => view.edit("whatsapp", s), "primary"));
+  }
   const showForm = s.connect && s.state !== "unknown";
   if (showForm) {
     const title = s.state === "new" ? "Подключить" : "Переподключить";
@@ -178,8 +183,9 @@ export function connectorsView(root, ctx) {
   };
   function render() {
     if (view.editing) {
-      const form = view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
-      root.replaceChildren(h("div", {class:"connector-page"}, form));
+      const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
+        view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
+      root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
     }
     const heading = line(h("h1", {}, "Коннекторы"), line(
@@ -202,7 +208,7 @@ export function connectorsView(root, ctx) {
     jump.value = view.key || "";
     const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
     root.replaceChildren(h("div", {class:"connector-page"}, heading,
-      note("Статус по данным Веры. Вход откроется в отдельной вкладке. После подтверждения вернитесь сюда и обновите статус."),
+      note("Статус по данным Веры. После подтверждения входа обновите статус подключения."),
       message && h("p", {role:failure ? "alert" : "status", class:failure ? "error" : "connector-notice"}, message),
       rows.length > 0 && h("div", {class:"connector-tools"}, filters, jump),
       visible.length ? grid : !failure && note("Нет подключений с таким статусом."),

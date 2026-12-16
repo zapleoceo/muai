@@ -29,6 +29,9 @@
 .connector-form input { width:100%; min-width:0; box-sizing:border-box; border-radius:8px;
   padding:10px; background:var(--bg); color:var(--ink); border:1px solid var(--line); font-size:16px }
 .connector-form .error:empty { display:none }
+.wa-scanning > p:not([role]) { display:none }
+.wa-code canvas { display:block; width:min(100%, 310px, 36vh); height:auto; margin:auto; image-rendering:pixelated }
+.connector-form button[hidden] { display:none }
 .connector-page summary { cursor:pointer; font-weight:600; margin-bottom:8px }
 .ov .inbox-heading { flex-wrap:wrap }
 @media(max-width:520px) {

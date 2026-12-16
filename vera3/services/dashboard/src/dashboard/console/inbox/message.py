@@ -8,9 +8,18 @@ import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request, Response
 
+from dashboard.console import whatsapp
 from dashboard.console.inbox import mail_parts, repo
 from dashboard.console.inbox import media_source as media
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM, Row, visible, work
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    NAMES,
+    SYSTEM,
+    Row,
+    channel,
+    visible,
+    work,
+)
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"
@@ -34,6 +43,13 @@ async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], 
                 return await media.telegram(row, index)
             if row["source"] == "gmail":
                 return await mail_parts.gmail(row, index)
+            meta = row.get("meta") or {}
+            if row["source"] == "whatsapp" and meta.get("server_media") is True:
+                item = media.describe(meta["media_meta"])
+                if index != 0 or item.problem:
+                    return [item], None
+                data = await whatsapp.download(row["source_event_id"], row["account"], media.MAX_BYTES)
+                return [item], data
             return media.stored(row, index)
     except (httpx.HTTPError, InvalidToken, TimeoutError, KeyError, TypeError, ValueError,
             AttributeError, RecursionError):
@@ -48,7 +64,8 @@ async def detail(request: Request, event_id: int) -> dict:
     except media.Unavailable:
         files, _ = media.stored(row, None)
         problem = _UNAVAILABLE
-    return {"text": media.display(row["content"] or ""),
+    return {"source": NAMES[channel(row["source"])], "at": row["at"].isoformat() + "Z",
+            "text": media.display(row["content"] or ""),
             "transcript": media.display(row["transcript_text"] or ""),
             "attachments": [file.public() for file in files], "problem": problem}
 

@@ -19,7 +19,7 @@ def test_readable_summary_closer_and_local_time_independent_of_creator_and_owner
     body = closure_report(task, event, NOW - timedelta(minutes=15))
     assert "Уведомления о задачах" in body and "Уведомления приходят сразу." in body
     assert "Acer_Vera" in body and "16.12.2026 в 01:15 (UTC+7)" in body
-    assert "Нет данных об учтённых затратах" in body and body.endswith("/main/a%2Fb")
+    assert "Нет данных об учтённых затратах" in body and body.endswith("/#task:main:a%2Fb")
     for value in ("dot", "old_session", "creator", "PM", "PR", "example", "0012", "passed", "private"):
         assert value not in body
 
