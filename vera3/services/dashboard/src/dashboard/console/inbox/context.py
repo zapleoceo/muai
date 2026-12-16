@@ -9,7 +9,7 @@ from vera_shared.telegram_peer import marked_chat_id
 
 from dashboard.console.areas import load_rules
 from dashboard.console.inbox import repo
-from dashboard.console.inbox.policy import Row, preview, work
+from dashboard.console.inbox.policy import Row, preview, visible, work
 
 
 def thread(row: Row) -> tuple:
@@ -32,10 +32,33 @@ def brief(value: object) -> str:
     return value
 
 
+def _reply_parent(row: Row, group: list[Row], rows: list[Row], chats: set[str]) -> int | None:
+    meta = row["meta"] or {}
+    reply = meta.get("reply_to_msg_id")
+    if type(reply) is not int or reply <= 0 or meta.get("external_reply"):
+        return None
+    # neighbours исключает всю текущую пачку. Сопоставляем номера сообщений
+    # только в пределах источника, аккаунта и того же диалога.
+    key = thread(row)
+    candidates = list(group)
+    if row["source"] in ("telegram", "vera_chat"):
+        candidates.extend(e for e in rows if thread(e) == key and not work(e, chats))
+    parents = set()
+    for event in candidates:
+        other = event["meta"] or {}
+        mid = other.get("msg_id")
+        if type(mid) is not int or mid != reply or event["id"] == row["id"]:
+            continue
+        if event["source"] == "vera_chat" and not visible(event):
+            continue
+        parents.add(event["id"])
+    return parents.pop() if len(parents) == 1 else None
+
+
 async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
     chats = await repo.work_chats()
     nearby = [r for r in await repo.neighbours(rows) if not work(r, chats)
-              and (r["source"] != "vera_chat" or (r["meta"] or {}).get("role") == "user")]
+              and (r["source"] != "vera_chat" or visible(r))]
     threads, inputs, links = {}, [], {}
     for row in rows:
         key, m = thread(row), row["meta"] or {}
@@ -53,8 +76,7 @@ async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
             if ticket and abs(current - e["at"]) <= timedelta(days=7):
                 links[e["id"]] = ticket
         title, body = preview(row)
-        parent = next((e["id"] for e in group if m.get("reply_to_msg_id")
-                       and (e["meta"] or {}).get("msg_id") == m["reply_to_msg_id"]), None)
+        parent = _reply_parent(row, group, rows, chats)
         inputs.append({"id": row["id"], "channel": row["source"], "project": row["project"], "reply_to": parent,
                        "signals": [{"type": s.get("type"), "date": s.get("date")}
                                    for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)][:5],
