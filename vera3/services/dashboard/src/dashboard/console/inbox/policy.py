@@ -73,20 +73,24 @@ def signals(row: Row) -> list[Row]:
     return [s for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)]
 
 
+def linked_history(row: Row) -> bool:
+    return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
+
+
 def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
-    if row["source"] == "whatsapp" and (row["meta"] or {}).get("history"):
+    if linked_history(row):
         return "memory", "История WhatsApp · без автоматического поручения"
     if row["source"] in SYSTEM:
         return "memory", "Системное событие · без автоматического поручения"
+    if row.get("receipt"):
+        receipt = row["receipt"]
+        return receipt["decision"], receipt["reason"]
     if row["status"] in ("pending", "processing", "error", "media_pending"):
         return "pending", "Ошибка разбора" if row["status"] == "error" else "Вера разбирает сообщение"
     if row["status"] != "done":
         return "memory", "Оригинал сохранён в Вере · без активного разбора"
-    if row.get("receipt"):
-        receipt = row["receipt"]
-        return receipt["decision"], receipt["reason"]
     if (row["triage"] or {}).get("needs_action") is True:
         return "action", "Вера отметила необходимость реакции. Ожидает разбора диспетчером"
     if row["project"] == "news" or (row["importance"] == 0 and not signals(row)):
