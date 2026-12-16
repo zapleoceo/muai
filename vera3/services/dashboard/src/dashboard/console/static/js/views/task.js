@@ -88,6 +88,7 @@ function service(card) {
 export function taskView(root, { params }) {
   return liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
     const item = card.item;
+    const source = /^vera-inbox-([1-9][0-9]*)$/.exec(item.task_id);
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     // «никто не взял» уже сказано статусом
     const who = item.holder ? ` · Держит ${actorName(item.holder)}` : "";
@@ -97,6 +98,7 @@ export function taskView(root, { params }) {
         h("p", { class: "meta" }, statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
         item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      source && item.room === "main" && h("a", {href:"#event:"+source[1]}, "Исходное сообщение"),
       facts(card),
       actions(card, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),

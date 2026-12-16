@@ -1,4 +1,6 @@
 /** Код приходит во фрагменте адреса: фрагмент не уходит на сервер и не попадает в логи. */
+import { returnCard } from "./return-card.js";
+
 const code = new URLSearchParams(location.hash.slice(1)).get("code");
 history.replaceState(null, "", location.pathname);
 
@@ -14,7 +16,7 @@ async function enter() {
 }
 
 if (await enter().catch(() => false)) {
-  location.replace("../");
+  location.replace("../" + returnCard());
 } else {
   document.getElementById("status").textContent = "Вход не подтверждён или устарел.";
   document.getElementById("retry").hidden = false;
