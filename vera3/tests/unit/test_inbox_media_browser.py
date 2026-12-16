@@ -134,3 +134,24 @@ async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
         assert not problems
     finally:
         await page.context.close()
+
+
+async def test_message_link_survives_login(served, chromium, sqlite_db):
+    from dashboard.console import session
+
+    await add(sqlite_db, event(72, source="whatsapp"))
+    context = await chromium.new_context(viewport={"width": 375, "height": 740})
+    try:
+        page = await context.new_page()
+        page.set_default_timeout(6500)
+        await page.goto(f"{served}/console/#event:72")
+        await page.evaluate("document.querySelector('a').addEventListener('click', e=>e.preventDefault())")
+        await page.get_by_text("Войти через Telegram").click()
+        await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "test-card", "url": served}])
+        code = session.issue_code(session.state_of("test-card"))
+        await page.goto(f"{served}/console/auth/callback#code={code}")
+        await page.locator("[data-card='event:72']").get_by_text("private 72", exact=True).wait_for()
+        assert page.url.endswith("/console/#event:72")
+        assert not await page.evaluate("sessionStorage.getItem('office.returnCard')")
+    finally:
+        await context.close()
