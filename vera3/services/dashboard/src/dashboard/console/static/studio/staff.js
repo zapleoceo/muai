@@ -52,7 +52,8 @@ function identity(ctx,a){
   const p=a.policy;
   const incoming=ctx.team.catalog.filter(x=>x.policy.peers.includes(key(a))).map(key);
   return box("stack ag-passport",h("h3",{},"Паспорт агента"),
-    facts([["Модель",a.model],["Окружение","Vera Studio · AIbroker"],["Устройство или облако","Определяется при запуске"],
+    facts([["Настроенная модель",a.model],["Фактически ответила","Нет данных"],
+      ["Окружение","Vera Studio · AIbroker"],["Устройство или облако","Определяется при запуске"],
       ["Руководитель",p.lead?name(ctx,p.lead):"Не назначен"]]),
     box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
     button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",()=>profile(ctx,a,"settings"),"plain","settings")),

@@ -46,10 +46,11 @@ async def office_hello(
     account: Short | None = None,
     projects_available: Annotated[list[Project], Field(max_length=32)] | None = None,
     max_parallel: Annotated[int, Field(ge=1, le=16)] = 1,
+    registration_version: Literal[1, 2] = 1,
 ) -> dict[str, Any]:
-    """Зарегистрировать этот экземпляр исполнителем Офиса (instance — handle из room_instance_hello). Статус enrolling; ready даст только проба из office_wait. projects_available — заявка, доступ к проекту сервер проверяет сам. Register as an Office executor."""
+    """Регистрация исполнителя. Новые клиенты передают registration_version=2 и account, совпадающий с именем подключения Офиса. Для старых клиентов сохранена версия 1. Готовность даёт проба, доступ к проекту проверяется отдельно. Register as an Office executor."""
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
-                                  max_parallel)
+                                  max_parallel, registration_version)
     return {"ok": True, **await enrollment.office_hello(_principal(ctx), instance, claim)}
 
 
@@ -74,7 +75,7 @@ async def office_probe_result(
 async def office_state(
     ctx: Context, instance: Handle,
     status: Literal["busy", "sleeping", "quota", "offline"],
-    quota_state: Literal["ok", "low", "exhausted"] = "ok",
+    quota_state: Literal["ok", "low", "exhausted"] | None = None,
     quota_reset_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Сообщить о себе: занят, сплю, квота, offline. ready выставить нельзя. Report own state."""

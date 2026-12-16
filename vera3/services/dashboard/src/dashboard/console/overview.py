@@ -17,6 +17,7 @@ from dashboard.console.overview_contracts import (
     SlaDay,
 )
 from dashboard.console.overview_repo import Actor, actor
+from dashboard.console.registrations import registrations
 from dashboard.console.sla import TARGET_S
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
@@ -110,6 +111,7 @@ async def overview() -> Overview:
         kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
         live = await repo.live_leases(s, now)
         environments = await overview_repo.environments(s, live)
+        registered = await registrations(s, now)
         leases = [(actor(r.lease_holder, r.holder_session),
                    ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                               responsible=redact_view(r.responsible) if r.responsible else None))
@@ -125,5 +127,5 @@ async def overview() -> Overview:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
-        executors=people,
+        executors=people, registrations=registered,
         sla_days=sla_days(pairs, now))

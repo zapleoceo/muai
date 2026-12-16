@@ -34,6 +34,23 @@ class Executor(BaseModel):
     machine: str | None = None
 
 
+class RegisteredExecutor(BaseModel):
+    """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
+    reference: str
+    label: str
+    principal: str
+    account: str | None
+    runtime: str | None
+    machine: str | None
+    status: str
+    status_source: str
+    last_seen_at: datetime
+    ready_until: datetime | None
+    claimed_projects: list[str]
+    verified_projects: list[str]
+    quota_report: str | None
+
+
 class SlaDay(BaseModel):
     day: datetime
     total: int
@@ -44,4 +61,5 @@ class Overview(BaseModel):
     generated_at: datetime
     flow: list[HourFlow]
     executors: list[Executor]
+    registrations: list[RegisteredExecutor] = []
     sla_days: list[SlaDay]

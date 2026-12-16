@@ -6,6 +6,7 @@
 Только стандартная библиотека Python 3.12; токен — ROOM_MCP_TOKEN из окружения или ~/.vera/room.env, handle
 экземпляра — в ~/.vera/office_executor.json (оба вне репозитория, не печатаются).
 
+    OFFICE_EXECUTOR_ACCOUNT — публичное имя принципала этого подключения в Офисе.
     python vera3/scripts/office_executor_client.py once --projects Vera,SIM
     python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interval 60
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import sys
 import time
 import urllib.error
@@ -42,6 +44,8 @@ def error_code(exc: BaseException) -> str:
     """Наружу — только общий код, не текст ответа сервера."""
     text = str(exc)
     if isinstance(exc, ToolError):
+        if text == "invalid executor account":
+            return "invalid_executor_account"
         if DISABLED_MARK in text:
             return DISABLED_MARK
         if STALE_MARK in text:
@@ -55,10 +59,12 @@ def error_code(exc: BaseException) -> str:
 class Client:
     def __init__(self, call: Call, *, projects: list[str], machine: str,
                  max_parallel: int, state: StateFile,
-                 offers: OfferHandler | None = None) -> None:
+                 offers: OfferHandler | None = None, account: str | None = None) -> None:
         self._call, self._state, self._offers = call, state, offers
         self._claim = {"runtime": RUNTIME, "machine": machine,
                        "projects_available": projects, "max_parallel": max_parallel}
+        if account is not None:
+            self._claim.update(account=_account(account), registration_version=2)
         self.instance: str | None = None
 
     def _new_instance(self, resume: str | None) -> str:
@@ -124,8 +130,15 @@ def checked_url(url: str) -> str:
     return url
 
 
+def _account(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value):
+        raise ToolError("invalid executor account")
+    return value
+
+
 def _client(args: argparse.Namespace, state: StateFile) -> Client:
     load_env()
+    account = _account(os.environ.get("OFFICE_EXECUTOR_ACCOUNT", ""))
     token = require("ROOM_MCP_TOKEN")
     url = checked_url(os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL))
     opener = urllib.request.build_opener(_NoRedirect).open
@@ -134,7 +147,7 @@ def _client(args: argparse.Namespace, state: StateFile) -> Client:
         return call_tool(url, token, name, arguments, opener=opener)
 
     return Client(call, projects=projects, machine=args.machine,
-                  max_parallel=args.max_parallel, state=state, offers=OfferHandler(call))
+                  max_parallel=args.max_parallel, state=state, offers=OfferHandler(call), account=account)
 
 
 def _line(state: dict[str, Any]) -> str:
