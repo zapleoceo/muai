@@ -5,6 +5,7 @@ import os
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared.room import (
     office_notice,
@@ -17,6 +18,7 @@ from vera_shared.room import (
     task_wait,
     tasks,
 )
+from vera_shared.room.task_fields import IncompleteTask
 from vera_shared.voice_help.status_read import voice_status_for_task
 
 from vera_mcp.auth import client_of
@@ -38,17 +40,22 @@ async def room_task_open(
     task_id: Ident, ctx: Context, room: Room = "main",
     title: Annotated[str | None, Field(max_length=500)] = None, paths: Paths | None = None,
     project: Project | None = None, priority: Annotated[int | None, Field(ge=0, le=3)] = None,
-    auto_pickup: bool | None = None,
+    auto_pickup: Annotated[bool, Field(strict=True)] | None = None,
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None,
     next_action: Annotated[str | None, Field(max_length=2000)] = None,
     refs: Annotated[list[dict[str, Any]] | None, Field(max_length=20)] = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
+    waiting_reason: Annotated[str | None, Field(max_length=4000)] = None,
 ) -> dict[str, Any]:
-    """Завести задачу без захвата (чтобы её мог взять другой агент); project/priority/auto_pickup/depends_on/next_action/refs/responsible (метка ответственного) — поля очереди, проверяются как в room_task_update, у существующей задачи не меняются. Create an unclaimed task."""
-    task, created = await tasks.open_task(
-        room=_room(room), task_id=task_id, agent=client_of(ctx), title=title, paths=paths,
-        project=project, priority=priority, auto_pickup=auto_pickup, depends_on=depends_on,
-        next_action=next_action, refs=refs, responsible=responsible)
+    """Завести задачу без захвата. Для новой нужны project, responsible, next_action и auto_pickup=true либо waiting_reason при выключенном подборе. Повтор task_id возвращает карточку без изменений."""
+    try:
+        task, created = await tasks.open_task(
+            room=_room(room), task_id=task_id, agent=client_of(ctx), title=title, paths=paths,
+            project=project, priority=priority, auto_pickup=auto_pickup, depends_on=depends_on,
+            next_action=next_action, refs=refs, responsible=responsible,
+            waiting_reason=waiting_reason, require_assignment=True)
+    except IncompleteTask as exc:
+        raise ToolError(str(exc)) from exc
     return {"ok": True, "created": created, "task": task_view(task)}
 
 

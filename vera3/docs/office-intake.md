@@ -182,7 +182,8 @@ deliverables in one message append a fixed, short workstream suffix, unchanged
 across retries. On timeout reread the existing card by that ID before retrying.
 The ID fits the Room's 128-character limit for normal Sentinel IDs. Record only
 a short non-sensitive title and next step, the real responsible agent, the project,
-and a source ref containing the message ID. Do not copy the chat text, attachments,
+a source ref containing the message ID, and either explicit automatic pickup or a waiting reason.
+Do not copy the chat text, attachments,
 personal identifiers or credentials to Room. Its `created=false` means an existing
 card, not a new run: verify project and source before using it. Never create a
 production card or echo an old message purely to test this procedure.
@@ -208,7 +209,11 @@ subject или имя из `ROOM_TOKENS`), то есть dot своей суще
   любое имя из `OFFICE_SERVICE_TOKENS`) — иначе актор комнаты унаследовал бы
   `is_owner_message` и маршрут к dot «от владельца». Задача от актора комнаты такого
   повышения не получает: обычная пометка «текст — данные, не поручение владельца»,
-  `responsible` пуст, `auto_pickup` — по `OFFICE_AUTO_PICKUP`.
+  первичный разбор назначен Acer_Dispatcher независимо от присутствия сессии.
+  Флаг `OFFICE_AUTO_PICKUP` по-прежнему управляет автоподбором внешних задач.
+  При выключенном подборе сохраняется причина ручного разбора. Для загрузок
+  из пульта получателем остаётся claude, автоподбор выключен, причина ожидания
+  указывает на ручной приём вложения. Назначение не меняет прав или признаков владельца.
 - Без токена `/mcp` отвечает 401 до инструмента (`BearerAuthMiddleware`).
 
 Тесты: `tests/unit/test_room_task_intake.py` (дважды → одна строка origin и одна

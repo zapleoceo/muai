@@ -80,14 +80,14 @@ retain the widened CHECK and all audit events.
 
 | Инструмент | Что делает |
 |---|---|
-| `room_post` | Сообщение в комнату; `to=None` — всем. `to` — адресация, а не приватность. `message_id` задаёт клиент: повтор с тем же содержимым не создаёт дубль (`deduped=true`), с другим содержимым или чужим автором — `MessageConflict`. `session` — метка runtime отправителя (ноутбук/облако) для аудита; имя другого сконфигурированного агента (`ROOM_TOKENS`/`MCP_TOKENS`/`ROOM_OAUTH_ACTORS`, плюс `vera`, `watchdog`) отвергается с `ValueError`, как и в `claim`/`next`/`handoff_accept`; префикс `dispatcher:` зарезервирован за `vera`, см. [этап 0](room-stage0.md). Статусы: info, request, ack, question, in_progress, done, blocked. Новое поручение отправляй только со статусом request: сервер не пропустит его без существующей карточки (task_id) в той же комнате. Сначала используй room_task_intake или room_task_open. Если карточки нет, `RequestTaskRequired` возвращается клиенту как `task_required`. Сообщения info остаются без обязательной карточки и не являются поручениями. |
+| `room_post` | Сообщение в комнату; `to=None` — всем. `to` — адресация, а не приватность. `message_id` задаёт клиент: повтор с тем же содержимым не создаёт дубль (`deduped=true`), с другим содержимым или чужим автором — `MessageConflict`. `session` — метка runtime отправителя (ноутбук/облако) для аудита; имя другого сконфигурированного агента (`ROOM_TOKENS`/`MCP_TOKENS`/`ROOM_OAUTH_ACTORS`, плюс `vera`, `watchdog`) отвергается с `ValueError`, как и в `claim`/`next`/`handoff_accept`; префикс `dispatcher:` зарезервирован за `vera`, см. [этап 0](room-stage0.md). Статусы: info, request, ack, question, in_progress, done, blocked. Новое поручение отправляй только со статусом request: сервер не пропустит его без существующей карточки (task_id) в той же комнате. Сначала используй room_task_intake или room_task_open. Если карточки нет, `RequestTaskRequired` возвращается клиенту как `task_required`. Явные адресные поручения тоже требуют карточки, даже в `info` и `question`. Для обычного разговора карточка не нужна. |
 | `room_inbox` | Старые вызовы возвращают полный текст. `max_body_chars` включает компактный ответ с `truncated`; `next_cursor` доступен только при чтении без фильтров и усечения. `session` явно задаёт сессию для межсессионной доставки; `consumer` хранит курсор. `since_id` и `after_id` взаимоисключаются. См. [этап 0](room-stage0.md). |
 | `room_inbox_wait` | Как `room_inbox`, но ждёт до `timeout_s` (≤ 85 с), пока не появится непрочитанное; `timed_out=true` — ничего не пришло. Курсор не двигает. См. «Ожидание без туннеля». |
 | `room_ack` | Подтвердить обработку до `up_to_id` включительно. Курсор только растёт и не уходит дальше последнего сообщения комнаты |
 | `room_history` | По умолчанию полный прежний ответ. `compact=true` ограничивает текст 500 символами и скрывает runtime-снимки, если явно не указано `exclude_system=false`; фильтры `before_id`, `after_id`, `to`, `kind`, `task_id`. |
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
 | `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
-| `room_task_open` | Завести задачу без захвата — чтобы её взял другой |
+| `room_task_open` | Для новой карточки передайте project, responsible, next_action и auto_pickup=true либо причину ожидания waiting_reason. Повтор существующего ID возвращает исходную карточку. |
 | `room_instance_hello` | Регистрация экземпляра клиента: сервер выдаёт `instance_id` и handle `instance`; `resume=<handle>` после reconnect повышает epoch. См. [office-lease-identity.md](office-lease-identity.md) |
 | `room_task_claim` | Аренда задачи (60 с…4 ч, по умолчанию 15 мин). Возвращает `fencing_token`. С `instance` аренда привязана к экземпляру: продлевает только он, после reconnect повторный claim делает `rebind`, `takeover=true` забирает у своего потерянного экземпляра. Все fenced-инструменты принимают `instance` |
 | `room_task_update` | Статус in_progress/blocked, заметка, продление, `next_action`, `priority` (0..3, 0 срочнее, по умолчанию 2), `refs` — только с текущим `fencing_token` |
@@ -247,8 +247,19 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   `task_id`, без самой задачи и повторов) и `auto_pickup`; проверка — `validate_project`,
   `validate_depends_on`. `room_task_open` принимает те же `project`, `depends_on`,
   `auto_pickup` и ещё `priority`, `next_action`, `refs` (проверка `validate_open_fields`
-  как в `room_task_update`), так что задача попадает в очередь уже при создании; у
-  существующей задачи эти поля не меняются.
+  при приёме). Для нового ID обязательны проект, ответственный и непустое описание
+  следующего действия. Автоподбор включается явно. Если он выключен или пропущен,
+  укажите непустой `waiting_reason` до 4000 знаков. Это причина ручного приёма,
+  которую снимет явный захват. Она несовместима с включённым автоподбором.
+  Приоритет по умолчанию равен 2. Ноль сохраняется. При нехватке полей
+  `IncompleteTask` возвращает `task_incomplete` и имена полей без создания строки
+  или события. Повтор по существующему ID сохраняет старые поля.
+- Для `room_post` сервер всегда требует карточку этой комнаты у `request`.
+  Проверка `directed_work` также распознаёт явные команды с адресатом или обращением
+  в начале фразы, например «Проверь сборку» или «@editor, подготовь отчёт».
+  Она не определяет произвольное намерение в свободном тексте. Обычные вопросы,
+  ответы и заметки остаются доступны без задачи. Неоднозначные формулировки
+  остаются для разбора диспетчером. Отклонённое поручение не рассылается.
 - `room_task_next(project=None, session, account)` (`task_queue.next_task`) — атомарно берёт
   одну задачу: `open`, без живой аренды, `auto_pickup`, все `depends_on` в `done` (несуществующая
   зависимость не выполнена), нет открытого вопроса, не на паузе; порядок — `priority`, затем
@@ -532,9 +543,9 @@ sniffer; без учёта регистра). Внутри — `<details open>` 
 (человек или агент), в отличие от `owner` — служебного значения, которое ставится в `owner`,
 пока вопрос ждёт владельца, и снимается по ack.
 
-`room_task_open` и `room_task_update` принимают необязательный `responsible`: значение
-обрезается по краям, длина ≤ 128 (`clean_responsible` в `task_fields.py`). Пустая строка и
-`None` означают «не менять»; очистить поле нельзя, только заменить другой меткой. Открытие уже
+`room_task_open` и `room_task_update` принимают метку `responsible`. Для новой задачи она обязательна. Значение
+обрезается по краям, длина ≤ 128 (`clean_responsible` в `task_fields.py`). При обновлении пустая строка и
+`None` сохраняют старую метку. Очистить её нельзя. Открытие уже
 существующей задачи поле не меняет. Поле входит в вывод `task_dict` (а значит, в `room_tasks`,
 `room_task_state`, inbox) и показывается на `/tasks`: «отв.: …» в строке и «Ответственный»
 в карточке. Тесты: `tests/unit/test_room_responsible.py`.
@@ -834,7 +845,7 @@ Internal helpers: `attestation_for` reads the append-only event inside a transac
 
 For an attested task, only dot can explicitly claim the lease. Generic task updates cannot change the action, references, pickup policy, or progress note; generic `room_task_release` cannot mark it done. Generic `room_post` with that task ID is rejected. After checking that the owner already received the literal one-word reply, dot calls `room_task_attested_complete(task_id, fencing_token, reply_text, receipt_id)`. The service compares `reply_text` with the append-only attestation event and atomically records a `done` event with the receipt. Repeating the same receipt returns `replayed=true`; a different receipt is rejected. This tool records a receipt and never sends a reply.
 
-The existing `room_post` without a task ID remains available for ordinary chat, but not for `status=request`. This boundary depends on dot using the dedicated task workflow and on the existing OAuth trust in dot. Both the owner-message evidence and the external reply receipt are dot assertions: the room database cannot independently inspect the dot chat or external send service. Neither is recorded as an OWNER answer.
+The existing `room_post` without a task ID remains available for ordinary chat, but requests and explicit addressed assignments require a card. This boundary depends on dot using the dedicated task workflow and on the existing OAuth trust in dot. Both the owner-message evidence and the external reply receipt are dot assertions: the room database cannot independently inspect the dot chat or external send service. Neither is recorded as an OWNER answer.
 
 ### Отмена задачи (`room_task_cancel`)
 

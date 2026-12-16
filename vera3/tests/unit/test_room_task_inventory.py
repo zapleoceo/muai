@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from room_kit import ROUTING
 from vera_mcp import room_tools as r
 
 pytestmark = pytest.mark.asyncio
@@ -21,7 +22,7 @@ def _ctx():
 
 async def test_inventory_complete_and_legacy_list_unchanged(sqlite_db):
     for task_id in ("a", "b", "c", "d", "e"):
-        await r.room_task_open(task_id, _ctx())
+        await r.room_task_open(task_id, _ctx(), **ROUTING)
     assert len((await r.room_tasks(limit=2))["tasks"]) == 2
     cursor = None
     collected = []
@@ -40,9 +41,9 @@ async def test_inventory_complete_and_legacy_list_unchanged(sqlite_db):
 
 async def test_inventory_detects_concurrent_insert_inside_bound(sqlite_db):
     for task_id in ("a", "c", "e"):
-        await r.room_task_open(task_id, _ctx())
+        await r.room_task_open(task_id, _ctx(), **ROUTING)
     first = await r.room_task_inventory(limit=1)
-    await r.room_task_open("d", _ctx())
+    await r.room_task_open("d", _ctx(), **ROUTING)
     second = await r.room_task_inventory(limit=3, cursor=first["next_cursor"])
     assert [t["task_id"] for t in second["tasks"]] == ["c", "d", "e"]
     assert second["expected_count"] == 3
@@ -55,7 +56,7 @@ async def test_inventory_detects_concurrent_insert_inside_bound(sqlite_db):
 async def test_inventory_empty_and_cross_room_cursor_rejected(sqlite_db):
     assert (await r.room_task_inventory())["complete"] is True
     for task_id in ("a", "b"):
-        await r.room_task_open(task_id, _ctx())
+        await r.room_task_open(task_id, _ctx(), **ROUTING)
     cursor = (await r.room_task_inventory(limit=1))["next_cursor"]
     with pytest.raises(ValueError, match="invalid inventory cursor"):
         await r.room_task_inventory(room="other", cursor=cursor)

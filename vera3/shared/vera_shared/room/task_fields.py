@@ -47,11 +47,32 @@ def validate_depends_on(task_id: str, depends_on: list[str]) -> list[str]:
     return list(depends_on)
 
 
+class IncompleteTask(ValueError):
+    """Missing routing information in an incoming Office task."""
+
+
 def validate_open_fields(task_id: str, *, project: str | None, priority: int | None,
                          auto_pickup: bool | None, depends_on: list[str] | None,
                          next_action: str | None, refs: list[dict[str, Any]] | None,
-                         responsible: str | None = None) -> dict[str, Any]:
-    """Поля очереди при создании задачи: только заданные, проверки те же, что в update."""
+                         responsible: str | None = None, waiting_reason: str | None = None,
+                         require_assignment: bool = True) -> dict[str, Any]:
+    """Require actionable routing at intake. Internal workflows may manage their own holds."""
+    if not task_id.strip():
+        raise IncompleteTask("task_id must not be blank")
+    responsible = clean_responsible(responsible)
+    reason = (waiting_reason or "").strip()
+    if require_assignment:
+        missing = [name for name, value in (("project", project), ("responsible", responsible),
+                                            ("next_action", next_action)) if not (value or "").strip()]
+        if auto_pickup is not True and not reason:
+            missing.append("auto_pickup=true or waiting_reason")
+        if missing:
+            raise IncompleteTask("task_incomplete: provide " + ", ".join(missing))
+        if reason and auto_pickup:
+            raise IncompleteTask("waiting_reason requires auto_pickup=false")
+        if len(reason) > 4000:
+            raise IncompleteTask("waiting_reason must be at most 4000 chars")
+        auto_pickup = auto_pickup is True
     if priority is not None and not 0 <= priority <= 3:
         raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
     if next_action is not None and len(next_action) > 2000:
@@ -62,5 +83,5 @@ def validate_open_fields(task_id: str, *, project: str | None, priority: int | N
         "depends_on": (validate_depends_on(task_id, depends_on)
                        if depends_on is not None else None),
         "refs": validate_refs(refs) if refs is not None else None,
-        "responsible": clean_responsible(responsible)}
+        "responsible": responsible, "waiting_reason": reason or None}
     return {k: v for k, v in checked.items() if v is not None}

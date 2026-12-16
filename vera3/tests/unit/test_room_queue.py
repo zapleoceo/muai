@@ -5,6 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from room_kit import ROUTING
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
@@ -37,7 +38,7 @@ async def by_id(**kw) -> dict:
 
 
 async def test_room_tasks_carries_attention_and_queue_filters(sqlite_db):
-    await r.room_task_open("free", CODEX)
+    await r.room_task_open("free", CODEX, **ROUTING)
     await r.room_task_claim("held", CLAUDE)
     await r.room_task_claim("gone", CLAUDE)
     await set_row("gone", lease_until=LONG_AGO)
@@ -104,7 +105,7 @@ async def test_update_validates_and_stores_queue_fields(sqlite_db):
 
 async def test_open_accepts_queue_fields_so_task_is_pickable_at_creation(sqlite_db):
     refs = [{"kind": "jira", "ref": "SIN-1", "excerpt": "x"}]
-    opened = (await r.room_task_open("Q", OWNER, project="vera3", priority=0, auto_pickup=True,
+    opened = (await r.room_task_open("Q", OWNER, project="vera3", priority=0, auto_pickup=True, responsible="editor",
                                      depends_on=["A"], next_action="start", refs=refs))
     task_ = opened["task"]
     assert (task_["project"], task_["priority"], task_["auto_pickup"], task_["depends_on"],
@@ -112,7 +113,7 @@ async def test_open_accepts_queue_fields_so_task_is_pickable_at_creation(sqlite_
     assert (await r.room_task_next(CLAUDE))["task"] is None  # зависимость A не done
     again = (await r.room_task_open("Q", CODEX, priority=3))["task"]
     assert again["priority"] == 0  # существующую задачу открытие не правит
-    await r.room_task_open("A", OWNER)
+    await r.room_task_open("A", OWNER, **ROUTING)
     await r.room_task_claim("A", OWNER)
     await r.room_task_release("A", 1, OWNER)
     assert (await r.room_task_next(CLAUDE, project="vera3"))["task"]["task_id"] == "Q"

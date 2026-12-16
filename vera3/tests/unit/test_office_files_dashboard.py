@@ -79,8 +79,12 @@ async def test_private_file_is_ready_and_only_named_executor_reads_it(client, mo
     assert history[0]["to"] == DASHBOARD_UPLOAD_RECEIVER
     assert _DATA.decode().strip() not in history[0]["body"]
 
+    async with get_session() as db:
+        pending = await db.get(RoomTaskRow, (_ROOM, task_id))
+        assert pending.waiting_reason and not pending.auto_pickup
+        assert pending.responsible == DASHBOARD_UPLOAD_RECEIVER
     other = await tasks.claim(room=_ROOM, task_id=task_id, agent="codex", lease_seconds=300)
-    assert not other["auto_pickup"]
+    assert not other["auto_pickup"] and other["waiting_reason"] is None
     assert other["responsible"] == DASHBOARD_UPLOAD_RECEIVER
     with pytest.raises(LookupError, match="not available"):
         await images.read_attachment("codex", _ROOM, task_id, 0)

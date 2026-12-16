@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from dashboard.tasks_service import TaskItem
 from dashboard.tasks_view import task_detail, task_row
+from mcp.server.mcpserver.exceptions import ToolError
 from vera_mcp import room_tools as r
 from vera_shared.room.attention import attention
 from vera_shared.room.task_fields import clean_responsible
@@ -32,7 +33,7 @@ def test_clean_responsible_strips_and_limits():
 
 @pytest.mark.asyncio
 async def test_open_and_update_set_responsible(sqlite_db):
-    opened = await r.room_task_open("t1", CLAUDE, responsible=" Дима ")
+    opened = await r.room_task_open("t1", CLAUDE, responsible=" Дима ", project="Vera", next_action="Review draft", auto_pickup=True)
     assert opened["task"]["responsible"] == "Дима"
     claimed = await r.room_task_claim("t1", CLAUDE)
     token = claimed["task"]["fencing_token"]
@@ -42,7 +43,8 @@ async def test_open_and_update_set_responsible(sqlite_db):
     assert changed["task"]["responsible"] == "codex"
     listed = (await r.room_tasks())["tasks"]
     assert listed[0]["responsible"] == "codex"
-    assert (await r.room_task_open("t2", CLAUDE))["task"]["responsible"] is None
+    with pytest.raises(ToolError, match="responsible"):
+        await r.room_task_open("t2", CLAUDE, project="Vera", next_action="Review", auto_pickup=True)
 
 
 def _row(responsible):

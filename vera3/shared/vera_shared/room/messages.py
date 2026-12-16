@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
 from vera_shared.room.session_labels import _exclusive_labels
+from vera_shared.room.work_request import directed_work
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -31,7 +32,7 @@ class RequestTaskRequired(ValueError):
     """A request cannot be published without a task card in the same room."""
 
     def __init__(self) -> None:
-        super().__init__("task_required: create an Office card and pass its task_id in this room")
+        super().__init__("task_required: заведи карточку через room_task_open или room_task_intake и передай task_id этой комнаты")
 
 
 def message_dict(r: RoomMessageRow) -> dict[str, Any]:
@@ -94,8 +95,8 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
     """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
-    requires_task = status == "request"
-    if requires_task and not task_id:
+    requires_task = status == "request" or directed_work(body, to_agent)
+    if requires_task and not (task_id or "").strip():
         raise RequestTaskRequired
     payload = {"from_agent": from_agent, "body": body, "to_agent": to_agent,
                "task_id": task_id, "in_reply_to": in_reply_to, "status": status}

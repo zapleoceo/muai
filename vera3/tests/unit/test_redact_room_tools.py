@@ -37,7 +37,7 @@ def masked(task: dict) -> None:
 
 @pytest.mark.asyncio
 async def test_every_task_tool_masks_what_it_returns(sqlite_db):
-    opened = await r.room_task_open(TID, CLAUDE, title=f"t token {GH}",
+    opened = await r.room_task_open(TID, CLAUDE, title=f"t token {GH}", project="Vera", responsible="editor", auto_pickup=True,
                                     next_action=f"password: CANARY-pw-1 {UUID}", refs=REFS)
     masked(opened["task"])
     claimed = (await r.room_task_claim(TID, CLAUDE))["task"]

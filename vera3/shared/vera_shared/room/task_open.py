@@ -18,17 +18,20 @@ async def open_task(*, room: str, task_id: str, agent: str, title: str | None,
                     priority: int | None = None, auto_pickup: bool | None = None,
                     depends_on: list[str] | None = None, next_action: str | None = None,
                     refs: list[dict[str, Any]] | None = None,
-                    responsible: str | None = None) -> tuple[dict[str, Any], bool]:
+                    responsible: str | None = None, waiting_reason: str | None = None,
+                    require_assignment: bool = False) -> tuple[dict[str, Any], bool]:
     """(задача, created). Существующая возвращается как есть, поля очереди не меняются."""
-    extra = validate_open_fields(task_id, project=project, priority=priority,
-                                 auto_pickup=auto_pickup, depends_on=depends_on,
-                                 next_action=next_action, refs=refs,
-                                 responsible=responsible)
     try:
         async with get_session() as s:
             row = await _locked(s, room, task_id)
             if row is not None:
                 return task_dict(row), False
+            # Retries are reads, including IDs created before strict intake.
+            extra = validate_open_fields(
+                task_id, project=project, priority=priority, auto_pickup=auto_pickup,
+                depends_on=depends_on, next_action=next_action, refs=refs,
+                responsible=responsible, waiting_reason=waiting_reason,
+                require_assignment=require_assignment)
             row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
                               status="open", fencing_token=0, paths=paths or [], **extra)
             s.add(row)
