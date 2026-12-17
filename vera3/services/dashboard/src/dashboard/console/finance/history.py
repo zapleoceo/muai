@@ -15,7 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import bybit, bybit_sync, ledger, sources
+from dashboard.console.finance import bybit, bybit_sync, ledger, mono_api, sources
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
@@ -169,7 +169,17 @@ async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
 async def history_preview(month: str) -> dict:
     state = await _state()
     rows, _ = await _month(month, state)
-    return {"month": month, "rev": state["rev"], "items": rows, "enabled": _enabled(),
+    bank = await mono_api.mono_month(month)
+    archive = []
+    for profile in bank["profiles"]:
+        for account in profile["accounts"]:
+            for tx in account["items"]:
+                archive.append({"day": tx["day"], "at": tx["at"], "amount": tx["amount"],
+                                "account": account["account"], "currency": account["currency"],
+                                "status": "hold" if tx["hold"] else "transfer_hint" if tx["transfer"] else "bank"})
+    archive.sort(key=lambda tx: (tx["at"], tx["account"], tx["amount"]), reverse=True)
+    return {"month": bank["month"], "rev": state["rev"], "items": rows, "enabled": _enabled(),
+            "archive": archive, "extracts": bank["extracts"],
             "can_undo": bool(state.get("undo") and state["undo"]["month"] == month and _enabled())}
 
 
