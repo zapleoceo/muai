@@ -91,6 +91,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     skip_ref_prefix: str | None = None,
                     required_ref: str | None = None,
                     created_by: str | None = None,
+                    skip_origin: tuple[str, str] | None = None,
                     instance: str | None = None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
@@ -103,6 +104,10 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(RoomTaskRow.project == project)
     if created_by is not None:
         q = q.where(RoomTaskRow.created_by == created_by)
+    if skip_origin:
+        creator, prefix = skip_origin
+        q = q.where(or_(RoomTaskRow.created_by != creator,
+                        ~RoomTaskRow.task_id.startswith(prefix, autoescape=True)))
     if skip_ref_prefix:
         # в SQL, иначе первые CANDIDATES уже обработанных задач прячут новые;
         # грубый LIKE по тексту refs, точная проверка префикса — ниже под блокировкой
@@ -126,6 +131,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                                        for r in row.refs or []):
                 continue
             if created_by is not None and row.created_by != created_by:
+                continue
+            if skip_origin and row.created_by == skip_origin[0] and task_id.startswith(skip_origin[1]):
                 continue
             if required_ref and not any(
                     r.get("ref") == required_ref

@@ -166,3 +166,20 @@ async def test_owner_office_route_requires_creator_and_exact_marker(monkeypatch)
         {"channel": "telegram", "chat": "-1002884053196", "reply_to": 12885})
     assert await dispatch_one() is True
     assert await _dispatch_ids() == [f"dispatch-{made['task_id']}"]
+
+
+@pytest.mark.usefixtures("pg_db")
+async def test_dashboard_delivery_keeps_its_recipient_without_starving_voice():
+    from bot_telegram.dispatcher import dispatch_one
+    from vera_shared.room import tasks
+    from vera_shared.room.task_queue import CANDIDATES
+
+    for i in range(CANDIDATES + 1):
+        await tasks.open_task(room=ROOM, task_id=f"vera-inbox-{i}", agent="office_dashboard",
+                              title="Inbox", paths=None, project="Vera", priority=1,
+                              auto_pickup=True, responsible="PM_Astra_Cloud")
+    await _open("voice-after-inbox")
+    assert await dispatch_one()
+    assert await _dispatch_ids() == ["dispatch-voice-after-inbox"]
+    assert not await dispatch_one()
+    assert (await _row("vera-inbox-0"))["lease_holder"] is None

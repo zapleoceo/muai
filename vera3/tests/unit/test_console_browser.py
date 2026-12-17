@@ -59,10 +59,15 @@ OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "sla", "settings", "events", 
 
 
 @pytest_asyncio.fixture
-async def served(sqlite_db, monkeypatch) -> AsyncIterator[str]:
+async def served(sqlite_db, monkeypatch, request) -> AsyncIterator[str]:
     await seed_tasks()
     await seed_guard_hit()
-    server = uvicorn.Server(uvicorn.Config(console_app(), host="127.0.0.1",
+    application = console_app()
+    if getattr(request, "param", None) == "retired":
+        from dashboard.console.legacy_pages import RetiredPages
+
+        application.add_middleware(RetiredPages)
+    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1",
                                            port=0, log_level="warning", lifespan="off",
                                            timeout_graceful_shutdown=5))
     running = asyncio.create_task(server.serve())
@@ -282,6 +287,24 @@ async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, w
     assert not await section.locator("canvas").count()
     assert not errors
     await page.context.close()
+
+
+@pytest.mark.parametrize("served", ["retired"], indirect=True)
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_old_source_bookmarks(served, chromium, monkeypatch, width):
+    page, errors = await open_console(chromium, served, width)
+    monkeypatch.setenv("CONSOLE_BASE_URL", served + "/console")
+    writes = []
+    page.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
+    try:
+        for path in ("/sources", "/sources/gmail", "/sources#open=instagram"):
+            await page.goto(served + path)
+            await page.get_by_role("heading", name="Коннекторы", exact=True).wait_for()
+            assert page.url == served + "/console/#connectors"
+            assert not await page.evaluate("document.referrer")
+        assert not writes and not errors
+    finally:
+        await page.context.close()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -538,7 +561,7 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
       first.click();
       const count = [...root.querySelectorAll(".kcard")].filter(el =>
         el.querySelector(".title").textContent.endsWith(" готова") &&
-        el.querySelector(".age").textContent === "2 мин").length;
+        el.querySelector(".age").textContent === "2\\u00a0мин").length;
       items.reverse();
       items[0].responsible = "Cloud";
       refresh();
@@ -1202,6 +1225,9 @@ async def test_broker_owner_usage(served, chromium, width):
     data.clear()
     await content.get_by_text("Все проекты", exact=True).click()
     await content.get_by_text("Общий отчёт недоступен.").wait_for()
+    login = content.get_by_role("link", name="Войдите в AIbroker")
+    assert await login.get_attribute("href") == "https://aib.zapleo.com/login"
+    assert await login.get_attribute("rel") == "noopener noreferrer"
     await go(page, "office", "summary")
     await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("$1", exact=True).wait_for()
     await shot(page, f"{width}-project-widget")
@@ -1694,13 +1720,9 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     await admin.get_by_text("Лимиты сохранены").wait_for()
     assert calls == [{"version": "0" * 64, "daily_cost_cap_usd": 3.25},
                      {"version": "1" * 64, "daily_cost_cap_usd": None, "confirm_clear": True}]
-    menu = admin.get_by_label("Раздел AIbroker")
-    for item in ("providers", "subscriptions", "requests", "audit", "settings", "holds", "previous", "overview"):
-        await menu.select_option(item)
-        suffix = {"previous": "/projects", "overview": ""}.get(item, "/" + item)
-        link = admin.locator("a[rel='noopener noreferrer']")
-        assert await link.get_attribute("href") == "https://aib.zapleo.com/dashboard" + suffix
-    await admin.get_by_text("К лимитам").click()
+    assert await admin.get_by_role("heading", name="Проекты и лимиты").count() == 1
+    assert not await admin.get_by_label("Раздел AIbroker").count()
+    assert not await admin.locator("a[href*='/dashboard']").count()
     await daily.wait_for()
     assert not await admin.locator("iframe").count() and not external and not errors
     await context.close()
@@ -1757,7 +1779,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     assert await content.locator(".ag-spec .ag-changed").inner_text() == "gpt-5.1"
     assert await content.locator("meter").count() == 2
     assert await content.locator(".ag-unknown").count() == 0
-    copy = await content.inner_text()
+    copy = (await content.inner_text()).replace("\xa0", " ")
     for word in ("Север", "Восток", "64%", "Сброс", "Самоотчёт", "Ответила фактически",
                  "OpenAI", "Anthropic", "Новая", "Модель не сообщена", "Лимит меньше 15% · 1",
                  "Проверить макет страницы", "Подписка не подтверждена", "ещё не измерялся", "2 мин", "5 мин"):
@@ -1798,3 +1820,35 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     await page.wait_for_url("**#sources")
     assert not problems
     await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_empty_broker_sections(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(STUDIO, "team", {**STUDIO["team"], "agents": [], "plans": []})
+    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [], "more": False})
+    page, errors = await open_console(chromium, served, width, "#assignment")
+    writes = []
+    page.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
+    try:
+        app = window(page, "broker")
+        content = app.locator(".content")
+        await content.get_by_text("Нет профилей Vera Studio").wait_for()
+        assert "исполнители Офиса" in await content.inner_text()
+        await shot(page, f"{width}-broker-no-profiles")
+        await content.get_by_role("button", name="Создать профиль").click()
+        panel = app.locator(".inspector")
+        await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
+        await panel.get_by_label("Закрыть карточку").click()
+        await content.get_by_role("button", name="Участники", exact=True).click()
+        await window(page, "team").get_by_role("heading", name="Участники", exact=True).first.wait_for()
+        await go(page, "broker", "jobs")
+        await content.get_by_text("В Vera Studio ещё нет запусков").wait_for()
+        assert not await content.locator(".br-stats, a[href*='/dashboard']").count()
+        assert "На странице" not in await content.inner_text()
+        assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+        await shot(page, f"{width}-broker-no-jobs")
+        await content.get_by_role("button", name="Открыть расходы").click()
+        await content.get_by_role("heading", name="Расходы API", exact=True).wait_for()
+        assert not writes and not errors
+    finally:
+        await page.context.close()

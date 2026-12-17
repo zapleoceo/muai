@@ -20,6 +20,7 @@ from dashboard.console.ports import (
 from dashboard.console.queue_view import task_card
 from dashboard.csrf import same_origin_or_403
 from dashboard.tasks_service import (
+    owner_close_question,
     owner_move,
     owner_pause,
     owner_resolve_wait,
@@ -61,6 +62,11 @@ class AnswerBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
 
 
+class CloseQuestionBody(ReasonBody):
+    qid: int = Field(ge=1, le=2**31 - 1)
+    expected_fencing_token: int = Field(ge=0, le=2**62)
+
+
 class GuardBody(ReasonBody):
     mode: GuardMode
     expected_version: int = Field(ge=0)
@@ -86,6 +92,12 @@ async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
 @router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)
 async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
     return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
+
+
+@router.post("/tasks/{room}/{task_id}/close-question", dependencies=TASK_WRITE)
+async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> dict[str, bool]:
+    return await _run(lambda: owner_close_question(
+        room, task_id, body.qid, body.reason, body.expected_fencing_token))
 
 
 @router.post("/tasks/{room}/{task_id}/actions/{action}", dependencies=TASK_WRITE)

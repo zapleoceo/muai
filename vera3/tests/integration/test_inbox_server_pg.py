@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -238,6 +239,8 @@ async def _checks(conn, monkeypatch):
         data = json.loads(kw["messages"][1]["content"])
         assert "routing" in data
         assert kw["poll_deadline_s"] <= 6
+        assert kw["interactive"] is True
+        assert kw["free_model"] == "gemini/gemini-3.5-flash-lite"
         calls.append(data["inputs"][0]["id"])
         return json.dumps({"items": [{"id": calls[-1], "route": "memory", "save": True}]}), {}
 
@@ -434,14 +437,56 @@ async def _due(conn):
                        WHERE kind='inbox_delivery' AND body ? 'due'""")
 
 
-@pytest.mark.asyncio
-async def test_server_queue(pg_schema_reset, monkeypatch):
+def _test_url():
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.skip("requires local PostgreSQL test database")
     target = make_url(url)
     assert target.host in ("localhost", "127.0.0.1")
     assert (target.username, target.database) in {("fixture", "postgres"), ("vera", "vera_test")}
+    return url
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_id", [None, "fixture-task"])
+@pytest.mark.parametrize("fallback", ["TimeoutError", None])
+async def test_final_receipt_keeps_first_reaction(pg_schema_reset, task_id, fallback):
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        first = {
+            "at": "2026-01-01T00:00:00.123456+00:00",
+            "decision_ms": 7105 if fallback else 125,
+            "late": False,
+            "reaction": "verify_after_triage" if fallback else "media",
+            "fallback": fallback,
+        }
+        await st.put(repo.RECEIPT, "1", {"decision": "pending", "task_id": None, **first})
+        decision = "action" if task_id else "memory"
+        await dispatch.save_decision(1, decision, "fixture", task_id)
+
+        # Read the committed receipt over an independent connection.
+        reader = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+        try:
+            body = await reader.fetchval(
+                "SELECT body FROM console_studio_items WHERE kind=$1 AND id='1'", repo.RECEIPT
+            )
+        finally:
+            await reader.close()
+        row = json.loads(body)
+        assert row["decision"] == decision
+        assert row["task_id"] == task_id
+        assert {key: row.get(key) for key in first} == first
+    finally:
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_server_queue(pg_schema_reset, monkeypatch):
+    url = _test_url()
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
     await close_engine()

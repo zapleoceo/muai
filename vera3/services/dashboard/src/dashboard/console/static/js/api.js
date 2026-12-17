@@ -58,6 +58,8 @@ export const api = {
   },
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
+  closeQuestion: (room, id, qid, reason, version) =>
+    post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),

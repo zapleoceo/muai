@@ -9,6 +9,7 @@ from dashboard.console.sla import summarize
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_guards import OfficeGuardChangeRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.room import tasks
 
 CARD = "/console/api/tasks/main/T-held"
 NOW = datetime(2026, 12, 12, 12, 0)
@@ -201,3 +202,24 @@ async def test_queue_and_card_carry_the_janitor_verdict(sqlite_db):
         "janitor_return_to_pool", "возврат в пул", False)
     assert "codex" in note["reason"] and card["item"]["janitor"] == note
     assert held["item"]["janitor"] is None
+
+
+@pytest.mark.asyncio
+async def test_owner_closes_obsolete_question_without_answer(sqlite_db):
+    qid = await seed_tasks()
+    request = {"qid": qid, "reason": "Resolved outside the console", "expected_fencing_token": 1}
+    url = f"{CARD}/close-question"
+    async with client(console_app()) as c:
+        assert (await c.get(CARD)).json()["question_close_version"] is None
+        assert (await c.post(url, json=request)).status_code == 409
+        await tasks.release(room="main", task_id="T-held", agent="claude", fencing_token=1,
+                            status="blocked")
+        assert (await c.get(CARD)).json()["question_close_version"] == 1
+        assert (await c.post(url, json={**request, "expected_fencing_token": 2})).status_code == 409
+        assert (await c.post(url, json=request, headers={"Origin": "https://wrong.invalid"})).status_code == 403
+        for _ in range(2):
+            assert (await c.post(url, json=request)).json() == {"ok": True}
+        card = (await c.get(CARD)).json()
+        q = next(q for q in card["questions"] if q["qid"] == qid)
+        assert q["status"] == "withdrawn" and not q["answers"]
+        assert len([e for e in card["events"] if e["kind"] == "question_closed"]) == 1

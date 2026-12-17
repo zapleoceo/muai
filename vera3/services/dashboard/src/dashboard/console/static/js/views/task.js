@@ -13,11 +13,11 @@ const ACTIONS = {
 // answered уже ждёт исполнителя: форма ответа — только у open
 const ANSWERABLE = ["open"];
 // в ходе работы показываем то, что двигает задачу; продления аренды и служебные отметки — нет
-const STORY = new Set(["created", "claimed", "progress", "question", "answered", "blocked", "unblocked",
+const STORY = new Set(["created", "claimed", "progress", "question", "question_closed", "answered", "blocked", "unblocked",
   "handoff_offer", "handoff_accept", "paused", "resumed", "done", "cancelled", "released", "waiting"]);
 const KIND = {
   created: "поставлена", claimed: "взята в работу", progress: "прогресс", question: "вопрос",
-  answered: "ответ", blocked: "заблокирована", unblocked: "разблокирована", handoff_offer: "предложена передача",
+  question_closed: "вопрос снят", answered: "ответ", blocked: "заблокирована", unblocked: "разблокирована", handoff_offer: "предложена передача",
   handoff_accept: "передана", paused: "пауза", resumed: "продолжена", done: "готово", cancelled: "отменена",
   released: "отпущена", waiting: "ждёт",
 };
@@ -65,7 +65,17 @@ function question(card, entry, reload) {
     document.activeElement?.blur();
     await reload();
   }, { caption: `${agentName(entry.asked_by)} спрашивает, ${when(entry.asked_at)}`, hint: "Твой ответ" });
-  return h("li", { class: "ask", "data-key": entry.qid }, h("p", { class: "question" }, entry.question), form);
+  const version = card.question_close_version;
+  const close = Number.isInteger(version) ? h("details", {},
+    h("summary", {}, "Вопрос больше не актуален"),
+    reasonForm("Снять вопрос", "Причина", async (reason) => {
+      await api.closeQuestion(room, id, entry.qid, reason, version);
+      invalidate();
+      document.activeElement?.blur();
+      await reload();
+    }, {caption: "Задача останется открытой", hint: "Почему ответ уже не нужен?"})) : null;
+  return h("li", { class: "ask", "data-key": entry.qid + ":" + version },
+    h("p", { class: "question" }, entry.question), form, close);
 }
 
 function story(events) {

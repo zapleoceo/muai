@@ -140,9 +140,9 @@ export async function usageView(ctx, chart, openModels) {
     breakdown.replaceChildren(tabs(groups,selected,k => {if (owner) ownerGroup=k; else group=k; draw();}),list);
   }
   draw();
-  if (preferOwner && !owner) root.append(box("row wrap", sub("Общий отчёт недоступен."),
-    h("a",{href:"https://aib.zapleo.com/dashboard",target:"_blank",rel:"noopener noreferrer",class:"text"},
-      "Войдите в AIbroker"), sub("и выберите «Все проекты».")));
+  if (preferOwner) root.append(box("row wrap", !owner && sub("Общий отчёт недоступен."),
+    h("a",{href:"https://aib.zapleo.com/login",target:"_blank",rel:"noopener noreferrer",class:"text"},
+      owner ? "Сессия AIbroker" : "Войдите в AIbroker"), !owner && sub("и выберите «Все проекты».")));
   root.append(sub(owner ?
     "Каждый запрос учтён один раз. В попытки API входят повторы, в запросы — задания из очереди. Абонентская плата неизвестна и в расходы API не входит." :
     "Попытки у провайдеров включают повторы. Запуски по подписке учитываются отдельно."),

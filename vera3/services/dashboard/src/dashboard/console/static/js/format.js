@@ -10,10 +10,13 @@ export function when(value) {
   });
 }
 
+// Неразрывный пробел: число и единица не расходятся по строкам («2» / «ч»).
+const NBSP = "\u00a0";
+
 export function duration(seconds) {
   if (seconds === null || seconds === undefined) return "—";
-  if (seconds < 60) return `${Math.round(seconds)} с`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} мин`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} ч`;
-  return `${Math.floor(seconds / 86400)} дн`;
+  if (seconds < 60) return `${Math.round(seconds)}${NBSP}с`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}${NBSP}мин`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}${NBSP}ч`;
+  return `${Math.floor(seconds / 86400)}${NBSP}дн`;
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from html import escape
 
+from dashboard.console.legacy_pages import console_only
 from dashboard.ui.favicon import FAVICON_LINKS
 from dashboard.ui.theme import CSS_URL, HTMX_SRI, HTMX_URL, JS_URL
 from dashboard.ui.tz import DAYS_SCRIPT, TZ_FOOTER, TZ_SCRIPT
@@ -45,6 +46,12 @@ def head(title: str) -> str:
 
 
 def nav(active: str) -> str:
+    if console_only():
+        from dashboard.console.session import console_base_url
+
+        return (f'<nav class="top"><a href="{escape(console_base_url())}/#summary" '
+                'rel="noreferrer">В пульт</a><form method="post" action="/api/logout">'
+                '<button type="submit" class="out">Выйти</button></form></nav>')
     key = _NAV_ALIASES.get(active, active)
 
     def link(k: str, href: str, label: str, title: str = "") -> str:
