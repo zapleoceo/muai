@@ -45,7 +45,9 @@ STUDIO = {
               "from": "2026-12-01", "to": "2026-12-04"},
     "jobs": {"jobs": [], "more": False},
     "pool": {"total": 24, "alive": 23, "cooldown": 1, "dead": 0},
-    "runtime": {"paused": False, "hourly": 10, "sources": [{"title": "Почта", "how": "Пример", "connected": True}]},
+    "runtime": {"paused": False, "hourly": 10, "sources": [
+        {"key": "gmail", "title": "Почта", "how": "Пример", "state": "connected", "connected": True, "broken": False},
+        {"key": "zalo", "title": "Zalo", "how": "", "state": "expired", "connected": False, "broken": True}]},
     "hub": {"endpoints": [], "members": [], "events": []},
     "settings": [{"key": "backfill_max_per_hour", "label": "Лимит", "value": "10", "unit": "в час",
                   "kind": "int", "default": "10"}],
@@ -364,7 +366,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     await page.locator("#launcher .desk-metrics").get_by_text("Онлайн", exact=True).wait_for()
-    await page.locator("#launcher .desk-metrics").get_by_text("$1", exact=True).wait_for()
+    await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
     assert await page.locator("#launcher .desk-metric").count() == 5
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
@@ -1166,8 +1168,8 @@ async def test_broker_owner_usage(served, chromium, width):
     await page.route("**/*", intercept)
     await page.goto(base + "/console/")
     widget = page.locator(".desk-metric").filter(has_text="API · Все проекты")
-    await widget.get_by_text("$12", exact=True).wait_for()
-    assert "$15 за месяц" in await widget.inner_text()
+    await widget.get_by_text("12,00 $", exact=True).wait_for()
+    assert "15,00 $ за месяц" in await widget.inner_text()
     assert requests[0][1]["cookie"] == "synthetic=only-broker" and requests[0][1]["origin"] == base
     assert not {"authorization", "x-admin-key", "referer"} & requests[0][1].keys()
     await shot(page, f"{width}-owner-widget")
@@ -1203,7 +1205,7 @@ async def test_broker_owner_usage(served, chromium, width):
     await content.get_by_text("Все проекты", exact=True).click()
     await content.get_by_text("Общий отчёт недоступен.").wait_for()
     await go(page, "office", "summary")
-    await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("$1", exact=True).wait_for()
+    await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("1,00 $", exact=True).wait_for()
     await shot(page, f"{width}-project-widget")
     assert not errors
     await page.context.close()
@@ -1308,6 +1310,8 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
     monkeypatch.setitem(STUDIO["hub"], "endpoints", [
         {"project": "Demo-Site", "title": "Endpoint X", "slug": "demo",
          "transport": "http", "enabled": True, "health": "unknown"},
+        {"project": "Demo-Site", "title": "Endpoint Y", "slug": "demo-y", "transport": "http",
+         "enabled": True, "health": "needs_secret", "health_at": "2026-12-17T08:00:00"},
     ])
     page, errors = await open_console(chromium, served, width)
     page.set_default_timeout(4000)
@@ -1322,9 +1326,14 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 assert await content.locator(".chart").count() == 0
             if section == "sources":
                 await content.get_by_text("Без лимита").wait_for()
+                await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
+            if section == "hublog":
+                await content.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
             if section == "connected":
                 await content.get_by_text("Demo-Site", exact=True).wait_for()
                 await content.get_by_text("Нет проверки", exact=True).wait_for()
+                badge = content.get_by_text("Нужен ключ", exact=True)
+                assert await badge.get_attribute("title") == "needs_secret"
                 assert "Снифер" not in await content.inner_text()
     assert not errors
 

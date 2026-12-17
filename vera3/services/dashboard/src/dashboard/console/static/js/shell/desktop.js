@@ -1,5 +1,5 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
-import { api, h, icon } from "../../studio/ui.js";
+import { api, h, icon, usd } from "../../studio/ui.js";
 import { spending } from "../../studio/owner-usage.js";
 import { openSpending } from "../../studio/broker-usage.js";
 import { patchChildren } from "../patch.js";
@@ -7,10 +7,8 @@ import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { homeView } from "../views/home.js";
 
-const amount = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 4 });
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
-const dollars = n => n == null ? "—" : n > 0 && n < .0001 ? "< $0,0001" : "$" + amount.format(n);
 
 function metric(name, symbol, action) {
   const value = h("strong", {}, "—");
@@ -83,7 +81,7 @@ export function widgets(ctx, open) {
       if (current !== serviceVersion) return;
       scope.data = "API · " + area;
       if (![today, month].some(Number.isFinite)) return cost.fail();
-      cost.set(dollars(today), "Сегодня UTC · " + dollars(month) + " за месяц");
+      cost.set(usd(today), "Сегодня UTC · " + usd(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     ctx.load("studio/runtime").then(({ sources, paused }) => {
       if (current !== serviceVersion) return;

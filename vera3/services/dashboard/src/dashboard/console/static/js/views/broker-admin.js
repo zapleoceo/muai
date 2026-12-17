@@ -30,7 +30,7 @@ export function brokerAdmin(root, { params }) {
     const path = key === "overview" ? "" : "/" + (key === "previous" ? "projects" : key);
     pending.replaceChildren(h("h2", {}, sections.get(key)),
       sub(key === "previous" ? "В пульте можно изменить лимиты. Остальные настройки пока в прежней форме." :
-        "Раздел в разработке. Прежняя страница доступна отдельно."),
+        "Этот раздел работает на странице AIbroker."),
       h("a", { href: "https://aib.zapleo.com/dashboard" + path, target: "_blank", rel: "noopener noreferrer" },
         "Открыть прежнюю страницу", icon("external", 15)),
       button("К лимитам", () => show("projects"), "plain", "broker"));
