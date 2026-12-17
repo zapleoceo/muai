@@ -197,7 +197,11 @@
 перед историей и отменами. На графике потока учтены оба неполных часа по краям окна.
 
 Сводка (`console/overview.py`, SQL — `overview_repo.py`: `created_since`, `done_since`,
-`last_seen`, `writer_kinds`, `assigned_tasks`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres:
+`last_seen`, `writer_kinds`, `assigned_tasks`) считается в Python, чтобы запросы были одинаковы для SQLite и Postgres.
+Независимые чтения идут одновременно, каждое на своём соединении (`asyncio.gather`), и ответ
+ждёт самое долгое из них. Индексы по времени для `last_seen` и `writer_kinds` — миграция 089.
+Подзапрос первых захватов для SLA (`repo.created_and_first_claim`) читает только захваты окна,
+а не весь журнал. Состав сводки:
 
 - `flow` — сколько задач поставлено и закрыто по часам за сутки;
 - `executors` различает сессии одного агента (ключ `actor`) по `holder_session`, `session` событий

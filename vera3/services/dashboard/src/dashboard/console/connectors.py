@@ -1,6 +1,7 @@
 """Сводка пульта без имён, ключей, текстов ошибок и обращений к внешним сервисам."""
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import UTC
 
@@ -79,38 +80,45 @@ async def _legacy_listener() -> dict:
     return row
 
 
+async def _catalog_row(source) -> dict:
+    key = source.key
+    try:
+        state = await _summary(key)
+    except Exception:
+        state = {"state": "unknown", "active": 0, "usable": 0}
+    can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
+    return {
+        "key": key, "title": source.title, **state,
+        "connect": f"{session.dashboard_base_url()}/sources/{key}/connect" if can_start else None,
+        "disconnect": can_disconnect(key) and state["active"] > 0,
+    }
+
+
+async def _whatsapp_row() -> dict:
+    if whatsapp.enabled():
+        return {"key": "whatsapp", "title": "WhatsApp", **await whatsapp.summary()}
+    try:
+        state, _, seen = await whatsapp_signal()
+    except Exception:
+        state, seen = "unknown", None
+    return {"key": "whatsapp", "title": "WhatsApp", "state": state, "last_seen": seen}
+
+
+async def _listener_rows() -> list[dict]:
+    try:
+        return await listener_devices.devices() or [await _legacy_listener()]
+    except Exception:
+        return [{"key": "listener", "title": "Listener", "state": "unknown"}]
+
+
 @router.get("")
 async def connector_list() -> list[dict]:
-    result = []
-    for source in CATALOG:
-        key = source.key
-        if key not in _MODELS:
-            continue
-        try:
-            state = await _summary(key)
-        except Exception:
-            state = {"state": "unknown", "active": 0, "usable": 0}
-        can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
-        result.append({
-            "key": key, "title": source.title, **state,
-            "connect": f"{session.dashboard_base_url()}/sources/{key}/connect" if can_start else None,
-            "disconnect": can_disconnect(key) and state["active"] > 0,
-        })
-    if whatsapp.enabled():
-        wa = await whatsapp.summary()
-    else:
-        try:
-            state, _, seen = await whatsapp_signal()
-        except Exception:
-            state, seen = "unknown", None
-        wa = {"state": state, "last_seen": seen}
-    result.append({"key": "whatsapp", "title": "WhatsApp", **wa})
-    result.append(await zalo.zalo_summary())
-    try:
-        listeners = await listener_devices.devices() or [await _legacy_listener()]
-    except Exception:
-        listeners = [{"key": "listener", "title": "Listener", "state": "unknown"}]
-    return listeners + result
+    # Источники независимы: ожидание приёмника WhatsApp (до 2 с) не должно складываться
+    # с опросом таблиц остальных.
+    catalog = [source for source in CATALOG if source.key in _MODELS]
+    *rows, wa, zalo_row, listeners = await asyncio.gather(
+        *map(_catalog_row, catalog), _whatsapp_row(), zalo.zalo_summary(), _listener_rows())
+    return listeners + [*rows, wa, zalo_row]
 
 
 class DisconnectConfirmation(BaseModel):
