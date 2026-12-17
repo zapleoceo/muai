@@ -13,15 +13,11 @@
 .inbox-heading { margin-bottom:7px; font-size:13px; color:var(--muted) }
 .inbox-heading h2 { color:var(--ink) }
 .inbox-heading span { margin-right:auto }
-.inbox-filters { display:flex; gap:7px; overflow-x:auto; scrollbar-width:thin;
+.inbox-sources, .inbox-filters { display:flex; gap:7px; overflow-x:auto; scrollbar-width:thin;
   overscroll-behavior-inline:contain; scroll-snap-type:x proximity }
-/* Плитки переносятся по строкам: горизонтальная прокрутка прятала часть источников. */
-.inbox-sources { display:grid; gap:7px; grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr)) }
+.inbox-sources.expanded { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)) }
 .ov button.inbox-source { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 9px;
-  text-align:left; padding:10px 12px; background:var(--bg) }
-.ov button.inbox-source[data-empty=true] { background:transparent; border-style:dashed }
-.ov button.inbox-source[data-empty=true] strong { color:var(--muted) }
-.inbox-source[data-stale=true] .inbox-state + span { color:var(--warning); font-weight:600 }
+  text-align:left; padding:10px 12px; flex:1 0 205px; background:var(--bg); scroll-snap-align:start }
 .inbox-source strong { text-align:right; color:var(--accent) }
 .inbox-state, .inbox-state + span { font-size:12px; color:var(--muted); font-weight:450 }
 .inbox-state + span { text-align:right }
@@ -79,6 +75,7 @@
   .ov .inbox-totals button { padding:6px 3px; font-size:12px }
   .inbox-step { grid-template-columns:minmax(0,1fr); gap:2px }
   .inbox-body { padding:13px }
+  .inbox-source { scroll-margin-left:2px }
 }
 @container(max-width:360px) {
   .ov .inbox-header button { font-size:12px; padding:9px }

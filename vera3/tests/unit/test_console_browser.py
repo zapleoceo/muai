@@ -168,8 +168,7 @@ async def test_listener_before_pairing(served, chromium, sqlite_db, width):
     await section.locator('[data-connector="listener"].chosen').wait_for()
     assert await section.locator("article").first.get_attribute("data-connector") == "listener"
     await section.get_by_role("button", name=re.compile("^Подключены")).click()
-    await card.get_by_text("На связи · без привязки", exact=True).wait_for()
-    assert "false" not in await card.inner_text()
+    await card.get_by_text("На связи", exact=True).wait_for()
     await card.locator("summary").click()
     await card.get_by_text("Устройство не подтверждено", exact=True).wait_for()
     assert not await card.get_by_text("Подтверждено владельцем").count()

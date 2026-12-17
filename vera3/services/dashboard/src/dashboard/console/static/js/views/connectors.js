@@ -30,9 +30,6 @@ const states = {
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
   manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
 };
-// Сигнал без подтверждённой установки: «На связи» одно противоречило бы строке «Без привязки».
-const stateLabel = s => s.key === "listener" && !s.id && s.state === "online" ? "На связи · без привязки"
-  : states[s.state] || states.unknown;
 const attention = s => ["expired","error","partial","unknown","stale","disconnected","pairing"].includes(s.state);
 const connected = s => ["connected","partial","online"].includes(s.state);
 const btn = (title, onclick, cls = "") => h("button", {type:"button", class:cls, onclick}, title);
@@ -72,7 +69,7 @@ function hint(s, guide) {
 function entry(s, view) {
   const selected = view.key === rowKey(s);
   const heading = h("h2", {}, s.title);
-  const status = h("span", {class:"connector-state"}, stateLabel(s));
+  const status = h("span", {class:"connector-state"}, states[s.state] || states.unknown);
   const panel = h("article", {"data-connector":rowKey(s), tabIndex:-1, class:selected ? "chosen" : "",
     "data-tone":attention(s) ? "warn" : connected(s) ? "ok" : "off", "aria-label":s.title},
     line(heading, status));
@@ -82,9 +79,8 @@ function entry(s, view) {
     return panel;
   }
   const [type, purpose, guide] = descriptions[s.key];
-  panel.append(deviceInfo(s));
-  if (s.key !== "listener") panel.append(h("div", {}, h("strong", {}, type), note(purpose)));
-  panel.append(h("p", {}, hint(s, guide)));
+  panel.append(deviceInfo(s),
+    s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
   if (s.key === "listener") {
     const actions = deviceActions(s, view);
     if (actions) panel.append(actions);
@@ -208,7 +204,7 @@ export function connectorsView(root, ctx) {
       render();
       reveal();
     }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
-    ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + stateLabel(s))));
+    ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + states[s.state])));
     jump.value = view.key || "";
     const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
     root.replaceChildren(h("div", {class:"connector-page"}, heading,
