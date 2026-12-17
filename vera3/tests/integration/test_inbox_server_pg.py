@@ -144,6 +144,9 @@ async def _checks(conn, monkeypatch):
                          WHERE kind='inbox_delivery' AND body->>'task'='assigned'""")
 
     assert await lookup() == "sent"
+    # The server can send before the route handler returns from opening the task.
+    await selection.request_pickup("assigned", "Acer_Inbox", "dot")
+    assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 1
     assert await conn.fetchval(
         "SELECT next_checkpoint_at IS NOT NULL FROM room_tasks WHERE task_id='assigned'"
     )
