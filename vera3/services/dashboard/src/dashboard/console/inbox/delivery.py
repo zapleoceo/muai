@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from hashlib import sha256
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,21 +34,10 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
     target = selection.PM if reserve else task.responsible
     if not target or target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
-    digest = sha256(task.task_id.encode()).hexdigest()
-    await add_message(
-        db,
-        room=task.room,
-        message_id=f"inbox-issue-{digest}-{attempt}",
-        task_id=task.task_id,
-        from_agent="office_dashboard",
-        to_agent=PRINCIPALS[target],
-        status="request",
-        body=(
-            f"{target}, проверьте отсутствие приёма и назначение в карточке."
-            if reserve
-            else f"{target}, подтвердите приём захватом карточки."
-        ),
+    payload = selection.pickup_request(
+        task.room, task.task_id, target, PRINCIPALS[target], attempt=attempt, reserve=reserve
     )
+    await add_message(db, **payload)
 
 
 async def _safe(db: AsyncSession, task: Task) -> bool:

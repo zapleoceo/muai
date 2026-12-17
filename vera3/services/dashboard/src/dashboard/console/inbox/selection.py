@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from datetime import datetime, timedelta
+from hashlib import sha256
 
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -49,10 +50,24 @@ def direct_role(goal: str) -> str:
     return "tech"
 
 
+def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
+                   attempt: int = 0, reserve: bool = False) -> dict[str, str]:
+    """Both the delivery worker and the route handler can win the first send."""
+    digest = sha256(task_id.encode()).hexdigest()
+    return {
+        "room": room, "message_id": f"inbox-issue-{digest}-{attempt}",
+        "from_agent": "office_dashboard", "task_id": task_id, "to_agent": recipient,
+        "status": "request",
+        "body": (
+            f"{target}, проверьте отсутствие приёма и назначение в карточке."
+            if reserve
+            else f"{target}, подтвердите приём захватом карточки."
+        ),
+    }
+
+
 async def request_pickup(task_id: str, target: str, recipient: str) -> None:
-    await post_message(room=office_room(), message_id=f"inbox-route-{task_id}",
-                       from_agent="office_dashboard", task_id=task_id, to_agent=recipient, status="request",
-                       body=f"{target}, возьми поручение из Веры. Подтверди захват и веди отчёт в карточке.")
+    await post_message(**pickup_request(office_room(), task_id, target, recipient))
 
 
 async def presence(now: datetime) -> tuple[dict[str, str], Counter]:
