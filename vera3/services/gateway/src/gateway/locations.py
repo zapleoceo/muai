@@ -34,6 +34,10 @@ class LocationStore(Protocol):
                             token_sha256: str) -> bool: ...
     async def add_point(self, device_id: str, ts: datetime, lat: float, lon: float,
                         acc_m: float | None) -> bool: ...
+    async def set_enabled(self, device_id: str, enabled: bool) -> bool: ...
+    async def revoke(self, device_id: str) -> bool: ...
+    async def delete_points(self, device_id: str) -> int: ...
+    async def purge_expired(self, now: datetime) -> int: ...
 
 
 def hash_token(token: str) -> str:
@@ -108,6 +112,16 @@ async def register_device(store: LocationStore, data: DeviceIn) -> dict[str, Any
     return {"device_id": data.device_id, "token": token, "enabled": False}
 
 
+class EnabledIn(BaseModel):
+    enabled: bool
+
+
+async def owner_action(found: bool) -> dict[str, Any]:
+    if not found:
+        raise HTTPException(404, "unknown device")
+    return {"ok": True}
+
+
 def _store() -> LocationStore:
     from gateway.locations_repo import SqlLocationStore
     return SqlLocationStore()
@@ -122,3 +136,32 @@ async def owntracks(body: dict[str, Any], authorization: str | None = Header(def
 async def create_device(data: DeviceIn, x_internal_secret: str | None = Header(default=None)):
     check_internal_secret(x_internal_secret)
     return await register_device(_store(), data)
+
+
+@router.post("/v1/location/devices/{device_id}/enabled")
+async def set_enabled(device_id: str, data: EnabledIn,
+                      x_internal_secret: str | None = Header(default=None)):
+    """Владелец включает или выключает сбор по устройству."""
+    check_internal_secret(x_internal_secret)
+    return await owner_action(await _store().set_enabled(device_id, data.enabled))
+
+
+@router.post("/v1/location/devices/{device_id}/revoke")
+async def revoke_device(device_id: str, x_internal_secret: str | None = Header(default=None)):
+    """Отзыв допуска одного устройства; точки остаются до удаления или срока хранения."""
+    check_internal_secret(x_internal_secret)
+    return await owner_action(await _store().revoke(device_id))
+
+
+@router.delete("/v1/location/devices/{device_id}/points")
+async def delete_points(device_id: str, x_internal_secret: str | None = Header(default=None)):
+    """Удаление всей истории одного устройства."""
+    check_internal_secret(x_internal_secret)
+    return {"deleted": await _store().delete_points(device_id)}
+
+
+@router.post("/v1/location/purge")
+async def purge(x_internal_secret: str | None = Header(default=None)):
+    """Очистка точек старше retention_days; вызывается по расписанию."""
+    check_internal_secret(x_internal_secret)
+    return {"deleted": await _store().purge_expired(datetime.now(UTC).replace(tzinfo=None))}

@@ -18,6 +18,23 @@
 в `gateway/locations_repo.py`. Таблицы: `DeviceTokenRow` (`device_tokens`), `DeviceLocationRow` (`device_locations`)
 в `vera_shared/db/models_locations.py`.
 
+## Управление владельцем
+
+Все маршруты под `X-Internal-Secret`, ответ 404 для неизвестного устройства (`owner_action`):
+
+- `POST /v1/location/devices/{id}/enabled` (`set_enabled`, модель `EnabledIn`) — включить или выключить сбор.
+- `POST /v1/location/devices/{id}/revoke` (`revoke_device`, в хранилище `revoke`) — отозвать допуск устройства.
+- `DELETE /v1/location/devices/{id}/points` (`delete_points`) — удалить всю историю устройства.
+- `POST /v1/location/purge` (`purge`, в хранилище `purge_expired`) — удалить точки старше `retention_days`;
+  вызывается по расписанию.
+
+## Подключение OwnTracks (инструкция владельцу)
+
+1. Токен устройства выдаёт регистрация (`create_device`), он показывается один раз; в тексте и логах его нет.
+2. В OwnTracks: режим HTTP, адрес `<адрес Веры>/v1/location/owntracks`, логин — идентификатор устройства,
+   пароль — выданный токен.
+3. Сбор начнётся только после включения устройства владельцем (`set_enabled`). До этого приём отвечает 403.
+
 ## Свойства
 
 - Сбор по устройству выключен (`enabled = false`), пока владелец не включит: до этого приём отвечает 403.
