@@ -39,6 +39,7 @@ export function inboxView(root, ctx) {
   const isTasks = () => groups.includes(decision);
   const modes = div("modes");
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
+  const whatsapp = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
   const channels = div("channels");
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
@@ -66,7 +67,7 @@ export function inboxView(root, ctx) {
   channels.append(div("heading", h("h2", {}, "Источники за сутки"),
     button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"}), toggle), sources, sourceDetail, automation);
   root.replaceChildren(div("screen", header, notice, totals, modes, channels,
-    div("search", icon("search", 17), search, owners, resetAll), filters, list, pager));
+    div("search", icon("search", 17), search, owners, whatsapp, resetAll), filters, list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -83,6 +84,7 @@ export function inboxView(root, ctx) {
   }
 
   function reset(delay = 0) {
+    if (source !== "whatsapp") whatsapp.value = "";
     cursors.length = 1;
     clearTimeout(timer);
     clearTimeout(quiet);
@@ -134,6 +136,18 @@ export function inboxView(root, ctx) {
     owners.value=selected;
     channels.hidden = isTasks();
     owners.hidden = !isTasks();
+    const accounts = data.sources.find(s => s.id === "whatsapp")?.accounts || [];
+    const active = whatsapp.value;
+    const options = active && !accounts.some(a => a.id === active)
+      ? [...accounts, {id:active, name:whatsapp.selectedOptions[0].textContent}] : accounts;
+    const key = JSON.stringify(options);
+    if (whatsapp.dataset.options !== key) {
+      whatsapp.replaceChildren(h("option", {value:""}, "Все аккаунты WhatsApp"),
+        ...options.map(a => h("option", {value:a.id}, a.name)));
+      whatsapp.value = active;
+      whatsapp.dataset.options = key;
+    }
+    whatsapp.hidden = source !== "whatsapp" || !options.length;
     filters.hidden = mode !== "";
     search.placeholder = isTasks() ? "Найти задачу" : "Поиск по входящим";
     if (updateSources) drawSources();
@@ -157,7 +171,7 @@ export function inboxView(root, ctx) {
     const previous = new Map([...list.querySelectorAll(".inbox-item")].map(el => [el.dataset.id, el]));
     const rows = data.items.map(row => {
       const old = previous.get(row.id);
-      const name = titles.get(row.source) || row.source;
+      const name = (titles.get(row.source) || row.source) + (row.account_label ? " · " + row.account_label : "");
       const key = JSON.stringify([row, name]);
       if (old?.renderKey === key || (old && creating.has(row.id) && !row.task)) return old;
       const item = inboxItem(row, name, {open, enqueue});
@@ -184,6 +198,7 @@ export function inboxView(root, ctx) {
     clearTimeout(quiet);
     const current = ++sequence;
     const params = {source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(), before:cursors.at(-1)};
+    if (source === "whatsapp" && whatsapp.value) params.wa = whatsapp.value;
     const query = JSON.stringify(params);
     const background = keepInput && query === renderedQuery;
     if (!background) list.setAttribute("aria-busy", "true");

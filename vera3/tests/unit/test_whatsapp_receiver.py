@@ -100,6 +100,58 @@ async def test_history_is_context_not_an_automatic_task(sqlite_db):
     assert len(await repo.events(sources=("whatsapp",))) == 4
 
 
+async def test_named_accounts_filter_and_revoke(sqlite_db, monkeypatch):
+    slot, rev = "c" * 16, "d" * 24
+    name = "Второй"
+    auth = {"id": slot, "revision": rev, "confirmed": True}
+    accounts = [{"id": "primary", "name": "Основной", "state": "connected", "linked": True},
+                {"id": slot, "name": name, "state": "connected", "linked": True, "image": IMAGE,
+                 "revision": rev, "account": ACCOUNT, "session": "private-fixture"}]
+    calls = []
+
+    def receiver(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        if request.url.path == "/status":
+            return httpx.Response(200, json={"state": "connected", "accounts": accounts})
+        return httpx.Response(200, json={"state": "new", "check_phone": True, "image": IMAGE})
+
+    meta = {"whatsapp_slot": slot, "whatsapp_label": name, "history": True}
+    await add(sqlite_db, event(1, source="whatsapp"),
+              event(2, source="whatsapp", account=ACCOUNT, meta=meta),
+              event(3, source="whatsapp", meta={"whatsapp_slot": "primary"}))
+    app = console_app()
+    async with client(app, signed_in=False) as c:
+        assert (await c.post(PATH+"revoke", json=auth)).status_code == 401
+    async with client(app) as c:
+        _stub(monkeypatch, receiver)
+        listing = await c.get("/console/api/connectors")
+        assert all(text not in listing.text for text in (ACCOUNT, "pixels", "private-fixture"))
+        wa = next(s for s in listing.json() if s["key"] == "whatsapp")
+        assert wa["accounts"][1]["revision"] == rev
+        assert (await c.post(PATH+"revoke", json=auth, headers={"Origin": "https://example.org"})).status_code == 403
+        for bad in ({"confirmed": True}, {**auth, "confirmed": False}, {"id": slot, "confirmed": True}):
+            assert (await c.post(PATH+"revoke", json=bad)).status_code == 400
+        assert (await c.post(PATH+"start", json={"name": name, "confirmed": True})).status_code == 400
+        assert (await c.post(PATH+"start", json={"id": "../", "confirmed": True})).status_code == 422
+        assert (await c.post(PATH+"start", json={"id": slot, "name": name, "confirmed": True})).status_code == 200
+        assert calls[-1][1]["name"] == name and calls[-1][1]["id"] == slot
+        response = await c.post(PATH+"revoke", json=auth)
+        assert response.json()["check_phone"] and "pixels" not in response.text
+        assert calls[-1][0] == "/disconnect" and calls[-1][1]["revision"] == rev and calls[-1][1]["id"] == slot
+        path = ROOT.rstrip("/")
+        assert (await c.get(path+"?wa=primary")).status_code == 422
+        assert (await c.get(path+"?source=whatsapp&wa=bad")).status_code == 422
+        primary = (await c.get(path+"?source=whatsapp&wa=primary")).json()["items"]
+        assert {row["id"] for row in primary} == {"1", "3"}
+        assert all(row["account_label"] == "Основной" for row in primary)
+        feed_response = await c.get(path+"?source=whatsapp&decision=history&wa="+slot)
+        assert ACCOUNT not in feed_response.text and rev not in feed_response.text
+        page = feed_response.json()
+        assert [(r["id"], r["account_label"]) for r in page["items"]] == [("2", name)]
+        assert next(s for s in page["sources"] if s["id"] == "whatsapp")["accounts"][1] == {"id": slot, "name": name}
+        assert (await c.get(ROOT+"2/message")).json()["source"].endswith(name)
+
+
 async def test_private_attachment_lookup(sqlite_db, monkeypatch):
     meta = {"media_meta": {"mime": "image/jpeg", "name": "test.jpg"}, "server_media": True}
     item = event(1, source="whatsapp", meta=meta, account=ACCOUNT)

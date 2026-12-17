@@ -1,9 +1,7 @@
 import {randomBytes} from 'node:crypto'
 import {chmodSync,existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {createServer} from 'node:http'
-import {client} from './client.mjs'
-import {drain,media} from './delivery.mjs'
-import {store} from './store.mjs'
+import {accounts} from './accounts.mjs'
 
 process.umask(0o077)
 const fatal=()=>{process.stderr.write('Receiver failed\n');process.exit(1)}
@@ -16,13 +14,8 @@ if (!process.env.INTERNAL_SECRET) fatal()
 if (!existsSync(keyfile) && !existsSync(vault)) writeFileSync(keyfile,randomBytes(32),{flag:'wx',mode:0o600})
 const key=readFileSync(keyfile)
 if (key.length!==32) fatal()
-const db=store(vault,key)
-const worker=client(db)
-let uploading
-const pulse=setInterval(()=>{
-  if(uploading) return
-  uploading=drain(db).then(ok=>worker.deliveryError(!ok)).finally(()=>{uploading=null})
-},1000)
+const receiver=accounts('/data',key)
+const pulse=setInterval(()=>receiver.tick(),1000)
 const server=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Type','application/json')
@@ -36,13 +29,13 @@ const server=createServer(async(req,res)=>{
     const body=JSON.parse(raw)
     let output
     switch (req.url) {
-      case '/status': output=worker.status(); break
+      case '/status': output=receiver.status(); break
       case '/media':
         res.setHeader('Content-Type','application/octet-stream')
-        res.end(await media(db,body))
+        res.end(await receiver.download(body))
         return
-      case '/start': case '/poll': case '/cancel':
-        output=worker.pairing(req.url.slice(1),body.session)
+      case '/start': case '/poll': case '/cancel': case '/disconnect':
+        output=await receiver.action(req.url.slice(1),body)
         break
       default: throw Error('path')
     }
@@ -57,10 +50,8 @@ server.listen(path,()=>chmodSync(path,0o600))
 
 async function stop() {
   clearInterval(pulse)
-  worker.close()
   server.close()
-  await uploading
-  db.close()
+  await receiver.close()
   process.exit(0)
 }
 for (const sig of ['SIGTERM','SIGINT']) process.on(sig,stop)

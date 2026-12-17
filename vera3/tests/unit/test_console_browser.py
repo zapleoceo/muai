@@ -250,6 +250,74 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypatch, width):
+    from dashboard.console import whatsapp
+    from test_inbox_dispatch import add, event
+
+    calls = []
+    primary = {"id": "primary", "name": "Основной", "revision": "a"*24, "state": "connected", "linked": True}
+    accounts = [primary]
+
+    async def receiver(action, **body):
+        if action == "status":
+            return {"state": "connected", "linked": True, "accounts": accounts}
+        calls.append(action)
+        if action == "start":
+            assert body["name"] == "Рабочий" and body["id"] != "primary" and body["session"]
+            accounts.append({**primary, "name": body["name"], "id": body["id"], "revision": "b"*24})
+            return {"state": "connected", "linked": True}
+        assert action == "disconnect" and body["revision"] == "b"*24 and body["id"] == accounts[1]["id"]
+        accounts[1].update(state="new", linked=False)
+        return {"state": "new", "linked": False, "check_phone": False}
+
+    monkeypatch.setenv("WA_SOCKET", "/fixture")
+    monkeypatch.setattr(whatsapp, "call", receiver)
+    page, errors = await open_console(chromium, served, width, "#connectors")
+    page.set_default_timeout(8000)
+    section = view(page, "connectors")
+    panel = section.locator('[data-connector="whatsapp"]')
+    await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
+    start = section.get_by_role("button", name="Показать QR-код")
+    await start.click()
+    await section.get_by_label("Имя аккаунта").fill("Рабочий")
+    assert not calls
+    assert not await section.get_by_text("Введите имя.", exact=False).count()
+    await shot(page, f"{width}-wa-add")
+    await start.click()
+    await section.get_by_text("Устройство привязано", exact=False).wait_for()
+    await section.get_by_role("button", name="Назад", exact=True).click()
+    second = panel.locator("details", has_text="Рабочий")
+    await second.locator("summary").click()
+    await second.get_by_role("button", name="Отключить", exact=True).click()
+    await second.get_by_role("button", name="Отмена").click()
+    assert calls == ["start"]
+    await second.get_by_role("button", name="Отключить", exact=True).click()
+    await second.get_by_role("button", name="Подтвердить отключение").scroll_into_view_if_needed()
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await shot(page, f"{width}-wa-revoke")
+    await second.get_by_role("button", name="Подтвердить отключение").click()
+    await second.get_by_text("Не подключён", exact=True).wait_for()
+    assert calls == ["start", "disconnect"] and primary["linked"]
+    await add(sqlite_db, event(1, source="whatsapp"), event(2, source="whatsapp", meta={
+        "whatsapp_slot": accounts[1]["id"], "whatsapp_label": "Рабочий", "history": True}))
+    await page.goto(f"{served}/console/#inbox")
+    inbox = view(page, "inbox")
+    await inbox.locator(".inbox-source", has_text="WhatsApp").click()
+    account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
+    await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
+    await account.select_option(label="Рабочий")
+    await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for(state="detached")
+    await inbox.get_by_text("WhatsApp · Рабочий", exact=True).wait_for()
+    assert await account.input_value() == accounts[1]["id"]
+    assert await inbox.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await shot(page, f"{width}-wa-filter")
+    await account.select_option(value="")
+    await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, width):
     import base64
 

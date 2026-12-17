@@ -64,7 +64,10 @@ async def detail(request: Request, event_id: int) -> dict:
     except media.Unavailable:
         files, _ = media.stored(row, None)
         problem = _UNAVAILABLE
-    return {"source": NAMES[channel(row["source"])], "at": row["at"].isoformat() + "Z",
+    source = NAMES[channel(row["source"])]
+    if row["source"] == "whatsapp":
+        source += " · " + media.display(str((row["meta"] or {}).get("whatsapp_label") or "Основной")[:40])
+    return {"source": source, "at": row["at"].isoformat() + "Z",
             "text": media.display(row["content"] or ""),
             "transcript": media.display(row["transcript_text"] or ""),
             "attachments": [file.public() for file in files], "problem": problem}
