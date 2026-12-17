@@ -539,7 +539,7 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
       first.click();
       const count = [...root.querySelectorAll(".kcard")].filter(el =>
         el.querySelector(".title").textContent.endsWith(" готова") &&
-        el.querySelector(".age").textContent === "2 мин").length;
+        el.querySelector(".age").textContent === "2\\u00a0мин").length;
       items.reverse();
       items[0].responsible = "Cloud";
       refresh();
@@ -1756,7 +1756,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     assert await content.locator(".ag-spec .ag-changed").inner_text() == "gpt-5.1"
     assert await content.locator("meter").count() == 2
     assert await content.locator(".ag-unknown").count() == 6
-    copy = await content.inner_text()
+    copy = (await content.inner_text()).replace("\xa0", " ")
     for word in ("Север", "Восток", "64%", "Сброс", "Самоотчёт", "Ответила фактически",
                  "OpenAI", "Anthropic", "Новая", "Модель не сообщена", "Лимит меньше 15% · 1",
                  "Проверить макет страницы", "Нет данных", "2 мин", "5 мин"):
