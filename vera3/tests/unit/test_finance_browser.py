@@ -4,6 +4,8 @@ from __future__ import annotations
 import pytest
 import test_console_browser as browser
 from dashboard.console import studio_broker
+from dashboard.console.finance import ledger, mono_sync
+from dashboard.console.studio_team import state as st
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
@@ -162,6 +164,32 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         await view.get_by_text("Сохранить", exact=True).click()
         await view.get_by_text("Ежемесячно", exact=False).first.wait_for()
         assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_finance_history_shows_bank_archive_without_mail(served, chromium, monkeypatch, width):
+    monkeypatch.delenv("VERA_FINANCE_SOURCES", raising=False)
+    today = ledger.today().isoformat()
+    at = int(utc_naive_now().replace(tzinfo=st.TZ).timestamp())
+    for owner, key, account in (("self", "fixture-self", "Мой тестовый счёт"),
+                                ("mother", "fixture-mother", "Тестовый счёт мамы")):
+        await st.put(mono_sync.STORE, owner, {"since": at, "accounts": {key: {"account": account,
+            "currency": "UAH", "active": True, "credit": 0, "net": "10.00", "cursor": at - 1, "recent": at}}})
+        await st.put(mono_sync.CACHE, key + ":" + today[:7], {"items": {"fixture": {"day": today, "at": at,
+            "amount": "-2.50", "balance": "10.00", "hold": owner == "mother", "transfer": False}}})
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Разобрать историю", exact=True).click()
+        await view.get_by_text("Выписки mono · 2", exact=True).wait_for()
+        await view.get_by_text("Мой тестовый счёт", exact=False).wait_for()
+        await view.get_by_text("Тестовый счёт мамы · Удержание", exact=False).wait_for()
+        assert await view.get_by_role("checkbox").count() == 0
+        assert not await st.rows(ledger.STORE)
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:

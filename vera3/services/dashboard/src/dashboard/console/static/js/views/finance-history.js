@@ -38,12 +38,38 @@ export function sourceCoverage(channels) {
     note("Считаются только разрешённые каналы. Фото и PDF без распознанного текста могут быть пропущены."));
 }
 
+function bankArchive(rows, extracts) {
+  const files=extracts.filter(file=>file.items.length);
+  if(!rows.length&&!files.length)return null;
+  const list=box("block"), more=button("Показать ещё",()=>append());
+  let shown=0;
+  const status={bank:"Из банка",hold:"Удержание",transfer_hint:"Возможный перевод"};
+  const signed=tx=>(tx.amount.startsWith("-")?"−":Number(tx.amount)>0?"+":"")+
+    totals([{currency:tx.currency,amount:tx.amount.replace(/^[-+]/,"")}]);
+  function append(){
+    for(const tx of rows.slice(shown,shown+50)){
+      const when=new Date(tx.at*1000).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh",hour:"2-digit",minute:"2-digit"});
+      list.append(box("pair",note(tx.day+" "+when+" · "+tx.account+" · "+status[tx.status]),h("strong",{},signed(tx))));
+    }
+    shown+=50;
+    more.hidden=shown>=rows.length;
+  }
+  append();
+  return box("card",h("h2",{},"Выписки mono · "+rows.length),
+    note("Операции из банка. Здесь их можно посмотреть без повторного подтверждения; в суммы журнала они не добавляются."),list,more,
+    ...files.map(file=>h("details",{},h("summary",{},"Присланная выписка · "+file.owner+" · "+file.items.length),
+      note("Отдельный документ; совпадения с банковским архивом не суммируются."),
+      ...file.items.map(tx=>box("pair",note(tx.day+(tx.possible_duplicate?" · Возможное совпадение":"")),
+        h("strong",{},signed({...tx,currency:file.currency})))))));
+}
+
 export function historyView(data, actions) {
   const {items,month}=data;
   const heading=box("pair",h("h2",{},"Разобрать историю"),button("Назад",actions.back));
-  if(!data.enabled)return box("card",heading,h("strong",{},"Нет разрешённых источников"),
+  const bank=bankArchive(data.archive||[],data.extracts||[]);
+  if(!data.enabled)return box("overview",box("card",heading,h("strong",{},"Нет разрешённых источников"),
     note("Для разбора за "+month+" нужен разрешённый личный канал и конкретная учётная запись с финансовыми уведомлениями. Нужно разрешить конкретную пару в защищённой настройке сервера. Не отправляйте реквизиты в чат. Обычного подключения почты недостаточно."),
-    note("История не прочитана. Ручной журнал по-прежнему доступен."));
+    note("Банковские выписки и ручной журнал доступны отдельно от разбора писем.")),bank);
   const groups=new Map();
   const selected=new Set();
   const controls=[];
@@ -125,7 +151,7 @@ export function historyView(data, actions) {
     note("Включены финансовые записи разрешённых каналов. Ручные записи доступны в журнале. Суммы, валюта, дата и номер операции сохраняются."),
     sourceCoverage(actions.coverage),
     data.can_undo&&undo,error),
-    form,
+    bank,form,
     ...[...groups.values()].map((rows,index)=>{
       const r=rows[0],title=kinds[r.kind]||"Проверить тип";
       return box("card fin-group",
