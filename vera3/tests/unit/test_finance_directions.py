@@ -36,6 +36,8 @@ def parse(monkeypatch):
     ("Debit amount: 20 USD\nCredit amount: 20 USD", "Transfer", ["unknown"]),
     ("Debit amount: 20 USD\nCredit amount: 20 USD", "Transfer between own accounts", ["transfer"]),
     ("Debit amount: 20 USD\nCredit amount: 20 USD", "Monthly statement", ["expense", "income"]),
+    ("Debit account: TEST-A\nTransaction amount: 20000 VND\nCredit amount: 20000 VND",
+     "Interbank transfer receipt", ["unknown"]),
 ])
 def test_direction_near_each_amount(parse, body, subject, kinds):
     proposals = parse(body, subject)
