@@ -87,3 +87,17 @@ async def test_lease_changed_after_read_only_hides_affected_environment(sqlite_d
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.room == "A").values(fencing_token=2)
                         .execution_options(synchronize_session=False))
         assert await environments(s, leases) == {("fixture", "B"): bindings[("fixture", "B")]}
+
+
+async def test_unnamed_instance_gets_stable_readable_label(sqlite_db):
+    bare = await register_instance(principal="fixture")
+    named = await _enroll(None)
+    async with sqlite_db() as s:
+        first = {r.label for r in await registrations(s, utc_naive_now())}
+    await register_instance(principal="fixture", resume=bare["instance"])
+    async with sqlite_db() as s:
+        second = {r.label for r in await registrations(s, utc_naive_now())}
+    assert first == second and "Без имени" not in first
+    assert {label.split(" · ")[0] for label in first} == {"fixture", "shell"}
+    assert all(len(label.split(" · ")[1]) == 6 for label in first)
+    assert not any(bare["instance_id"] in label or named["instance_id"] in label for label in first)

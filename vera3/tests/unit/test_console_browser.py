@@ -1739,6 +1739,8 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
              "configured_model": "Codex", "subscription": {**subscription, "verified": False}},
             {**base, "reference": "c", "status": "offline"},
             {**base, "reference": "d", "last_seen_at": "2026-12-16T09:55:00"},
+            {**base, "reference": "g", "label": "e0-smoke-a", "status": "offline"},
+            {**base, "reference": "h", "label": "Давний", "last_seen_at": "2026-12-01T10:00:00"},
         ],
     }
     await page.route(re.compile("/api/overview$"), lambda route: route.fulfill(json=data))
@@ -1754,12 +1756,14 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     assert await content.locator("[data-pulse=lost]").count() == 1
     assert await content.locator(".ag-spec .ag-changed").inner_text() == "gpt-5.1"
     assert await content.locator("meter").count() == 2
-    assert await content.locator(".ag-unknown").count() == 6
+    assert await content.locator(".ag-unknown").count() == 0
     copy = await content.inner_text()
     for word in ("Север", "Восток", "64%", "Сброс", "Самоотчёт", "Ответила фактически",
                  "OpenAI", "Anthropic", "Новая", "Модель не сообщена", "Лимит меньше 15% · 1",
-                 "Проверить макет страницы", "Нет данных", "2 мин", "5 мин"):
+                 "Проверить макет страницы", "Подписка не подтверждена", "ещё не измерялся", "2 мин", "5 мин"):
         assert word in copy
+    for word in ("Нет данных", "Учётка Офиса", "Не подтверждён", "Семейство не указано", "Скрыто в архиве"):
+        assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
         "items => items.map(x => x.dataset.section)") == ["department", "disconnected", "people", "org", "duties"]
@@ -1775,8 +1779,14 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     assert await content.locator("[data-pulse=lost]").count() == 0
     assert await content.locator("[data-pulse=offline]").count() == 2
     assert await content.locator("[data-pulse=live]").count() == 0
+    assert "e0-smoke-a" not in await content.inner_text()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-disconnected")
+    await content.get_by_role("button", name="Показать архив").click()
+    await content.get_by_text("e0-smoke-a").wait_for()
+    assert await content.locator("[data-pulse=offline]").count() == 4
+    await content.get_by_role("button", name="Скрыть архив").click()
+    await content.get_by_text("e0-smoke-a").wait_for(state="detached")
     await go(page, "team", "duties")
     await content.get_by_role("heading", name="Роли и дежурства").wait_for()
     assert await content.locator(".ag-roles article").count() == 6

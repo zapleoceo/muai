@@ -9,12 +9,21 @@ function versioned(name) {
   return name.trim();
 }
 
+// Клиент без модели остаётся в отдельной группе. Его семейство берётся из окружения или подключения.
+export const UNKNOWN_FAMILY = "Модель не сообщена";
 function familyOf(model, source) {
-  const hint = model || source.model_family || source.runtime || "";
-  if (/\b(claude|anthropic)\b/i.test(hint)) return "Anthropic";
-  if (/\b(gpt|openai|codex|o\d+)\b/i.test(hint)) return "OpenAI";
+  const hint = model || source.model_family || [source.runtime, source.principal || source.agent].join(" ");
+  if (/(^|[^a-z])(claude|anthropic)/i.test(hint)) return "Anthropic";
+  if (/(^|[^a-z])(gpt|openai|codex|o\d+(?![a-z]))/i.test(hint)) return "OpenAI";
   if (source.model_family) return source.model_family;
-  return model?.split(/[\s/:-]/, 1)[0] || "Семейство не указано";
+  return model?.split(/[\s/:-]/, 1)[0] || UNKNOWN_FAMILY;
+}
+
+// Архив только скрывает запись по умолчанию. Регистрации и отметки не удаляются.
+export const ARCHIVE_DAYS = 7;
+const TEST_LABEL = /smoke|(^|[\s_.-])(e2e|test)([\s_.\d-]|$)/i;
+export function archived(name, last, now) {
+  return TEST_LABEL.test(name || "") || !(now - utc(last) < ARCHIVE_DAYS * 864e5);
 }
 
 export function details(source) {

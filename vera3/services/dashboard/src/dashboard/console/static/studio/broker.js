@@ -1,6 +1,7 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников, запуски и пул ключей. */
 import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "./ui.js";
 import {usageView} from "./broker-usage.js";
+import {assignments} from "./broker-assign.js";
 import {editAgent} from "./agents.js";
 
 export function chart(values,color="var(--accent)"){
@@ -189,11 +190,16 @@ async function jobList(ctx) {
       box("copy",h("b",{},"№"+j.job_id+" · "+(j.agent||"Агент")),sub(j.model||j.requested_model||j.capability||"—"),
         sub([stamp(j.created_at),elapsed(j.started_at,j.completed_at),j.retry_count ? "повторы · "+j.retry_count : null].filter(Boolean).join(" · "))),
       span(jobStatus(j),"tag "+(j.status==="done"?"ok":j.status==="error"?"warn":"")),icon("next",15))));
-    if (!jobs.length) list.append(empty("Нет запусков по этим условиям"));
+    // Пустая первая страница без фильтров — не сбой: AIbroker обслуживает и другие проекты.
+    const blank = !data.jobs.length && !status && cursors.length === 1;
+    summary.hidden = blank;
+    if (blank) list.append(empty("Профили Vera Studio ещё не запускали заданий. Запросы Веры, Офиса и других проектов — в общей очереди AIbroker."));
+    else if (!jobs.length) list.append(empty("Нет запусков по этим условиям"));
   }
   q.oninput = render;
   render();
-  return box("stack",box("row between wrap",sub("Только Vera Studio"),admin("/dashboard/requests?type=job&range=all","Вся очередь AIbroker")),
+  return box("stack",box("row between wrap",sub("Здесь только задания профилей Vera Studio. Остальные запросы Брокера в этот счёт не входят."),
+    admin("/dashboard/requests?type=job&range=all","Вся очередь AIbroker")),
     box("cols",q,filter), box("row between wrap",total,button("Сбросить",()=>change(""),"text","refresh")),summary,list,
     box("row between wrap",cursors.length>1 && button("Назад",()=>{cursors.pop();ctx.refresh("broker");},"plain"),
       sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
@@ -218,7 +224,7 @@ export async function brokerView(ctx,current) {
     selectedOperation = operation;
     ctx.open("broker","models");
   });
-  const titles = {models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
+  const titles = {models:"Каталог моделей",jobs:"Запуски профилей Vera Studio",pool:"Ключи и лимиты"};
   const root = box("pad br", h("h1",{},titles[current]));
   if (current==="jobs") root.append(await jobList(ctx));
   if (current==="models") root.append(modelList(ctx,await ctx.load("studio/models")));
@@ -227,28 +233,4 @@ export async function brokerView(ctx,current) {
     catch(err) { root.append(errorPanel(err,()=>ctx.reload()),button("Управление в пульте",()=>ctx.open("broker","broker-admin",{key:"projects"}),"plain","settings")); }
   }
   return root;
-}
-
-async function assignments(ctx){
-  const [data,models]=await Promise.all([ctx.teamData(),ctx.load("studio/models")]);
-  const eligible=models.filter(m=>m.eligible);
-  function assign(a){
-    const model=select([["","Выберите модель"],...eligible.map(m=>[m.id,m.id])],eligible.some(m=>m.id===a.model)?a.model:"");
-    model.required=true;
-    modal("Назначение модели · "+a.name,form("Сохранить версию",async close=>{
-      if(model.value===a.model)throw Error("Выберите другую модель");
-      await api("studio/agents/"+a.agent_def_id,{name:a.name,zone:a.zone,persona:a.persona,model:model.value,active:a.active,expected_version:a.version});
-      if(!close())return;ctx.reload();toast("Модель изменена. Проверьте процессы агента.");
-    },sub("Сейчас · "+a.model),h("label",{class:"field"},"Новая модель",model),
-      box("note","Сохранится новая версия сотрудника. Процессы с его участием нужно будет проверить и пересохранить.")));
-  }
-  const agents=data.agents;
-  return box("pad",h("h1",{},"Модели сотрудников"),
-    sub("Назначения Веры · "+eligible.length+" доступных моделей по подписке"),
-    box("",...agents.map(a=>{
-      const ok=eligible.some(m=>m.id===a.model);
-      return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.open("people")},
-        box("copy",h("b",{},a.name),sub(a.model)),span(!a.active?"Черновик":ok?"Доступна":"Недоступна","tag "+(!a.active?"":ok?"ok":"warn")),icon("edit",16));
-    }),!agents.length&&empty("Сначала создайте сотрудников в приложении «Агенты».")),
-    button("Открыть каталог",()=>ctx.open("models"),"text","zones"));
 }
