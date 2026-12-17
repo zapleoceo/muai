@@ -12,6 +12,7 @@ const next=p=>!p.next?"":new Date(p.next).toLocaleString("ru",{day:"numeric",mon
 // общий планировщик сервера может быть выключен: тогда расписание хранится, но само не запускается
 const planned=ctx=>ctx.team?.scheduler_enabled===true;
 const PLANNER_OFF="Плановые запуски на этом сервере выключены: расписание сохранится, но само не запустится. Запуск вручную работает.";
+const NO_SCHEDULE="Здесь появятся процессы и дежурства профилей Vera Studio с автозапуском: время следующего запуска и пауза.";
 const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.active||a.version!==s.version||a.policy.rev!==s.policy;});
 function route(ctx,p){
   return box("route",...p.steps.flatMap((s,i)=>[i>0&&span(p.steps[i-1].review?"✓ →":"→","edge"),
@@ -134,15 +135,15 @@ export function flowView(ctx,k,data){
     box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
       sub(!d.enabled?"Выключено":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий · "+next(d):"Планировщик выключен")),
     button("Обязанности",()=>ctx.open("duties"),"text","links")));
-  if(k==="schedule"&&!daily.length&&!data.plans.length)return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),empty("Расписание пусто"));
+  if(k==="schedule"&&!daily.length&&!data.plans.length)return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),empty(NO_SCHEDULE));
   if(k==="schedule")return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),sub("Хошимин · UTC+7. Автозапуск включается в настройках процесса."),!planned(ctx)&&box("note",PLANNER_OFF),
     ...daily,...data.plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),sub(!p.enabled?"Выключено":planned(ctx)?"Следующий · "+next(p):"Ждёт включения планировщика"),p.last_skip&&sub("Ожидание предыдущего запуска · "+stamp(p.last_skip))),
-      p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),button("Настроить",()=>editFlow(ctx,p),"plain","edit"))),!daily.length&&!data.plans.length&&empty("Расписание пусто"));
+      p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),button("Настроить",()=>editFlow(ctx,p),"plain","edit"))),!daily.length&&!data.plans.length&&empty(NO_SCHEDULE));
   if(k==="approvals"){
     const rows=data.runs.filter(r=>r.state==="review");
-    return box("pad",h("h1",{},"Согласования"),...rows.map(r=>runLine(ctx,r)),!rows.length&&empty("Нет передач, ожидающих вашего решения."));
+    return box("pad",h("h1",{},"Согласования"),...rows.map(r=>runLine(ctx,r)),!rows.length&&empty("Здесь появятся передачи между этапами процессов Vera Studio, которые ждут вашего подтверждения. Сейчас таких нет."));
   }
-  if(!data.runs.length&&!data.attempts.length)return box("pad",h("h1",{},"Журнал работы"),empty("В Studio ещё не было запусков."));
+  if(!data.runs.length&&!data.attempts.length)return box("pad",h("h1",{},"Журнал работы"),empty("Здесь появятся процессы и разовые задания профилей Vera Studio с номерами запусков Брокера. Запусков ещё не было."));
   const filter=select([["","Все сотрудники"],...ctx.agents.map(a=>[a.agent_def_id,a.name])],ctx.logFilter||"");
   const list=box("stack");
   filter.onchange=()=>{

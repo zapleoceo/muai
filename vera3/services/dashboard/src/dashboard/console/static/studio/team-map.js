@@ -3,6 +3,7 @@ import { overviewData } from "../js/store.js";
 import { executorLabels } from "../js/ui.js";
 import { registrationNode, sessionNode, weekChart } from "../js/views/executors.js";
 import { activity } from "./activity.js";
+import { ARCHIVE_DAYS, archived, utc } from "./agent-data.js";
 import { memoryLink } from "./roles.js";
 import { editAgent } from "./agents.js";
 import { editFlow } from "./flows.js";
@@ -49,8 +50,12 @@ function registry(rows) {
     box("ag-grid", ...rows.map(registrationNode)));
 }
 
-function directory(ctx, profiles, sessions, registered) {
+function directory(ctx, profiles, sessions, everything, now) {
   const prefs = ctx.directory ||= {};
+  const stale = everything.filter(r => archived(r.label, r.last_seen_at, now));
+  const archive = h("label", { class: "row check" }, h("input", { type: "checkbox", checked: !!ctx.showArchive,
+    onchange: e => { ctx.showArchive = e.target.checked; paint(); } }),
+  "Показать архив · " + stale.length + " (тестовые и без отметок дольше " + ARCHIVE_DAYS + " дней)");
   const query = input("Найти исполнителя или задачу", { type: "search", "aria-label": "Поиск агентов", value: prefs.term || "" });
   const departments = [...new Set(profiles.map(a => a.policy.department).filter(Boolean))];
   const scope = select([["", "Все участники"], ["registry", "Регистрации"], ["office", "Сессии Офиса"], ["studio", "Профили Studio"],
@@ -74,6 +79,7 @@ function directory(ctx, profiles, sessions, registered) {
     const agents = profiles.filter(a => (!group || group === "studio" || group === "dept:" + a.policy.department) &&
       (!state || state === (a.active ? "enabled" : "draft")) &&
       matches([a.agent_def_id, a.name, a.model, a.zone, a.policy.role, a.policy.department]));
+    const registered = ctx.showArchive ? everything : everything.filter(r => !stale.includes(r));
     const rows = registered.filter(r => (!group || group === "registry") && (!state || state === r.status) &&
       matches([r.label, r.principal, r.reference, r.account, r.machine, r.runtime,
         ...r.claimed_projects, ...r.verified_projects]));
@@ -89,7 +95,8 @@ function directory(ctx, profiles, sessions, registered) {
   }
   filter.onchange = scope.onchange = query.oninput = paint;
   paint();
-  return box("stack", box("ag-filters", box("find", icon("search", 16), query), scope, filter), results);
+  return box("stack", box("ag-filters", box("find", icon("search", 16), query), scope, filter),
+    stale.length > 0 && archive, results);
 }
 
 export async function teamMap(ctx, section) {
@@ -110,7 +117,8 @@ export async function teamMap(ctx, section) {
     studio.status === "rejected" && warning("Studio"));
   if (list) {
     page.append(sub("Полный справочник, включая историю подключений. Активные исполнители показаны в команде."),
-      directory(ctx, [...profiles, ...(studio.value?.local_agents || [])], sessions, registered));
+      directory(ctx, [...profiles, ...(studio.value?.local_agents || [])], sessions, registered,
+        utc(office.value?.generated_at)));
   } else {
     if (office.value) page.append(activity(ctx, office.value, sessions, section === "disconnected"));
     // Локальная сверка доступна отдельно и не учитывается в числе живых сессий.

@@ -30,6 +30,11 @@ def _display(value: str | None) -> str | None:
     return redact_view(value)
 
 
+def _anonymous(kind: str | None, ident: str) -> str:
+    """Без подписи клиента: окружение и метка, общая для всех эпох экземпляра."""
+    return f"{kind or 'Экземпляр'} · {hashlib.sha256(ident.encode()).hexdigest()[:6]}"
+
+
 def _latest(*kinds: str):
     return (select(Event.data).where(Event.executor_id == Reg.executor_id, Event.kind.in_(kinds))
             .order_by(Event.id.desc()).limit(1).correlate(Reg).scalar_subquery())
@@ -92,7 +97,8 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=_display((info or {}).get("executor_model")),
-                label=_display(label) or "Без имени", principal=_display(principal) or "Не указано",
+                label=_display(label) or _anonymous(_display(reg.runtime if reg else None) or _display(principal), ident),
+                principal=_display(principal) or "Не указано",
                 account=_display(principal) if checked else None,
                 runtime=_display(reg.runtime) if current else None,
                 machine=_display(reg.machine) if current else None,
