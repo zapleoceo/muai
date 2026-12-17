@@ -32,7 +32,8 @@ async def test_inputs_are_the_connector_list_without_controls(monkeypatch):
     assert not rows["trello"]["connected"] and not rows["trello"]["broken"]
     assert rows["zalo"]["state"] == "unknown" and rows["zalo"]["broken"]
     assert rows["gmail"]["how"].startswith("OAuth") and rows["zalo"]["how"]
-    assert "connect" not in str(rows) and "private-model" not in str(rows)
+    assert all({"connect", "disconnect", "active", "usable", "model"}.isdisjoint(row) for row in rows.values())
+    assert "dashboard.invalid" not in str(rows) and "private-model" not in str(rows)
 
 
 async def test_runtime_returns_backfill_mode_and_sources(sqlite_db, monkeypatch):
