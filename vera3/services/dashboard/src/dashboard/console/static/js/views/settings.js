@@ -15,7 +15,12 @@ const ACTIONS = {
   db_drop: "удаление таблицы", file_delete: "удаление файла", volume_delete: "удаление тома",
   payment: "платёж", secret_read: "чтение секрета", credential_change: "смена учётных данных",
   send_message: "сообщение",
+  // вердикты сторожа карточек (vera_shared.office.janitor.rules)
+  janitor_propose_close: "предложить закрыть карточку", janitor_set_waiting: "перевести в ожидание решения",
+  janitor_return_to_pool: "вернуть карточку в пул",
 };
+// сторож пишет в журнал от своего имени, а его название уже стоит в заголовке записи
+const ACTORS = { janitor: null, system: "система" };
 const who = (name) => (name === "system" ? "система" : agentName(name));
 const word = (mode) => MODES[mode] ?? mode;
 
@@ -65,8 +70,11 @@ function hit(entry, titles, open) {
   const task = entry.task_id && entry.room
     ? h("button", { type: "button", class: "ghost", onclick: () => open("task", { room: entry.room, taskId: entry.task_id }) }, "задача")
     : null;
+  const actor = entry.actor in ACTORS ? ACTORS[entry.actor] : agentName(entry.actor);
+  const what = [actor, ACTIONS[entry.action] ?? entry.action].filter(Boolean).join(" · ");
   return h("li", { "data-hit": entry.guard_key },
-    h("p", {}, h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${agentName(entry.actor)} · ${ACTIONS[entry.action] ?? entry.action}`),
+    h("p", { title: `${entry.guard_key} · ${entry.actor} · ${entry.action}` },
+      h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${what}`),
     h("p", { class: "muted" }, entry.reason), h("p", { class: "faint" }, when(entry.at), task ? " · " : "", task));
 }
 

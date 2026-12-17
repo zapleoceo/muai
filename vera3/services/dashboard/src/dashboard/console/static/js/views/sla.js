@@ -14,11 +14,12 @@ function lead(day, week) {
   if (day.share_pct === null) return h("header", { class: "lead small" }, h("h1", {}, "За сутки нет задач для расчёта"));
   const share = day.share_pct;
   const ok = share >= day.target_pct;
-  const title = `${share}% задач взяли в работу за ${day.target_s} секунд`;
+  const title = `${share}% задач за сутки взяты в работу не позже ${day.target_s}\u00a0с после создания`;
   const waits = week.claimed
-    ? `За неделю медиана — ${duration(week.median_s)}, 95-й процентиль — ${duration(week.p95_s)}.`
+    ? `Ожидание исполнителя за неделю: медиана — ${duration(week.median_s)}, у 95% задач — не дольше ${duration(week.p95_s)}.`
     : "За неделю захватов не было.";
-  const line = `${ok ? "Цель" : "Ниже цели"} ${day.target_pct}%. ${waits}`;
+  const goal = `Цель — ${day.target_pct}% задач за ${day.target_s}\u00a0с`;
+  const line = `${goal}: ${ok ? "выполнена" : "не выполнена"}. ${waits}`;
   return h("header", { class: "lead small" }, h("h1", { class: ok ? "" : "tone-serious" }, title), h("p", {}, line));
 }
 

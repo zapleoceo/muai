@@ -87,11 +87,14 @@ export function widgets(ctx, open) {
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     ctx.load("studio/runtime").then(({ sources, paused }) => {
       if (current !== serviceVersion) return;
-      const ok = sources.filter(s => s.connected && !s.broken).length;
-      const failed = sources.filter(s => s.broken).length;
+      const bad = sources.filter(s => !s.connected || s.broken);
+      const ok = sources.length - bad.length;
       health.set(sources.length ? ok + " из " + sources.length : "—",
-        paused ? "Сбор на паузе" : failed ? "Сбоев источников · " + failed : "Источники Веры",
-        paused || failed ? "warn" : "", sources.length ? 100 * ok / sources.length : null);
+        paused ? "Сбор на паузе" : bad.length ? "Не работают: " + bad.map(s => s.title).join(", ")
+          : "Все источники Веры работают",
+        paused || bad.length ? "warn" : "", sources.length ? 100 * ok / sources.length : null);
+      health.node.title = bad.map(s => s.title + " — " + (s.broken ? "сбой" : "не подключён")
+        + (s.how ? ": " + s.how : "")).join("\n");
     }).catch(() => { if (current === serviceVersion) health.fail(); });
   }
   function roster(data) {
@@ -125,7 +128,7 @@ export function widgets(ctx, open) {
       if (lastStats !== id) return;
       const pct = day.share_pct;
       sla.set(pct == null ? "—" : pct + "%", pct == null ? "Нет задач" :
-        "За " + day.target_s + " с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "", pct);
+        "Взяты за ≤" + day.target_s + "\u00a0с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "", pct);
     }).catch(() => { if (lastStats === id) sla.fail(); });
   }
   async function updateFeed(current) {

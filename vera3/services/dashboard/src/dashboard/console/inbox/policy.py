@@ -14,6 +14,7 @@ from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.areas import load_rules
+from dashboard.event_text import describe, one_line, parse_content
 
 NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
          "whatsapp": "WhatsApp", "slack": "Slack", "instagram": "Instagram", "trello": "Trello",
@@ -98,8 +99,20 @@ def classify(row: Row, chats: set[str]) -> tuple[str, str]:
     return "memory", "Вера сохранила событие. Действий не требуется"
 
 
+def _sender(who: str, venue: str) -> str:
+    """В личном чате Telegram название чата и есть собеседник: не повторяем его."""
+    if venue and venue.casefold() != who.casefold():
+        return f"{who} · {venue}" if who else venue
+    return who
+
+
 def preview(row: Row) -> tuple[str, str]:
-    body = redact_view(row["content"] or "")[:2400].strip()
+    # Заголовок ингестора («Author: … From: … Chat: …») в ленте не показываем: только кто, где и текст.
+    parsed = parse_content(redact_view(row["content"] or "")[:2400])
+    line = describe(parsed, row["meta"] or {})
+    body = parsed.body
     summary = next((s["summary"] for s in signals(row) if isinstance(s.get("summary"), str)), "")
-    title = redact_view(summary).strip() or " ".join(body.split())
+    lead = _sender(line.who, line.venue) if parsed.headers else ""
+    text = redact_view(summary).strip() or one_line(body, 145)
+    title = f"{lead}: {text}" if lead and text else lead or text
     return title[:145] or NAMES[channel(row["source"])], body
