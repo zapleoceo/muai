@@ -209,7 +209,7 @@ function poolCard(ctx,pool) {
     box("tile stack",h("h3",{},"Проекты и лимиты"),
       sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
       button("Управление в пульте",limits,"plain","settings"),
-      admin("/dashboard/providers","Провайдеры и ключи","Ключи провайдеров, подписки и аудит — на странице AIbroker.")));
+      button("Провайдеры, подписки и аудит",()=>ctx.open("broker","broker-admin",{key:"providers"}),"text","links")));
 }
 
 export async function brokerView(ctx,current) {
