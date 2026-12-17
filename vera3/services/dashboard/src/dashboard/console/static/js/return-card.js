@@ -1,6 +1,8 @@
 // The SSO round trip replaces the fragment. Keep only known destinations in this tab.
 const storageKey = "office.returnCard";
-const canReturn = hash => hash === "#broker-admin" || hash === "#pool" ||
+const sections = new Set(["#broker-admin", "#pool", "#models", "#jobs", "#usage", "#summary",
+  "#tasks", "#inbox", "#connectors", "#processing", "#approvals", "#hub"]);
+const canReturn = hash => sections.has(hash) ||
   /^#(?:event:[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
 
 document.querySelector('a[href="login"]')?.addEventListener("click", () => {

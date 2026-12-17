@@ -20,6 +20,7 @@ from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
 from dashboard.console.finance import bybit_worker, mono_sync
 from dashboard.console.inbox import worker as inbox_worker
+from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
@@ -72,6 +73,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
+if console_only():
+    app.add_middleware(RetiredPages)
 
 for router in (
     auth_router, home_router, progress_router, events_router,
