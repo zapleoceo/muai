@@ -273,7 +273,9 @@ async def _dispatch_one() -> bool:
     if task is None:
         task = await task_queue.next_task(
             room=help_room(), agent=AGENT, project=DEFAULT_PROJECT, lease_seconds=LEASE_S,
-            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX)
+            # Inbox already issued the request atomically. Do not lease it for a second route.
+            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
+            skip_origin=("office_dashboard", "vera-inbox-"))
     if task is None:
         return False
     try:

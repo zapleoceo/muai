@@ -135,3 +135,15 @@ WHERE kind='inbox' AND id='config';
 маршрут проекта. При истечении срока, сбое или непригодном ответе сохраняются
 резервная реакция и класс ошибки, в том числе после окончательного решения.
 Проверять отдельно долю первых решений без резерва и квитанции назначенного исполнителя.
+
+Сервер помечает только первичное решение как `priority=interactive`.
+AIbroker берёт такую заявку перед пакетными заданиями. Первый GET с параметром
+`wait` начинается сразу и ограничен оставшимся временем запроса.
+При задержке очереди включается прежний резерв, повторный POST не выполняется.
+
+Telegram dispatcher ownership
+-----------------------------
+
+Room tasks created by office_dashboard in the vera-inbox- namespace already have
+their own delivery loop. The legacy voice dispatcher excludes this origin before
+limiting the queue and under lock. Normal executor pickup remains enabled.
