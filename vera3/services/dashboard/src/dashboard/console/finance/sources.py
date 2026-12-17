@@ -7,6 +7,7 @@ import os
 import re
 from datetime import UTC, datetime, time
 from decimal import Decimal, InvalidOperation
+from email.utils import parseaddr
 
 from fastapi import HTTPException
 from sqlalchemy import String, cast, func, or_, select, tuple_
@@ -233,6 +234,48 @@ def _transfer_pair(body: str, subject: str, matches: list[re.Match]) -> bool:
                 or (CREDIT.search(left) and DEBIT.search(right)))
 
 
+BIDV_RECEIPT = re.compile(r"interbank transfer receipt", re.I)
+BIDV_REFERENCE = re.compile(r"\breference\s+number\s*:?\s*([a-z0-9_-]{5,64})\b", re.I)
+BIDV_ACCOUNT = re.compile(r"\bdebit\s+account\b|\btài\s+khoản\s+ghi\s+nợ\b", re.I)
+BIDV_LABEL = re.compile(
+    r"(?P<principal>\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b)"
+    r"|(?P<fee>\btransaction\s+fee\b|\bphí\s+giao\s+dịch\b)"
+    r"|(?P<recipient>\bcredit\s+amount\b|\bsố\s+tiền\s+ghi\s+có\b)", re.I)
+
+
+def _bidv_transfer_receipt(
+    body: str, subject: str, matches: list[re.Match], sender: str,
+) -> tuple[int, frozenset[int]] | None:
+    """Identify one BIDV transfer in a bilingual receipt, even when Gmail folds the rows."""
+    if (parseaddr(sender)[1].lower().rpartition("@")[2] != "bidv.com.vn"
+            or not BIDV_RECEIPT.fullmatch(subject.strip())):
+        return None
+    fields: dict[str, list[int]] = {}
+    for i, match in enumerate(matches):
+        lo = matches[i - 1].end() if i else 0
+        labels = list(BIDV_LABEL.finditer(body, max(lo, match.start() - 220), match.start()))
+        if not labels:
+            return None
+        field = labels[-1].lastgroup
+        if field is None:
+            return None
+        fields.setdefault(field, []).append(i)
+    principal = fields.get("principal", [])
+    recipient = fields.get("recipient", [])
+    fees = fields.get("fee", [])
+    if len(principal) != 1 or len(recipient) != 1 or len(fees) > 1:
+        return None
+    first, second = principal[0], recipient[0]
+    if first >= second or any(not first < fee < second for fee in fees):
+        return None
+    if not BIDV_ACCOUNT.search(body, 0, matches[first].start()):
+        return None
+    main, credit = parse_money(matches[first]), parse_money(matches[second])
+    if not main or main != credit:
+        return None
+    return first, frozenset([second, *fees])
+
+
 def extract(row: dict, chats: set[str]) -> list[dict]:
     if (row["source"], row["account"]) not in _scope():
         return []
@@ -250,12 +293,14 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
     for body, attachment in _parts(row):
         unsafe = SENSITIVE.search(body) or SKIP.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
         matches = list(MONEY.finditer(body))
-        pair = _transfer_pair(body, subject, matches)
+        receipt = (_bidv_transfer_receipt(body, subject, matches, str(meta.get("from") or ""))
+                   if row["source"] == "gmail" and not attachment else None)
+        pair = receipt is None and _transfer_pair(body, subject, matches)
         # Preserve original match positions: saved proposals use evt-<event>-<position>.
         for index, match in enumerate(matches):
             pos += 1
             money = parse_money(match)
-            if unsafe or not money or (pair and index):
+            if unsafe or not money or (pair and index) or (receipt and index in receipt[1]):
                 continue
             left = matches[index-1].end() if index else 0
             right = matches[index+1].start() if index+1 < len(matches) else len(body)
@@ -271,7 +316,9 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             if not index and not any(rx.search(local) for k, rx in PATTERNS if k != "unknown"):
                 local = before + " " + local
             kind = _direction(before, local, subject)
-            if pair:
+            if receipt and index == receipt[0]:
+                kind = "unknown"  # Never infer ownership or a ledger direction from the receipt alone.
+            elif pair:
                 kind = "transfer" if any(rx.search(subject) for k, rx in PATTERNS if k == "transfer") else "unknown"
             if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
                 kind = _direction("", body[:matches[0].start()][-95:], subject)
@@ -284,7 +331,11 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             ref = REFERENCE.search(tail[:following.start()] if following else tail)
             if not ref:
                 ref = REFERENCE.search(before.split("\n")[-1])
-            reference = ref[1] if ref else str(meta.get("transaction_id") or "").strip()
+            if receipt and index == receipt[0]:
+                bank_ref = BIDV_REFERENCE.search(body, 0, match.start())
+                reference = f"bidv:{bank_ref[1]}" if bank_ref else ""
+            else:
+                reference = ref[1] if ref else str(meta.get("transaction_id") or "").strip()
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
             if kind == "unknown":
                 status = "unverified"
@@ -298,7 +349,7 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             payer = "other" if OTHER_PAYER.search(context) else _party(meta.get("payer"))
             key = f"evt-{row['id']}-{pos}"
             reason = [REASONS[status]]
-            if pair and kind == "unknown" and status == "unverified":
+            if (receipt or pair) and kind == "unknown" and status == "unverified":
                 reason = ["В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
             elif kind == "unknown":
                 reason.append("Выберите направление по выписке")
