@@ -134,6 +134,7 @@ async def chat_async(
     event_id: int | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    free_model: str | None = None,
     redact_input: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
@@ -157,6 +158,7 @@ async def chat_async(
             event_id=event_id,
             poll_deadline_s=poll_deadline_s,
             resume_job_id=resume_job_id,
+            free_model=free_model,
         )
     except BrokerJobPending as e:
         # Не авария пула — брокер работает, просто медленно. Circuit не

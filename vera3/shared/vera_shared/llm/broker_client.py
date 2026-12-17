@@ -178,6 +178,7 @@ async def chat_async_via_broker(
     model: str | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    free_model: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -191,6 +192,10 @@ async def chat_async_via_broker(
     """
     payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
                             response_format)
+    if free_model:
+        if model:
+            raise ValueError("Supply either model or free_model")
+        payload.update(model=free_model, key_tier="free")
     ceiling = poll_deadline_s if poll_deadline_s else JOB_POLL_DEADLINE_S
     c = await _client()
 

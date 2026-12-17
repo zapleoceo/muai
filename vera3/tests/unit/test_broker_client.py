@@ -438,3 +438,19 @@ async def test_submit_error_body_is_one_line_too(monkeypatch):
             messages=[{"role": "user", "content": "x"}], capability="vision")
     assert "broker 502" in str(exc.value)
     assert "\n" not in str(exc.value)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", [None, "gemini/gemini-3.5-flash-lite"])
+async def test_budgeted_model_stays_on_free_keys(monkeypatch, pin):
+    monkeypatch.setattr(bc, "BROKER_URL", "https://broker.test")
+    monkeypatch.setattr(bc, "_http", None)
+    post = AsyncMock(return_value={"job_id": 77})
+    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(bc, "_poll_job", AsyncMock(return_value=("ok", {})))
+    await bc.chat_async_via_broker(messages=[], free_model=pin)
+    payload = post.await_args.args[-1]
+    post.assert_awaited_once()
+    if pin:
+        assert payload["model"] == pin
+        assert payload["key_tier"] == "free"
+    else:
+        assert "key_tier" not in payload and "model" not in payload
