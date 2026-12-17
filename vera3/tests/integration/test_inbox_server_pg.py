@@ -239,6 +239,7 @@ async def _checks(conn, monkeypatch):
         data = json.loads(kw["messages"][1]["content"])
         assert "routing" in data
         assert kw["poll_deadline_s"] <= 6
+        assert kw["interactive"] is True
         assert kw["free_model"] == "gemini/gemini-3.5-flash-lite"
         calls.append(data["inputs"][0]["id"])
         return json.dumps({"items": [{"id": calls[-1], "route": "memory", "save": True}]}), {}

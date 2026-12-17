@@ -179,6 +179,7 @@ async def chat_async_via_broker(
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
     free_model: str | None = None,
+    interactive: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -192,6 +193,8 @@ async def chat_async_via_broker(
     """
     payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
                             response_format)
+    if interactive:
+        payload["priority"] = "interactive"
     if free_model:
         if model:
             raise ValueError("Supply either model or free_model")
@@ -218,14 +221,15 @@ async def chat_async_via_broker(
 
     job = await _post(c, "/v1/jobs", {"capability": capability}, payload)
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
-                           poll_after_s=float(job.get("poll_after_s") or 2),
+                           poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            workflow=workflow, event_id=event_id, capability=capability)
 
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
                     poll_after_s: float, workflow: str | None, event_id: int | None,
-                    capability: str) -> tuple[str, dict[str, Any]]:
-    data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s)
+                    capability: str, interactive: bool = False) -> tuple[str, dict[str, Any]]:
+    data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s,
+                          interactive=interactive)
     meta = _chat_meta(data)
     await _log_usage(meta, workflow, event_id, capability)
     return data.get("text", ""), meta

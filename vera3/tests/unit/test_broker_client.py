@@ -454,3 +454,24 @@ async def test_budgeted_model_stays_on_free_keys(monkeypatch, pin):
         assert payload["key_tier"] == "free"
     else:
         assert "key_tier" not in payload and "model" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["done", "pending"])
+async def test_interactive_wait_no_resubmit(monkeypatch, terminal):
+    client = AsyncMock()
+    client.get.return_value = _fake_poll(terminal, text="ok", poll_after_s=30)
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
+    post = AsyncMock(return_value={"job_id": 24, "poll_after_s": 20})
+    monkeypatch.setattr(bc, "_post", post)
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    call = bc.chat_async_via_broker(messages=[], interactive=True, poll_deadline_s=1)
+    if terminal == "done":
+        assert (await call)[0] == "ok"
+    else:
+        with pytest.raises(bc.BrokerJobPending):
+            await call
+    post.assert_awaited_once()
+    assert post.await_args.args[-1]["priority"] == "interactive"
+    client.get.assert_awaited_once()
+    assert 0 < client.get.await_args.kwargs["params"]["wait"] <= 1

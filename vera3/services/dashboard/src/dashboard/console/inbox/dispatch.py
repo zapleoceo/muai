@@ -61,6 +61,7 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     raw, _ = await chat_async(messages=[{"role": "system", "content": prompt},
                                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                               capability="chat:fast", workflow="inbox-dispatch", event_id=rows[0]["id"],
+                              interactive=routing is not None,
                               free_model="gemini/gemini-3.5-flash-lite" if routing is not None else None,
                               max_tokens=3600, temperature=0, resume_job_id=job, poll_deadline_s=budget)
     items = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["items"]
