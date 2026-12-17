@@ -155,7 +155,10 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
     notes = await janitor_notes([(room, task_id)], now)
+    live = row.lease_holder and row.lease_until and row.lease_until > now
+    can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
+        question_close_version=row.fencing_token if can_close else None,
         item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),
         responsible=_text(row.responsible),
         owner=row.owner, created_by=row.created_by, created_at=row.created_at,
