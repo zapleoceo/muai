@@ -13,6 +13,8 @@
 .desk-metric[data-tone=good] strong { color:var(--green); }
 .desk-metric[data-tone=warn] strong { color:var(--serious); }
 button.desk-metric:hover,.desk-timeline button:hover { background:var(--pane); }
+/* Список неработающих источников бывает длинным: полный — в подсказке плитки. */
+.desk-metric small { overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .now header { padding:16px 19px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .now h2 { font-size:18px; }
 .desk-timeline { margin:0; padding:0; list-style:none; max-height:clamp(245px,calc(100dvh - 400px),640px); overflow:auto; scrollbar-width:thin; }
