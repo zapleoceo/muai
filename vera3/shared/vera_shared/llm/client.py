@@ -134,7 +134,7 @@ async def chat_async(
     event_id: int | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
-    free_model: str | None = None,
+    free_only: bool = False,
     interactive: bool = False,
     redact_input: bool = True,
 ) -> tuple[str, dict[str, Any]]:
@@ -159,7 +159,7 @@ async def chat_async(
             event_id=event_id,
             poll_deadline_s=poll_deadline_s,
             resume_job_id=resume_job_id,
-            free_model=free_model,
+            free_only=free_only,
             interactive=interactive,
         )
     except BrokerJobPending as e:
