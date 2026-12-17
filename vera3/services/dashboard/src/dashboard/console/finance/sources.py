@@ -223,7 +223,14 @@ def _transfer_pair(body: str, subject: str, matches: list[re.Match]) -> bool:
         return False
     left = body[:first.start()][-100:]
     right = body[first.end():second.start()][-100:]
-    return bool((DEBIT.search(left) and CREDIT.search(right)) or (CREDIT.search(left) and DEBIT.search(right)))
+    # SmartBanking receipts describe the debit account separately from the
+    # transaction amount; the beneficiary's credit is not a second movement.
+    bank_receipt = (re.fullmatch(r"(?:fwd:\s*)*interbank transfer receipt", subject.strip(), re.I)
+                    and re.search(r"(?im)^\s*debit account\b", body[:first.start()])
+                    and re.search(r"\btransaction amount\b[^\n]*$", left.rstrip(), re.I)
+                    and CREDIT.search(right))
+    return bool(bank_receipt or (DEBIT.search(left) and CREDIT.search(right))
+                or (CREDIT.search(left) and DEBIT.search(right)))
 
 
 def extract(row: dict, chats: set[str]) -> list[dict]:
