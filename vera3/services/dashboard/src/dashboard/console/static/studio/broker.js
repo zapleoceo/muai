@@ -19,11 +19,6 @@ export function chart(values,color="var(--accent)"){
     svg("path",{d:d+"L300 80H0Z",fill:"url(#"+id+")"}),
     svg("path",{d,stroke:color,"stroke-width":2.5,fill:"none","vector-effect":"non-scaling-stroke"}));
 }
-function admin(path, title, detail) {
-  return h("a", {href:"https://aib.zapleo.com"+path, class:detail ? "record br-link" : "text",
-    target:"_blank", rel:"noopener noreferrer"},
-    detail ? box("copy", h("b",{},title), sub(detail)) : title, icon("external",15));
-}
 const billing = {api:"API", local:"Локальная", subscription:"Подписка"};
 function price(m) {
   const p = m.price || {};
@@ -50,8 +45,7 @@ function showModel(ctx,m) {
     box("row wrap",...(m.capabilities||[]).map(c=>span(c,"tag"))),
     m.also_served_by?.length > 0 && box("tile stack",sub("Другие маршруты"),...m.also_served_by.map(id=>h("code",{},id))),
     m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
-      sub("Для ручного запуска нужна доступная подписочная модель чата."),
-    admin("/dashboard/providers","Провайдеры и ключи")));
+      sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }
 
 function menu(name,entries,value="") {
@@ -103,7 +97,8 @@ function modelList(ctx,models) {
   }
   controls.forEach(c=>c.oninput=()=>{selectedOperation=capability.value;refresh();});
   refresh();
-  return box("stack",box("row between wrap",switcher,admin("/dashboard/providers","Квоты и ключи")),
+  return box("stack",box("row between wrap",switcher,
+    button("Ключи и лимиты",()=>ctx.open("broker","pool"),"text","settings")),
     box("br-tools",...controls),box("row between wrap",count,
     button("Сбросить",()=>{controls.forEach(c=>c.value="");selectedOperation="";refresh();},"text","refresh")),
     sub("Каталог показывает возможности моделей. Доступность проверяется только для подписок."),list);
@@ -121,8 +116,8 @@ function jobInfo(j,row) {
     ["Ожидание",elapsed(row?.created_at,row?.started_at)],["Выполнение",elapsed(row?.started_at,row?.completed_at)],
     ["Повторы",number(row?.retry_count)]
   ].filter(([,v])=>v!=null && v!=="—");
-  return box("stack br",facts.length > 0 && box("tile stack",...facts.map(([k,v])=>box("row between wrap",sub(k),h("b",{},v)))),
-    admin("/dashboard/requests?range=all&q=job-"+j.job_id,"Цепочка попыток в AIbroker"));
+  return box("stack br",facts.length > 0 && box("tile stack",
+    ...facts.map(([k,v])=>box("row between wrap",sub(k),h("b",{},v)))));
 }
 
 function elapsed(start,end) {
@@ -193,7 +188,7 @@ async function jobList(ctx) {
   }
   q.oninput = render;
   render();
-  return box("stack",box("row between wrap",sub("Только Vera Studio"),admin("/dashboard/requests?type=job&range=all","Вся очередь AIbroker")),
+  return box("stack",sub("Только Vera Studio"),
     box("cols",q,filter), box("row between wrap",total,button("Сбросить",()=>change(""),"text","refresh")),summary,list,
     box("row between wrap",cursors.length>1 && button("Назад",()=>{cursors.pop();ctx.refresh("broker");},"plain"),
       sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
@@ -205,11 +200,11 @@ function poolCard(ctx,pool) {
   return box("dual",box("stack",box("tile stack",h("h3",{},"Пул ключей · "+number(pool.total)),
     ...items.map(([k,title])=>box("br-limit "+k,box("row between",span(title),h("b",{},number(pool[k]))),
       h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
-    admin("/v1/health","Статус AIbroker")),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
+    h("a",{href:"https://aib.zapleo.com/v1/health",class:"text",target:"_blank",rel:"noopener noreferrer"},
+      "Статус AIbroker",icon("external",15))),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
     box("tile stack",h("h3",{},"Проекты и лимиты"),
       sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
-      button("Управление в пульте",limits,"plain","settings"),
-      sub("Другие разделы управления пока в разработке.")));
+      button("Управление в пульте",limits,"plain","settings")));
 }
 
 export async function brokerView(ctx,current) {
