@@ -343,7 +343,7 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
-      GMAIL_POLL_S: 300
+      GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
     # до MAX_PER_RUN=500 писем в пачке
     mem_limit: 192m
     restart: unless-stopped
