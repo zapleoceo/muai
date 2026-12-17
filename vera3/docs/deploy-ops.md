@@ -1708,6 +1708,14 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
 2. Индекс удаляется (`DROP INDEX CONCURRENTLY`).
 3. Третий накат проходит: оба индекса valid, миграция записана в учёт.
 
+## Миграция 089: индексы по времени для сводки пульта (2026-12-17)
+
+`infra/migrations/089_room_recent_indexes.sql` — `ix_room_task_events_at` и
+`ix_room_messages_created_at`. Их читают `overview_repo.last_seen` и `writer_kinds`
+(окно 7 дней без условия на `kind`). Индексы строятся `CONCURRENTLY`, как в 073:
+запись в комнату не блокируется. Файл без `BEGIN`. Миграция только добавляет индексы
+и идемпотентна. Накат: `scripts/apply_migration.sh infra/migrations/089_room_recent_indexes.sql`.
+
 ## Миграция 080: ожидания отправки Claude Duet (2026-12-13)
 
 `infra/migrations/080_telegram_duet_pending.sql` создаёт новую пустую таблицу `telegram_duet_pending`: отправки в Telegram, которые ждут кнопки владельца в боте Веры (см. `telegram-duet.md`). Накатить до выкладки кода: `scripts/apply_migration.sh infra/migrations/080_telegram_duet_pending.sql`. В `.env` нужен `DUET_APPROVAL_SECRET`: случайная строка, создаётся на сервере, выводить её нельзя. Её получают только bot-telegram и ingestor-telegram. Пока секрета нет, бот превью не показывает, а ингестор отказывает в отправке.

@@ -1,5 +1,6 @@
 /** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
 import { h } from "../js/dom.js";
+import { usd } from "../js/format.js";
 export { h };
 const glyphs = {
   wallet:"M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 5h-5a2 2 0 0 0 0 4h5",
@@ -48,7 +49,7 @@ export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":labe
 export const mark=()=>h("img",{src:"static/studio/mark.svg",alt:""});
 export const empty=msg=>box("empty",msg);
 export const number=n=>n==null?"—":new Intl.NumberFormat("ru").format(n);
-export const usd=n=>n==null?"—":Number(n).toLocaleString("ru",{minimumFractionDigits:2,maximumFractionDigits:3})+" $";
+export { usd };
 export const stamp=s=>s?new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s)?s:s+"Z").toLocaleString("ru",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):"—";
 export function face(id){
   const n=Array.from(id).reduce((v,c)=>v*31+c.charCodeAt(0)>>>0,0);

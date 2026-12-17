@@ -21,7 +21,7 @@ nginx и SSO у Студии больше нет. Интерфейс (`static/st
 | `studio_team/plans.py` | `Policy`, `Step`, `Plan`, `roster`, `current`, `save_policy`, `next_time`, `validate`, `save` |
 | `studio_team/engine.py` | отправка и переходы запусков: `check_agent`, `send`, `enqueue`, `change`, `transition`, `advance`, `dispatch`, `cancel_quietly` |
 | `studio_team/scheduler.py` | фоновый исполнитель: `advance_runs`, `due`, `poll`, `tick`, `loop`, `schedule_enabled`, `start_scheduler`, `stop_scheduler` |
-| `studio_team/sources.py` | семь узких источников для агентов: `inputs`, `runtime`, `hub`, `office`, `performance`, `activity`, `access`, `spend`, `collect` |
+| `studio_team/sources.py` | семь узких источников для агентов: `inputs`, `runtime`, `hub`, `office`, `performance`, `activity`, `access`, `spend`, `collect`; `source_row` — строка коннектора только для чтения |
 | `studio_team/state.py` | документы Студии и транзакции: `clock`, `atomic`, `find`, `require`, `rows`, `recent_runs`, `put`, `edit`, `day_start`, `used_today`, `policy` |
 | `studio_team/repo.py` | весь SQL Студии: `field`, `lock_all`, `get_body`, `upsert`, `list_bodies`, `count_attempts`, `hub_rows` |
 | `studio_team/seed.py` | стартовый отдел r04 только как данные: `ROLES`, `FLOWS`, `seed_policies`, `seed_plans` — при старте не применяется |
@@ -57,6 +57,28 @@ nginx и SSO у Студии больше нет. Интерфейс (`static/st
 | `GET tasks/{room}/{id}` | карточка задачи (как `get_task` пульта) |
 | `POST tasks/{room}/{id}/actions/{action}`, `POST …/answer` | действия владельца пульта |
 | `POST guards/{key}`, `POST guards/{key}/rollback` | правила Офиса |
+
+### Источники и хаб MCP в приложении «Вера»
+
+`runtime.sources` — тот же список, что `GET /console/api/connectors` (Офис → Коннекторы):
+Listener, источники каталога, WhatsApp и Zalo. `inputs` берёт его у `connector_list`, а
+`source_row` оставляет только `key`, `id`, `title`, `state`, `connected`, `broken`, `how` и
+`last_seen`: ссылок входа, счётчиков аккаунтов и модели устройства в ответе нет. Группы
+состояний совпадают с `static/js/connector-states.js`, откуда экран «Источники» берёт
+подписи. `connector_list` опрашивает источники параллельно, поэтому ожидание приёмника
+WhatsApp (до 2 с) не складывается с чтением таблиц.
+
+Коды хаба переводит `static/studio/hub-status.js`, исходный код виден в подсказке метки:
+`ok` — «Доступен», `down` — «Не отвечает», `needs_secret` — «Нужен ключ», `needs_config` —
+«Не настроен», `disabled` — «Отключён», нет проверки — «Нет проверки». Статусы вызовов:
+`ok`, `denied`, `timeout`, `busy`, `error`, `tool_error`. Журнал `hub_calls` пишет только
+`tools/list` и `tools/call` от клиентов хаба; проверки серверов (`health_loop`) и
+`initialize`/`ping` в него не попадают. Экран «Вызовы хаба» показывает время последнего
+вызова и предупреждает, если клиент подключался позже (`last_seen_at`), а вызовов нет.
+
+Суммы в долларах во всём пульте форматирует `usd` из `static/js/format.js`: от $1 — два
+знака, меньше — до четырёх, знак после числа («12,47 $»). Им пользуются плитка расходов
+на столе и экраны Брокера.
 
 `scheduler_enabled` в `team` — значение `CONSOLE_STUDIO_SCHEDULER`: экран расписаний
 показывает, что время запуска сохранено, но само по себе не сработает.

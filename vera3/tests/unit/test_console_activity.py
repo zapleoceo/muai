@@ -108,3 +108,25 @@ async def test_activity_limits_after_dedup_and_redacts_before_shortening(sqlite_
     assert set(items[0]) == {"id", "at", "room", "task_id", "title", "kind", "label",
                              "agent", "session", "text"}
     assert not any(x in str(items) for x in ("never-show", "hidden-secret", "verylong"))
+
+
+@pytest.mark.asyncio
+async def test_activity_reads_the_journal_of_personal_cards_only(sqlite_db, monkeypatch):
+    from dashboard.console import activity_repo
+
+    asked = []
+    original = activity_repo.task_events
+
+    def spy(db, room, task_ids, kinds):
+        asked.append(set(task_ids))
+        return original(db, room, task_ids, kinds)
+
+    monkeypatch.setattr(activity_repo, "task_events", spy)
+    async with get_session() as db:
+        db.add_all([task("mine", title="Личное"), task("work", project="IT STEP")])
+        db.add_all(event("work", "progress", f"шаг {n}", seconds=n + 1) for n in range(50))
+        db.add(event("mine", "done"))
+    async with client(console_app()) as c:
+        items = (await c.get(URL)).json()["items"]
+    assert asked == [{"mine"}]
+    assert [(i["task_id"], i["label"]) for i in items] == [("mine", "Задача выполнена")]

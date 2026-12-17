@@ -1,10 +1,14 @@
 """Сводка пульта: поток задач, исполнители и SLA по дням — одним ответом."""
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -101,25 +105,35 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
     return sorted(result, key=lambda e: (order[e.state], -e.done_7d, e.agent, e.session or ""))
 
 
+async def _read[T](query: Callable[..., Awaitable[T]], *args: Any) -> T:
+    async with get_session() as s:
+        return await query(s, *args)
+
+
+async def _tasks(now: datetime) -> tuple[list[RoomTaskRow], dict[Actor, tuple[str, str, str]],
+                                         list[RoomTaskRow]]:
+    async with get_session() as s:
+        live = await repo.live_leases(s, now)
+        return live, await overview_repo.environments(s, live), await overview_repo.assigned_tasks(s)
+
+
 async def overview() -> Overview:
     now = utc_naive_now()
-    day = now - WINDOW
-    async with get_session() as s:
-        created = await overview_repo.created_since(s, day)
-        done = await overview_repo.done_since(s, now - timedelta(days=7))
-        seen = await overview_repo.last_seen(s, now - timedelta(days=7))
-        kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
-        live = await repo.live_leases(s, now)
-        environments = await overview_repo.environments(s, live)
-        registered = await registrations(s, now)
-        leases = [(actor(r.lease_holder, r.holder_session),
-                   ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
-                              responsible=redact_view(r.responsible) if r.responsible else None))
-                  for r in live]
-        assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
-                               responsible=redact_view(r.responsible))
-                    for r in await overview_repo.assigned_tasks(s)]
-        pairs = await repo.created_and_first_claim(s, now - timedelta(days=SLA_DAYS))
+    day, week = now - WINDOW, now - timedelta(days=7)
+    # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
+    # и ответ ждёт самое долгое из них, а не сумму.
+    created, done, seen, kinds, registered, pairs, (live, environments, assigned_rows) = await asyncio.gather(
+        _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
+        _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
+        _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
+        _tasks(now))
+    leases = [(actor(r.lease_holder, r.holder_session),
+               ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                          responsible=redact_view(r.responsible) if r.responsible else None))
+              for r in live]
+    assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                           responsible=redact_view(r.responsible))
+                for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned)
     for person in people:
         env = environments.get(actor(person.agent, person.session))

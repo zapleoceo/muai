@@ -1,17 +1,15 @@
 """Последние изменения личных карточек Офиса на рабочем столе владельца."""
 from __future__ import annotations
 
+from contextlib import aclosing
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
-from sqlalchemy import and_, case, select
-from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
+from dashboard.console import activity_repo
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
 LIMIT = 35
@@ -82,43 +80,34 @@ def _preview(value: str | None) -> str | None:
 
 
 async def activity_view() -> ActivityView:
-    rules = load_rules()
-    # Не читаем переписку, учётные записи и payload. События удалённых
-    # карточек без пары (room, task_id) не должны вести в чужую карточку.
-    query = (
-        select(Task, Event.id, Event.at, Event.kind, Event.agent, Event.session,
-               case((Event.kind == "progress", Event.text)))
-        .join(Event, and_(Event.room == Task.room, Event.task_id == Task.task_id))
-        .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
-        .where(Event.room == office_room(), Event.kind.in_(tuple(LABELS)))
-        .order_by(Event.at.desc(), Event.id.desc())
-        .execution_options(yield_per=64)
-    )
+    rules, room = load_rules(), office_room()
+    # Не читаем переписку, учётные записи и payload. Область считаем один раз на карточку
+    # и читаем журнал только личных: рабочих событий большинство, раньше каждое из них
+    # проходило через соединение с карточкой и проверку области.
     items: list[ActivityItem] = []
     latest = {}
     async with get_session() as db:
-        rows = await db.stream(query)
-        try:
-            async for task, ident, at, kind, agent, session, body in rows:
-                if area_of(task, rules) != PERSONAL:
-                    continue
+        tasks = {task.task_id: task for task in await activity_repo.room_tasks(db, room)
+                 if area_of(task, rules) == PERSONAL
+                 # Не подменяем идентификатор в ссылке на другую задачу после маскировки.
+                 and redact_view(task.task_id) == task.task_id}
+        if not tasks:
+            return ActivityView(generated_at=datetime.now(UTC), items=[])
+        async with aclosing(activity_repo.task_events(db, room, tasks, LABELS)) as events:
+            async for ident, at, kind, task_id, agent, session, body in events:
                 text = _clean(body)
                 if kind == "progress" and not text:
                     continue
-                # Не подменяем идентификатор в ссылке на другую задачу после маскировки.
-                if redact_view(task.task_id) != task.task_id:
-                    continue
                 agent, session = _clean(agent), _clean(session)
                 signature = (kind, agent, session, text)
-                if latest.get(task.task_id) == signature:
+                if latest.get(task_id) == signature:
                     continue
-                latest[task.task_id] = signature
+                latest[task_id] = signature
+                task = tasks[task_id]
                 items.append(ActivityItem(
-                    id=ident, at=at.replace(tzinfo=UTC), room=task.room, task_id=task.task_id,
-                    title=_preview(_clean(task.title)) or task.task_id, kind=kind,
+                    id=ident, at=at.replace(tzinfo=UTC), room=room, task_id=task_id,
+                    title=_preview(_clean(task.title)) or task_id, kind=kind,
                     label=LABELS[kind], agent=agent, session=session, text=_preview(text)))
                 if len(items) == LIMIT:
                     break
-        finally:
-            await rows.close()
     return ActivityView(generated_at=datetime.now(UTC), items=items)

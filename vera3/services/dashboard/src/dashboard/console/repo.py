@@ -30,7 +30,9 @@ async def created_and_first_claim(
     """Боевые задачи окна: без отменённых (дубли) и проекта Sandbox."""
     claims = (select(RoomTaskEventRow.room, RoomTaskEventRow.task_id,
                      func.min(RoomTaskEventRow.at).label("at"))
-              .where(RoomTaskEventRow.kind == "claimed")
+              # Задачи окна созданы не раньше since, значит и приняты не раньше: без этой
+              # границы подзапрос сводил все захваты за всю историю журнала.
+              .where(RoomTaskEventRow.kind == "claimed", RoomTaskEventRow.at >= since)
               .group_by(RoomTaskEventRow.room, RoomTaskEventRow.task_id).subquery())
     q = (select(RoomTaskRow.created_at, claims.c.at)
          .outerjoin(claims, (claims.c.room == RoomTaskRow.room)

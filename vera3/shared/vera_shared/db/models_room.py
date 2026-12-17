@@ -31,6 +31,7 @@ class RoomMessageRow(Base):
     __table_args__ = (
         UniqueConstraint("room", "message_id", name="uq_room_messages_message_id"),
         Index("ix_room_messages_room_id", "room", "id"),
+        Index("ix_room_messages_created_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
@@ -144,6 +145,7 @@ class RoomTaskEventRow(Base):
                         name="ck_room_task_events_source_kind"),
         Index("ix_room_task_events_task", "room", "task_id", "id"),
         Index("ix_room_task_events_kind_at", "kind", "at"),
+        Index("ix_room_task_events_at", "at"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)

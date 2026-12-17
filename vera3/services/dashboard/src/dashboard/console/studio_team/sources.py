@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -10,41 +11,39 @@ from vera_shared import control
 from vera_shared.db.engine import get_session
 
 from dashboard.console import studio_broker
-from dashboard.console.inbox.sources import whatsapp_state
+from dashboard.console.connectors import connector_list
 from dashboard.console.overview import overview
 from dashboard.console.queue_view import queue_view
 from dashboard.console.sla import sla_view
 from dashboard.console.studio_team import repo
-from dashboard.source_registry import CATALOG
-from dashboard.source_state import PROVIDERS, state_of
+from dashboard.source_registry import BY_KEY
+
+# Те же группы, что у Офиса (static/js/connector-states.js): иначе плитка «Источники»
+# на столе и экран «Коннекторы» по-разному считали бы сбои.
+CONNECTED = frozenset({"connected", "partial", "online", "boards"})
+ATTENTION = frozenset({"expired", "error", "partial", "unknown", "stale", "disconnected", "pairing"})
+HOW = {"listener": BY_KEY["voice"].how, "whatsapp": "Приёмник на сервере, личный аккаунт",
+       "zalo": "Официальный аккаунт Zalo (OA)"}
+
+
+def source_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Только состояние для чтения: ни ссылок входа, ни счётчиков аккаунтов."""
+    key, state = row["key"], row.get("state") or "unknown"
+    return {"key": key, "id": row.get("id"), "title": row["title"], "state": state,
+            "connected": state in CONNECTED, "broken": state in ATTENTION - CONNECTED,
+            "how": BY_KEY[key].how if key in BY_KEY else HOW.get(key, ""),
+            "last_seen": row.get("last_seen") or row.get("last_received")}
 
 
 async def inputs() -> list[dict[str, Any]]:
-    result = []
-    for source in CATALOG:
-        if source.key in PROVIDERS:
-            state = await state_of(source.key)
-            result.append(
-                {
-                    "title": source.title,
-                    "key": source.key,
-                    "connected": state.connected,
-                    "how": "Состояние подключения недоступно" if state.broken else source.how,
-                    "broken": state.broken,
-                }
-            )
-    connected, detail = await whatsapp_state()
-    result.append({"title": "WhatsApp", "key": "whatsapp", "connected": connected,
-                   "how": detail, "broken": connected is None})
-    return result
+    """Список Офиса → Коннекторы: у Веры и Офиса один реестр источников."""
+    return [source_row(row) for row in await connector_list()]
 
 
 async def runtime() -> dict[str, Any]:
-    return {
-        "paused": await control.is_backfill_paused(),
-        "hourly": await control.get_backfill_max_per_hour(),
-        "sources": await inputs(),
-    }
+    paused, hourly, sources = await asyncio.gather(
+        control.is_backfill_paused(), control.get_backfill_max_per_hour(), inputs())
+    return {"paused": paused, "hourly": hourly, "sources": sources}
 
 
 async def hub() -> dict[str, Any]:

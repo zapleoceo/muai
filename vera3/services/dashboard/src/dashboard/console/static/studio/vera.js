@@ -1,12 +1,8 @@
 /** Вера: источники и загрузка истории, параметры обработки, хаб MCP, его вызовы, подключённые проекты. */
 import {h,box,span,sub,button,icon,modal,api,form,toast,input,label,select,stamp,empty} from "./ui.js";
+import {connectorLabel,connectorTone} from "../js/connector-states.js";
+import {callStatus,lastCallNote,serverStatus as connectionStatus} from "./hub-status.js";
 
-function connectionStatus(server){
-  if(!server.enabled)return span("Отключён","tag");
-  if(!server.health_at||!server.health||server.health==="unknown")return span("Нет проверки","tag");
-  const ok=["healthy","ok"].includes(server.health);
-  return span(ok?"Доступен":server.health,"tag "+(ok?"ok":"warn"));
-}
 function connectedProjects(endpoints){
   const projects=new Map();
   for(const server of endpoints){
@@ -75,8 +71,9 @@ export async function veraView(ctx,section){
     return box("pad",h("h1",{},"Источники Веры"),
       box("tile row wrap",span(icon("clock",22),"app-symbol vera"),box("copy",h("b",{},"Загрузка истории"),sub((data.paused?"На паузе":"Включена")+" · "+hourlyLimit(data.hourly))),
         button(data.paused?"Возобновить":"Приостановить",()=>backfill(ctx,data),"plain",data.paused?"play":"pause")),
-      data.sources.length>0&&box("source-grid",...data.sources.map(s=>box("tile stack",box("row between",h("h3",{},s.title),span(s.broken?"Сбой":s.connected?"Подключён":"Отключён","tag "+(s.broken?"warn":s.connected?"ok":""))),sub(s.how)))),
-      !data.sources.length&&empty("В реестре нет источников с проверкой состояния."),
+      sub("Тот же список, что в Офисе → Коннекторы. Подключение и отключение — там."),
+      data.sources.length>0&&box("source-grid",...data.sources.map(s=>box("tile stack",box("row between",h("h3",{},s.title),span(connectorLabel(s.state),"tag "+connectorTone(s.state))),sub([s.how,s.last_seen&&"Сигнал · "+stamp(s.last_seen)].filter(Boolean).join(" · "))))),
+      !data.sources.length&&empty("Нет коннекторов."),
       button("Коннекторы",()=>ctx.open("connectors"),"primary","links"),
       button("Все входящие",()=>ctx.open("inbox"),"plain","jobs"),
       button("Открыть хаб MCP",()=>ctx.open("hub"),"text","links"));
@@ -86,7 +83,7 @@ export async function veraView(ctx,section){
   const log=section==="hublog",q=input(log?"Клиент, метод, инструмент":"Проект, сервер или протокол",{type:"search"}),list=box("stack");
   function paint(){
     const rows=(log?events:endpoints).filter(x=>JSON.stringify(x).toLowerCase().includes(q.value.trim().toLowerCase()));
-    list.replaceChildren(...rows.map(x=>log?box("record",box("copy",h("b",{},[x.agent,x.tool||x.method].join(" → ")),sub([stamp(x.created_at),x.project,x.upstream].filter(Boolean).join(" · "))),span(x.status,"tag"),sub((x.duration_ms??"—")+" мс")):
+    list.replaceChildren(...rows.map(x=>log?box("record",box("copy",h("b",{},[x.agent,x.tool||x.method].join(" → ")),sub([stamp(x.created_at),x.project,x.upstream].filter(Boolean).join(" · "))),callStatus(x.status),sub((x.duration_ms??"—")+" мс")):
       box("record",icon("links"),box("copy",h("b",{},x.title||x.slug),sub(x.project+"/"+x.slug+" · "+x.transport+" · "+(x.tool_count??"—")+" инстр.")),sub(stamp(x.health_at)),connectionStatus(x))));
     if(!rows.length)list.append(empty("Нет записей"));
   }
@@ -94,5 +91,6 @@ export async function veraView(ctx,section){
   return box("pad",h("h1",{},log?"Вызовы хаба":"Хаб MCP"),
     !log&&sub("Серверов включено · "+endpoints.filter(x=>x.enabled).length+" из "+endpoints.length+" · Клиентов · "+members.length),
     !log&&h("details",{class:"tile"},h("summary",{},"Клиенты и разрешённые подключения"),...members.map(m=>box("record",box("copy",h("b",{},m.name),sub((m.allow||[]).join?.(", ")||"Нет подключений"),sub(stamp(m.last_seen_at))),span(m.enabled?"Включён":"Выключен","tag")))),
+    log&&box("note",lastCallNote(events,members,stamp)),
     sub(log?"Последние 150 вызовов без аргументов и ответов":"Инвентаризация хаба Веры. У сотрудников департамента отдельные настройки доступа."),q,list);
 }
