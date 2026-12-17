@@ -84,7 +84,9 @@ def test_bidv_reference_not_amount_identifies_repeat(parse):
     first, = parse("Reference number: TEST-001 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
     copy, = parse("Reference number: TEST-001 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
     other, = parse("Reference number: TEST-002 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
+    blank, = parse("Reference number: " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
     assert first["proof"] and first["proof"] == copy["proof"] != other["proof"]
+    assert not blank["proof"]
 
 def test_false_currency_does_not_renumber_saved_records(parse):
     rows = parse("Transaction 2026 đến 2027. Списано 30 USD")
