@@ -61,6 +61,7 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     raw, _ = await chat_async(messages=[{"role": "system", "content": prompt},
                                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                               capability="chat:fast", workflow="inbox-dispatch", event_id=rows[0]["id"],
+                              free_model="gemini/gemini-3.5-flash-lite" if routing is not None else None,
                               max_tokens=3600, temperature=0, resume_job_id=job, poll_deadline_s=budget)
     items = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["items"]
     out = {item["id"]: item for item in items}
@@ -91,7 +92,8 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
         if previous and (previous.get("task_id") or (not task_id and
                         (previous["decision"] != "pending" or decision == "pending"))):
             return previous
-        timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction") if previous and k in previous}
+        timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback")
+                  if previous and k in previous}
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
                                                       "task_id": task_id, "at": st.clock(), **facts, **timing})
 
