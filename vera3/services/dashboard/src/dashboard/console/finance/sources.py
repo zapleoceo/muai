@@ -333,7 +333,7 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
                 ref = REFERENCE.search(before.split("\n")[-1])
             if receipt and index == receipt[0]:
                 bank_ref = BIDV_REFERENCE.search(body, 0, match.start())
-                reference = f"bidv:{bank_ref[1]}" if bank_ref else ""
+                reference = f"bidv:{bank_ref[1]}" if bank_ref and any(c.isdigit() for c in bank_ref[1]) else ""
             else:
                 reference = ref[1] if ref else str(meta.get("transaction_id") or "").strip()
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
