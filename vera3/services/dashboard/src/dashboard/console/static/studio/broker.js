@@ -160,6 +160,14 @@ async function jobList(ctx) {
   if (cursors.at(-1)) params.set("cursor",cursors.at(-1));
   const path = "studio/jobs"+(params.size ? "?"+params : "");
   const data = params.size ? await api(path) : await ctx.load(path);
+  if (!status && !term.trim() && cursors.length === 1 && !data.next_cursor && !data.more && !data.jobs.length) {
+    return box("stack", box("tile stack",
+      h("h2",{},"В Vera Studio ещё нет запусков"),
+      sub("Здесь появятся задания, которые профили Vera Studio отправят в AIbroker. Общая очередь всех проектов здесь недоступна."),
+      sub("Сводка по проектам доступна в разделе «Расходы» после входа в AIbroker."),
+      box("row wrap",button("Открыть расходы",()=>ctx.open("broker","usage"),"plain","broker"),
+        button("Обновить",()=>ctx.reload(),"text","refresh"))));
+  }
   const q = input("№, агент или модель",{type:"search","aria-label":"Поиск запусков на странице",value:term});
   const filter = menu("Статус запуска",[["","Все статусы"], ...Object.entries(statuses)],status);
   function change(value) {
@@ -238,12 +246,19 @@ async function assignments(ctx){
       box("note","Сохранится новая версия сотрудника. Процессы с его участием нужно будет проверить и пересохранить.")));
   }
   const agents=data.agents;
+  if (!agents.length) {
+    return box("pad",h("h1",{},"Назначения моделей"),
+      box("tile stack",h("h2",{},"Нет профилей Vera Studio"),
+        sub("Модель назначается профилю Vera Studio. Действующие исполнители Офиса видны в разделе «Участники» и не получают профиль автоматически."),
+        box("row wrap",button("Создать профиль",()=>editAgent(ctx),"primary","plus"),
+          button("Участники",()=>ctx.open("team","people"),"plain","team"))));
+  }
   return box("pad",h("h1",{},"Модели сотрудников"),
     sub("Назначения Веры · "+eligible.length+" доступных моделей по подписке"),
     box("",...agents.map(a=>{
       const ok=eligible.some(m=>m.id===a.model);
-      return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.open("people")},
+      return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.open("team","people")},
         box("copy",h("b",{},a.name),sub(a.model)),span(!a.active?"Черновик":ok?"Доступна":"Недоступна","tag "+(!a.active?"":ok?"ok":"warn")),icon("edit",16));
-    }),!agents.length&&empty("Сначала создайте сотрудников в приложении «Агенты».")),
-    button("Открыть каталог",()=>ctx.open("models"),"text","zones"));
+    })),
+    button("Открыть каталог",()=>ctx.open("broker","models"),"text","zones"));
 }

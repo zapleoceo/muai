@@ -1810,3 +1810,35 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     await page.wait_for_url("**#sources")
     assert not problems
     await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_empty_broker_sections(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(STUDIO, "team", {**STUDIO["team"], "agents": [], "plans": []})
+    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [], "more": False})
+    page, errors = await open_console(chromium, served, width, "#assignment")
+    writes = []
+    page.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
+    try:
+        app = window(page, "broker")
+        content = app.locator(".content")
+        await content.get_by_text("Нет профилей Vera Studio").wait_for()
+        assert "исполнители Офиса" in await content.inner_text()
+        await shot(page, f"{width}-broker-no-profiles")
+        await content.get_by_role("button", name="Создать профиль").click()
+        panel = app.locator(".inspector")
+        await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
+        await panel.get_by_label("Закрыть карточку").click()
+        await content.get_by_role("button", name="Участники", exact=True).click()
+        await window(page, "team").get_by_role("heading", name="Участники", exact=True).first.wait_for()
+        await go(page, "broker", "jobs")
+        await content.get_by_text("В Vera Studio ещё нет запусков").wait_for()
+        assert not await content.locator(".br-stats, a[href*='/dashboard']").count()
+        assert "На странице" not in await content.inner_text()
+        assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+        await shot(page, f"{width}-broker-no-jobs")
+        await content.get_by_role("button", name="Открыть расходы").click()
+        await content.get_by_role("heading", name="Расходы API", exact=True).wait_for()
+        assert not writes and not errors
+    finally:
+        await page.context.close()
