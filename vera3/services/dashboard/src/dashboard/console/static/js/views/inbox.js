@@ -2,21 +2,34 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { patchChildren } from "../patch.js";
-import { when } from "../format.js";
+import { parseUtc, when } from "../format.js";
 import { icon } from "../../studio/ui.js";
 import { decisions, inboxItem } from "./inbox-item.js";
 
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
 const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
 
+const WAITING_HINT = "Карточки Офиса в ожидании: внешний ответ, контрольный срок, пауза или вопрос к тебе. " +
+  "Только вопросы к тебе — «Ждут меня» на рабочем столе.";
+const STALE_MS = 6 * 3600 * 1000;
+
+function freshness(source) {
+  if (!source.count_24h && !source.last_at) return {text:"Нет событий за сутки", empty:true};
+  if (!source.last_at) return {text:"Время последнего неизвестно", empty:!source.count_24h};
+  const stale = Date.now() - parseUtc(source.last_at).getTime() > STALE_MS;
+  return {text:(stale ? "Последнее " : "") + when(source.last_at), stale, empty:!source.count_24h};
+}
+
 function sourceTile(source, select, active) {
   const state = source.connected === null ? "unknown" : source.connected ? "online" : "offline";
   const status = source.id === "voice" && source.connected ? "На связи" : {online:"Подключён", offline:"Отключён", unknown:"Статус неизвестен"}[state];
+  const fresh = freshness(source);
   const b = button(h("span", {class:"inbox-source-name"}, source.title), () => select(active ? "" : source.id),
-    {"aria-pressed":String(active), class:"inbox-source", "data-state":state});
+    {"aria-pressed":String(active), class:"inbox-source", "data-state":state,
+      "data-empty":String(!!fresh.empty), "data-stale":String(!!fresh.stale),
+      title:fresh.stale ? "Больше 6 часов без новых событий" : fresh.empty ? "За 24 часа событий не было" : null});
   b.append(h("strong", {title:"Входящих за 24 часа"}, String(source.count_24h)),
-    h("span", {class:"inbox-state"}, status),
-    h("span", {}, source.last_at ? when(source.last_at) : "За сутки нет"));
+    h("span", {class:"inbox-state"}, status), h("span", {}, fresh.text));
   return b;
 }
 
@@ -43,27 +56,18 @@ export function inboxView(root, ctx) {
     oninput:() => reset(280)});
   const sources = div("sources");
   const sourceDetail = div("source-detail");
-  const toggle = button("Показать все", () => {
-    const expanded = sources.classList.toggle("expanded");
-    toggle.textContent = expanded ? "Свернуть" : "Показать все";
-    toggle.setAttribute("aria-expanded", String(expanded));
-  }, {class:"ghost", "aria-expanded":"false"});
-  function checkWidth() {
-    toggle.hidden = !sources.classList.contains("expanded") && sources.scrollWidth <= sources.clientWidth;
-  }
-  new ResizeObserver(checkWidth).observe(sources);
   const automation = h("details", {class:"inbox-automation"});
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
     source = decision = search.value = owners.value = "";
-    sources.scrollLeft = filters.scrollLeft = 0;
+    filters.scrollLeft = 0;
     reset();
   }, {class:"ghost", hidden:true});
   const header = div("header", h("h1", {}, "Входящие"),
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
   channels.append(div("heading", h("h2", {}, "Источники за сутки"),
-    button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"}), toggle), sources, sourceDetail, automation);
+    button("Коннекторы", () => ctx.open("connectors"), {class:"ghost"})), sources, sourceDetail, automation);
   root.replaceChildren(div("screen", header, notice, totals, modes, channels,
     div("search", icon("search", 17), search, owners, resetAll), filters, list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
@@ -115,10 +119,11 @@ export function inboxView(root, ctx) {
   function draw(updateSources) {
     const {counts} = data;
     const titles = new Map(data.sources.map(s => [s.id, s.title]));
-    const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key] ?? 0)), title),
-      () => selectDecision(key), {"aria-pressed":String(decision === key), "data-filter":key});
+    const total = (title, key, hint) => button(h("span", {}, h("strong", {}, String(counts[key] ?? 0)), title),
+      () => selectDecision(key), {"aria-pressed":String(decision === key), "data-filter":key, title:hint});
+    // «Ждут меня» на столе — только вопросы к владельцу; здесь все карточки в ожидании, поэтому другое слово.
     patchChildren(totals, [total("Новые", "unclaimed"), total("В работе", "working"),
-      total("Ждут", "waiting"), total("Проблемы", "stuck")]);
+      total("В ожидании", "waiting", WAITING_HINT), total("Проблемы", "stuck")]);
     const mode = isTasks() ? "open" : decision === "history" ? "history" : "";
     patchChildren(modes, [["","Лента"], ["open","Открытые · "+counts.open], ["history","История"]].map(([id,label]) =>
       button(label, () => {
@@ -145,10 +150,7 @@ export function inboxView(root, ctx) {
   function drawSources() {
     const active = data.sources.find(s => s.id === source);
     const mode = data.automation;
-    const left = sources.scrollLeft;
     sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id)));
-    sources.scrollLeft = left;
-    checkWidth();
     sourceDetail.replaceChildren(...(active ? [sourceInfo(active, ctx.open)] : []));
     automation.replaceChildren(h("summary", {}, icon("settings", 15),
       mode.enabled ? "Диспетчер разбирает входящие" : "Авторазбор выключен"), h("p", {}, mode.detail));
