@@ -178,7 +178,7 @@ async def chat_async_via_broker(
     model: str | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
-    free_model: str | None = None,
+    free_only: bool = False,
     interactive: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
@@ -195,10 +195,8 @@ async def chat_async_via_broker(
                             response_format)
     if interactive:
         payload["priority"] = "interactive"
-    if free_model:
-        if model:
-            raise ValueError("Supply either model or free_model")
-        payload.update(model=free_model, key_tier="free")
+    if free_only:
+        payload["key_tier"] = "free"
     ceiling = poll_deadline_s if poll_deadline_s else JOB_POLL_DEADLINE_S
     c = await _client()
 
