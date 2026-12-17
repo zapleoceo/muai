@@ -82,6 +82,15 @@ async def test_two_owners_and_no_double_count(sqlite_db, bank):
         assert len(view["accounts"]) == 2
         assert view["totals"][-2:] == [None, "-5.00"]
         assert all(a["estimated"][-2:] == [True, False] for a in view["accounts"])
+        history_url = "/console/api/finance/history?month=2026-01"
+        common = (await c.get(history_url)).json()
+        assert not common["items"] and len(common["archive"]) == 4
+        assert len({row["account"] for row in common["archive"]}) == 2
+        assert {row["status"] for row in common["archive"]} == {"hold", "transfer_hint"}
+        assert all("balance" not in row for row in common["archive"])
+        assert common["extracts"] == result.json()["extracts"]
+        assert (await c.get(history_url)).json() == common
+        assert not (await c.get("/console/api/finance/history?month=2026-02")).json()["archive"]
         assert not await st.rows(ledger.STORE)
         assert len(bank) == 6
 
