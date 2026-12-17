@@ -28,3 +28,12 @@
 - Откат миграции: `DROP TABLE device_locations, device_tokens`.
 
 Проверка — только вымышленные координаты: `tests/unit/test_gateway_locations.py`.
+
+## Карта и история в пульте
+
+Страница `/locations` (`dashboard/locations_routes.py`, `locations_page`) — только владельцу: без сессии редирект на `/login`,
+данные до проверки не читаются. `device_rows` отдаёт устройства с последней точкой, `day_points` — точки за сутки
+(`dashboard/locations_repo.py`). `locations_body` и `track_svg` (`dashboard/locations_view.py`) рисуют карточки
+и схему маршрута SVG в рамке точек. Внешних карт и тайлов нет: координаты не уходят третьим лицам. Это схема,
+не географическая карта; подложку добавим только по решению владельца.
+
