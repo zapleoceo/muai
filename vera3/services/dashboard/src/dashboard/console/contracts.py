@@ -88,6 +88,7 @@ class QuestionView(BaseModel):
 
 
 class TaskCard(BaseModel):
+    question_close_version: int | None = None
     item: QueueItem
     note: str | None
     responsible: str | None
