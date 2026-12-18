@@ -7,6 +7,7 @@ import re
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from vera_shared.office import images, intake
+from vera_shared.office.task_intake import submit
 from vera_shared.office.acl import DASHBOARD_UPLOAD_PRINCIPAL, DASHBOARD_UPLOAD_RECEIVER
 from vera_shared.office.file_repository import StorageFull
 from vera_shared.office.intake_common import IntakeBusy, IntakeConflict
@@ -91,13 +92,13 @@ async def _save(key: str, mime: str, payload: bytes) -> JSONResponse:
     try:
         # Fail fast for invalid images without leaving a pending intake.
         images.verify_image(payload, mime, digest)
-        created = await intake.create_task(
+        created = await submit(
             DASHBOARD_UPLOAD_PRINCIPAL,
-            f"dashboard-file:{key}",
-            _TITLE,
-            _BODY,
-            {"channel": "owner_dashboard"},
-            {"channel": "room", "chat": DASHBOARD_UPLOAD_RECEIVER},
+            key=f"dashboard-file:{key}",
+            title=_TITLE,
+            body=_BODY,
+            origin={"channel": "owner_dashboard"},
+            result_recipient={"channel": "room", "chat": DASHBOARD_UPLOAD_RECEIVER},
             attachments=[{"type": "document", "file_id": key, "mime": mime,
                           "size": len(payload), "sha256": digest}],
         )

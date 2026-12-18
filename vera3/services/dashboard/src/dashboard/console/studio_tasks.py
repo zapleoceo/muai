@@ -10,9 +10,10 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from vera_shared.office.intake_common import office_room
+from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.redact_view import redact_view
-from vera_shared.room.task_open import open_task
+from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.task_intake import submit
 
 from dashboard.console import actions, routes, session
 from dashboard.console.contracts import TaskCard
@@ -56,12 +57,15 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
         description = title + " " + goal
         role = selection.direct_role(description)
         target, recipient, why = await selection.select_executor(body.project, role, description)
-        row, created = await open_task(room=room, task_id=task_id, agent="office_dashboard", title=title,
-                                      project=body.project, priority=body.priority, paths=None,
-                                      auto_pickup=False, next_action=goal, responsible=target)
-        if not created and (row["created_by"], row["title"], row["project"], row["priority"],
-                            row["next_action"]) != ("office_dashboard", title, body.project, body.priority, goal):
-            raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь")
+        try:
+            made = await submit(
+                OfficePrincipal(name="office_dashboard", project=body.project), key=task_id,
+                title=title, body=goal, origin={"channel": "console"},
+                result_recipient={"channel": "console"}, task_id=task_id,
+                priority=body.priority, assignee=target)
+        except IntakeConflict as exc:
+            raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь") from exc
+        created = made["created"]
         if created and recipient:
             await selection.request_pickup(task_id, target, recipient)
         if not prior:
