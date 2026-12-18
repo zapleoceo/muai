@@ -163,9 +163,10 @@ async function jobList(ctx) {
   if (!status && !term.trim() && cursors.length === 1 && !data.next_cursor && !data.more && !data.jobs.length) {
     return box("stack", box("tile stack",
       h("h2",{},"В Vera Studio ещё нет запусков"),
-      sub("Здесь появятся задания, которые профили Vera Studio отправят в AIbroker. Общая очередь всех проектов здесь недоступна."),
+      sub("Здесь появятся задания, которые профили Vera Studio отправят в AIbroker. Запросы всех проектов — в «Управлении», вкладка «Запросы»."),
       sub("Сводка по проектам доступна в разделе «Расходы» после входа в AIbroker."),
       box("row wrap",button("Открыть расходы",()=>ctx.open("broker","usage"),"plain","broker"),
+        button("Запросы всех проектов",()=>ctx.open("broker","broker-admin",{key:"runs"}),"plain","jobs"),
         button("Обновить",()=>ctx.reload(),"text","refresh"))));
   }
   const q = input("№, агент или модель",{type:"search","aria-label":"Поиск запусков на странице",value:term});
@@ -196,7 +197,8 @@ async function jobList(ctx) {
   }
   q.oninput = render;
   render();
-  return box("stack",sub("Только Vera Studio"),
+  return box("stack",box("row between wrap",sub("Только Vera Studio"),
+    button("Запросы всех проектов",()=>ctx.open("broker","broker-admin",{key:"runs"}),"text","jobs")),
     box("cols",q,filter), box("row between wrap",total,button("Сбросить",()=>change(""),"text","refresh")),summary,list,
     box("row between wrap",cursors.length>1 && button("Назад",()=>{cursors.pop();ctx.refresh("broker");},"plain"),
       sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
