@@ -18,7 +18,7 @@ from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
-from dashboard.console.finance import bybit_worker, mono_sync
+from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
@@ -60,10 +60,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.bybit_wake = asyncio.Event()
     bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
     mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
+    fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield
     finally:
+        await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
         await stop_scheduler(bybit_task)
         await stop_scheduler(inbox_task)
