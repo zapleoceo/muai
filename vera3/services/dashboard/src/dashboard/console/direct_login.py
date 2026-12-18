@@ -15,7 +15,13 @@ from html import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from dashboard.auth import OWNER_ID, get_bot_username, read_signed, sign, verify_telegram_auth
+from dashboard.auth import (
+    OWNER_ID,
+    get_bot_username,
+    read_signed,
+    sign,
+    verify_telegram_auth,
+)
 from dashboard.console import session
 
 router = APIRouter()
