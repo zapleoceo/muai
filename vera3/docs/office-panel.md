@@ -120,6 +120,14 @@
 - `dima.veranda.my/console-sso` и `/console/login` на старом хосте только перенаправляют на
   `my.zapleo.com/login`.
 
+Расход Брокера в пульте тоже не держится на виджете: `broker_usage`
+(`GET /console/api/studio/broker/usage`) ходит в Брокер сервер-сервер с `X-Console-Key`
+(`BROKER_MANAGEMENT_KEY`) на `/management/usage`; `owner-usage.js` берёт отчёт у неё, а старый путь
+с cookie `aib.zapleo.com` остаётся запасным, пока Брокер не отдаёт этот маршрут. Нужна правка в
+AIbroker (маршрут `/management/usage` со скоупом `usage:read`); до неё запасной путь работает,
+пока у владельца есть сессия Брокера, а после `/setdomain` для aib.zapleo.com виджет Брокера, если он
+на том же боте, не войдёт.
+
 Админка Веранды от домена бота не зависит (проверка 18.12, только чтение). На сервере
 Веранды (`veranda`) по `/var/www` и `/etc/nginx` нет ни `telegram-widget`, ни
 `telegram-login`, ни `Dimondra`, ни `setdomain`; в `D:\Projects\Veranda Cafe` и

@@ -297,3 +297,37 @@ async def test_dashboard_session_comes_from_console_bridge_once(sqlite_db, monke
     async with browser(dashboard_app) as fresh:
         page = await fresh.get("/sources/telegram/connect")
     assert "dashboard-login?next=/sources/telegram/connect" in page.text
+
+
+async def test_broker_usage_is_fetched_server_side_with_management_key(sqlite_db, monkeypatch):
+    """Расход в пульте берёт сервер ключом управления, а не cookie Брокера в браузере."""
+    import dashboard.console.broker_management as bm
+    key = "ab" * 32
+    monkeypatch.setenv("BROKER_MANAGEMENT_KEY", key)
+    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com")
+    seen: list[httpx.Request] = []
+    report = {"scope": "owner", "currency": "USD", "total": {}}
+
+    def broker(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=report) if "bad" not in str(request.url) else httpx.Response(404)
+
+    original = bm._client
+
+    def mocked() -> httpx.AsyncClient:
+        configured = original()  # проверка ключа и адреса настоящая
+        return httpx.AsyncClient(base_url=str(configured.base_url), headers=configured.headers,
+                                 transport=httpx.MockTransport(broker))
+
+    monkeypatch.setattr(bm, "_client", mocked)
+    async with client(console_app()) as c:
+        ok = await c.get("/console/api/studio/broker/usage?from=2026-12-01&to=2026-12-08")
+        assert ok.status_code == 200 and ok.json() == report, ok.text
+        assert "no-store" in ok.headers["cache-control"]
+        assert seen[0].url.path == "/management/usage" and seen[0].url.params["from"] == "2026-12-01"
+        assert seen[0].headers["x-console-key"] == key and "cookie" not in seen[0].headers
+        report["scope"] = "project"
+        assert (await c.get("/console/api/studio/broker/usage")).status_code == 503
+        assert (await c.get("/console/api/studio/broker/usage?from=junk")).status_code == 422
+    async with client(console_app(), signed_in=False) as anon:
+        assert (await anon.get("/console/api/studio/broker/usage")).status_code == 401
