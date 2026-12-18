@@ -6,6 +6,8 @@ from dashboard.console.inbox import feed, repo, store
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.inbox import parity as inbox_parity
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxCandidate
 from vera_shared.inbox.sources import EventsSource
@@ -29,7 +31,8 @@ async def _seed(db) -> None:
                                  kv_receipt={**body, "id": str(n)}, steps=[]))
     rows.append(Kv(kind="inbox_job", id="4", body={"id": "4", "state": "specialist", "at": "x"}))
     rows.append(InboxItemRow(source_kind="event", source_ref="4", status="deciding",
-                             job_state="specialist", kv_job={"id": "4", "state": "specialist"}, steps=[]))
+                             job_state="specialist", kv_job={"id": "4", "state": "specialist", "at": "x"},
+                             steps=[]))
     studio = {"decision": "action", "task_id": "studio-x", "reason": "Прямое поручение", "id": "studio-x"}
     rows.append(Kv(kind="inbox_receipt", id="studio-x", body=studio))
     rows.append(InboxItemRow(source_kind="system", source_ref="studio-x", status="decided",
@@ -81,21 +84,53 @@ async def test_repository_contract(sqlite_db):
     await inbox_repo.add_step(first, "model", "running")
     item = await inbox_repo.get("event", "10")
     assert item and item.status == "new" and [s["step"] for s in item.steps] == ["rules", "model"]
-    assert await inbox_repo.add_attempt(first, queue="agent.server-dispatcher", step=1, provider="p",
-                                        model="m", ms=900, outcome="timeout", error_kind="deadline") == 1
-    assert await inbox_repo.add_attempt(first, queue="agent.server-dispatcher", step=2, provider="q",
-                                        model="m2", ms=700, outcome="ok") == 2
-    assert [a["outcome"] for a in await inbox_repo.attempts(first)] == ["timeout", "ok"]
+    assert await inbox_attempts.add_attempt(first, queue="agent.server-dispatcher", step=1, provider="p",
+                                            model="m", ms=900, outcome="timeout", error_kind="deadline") == 1
+    assert await inbox_attempts.add_attempt(first, queue="agent.server-dispatcher", step=2, provider="q",
+                                            model="m2", ms=700, outcome="ok") == 2
+    assert [a["outcome"] for a in await inbox_attempts.attempts(first)] == ["timeout", "ok"]
+    with pytest.raises(LookupError):
+        await inbox_attempts.add_attempt(10**9, queue=None, step=None, provider=None, model=None,
+                                         ms=None, outcome="ok")
     assert [i.source_ref for i in await inbox_repo.recent(statuses=("new",))] == ["10"]
     with pytest.raises(LookupError):
         await inbox_repo.add_step(10**9, "rules", "done")
     await inbox_repo.admit(InboxCandidate(source_kind="system", source_ref="ci:1", cursor=0))
-    assert await inbox_repo.recent(changed_after=now + timedelta(hours=1)) == []
 
 
-async def test_parity_counts(sqlite_db):
+async def test_changes_cursor_reads_batch_larger_than_limit(sqlite_db):
+    base = utc_naive_now() - timedelta(minutes=10)
+    await add(sqlite_db, *(InboxItemRow(source_kind="event", source_ref=str(n), status="new", steps=[],
+                                        updated_at=base + timedelta(seconds=n)) for n in range(1, 8)))
+    seen, cursor = [], None
+    for _ in range(10):
+        items, cursor = await inbox_repo.changes(cursor, limit=3)
+        fresh = [i.source_ref for i in items if i.source_ref not in seen]
+        seen.extend(fresh)
+        if not fresh:
+            break
+    assert seen == [str(n) for n in range(1, 8)]
+    # Старое входящее, изменённое позже, приходит снова — уже с новым состоянием.
+    first = await inbox_repo.get("event", "1")
+    await inbox_repo.add_step(first.id, "model", "done", 800)
+    items, cursor = await inbox_repo.changes(cursor, limit=3)
+    assert [i.source_ref for i in items][-1] == "1" and items[-1].steps[-1]["step"] == "model"
+    items, _ = await inbox_repo.changes(cursor, limit=3)
+    assert all(i.source_ref == "1" for i in items)
+
+
+async def test_parity_keys_and_content(sqlite_db):
     await _seed(sqlite_db)
-    assert await inbox_repo.parity() == {
-        "inbox_receipt": {"kv": 4, "tables": 4, "matched": 4},
-        "inbox_job": {"kv": 1, "tables": 1, "matched": 1},
+    clean = {"differ": 0, "missing": 0, "extra": 0}
+    assert await inbox_parity.parity() == {
+        "inbox_receipt": {"kv": 4, "tables": 4, "matched": 4, **clean},
+        "inbox_job": {"kv": 1, "tables": 1, "matched": 1, **clean},
     }
+    await add(sqlite_db, Kv(kind="inbox_job", id="5", body={"id": "5", "state": "queued", "due": "x"}),
+              InboxItemRow(source_kind="system", source_ref="gone", kv_job={"state": "queued"}, steps=[]))
+    async with sqlite_db() as s:
+        row = await s.get(Kv, ("inbox_receipt", "1"))
+        row.body = {**row.body, "decision": "action"}
+    report = await inbox_parity.parity()
+    assert report["inbox_receipt"]["differ"] == 1
+    assert (report["inbox_job"]["missing"], report["inbox_job"]["extra"]) == (1, 1)

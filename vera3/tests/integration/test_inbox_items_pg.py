@@ -1,16 +1,17 @@
-"""PostgreSQL: миграции 090–091 — перенос KV, зеркало каждой записи, счётчики, экран в обоих режимах."""
+"""PostgreSQL: миграции 090-091 — перенос KV, зеркало записи и удаления, сверка, экран в обоих режимах."""
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
 import asyncpg
 import pytest
-from dashboard.console.inbox import feed, store
 from dashboard.console.studio_team import state as st
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.inbox import repo as inbox_repo
+from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.inbox import parity as inbox_parity
 from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
 
@@ -94,10 +95,18 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         await st.put("inbox_job", str(e4), {"state": "excluded", "at": "2026-12-01T10:00:00"})
         assert await conn.fetchval("SELECT status FROM inbox_items WHERE source_ref=$1", str(e4)) == "closed"
 
-        assert await inbox_repo.parity() == {
-            "inbox_receipt": {"kv": 3, "tables": 3, "matched": 3},
-            "inbox_job": {"kv": 4, "tables": 4, "matched": 4},
+        clean = {"differ": 0, "missing": 0, "extra": 0}
+        assert await inbox_parity.parity() == {
+            "inbox_receipt": {"kv": 3, "tables": 3, "matched": 3, **clean},
+            "inbox_job": {"kv": 4, "tables": 4, "matched": 4, **clean},
         }
+        await _legacy_and_lifecycle(conn, e4)
+        await _concurrent_attempts(int(first["id"]))
+
+        # Пульт читает TOKEN_SECRET при импорте; в интеграционном прогоне его задаём сами.
+        monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
+        from dashboard.console.inbox import feed, store
+
         answers = []
         for mode in store.MODES:
             monkeypatch.setenv("INBOX_STORE", mode)
@@ -107,3 +116,38 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
     finally:
         await conn.close()
         await close_engine()
+
+
+async def _legacy_and_lifecycle(conn: asyncpg.Connection, ident: int) -> None:
+    # Старые документы любой формы не откатывают запись KV и копируются как есть.
+    await st.put("inbox_receipt", str(ident), {"decision": "memory", "decision_ms": "abc", "at": "never",
+                                               "late": "maybe", "task_id": None, "reason": "x"})
+    row = await conn.fetchrow("SELECT decision_ms, sla_state, decided_at, status FROM inbox_items "
+                              "WHERE source_ref=$1", str(ident))
+    assert tuple(row) == (None, None, None, "decided")
+    await conn.execute("INSERT INTO console_studio_items(kind, id, body) VALUES ('inbox_job', '999999', '[1, 2]')")
+    assert await conn.fetchval("SELECT kv_job FROM inbox_items WHERE source_ref='999999'") == "[1, 2]"
+    # Удаление и смена ключа очищают старую копию.
+    await conn.execute("DELETE FROM console_studio_items WHERE kind='inbox_job' AND id='999999'")
+    assert await conn.fetchval("SELECT kv_job FROM inbox_items WHERE source_ref='999999'") is None
+    await conn.execute("UPDATE console_studio_items SET id='studio-moved' WHERE kind='inbox_receipt' AND id=$1",
+                       str(ident))
+    old = await conn.fetchrow("SELECT kv_receipt, status FROM inbox_items WHERE source_ref=$1", str(ident))
+    assert old["kv_receipt"] is None and old["status"] == "closed"
+    assert await conn.fetchval("SELECT kv_receipt IS NOT NULL FROM inbox_items WHERE source_ref='studio-moved'")
+    await conn.execute("UPDATE console_studio_items SET kind='inbox_note' WHERE kind='inbox_receipt' AND id='studio-moved'")
+    assert await conn.fetchval("SELECT kv_receipt FROM inbox_items WHERE source_ref='studio-moved'") is None
+    # Разошедшуюся копию находит сверка и чинит inbox_items_resync().
+    await conn.execute("UPDATE inbox_items SET kv_receipt = NULL WHERE source_ref='studio-abc'")
+    assert (await inbox_parity.parity())["inbox_receipt"]["missing"] == 1
+    assert await conn.fetchval("SELECT inbox_items_resync()") == 1
+    report = await inbox_parity.parity()
+    assert all(report[k]["missing"] == report[k]["differ"] == report[k]["extra"] == 0 for k in report)
+
+
+async def _concurrent_attempts(item_id: int) -> None:
+    numbers = await asyncio.gather(*(
+        inbox_attempts.add_attempt(item_id, queue="q", step=k, provider="p", model="m", ms=k, outcome="ok")
+        for k in range(6)))
+    assert sorted(numbers) == [1, 2, 3, 4, 5, 6]
+    assert [a["n"] for a in await inbox_attempts.attempts(item_id)] == [1, 2, 3, 4, 5, 6]

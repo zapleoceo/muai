@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
-from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox.contracts import InboxCandidate, InboxItem
 from vera_shared.timeutil import utc_naive_now
 
-KV_KINDS = {"inbox_receipt": Item.kv_receipt, "inbox_job": Item.kv_job}
 STEP_LIMIT = 20
+# Запись, начатая раньше, может закоммититься позже соседней: changes() перечитывает
+# это окно до курсора. Транзакции зеркала и шагов короткие (доли секунды).
+LATE_COMMIT = timedelta(seconds=5)
+Cursor = tuple[datetime, int]
 
 
 def _item(row: Item) -> InboxItem:
@@ -87,18 +87,45 @@ async def get(source_kind: str, source_ref: str) -> InboxItem | None:
         return _item(row) if row else None
 
 
-async def recent(
-    *, limit: int = 50, changed_after: datetime | None = None, statuses: tuple[str, ...] = ()
-) -> list[InboxItem]:
-    """Новые сверху; changed_after — для живой ленты (K4) без перечитывания всего списка."""
+async def recent(*, limit: int = 50, statuses: tuple[str, ...] = ()) -> list[InboxItem]:
+    """Первая страница ленты: новые входящие сверху."""
     stmt = select(Item)
-    if changed_after:
-        stmt = stmt.where(Item.updated_at > changed_after)
     if statuses:
         stmt = stmt.where(Item.status.in_(statuses))
     stmt = stmt.order_by(Item.received_at.desc().nulls_last(), Item.id.desc()).limit(limit)
     async with get_session() as s:
         return [_item(r) for r in await s.scalars(stmt)]
+
+
+async def changes(after: Cursor | None, limit: int = 200) -> tuple[list[InboxItem], Cursor | None]:
+    """Изменения после курсора (updated_at, id) для живой ленты; доставка «хотя бы раз»."""
+    # Кроме страницы после курсора отдаём окно LATE_COMMIT до него: запись, закоммиченная
+    # позже соседней, не теряется. Потребитель обновляет элемент по id, повтор безвреден.
+    # Сдвигается только по странице, поэтому пачка больше limit дочитывается до конца.
+    order = (Item.updated_at, Item.id)
+    page = select(Item).order_by(*order).limit(limit)
+    if after:
+        at, key = after
+        page = page.where(or_(Item.updated_at > at, and_(Item.updated_at == at, Item.id > key)))
+    async with get_session() as s:
+        rows = list(await s.scalars(page))
+        late = []
+        if after:
+            late = list(
+                await s.scalars(
+                    select(Item)
+                    .where(
+                        Item.updated_at >= after[0] - LATE_COMMIT,
+                        or_(
+                            Item.updated_at < after[0],
+                            and_(Item.updated_at == after[0], Item.id <= after[1]),
+                        ),
+                    )
+                    .order_by(*order)
+                )
+            )
+    cursor = (rows[-1].updated_at, rows[-1].id) if rows else after
+    return [_item(r) for r in late + rows], cursor
 
 
 async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -> None:
@@ -117,76 +144,3 @@ async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -
         row.steps = [*(row.steps or []), entry][-STEP_LIMIT:]
         row.updated_at = now
         await s.commit()
-
-
-async def add_attempt(
-    item_id: int,
-    *,
-    queue: str | None,
-    step: int | None,
-    provider: str | None,
-    model: str | None,
-    ms: int | None,
-    outcome: str,
-    error_kind: str | None = None,
-) -> int:
-    async with get_session() as s:
-        n = (
-            await s.scalar(
-                select(func.coalesce(func.max(Attempt.n), 0)).where(Attempt.item_id == item_id)
-            )
-        ) + 1
-        s.add(
-            Attempt(
-                item_id=item_id,
-                n=n,
-                queue=queue,
-                step=step,
-                provider=provider,
-                model=model,
-                ms=ms,
-                outcome=outcome,
-                error_kind=error_kind,
-                at=utc_naive_now(),
-            )
-        )
-        await s.commit()
-    return n
-
-
-async def attempts(item_id: int) -> list[dict[str, Any]]:
-    async with get_session() as s:
-        rows = await s.scalars(
-            select(Attempt).where(Attempt.item_id == item_id).order_by(Attempt.n)
-        )
-        return [
-            {
-                "n": r.n,
-                "queue": r.queue,
-                "step": r.step,
-                "provider": r.provider,
-                "model": r.model,
-                "ms": r.ms,
-                "outcome": r.outcome,
-                "error_kind": r.error_kind,
-                "at": r.at,
-            }
-            for r in rows
-        ]
-
-
-async def parity() -> dict[str, dict[str, int]]:
-    """Сверка двойной записи: число документов KV и их копий в таблице по каждому виду."""
-    out: dict[str, dict[str, int]] = {}
-    async with get_session() as s:
-        for kind, column in KV_KINDS.items():
-            kv = await s.scalar(select(func.count()).select_from(Kv).where(Kv.kind == kind))
-            copied = await s.scalar(select(func.count(column)))
-            same = await s.scalar(
-                select(func.count())
-                .select_from(Kv)
-                .join(Item, Item.source_ref == Kv.id)
-                .where(Kv.kind == kind, column.is_not(None))
-            )
-            out[kind] = {"kv": kv or 0, "tables": copied or 0, "matched": same or 0}
-    return out

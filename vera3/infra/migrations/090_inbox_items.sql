@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 CREATE INDEX IF NOT EXISTS ix_inbox_items_received ON inbox_items (received_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS ix_inbox_items_status ON inbox_items (status, received_at DESC);
 CREATE INDEX IF NOT EXISTS ix_inbox_items_task ON inbox_items (task_id) WHERE task_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ix_inbox_items_updated ON inbox_items (updated_at);
+CREATE INDEX IF NOT EXISTS ix_inbox_items_updated ON inbox_items (updated_at, id);
 
 CREATE TABLE IF NOT EXISTS inbox_attempts (
     item_id     BIGINT      NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
