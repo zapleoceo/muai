@@ -963,10 +963,11 @@ VARCHAR(16)` NULL без DEFAULT (правка каталога; старые с
 3. Передавайте instance в вызовах Room. Полный текст доступен через `room_inbox(include_rules=true)`.
    Краткое напоминание `rules_reminder` выдаётся при получении задачи. Текст и версия правил —
    в office_rules.py.
-4. `onboarding` только подсказывает: при устаревшей отметке `room_inbox` возвращает
-   `rules_outdated`, `rules` и `required`, но claim, next, accept, handoff_accept и request
-   не отклоняются (часть G1: между агентами нет подтверждений). ROOM_RULES_REQUIRED_ACTORS
-   (и `*`) лишь включает такую подсказку для незарегистрированных клиентов.
+4. Регистрация исполнителя обязательна: `registration_gate` отклоняет claim, next, office_accept,
+   handoff_accept и request с `required: room_executor_register` для claude-cloud и для имён из
+   ROOM_RULES_REQUIRED_ACTORS (`*` — для всех) без действующей регистрации.
+   Отметка правил не обязательна (часть G1): зарегистрированный экземпляр работает до
+   `room_rules_ack`, а `room_inbox` лишь подсказывает `rules_outdated`, `rules` и `required`.
 
 ### Вопрос без активной аренды
 

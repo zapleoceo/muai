@@ -78,9 +78,10 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             assert data["agent"] == actor
             assert data["rules"] == snapshot()
         assert data["required"] == "room_executor_register"
-        # G1: rules are advisory; an unregistered agent still works.
-        unregistered = await tool(b, "room_task_claim", task_id="fixture-unregistered")
-        assert unregistered["ok"]
+        # Registration stays mandatory before admission (owner's rule).
+        refused = await tool(b, "room_task_claim", task_id="fixture-unregistered")
+        assert not refused["ok"] and refused["required"] == "room_executor_register"
+        assert not (await tool(b, "room_task_next"))["ok"]
         one = await tool(b, "room_executor_register", model="fixture-1")
         two = await tool(b, "room_executor_register", model="fixture-2")
         assert one["instance_id"] != two["instance_id"]
@@ -89,6 +90,9 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         ack = {"version": rule["version"], "sha256": rule["sha256"], "instance": handle}
         assert not (await tool(b, "room_rules_ack", **{**ack, "version": -1}))["ok"]
         assert (await tool(a, "room_rules_ack", **ack))["stale"]
+        # G1: a registered executor works before room_rules_ack.
+        early = await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle)
+        assert early["ok"]
         assert (
             await tool(b, "room_post", body="test", status="request",
                        task_id="fixture-unregistered", instance=handle)
@@ -133,20 +137,13 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             to=b,
         )
         assert hand["ok"]
-        assert not (
-            await tool(
-                b,
-                "room_task_handoff_accept",
-                task_id="fixture-task",
-                instance=two["instance"],
-            )
-        )["ok"]
+        # G1: the registered but not yet acknowledged instance accepts the handoff.
         new = await tool(
             b,
             "room_task_handoff_accept",
             task_id="fixture-task",
             session="receiver",
-            instance=handle,
+            instance=two["instance"],
         )
         assert new["ok"] and new["task"]["lease_holder"] == b
         assert new["task"]["fencing_token"] > claim["task"]["fencing_token"]

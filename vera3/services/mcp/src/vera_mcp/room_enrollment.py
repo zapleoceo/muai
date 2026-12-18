@@ -62,10 +62,27 @@ async def room_rules_ack(
     return {"ok": True, "rules_outdated": False, "version": version}
 
 
-async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
-    """Advisory only: rules are shown, work is never refused between agents (T1 §0, G1)."""
+async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str, Any]]:
     info = await instance_profile(actor, instance) if instance else {}
-    registered = bool(info.get("executor_model"))
+    return bool(info.get("executor_model")), info
+
+
+async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
+    """The owner's executor registration stays mandatory; the rules ack does not (G1)."""
+    registered, _ = await _registered(actor, instance)
+    if registered or not _strict(actor):
+        return {}
+    return {
+        "ok": False,
+        "rules_outdated": True,
+        "rules": office_rules.snapshot(),
+        "required": "room_executor_register",
+    }
+
+
+async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
+    """Hint for room_inbox: missing registration or an outdated rules ack."""
+    registered, info = await _registered(actor, instance)
     if not registered and not _strict(actor):
         return {}
     if (

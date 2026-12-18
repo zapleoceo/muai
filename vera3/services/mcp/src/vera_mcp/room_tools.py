@@ -44,7 +44,7 @@ from vera_mcp.room_common import (  # noqa: F401
     _room,
     check_session,
 )
-from vera_mcp.room_enrollment import onboarding
+from vera_mcp.room_enrollment import onboarding, registration_gate
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
@@ -84,6 +84,8 @@ async def room_post(
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
     me = client_of(ctx)
+    if status == "request" and (required := await registration_gate(me, instance)):
+        return required
     if not body.strip():
         raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
