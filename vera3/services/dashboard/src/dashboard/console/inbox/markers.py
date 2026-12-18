@@ -9,6 +9,7 @@ import re
 from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.room.office_notice import sent_notice
 
 from dashboard.console.inbox.policy import Row
 
@@ -91,3 +92,16 @@ def sender_note(row: Row) -> str | None:
     if card:
         return f"отправитель — наш бот; похоже на уведомление Офиса о карточке {card.group(1)}"
     return "отправитель — наш бот"
+
+
+async def own_echo(row: Row) -> bool:
+    """Входящее — это ровно то сообщение, которое наш бот отправил сам и записал в журнал доставки.
+
+    Нужны оба признака: отправитель — наш бот и совпадение с записью журнала. Другое сообщение
+    того же бота, пересылка и ответ человека без такой записи идут агенту как обычно.
+    """
+    if not own_bot(row):
+        return False
+    native = (row["meta"] or {}).get("msg_id")
+    return await sent_notice(native if type(native) is int and native > 0 else None,
+                             message_body(row.get("content")))
