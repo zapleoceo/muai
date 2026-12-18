@@ -130,3 +130,13 @@ data: {"topic":"inbox","cursor":"90212"}
 - сигнал темы `inbox` без изменений → запрос с `since=<etag>`, ноль мутаций DOM;
 - правка строки видна ≤ 2 с; новая строка при прокрученной ленте ждёт под «Новых: N»,
   прокрутка на месте, сдвиг макета 0.
+
+## Имена в коде (сервер)
+
+- `live_hub.py`: `bump`, `version`, `topic_versions`, `wait_since` — счётчики NOTIFY и ожидание.
+- `live_topics.py`: `PROBES`, `probe_all`; `live_repo.py`: `last_inbox_event_id`, `prefs_version`,
+  `changed_tasks`.
+- `queue_changes.py`: `queue_changes` (`MAX_EVENTS`), маршрут `get_queue_changes`, контракт
+  `QueueChanges`; `tasks_service.load_items` → `tasks_repo.tasks_by_keys`.
+- `prefs.py`: `get_prefs`, `put_pref`, `read_prefs`, тело `PrefValue`; `prefs_repo.py`:
+  `all_prefs`, `put_pref`, `delete_pref`; модель `ConsolePrefRow` (`vera_shared/db/models_console.py`).
