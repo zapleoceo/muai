@@ -52,8 +52,10 @@ def passport_view(reg: OfficeExecutorRow | None) -> PassportView:
     if reg is None:
         return PassportView()
     model = reg.model if isinstance(reg.model, dict) else {}
+    label, provider = _text(reg.account_label), _text(reg.account_provider, 32)
     return PassportView(
-        account_label=_text(reg.account_label), account_provider=_text(reg.account_provider, 32),
+        account_key=f"{provider or 'unknown'}:{label}" if label else None,
+        account_label=label, account_provider=provider,
         plan=_text(reg.plan, 64), declared_model=_text(model.get("declared")),
         model_effort=_text(model.get("effort"), 32), hardware=_hardware(reg.hardware),
         limits=_limits(reg.limits), limits_source=_text(reg.limits_source, 16),

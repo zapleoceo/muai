@@ -36,11 +36,16 @@ class UsageReport:
 
 
 def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
-    """Пустое поле не стирает прежнее: отчёт может прийти без части паспорта."""
-    for name in ("model", "plan", "account_label", "account_provider", "hardware"):
+    """Пустое поле не стирает прежнее: отчёт может прийти без части паспорта.
+
+    Аккаунт — пара (провайдер, email) и меняется только целиком: новый email без
+    провайдера не должен унаследовать провайдера прежнего аккаунта."""
+    for name in ("model", "plan", "hardware"):
         value = getattr(profile, name)
         if value is not None:
             setattr(row, name, value)
+    if profile.account_label is not None:
+        row.account_label, row.account_provider = profile.account_label, profile.account_provider
 
 
 def _aware(at: datetime) -> datetime:
@@ -53,12 +58,16 @@ def _measured_at(limits: list[dict[str, Any]] | None, now: datetime) -> datetime
     return naive_at(max(stamps)) if stamps else naive_at(now)
 
 
-def _body(report: UsageReport) -> dict[str, Any]:
-    p = report.profile
-    return {"model": p.model, "plan": p.plan,
-            "account": {"provider": p.account_provider, "label": p.account_label},
-            "hardware": p.hardware, "limits": report.limits,
-            "limits_source": report.limits_source, "work": report.work}
+def _snapshot(row: OfficeExecutorRow) -> dict[str, Any]:
+    """Строка журнала — полный снимок паспорта после применения отчёта, а не дельта.
+
+    Частичный отчёт (например, только лимиты) пишется вместе с уже известным профилем,
+    поэтому любая строка за 14 дней самодостаточна: историю не нужно восстанавливать
+    сложением предыдущих строк, а удаление старых строк её не портит."""
+    return {"model": row.model, "plan": row.plan,
+            "account": {"provider": row.account_provider, "label": row.account_label},
+            "hardware": row.hardware, "limits": row.limits,
+            "limits_source": row.limits_source, "work": row.work}
 
 
 async def office_report(principal: str, instance: str, report: UsageReport) -> dict[str, Any]:
@@ -75,7 +84,7 @@ async def office_report(principal: str, instance: str, report: UsageReport) -> d
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None
         row.work, row.last_seen_at = report.work, at
-        repo.add_report(s, row.executor_id, at, _body(report))
+        repo.add_report(s, row.executor_id, at, _snapshot(row))
         await repo.prune_reports(s, row.executor_id, at - REPORT_RETENTION)
         out = {"executor_id": row.executor_id, "epoch": ident.epoch,
                "limits_measured_at": row.limits_measured_at.isoformat()

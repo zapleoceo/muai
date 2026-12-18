@@ -57,12 +57,12 @@ function executorGroups(entries, generatedAt, openExecutor) {
   const groups = new Map();
   for (const r of entries) {
     const account = accountOf(r);
-    const key = account ? "account:" + account : "unverified";
+    const key = account ? "account:" + account.key : "unverified";
     if (!groups.has(key)) groups.set(key, {account, members:[]});
     groups.get(key).members.push(r);
   }
   const sorted = [...groups.entries()].sort(([,a],[,b]) =>
-    Number(!a.account) - Number(!b.account) || (a.account || "").localeCompare(b.account || "", "ru"));
+    Number(!a.account) - Number(!b.account) || (a.account?.key || "").localeCompare(b.account?.key || "", "ru"));
   return sorted.map(([key, {account, members}]) => h("section", {class:"desk-account", "data-key":key},
     ...accountHeader(account, members),
     ...members.sort((a,b) => Number(online(b, now)) - Number(online(a, now))

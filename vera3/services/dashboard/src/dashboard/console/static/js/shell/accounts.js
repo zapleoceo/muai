@@ -5,8 +5,13 @@ import { parseUtc, when } from "../format.js";
 // Расхождение сброса меньше минуты — это разные моменты замера, а не разные аккаунты.
 const SAME_RESET_MS = 60 * 1000;
 
+/** Аккаунт группы: ключ — провайдер + email, чтобы один email у Anthropic и OpenAI не слился
+ *  в одну группу с чужими лимитами; без паспорта — подтверждённая учётка Офиса. */
 export function accountOf(r) {
-  return r.passport?.account_label || r.account || null;
+  const p = r.passport || {};
+  if (p.account_key) return { key: "provider:" + p.account_key, name: p.account_label, provider: p.account_provider };
+  // Учётка Офиса без двоеточий (A-Za-z0-9_.-), с ключом провайдера не совпадёт.
+  return r.account ? { key: r.account, name: r.account, provider: null } : null;
 }
 
 /** Окна лимитов аккаунта: по каждому окну — самый свежий замер; mismatch — сбросы у сессий разошлись. */
@@ -36,7 +41,8 @@ function windowLine(w) {
 
 export function accountHeader(account, members) {
   const plans = [...new Set(members.map(r => r.passport?.plan).filter(Boolean))];
-  return [h("h3", {}, account || "Аккаунт не подтверждён", plans.length ? " · " + plans.join(", ") : ""),
+  const title = account ? [account.name, account.provider].filter(Boolean).join(" · ") : "Аккаунт не подтверждён";
+  return [h("h3", {}, title, plans.length ? " · " + plans.join(", ") : ""),
     ...accountWindows(members).map(windowLine)];
 }
 

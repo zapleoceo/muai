@@ -44,7 +44,11 @@ class LimitView(BaseModel):
 
 
 class PassportView(BaseModel):
-    """Паспорт v3: всё заявлено сессией. account_label — email аккаунта провайдера."""
+    """Паспорт v3: всё заявлено сессией. account_label — email аккаунта провайдера.
+
+    account_key — ключ группы на столе: провайдер + email. Один email у двух провайдеров
+    (Anthropic и OpenAI) — два разных аккаунта с разными лимитами."""
+    account_key: str | None = None
     account_label: str | None = None
     account_provider: str | None = None
     plan: str | None = None

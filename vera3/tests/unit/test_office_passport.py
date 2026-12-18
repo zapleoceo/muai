@@ -33,12 +33,13 @@ def _ctx(principal: str) -> SimpleNamespace:
     return SimpleNamespace(request_context=SimpleNamespace(request=request))
 
 
-async def _session(label: str, email: str, reset: datetime = RESET) -> dict:
+async def _session(label: str, email: str, reset: datetime = RESET,
+                   provider: str = "anthropic") -> dict:
     issued = await register_instance(principal="claude", label=label)
     await tools.office_hello(
         _ctx("claude"), issued["instance"], "claude-code", "acer", account="claude",
         registration_version=3, model=ModelClaim(declared="opus-5.5", effort="high"),
-        plan="Max", provider_account=AccountClaim(provider="anthropic", label=email),
+        plan="Max", provider_account=AccountClaim(provider=provider, label=email),
         hardware=Hardware(name="acer", os="Windows 11", ram_gb=32, npu="Intel NPU"))
     now = datetime.now(UTC)
     await tools.office_report(
@@ -60,7 +61,26 @@ async def test_v3_hello_and_report_store_passport(sqlite_db, monkeypatch):
     assert row.hardware["npu"] == "Intel NPU" and row.limits_source == "get_usage"
     assert [w["window"] for w in row.limits] == ["5-hour limit", "Weekly · all models"]
     assert row.limits_measured_at is not None and row.work == [{"task_id": "a1", "subagents": 1}]
-    assert len(reports) == 1 and reports[0].body["account"]["label"] == "first@example.invalid"
+    assert len(reports) == 1 and reports[0].body["account"] == {
+        "provider": "anthropic", "label": "first@example.invalid"}
+    assert reports[0].body["plan"] == "Max" and reports[0].body["model"]["declared"] == "opus-5.5"
+
+
+async def test_partial_report_row_is_full_snapshot(sqlite_db, monkeypatch):
+    """Строка журнала — снимок: частичный отчёт несёт уже известный профиль и свои поля."""
+    monkeypatch.setenv(tools.ENV, "claude")
+    issued = await _session("A", "first@example.invalid")
+    await tools.office_report(_ctx("claude"), issued["instance"], plan="Max 20x",
+                              work=[WorkItem(task_id="a2")])
+    async with sqlite_db() as s:
+        reports = (await s.scalars(select(OfficeExecutorReportRow)
+                                   .order_by(OfficeExecutorReportRow.id))).all()
+    last = reports[-1].body
+    assert last["account"] == {"provider": "anthropic", "label": "first@example.invalid"}
+    assert last["plan"] == "Max 20x" and last["model"] == {"declared": "opus-5.5", "effort": "high"}
+    assert last["hardware"]["name"] == "acer" and last["work"] == [{"task_id": "a2", "subagents": 0}]
+    assert last["limits"] is None and last["limits_source"] == "unknown"
+    assert reports[0].body["plan"] == "Max"
 
 
 async def test_report_without_limits_keeps_profile_and_prunes_old(sqlite_db, monkeypatch):
@@ -106,3 +126,30 @@ async def test_overview_groups_two_accounts_with_limits(sqlite_db, monkeypatch):
     assert five["percent_used"] == 74 and five["resets_at"].startswith("2026-12-24T21:00")
     assert labels["A"]["plan"] == "Max" and labels["A"]["hardware"]["ram_gb"] == "32"
     assert all(r["configured_model"] == "opus-5.5" for r in rows)
+
+
+async def test_same_email_at_two_providers_stays_two_accounts(sqlite_db, monkeypatch):
+    monkeypatch.setenv(tools.ENV, "claude")
+    first = await _session("A", "same@example.invalid")
+    second = await _session("B", "same@example.invalid", RESET + timedelta(hours=3), provider="openai")
+    async with sqlite_db() as s:
+        rows = [await s.get(OfficeExecutorRow, i["instance_id"]) for i in (first, second)]
+    assert [(r.account_provider, r.account_label) for r in rows] == [
+        ("anthropic", "same@example.invalid"), ("openai", "same@example.invalid")]
+    async with client(console_app()) as api:
+        response = await api.get("/console/api/overview")
+    passports = {r["label"]: r["passport"] for r in response.json()["registrations"]}
+    assert passports["A"]["account_key"] == "anthropic:same@example.invalid"
+    assert passports["B"]["account_key"] == "openai:same@example.invalid"
+    assert passports["A"]["account_label"] == passports["B"]["account_label"]
+
+
+async def test_new_account_label_replaces_provider_too(sqlite_db, monkeypatch):
+    """Аккаунт — пара провайдер + email: новый email без провайдера не наследует старого."""
+    monkeypatch.setenv(tools.ENV, "claude")
+    issued = await _session("A", "first@example.invalid")
+    await tools.office_report(_ctx("claude"), issued["instance"],
+                              provider_account=AccountClaim(label="other@example.invalid"))
+    async with sqlite_db() as s:
+        row = await s.get(OfficeExecutorRow, issued["instance_id"])
+    assert (row.account_provider, row.account_label) == (None, "other@example.invalid")
