@@ -239,7 +239,7 @@ def _patch_repo(monkeypatch, priors, cards=("vera-inbox-5",)):
         return {}
 
     async def outstanding(keys=None):
-        return {c: "t" for c in cards}
+        return dict.fromkeys(cards, "t")
 
     posted = []
 
