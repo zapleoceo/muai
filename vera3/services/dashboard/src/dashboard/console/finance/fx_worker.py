@@ -1,25 +1,19 @@
-"""Раз в сутки: курс Монобанка на сегодня и дозаполнение пропусков истории."""
+"""По расписанию обновляет текущие курсы."""
 from __future__ import annotations
 
 import asyncio
 import logging
 
-from dashboard.console.finance import fx_service, fx_sources
+from dashboard.console.finance import fx_service
 
 log = logging.getLogger(__name__)
-DAY = 24 * 3600
-RETRY = 1800
+HOUR = 3600
+RETRY = 600
 
 
 async def tick() -> int:
-    try:
-        await fx_service.collect_today()
-        report = await fx_service.backfill()
-    except fx_sources.FAILURES as exc:
-        log.warning("fx refresh: %s", type(exc).__name__)
-        return RETRY
-    failed = [k for k, v in report.items() if isinstance(v, str)]
-    return RETRY if failed else DAY
+    report = await fx_service.collect()
+    return RETRY if any(isinstance(v, str) for v in report.values()) else HOUR
 
 
 async def loop() -> None:

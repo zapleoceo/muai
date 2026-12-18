@@ -1,8 +1,7 @@
-"""Таблица fx_rates: запись, поиск курса на дату, отчёт о разрывах. Подстановки соседних дат нет."""
+"""Таблица fx_rates: запись текущих курсов и поиск сегодняшнего курса с источником и временем."""
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 
 from sqlalchemy import select
@@ -14,103 +13,67 @@ from vera_shared.db.models_fx import FxRateRow
 from dashboard.console.finance import fx_sources as src
 
 PIVOT = "USD"
-STABLE = {"USDT": "USDT=USD"}  # стейбл приравнивается к доллару только с пометкой в ответе
-PRIORITY = {src.MONOBANK: 0, src.NBU: 1, src.BYBIT: 2, src.CURRENCY_API: 3}
+PRIORITY = {src.MONOBANK: 0, src.BYBIT: 1, src.CURRENCY_API: 2}
 Q = Decimal("0.0000000001")
 
 
-async def upsert(rows: list[src.Rate], *, replace: bool = False) -> int:
-    """Идемпотентно: повтор не удваивает; replace обновляет курс текущего дня (Монобанк)."""
+async def upsert(day: date, rows: list[src.Rate]) -> int:
+    """Идемпотентно: повтор в тот же день обновляет курс и время."""
     if not rows:
         return 0
-    unique = {(d, b, q, s): r for d, b, q, r, s in rows}
     now = datetime.now(UTC).replace(tzinfo=None)
     async with get_session() as s:
         insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
-        for (d, b, q, source), rate in unique.items():
-            stmt = insert(FxRateRow).values(day=d, base=b, quote=q, source=source, rate=rate, fetched_at=now)
-            keys = ["day", "base", "quote", "source"]
-            stmt = (stmt.on_conflict_do_update(index_elements=keys, set_={"rate": stmt.excluded.rate, "fetched_at": now})
-                    if replace else stmt.on_conflict_do_nothing(index_elements=keys))
-            await s.execute(stmt)
+        for base, quote, rate, source in rows:
+            stmt = insert(FxRateRow).values(day=day, base=base, quote=quote, source=source, rate=rate, fetched_at=now)
+            await s.execute(stmt.on_conflict_do_update(
+                index_elements=["day", "base", "quote", "source"],
+                set_={"rate": stmt.excluded.rate, "fetched_at": now}))
         await s.commit()
-    return len(unique)
+    return len(rows)
 
 
-async def present(source: str, start: date, end: date) -> set[date]:
-    async with get_session() as s:
-        res = await s.execute(select(FxRateRow.day).where(
-            FxRateRow.source == source, FxRateRow.day >= start, FxRateRow.day <= end).distinct())
-        return {r[0] for r in res}
-
-
-def _legs(rows: list[FxRateRow], source: str | None) -> dict[tuple[str, str], tuple[Decimal, str]]:
-    """Лучшая строка по каждой паре в обе стороны; приоритет источника, потом явный выбор."""
-    best: dict[tuple[str, str], tuple[int, Decimal, str]] = {}
+def _legs(rows: list[FxRateRow]) -> dict[tuple[str, str], tuple[Decimal, str, datetime]]:
+    best: dict[tuple[str, str], tuple[int, Decimal, str, datetime]] = {}
     for r in rows:
-        if source and r.source != source:
-            continue
         rank = PRIORITY.get(r.source, 9)
         for pair, rate in (((r.base, r.quote), Decimal(r.rate)), ((r.quote, r.base), 1 / Decimal(r.rate))):
             if pair not in best or rank < best[pair][0]:
-                best[pair] = (rank, rate, r.source)
-    return {k: (v[1], v[2]) for k, v in best.items()}
+                best[pair] = (rank, rate, r.source, r.fetched_at)
+    return {k: v[1:] for k, v in best.items()}
 
 
-def _resolve(legs: dict, base: str, quote: str) -> tuple[Decimal, list[str], list[str]] | None:
-    """Прямой курс, обратный, либо через доллар; USDT приравнивается к USD с пометкой."""
+def _resolve(legs: dict, base: str, quote: str):
+    """Прямой, обратный или через доллар; USDT приравнен к USD с пометкой."""
     if base == quote:
-        return Decimal(1), ["identity"], []
+        return Decimal(1), ["identity"], [], None
     if (base, quote) in legs:
-        rate, source = legs[(base, quote)]
-        return rate, [source], []
-    one = (Decimal(1), "")
+        rate, source, at = legs[(base, quote)]
+        return rate, [source], [], at
     for x, y in ((PIVOT, PIVOT), ("USDT", "USDT"), ("USDT", PIVOT), (PIVOT, "USDT")):
-        first = one if base == x else legs.get((base, x))
-        second = one if quote == y else legs.get((y, quote))
+        first = (Decimal(1), "", None) if base == x else legs.get((base, x))
+        second = (Decimal(1), "", None) if quote == y else legs.get((y, quote))
         if first and second:
+            times = [t for t in (first[2], second[2]) if t]
             return (first[0] * second[0], [s for s in (first[1], second[1]) if s],
-                    [STABLE["USDT"]] if x != y else [])
+                    ["USDT=USD"] if x != y else [], min(times) if times else None)
     return None
 
 
 async def lookup(day: date, base: str, quote: str, source: str | None = None) -> dict:
     base, quote = base.upper(), quote.upper()
     async with get_session() as s:
-        rows = list((await s.execute(select(FxRateRow).where(FxRateRow.day == day))).scalars())
-    found = _resolve(_legs(rows, source), base, quote)
+        query = select(FxRateRow).where(FxRateRow.day == day)
+        if source:
+            query = query.where(FxRateRow.source == source)
+        rows = list((await s.execute(query)).scalars())
     head = {"day": day.isoformat(), "base": base, "quote": quote}
+    found = _resolve(_legs(rows), base, quote)
     if not found:
-        return {**head, "rate": None, "source": None, "rate_date": None, "gap": True,
+        return {**head, "rate": None, "source": None, "fetched_at": None, "gap": True,
                 "reason": f"нет курса {base}/{quote} на {day.isoformat()}"}
-    rate, sources, notes = found
+    rate, sources, notes, at = found
     return {**head, "rate": format(rate.quantize(Q, ROUND_HALF_EVEN).normalize(), "f"),
-            "source": "+".join(dict.fromkeys(sources)), "rate_date": day.isoformat(),
+            "source": "+".join(dict.fromkeys(sources)),
+            "fetched_at": at.isoformat(timespec="seconds") + "Z" if at else None,
             "gap": False, "reason": None, **({"notes": notes} if notes else {})}
-
-
-async def coverage(balance_days: dict[str, set[date]], start: date, end: date) -> dict:
-    """Для каждой даты остатков в окне: курс к USD с источником или явный пропуск."""
-    async with get_session() as s:
-        rows = list((await s.execute(select(FxRateRow).where(
-            FxRateRow.day >= start, FxRateRow.day <= end))).scalars())
-    by_day: dict[date, list[FxRateRow]] = defaultdict(list)
-    for r in rows:
-        by_day[r.day].append(r)
-    covered, gaps, sources = 0, [], defaultdict(int)
-    for cur, days in sorted(balance_days.items()):
-        for day in sorted(d for d in days if start <= d <= end):
-            found = _resolve(_legs(by_day.get(day, []), None), cur, PIVOT) if cur != PIVOT else None
-            if cur == PIVOT:
-                covered += 1
-            elif found:
-                covered += 1
-                sources["+".join(dict.fromkeys(found[1]))] += 1
-            else:
-                gaps.append({"day": day.isoformat(), "currency": cur})
-    return {"from": start.isoformat(), "to": end.isoformat(), "checked": covered + len(gaps),
-            "covered": covered, "gaps": gaps, "by_source": dict(sources)}
-
-
-def window(today: date, months: int = 12) -> tuple[date, date]:
-    return today - timedelta(days=round(months * 30.5)), today
