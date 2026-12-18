@@ -17,6 +17,7 @@ from vera_mcp.office_passport_types import (
     WorkItem,
 )
 from vera_shared.db.models_office_registry import (
+    OfficeExecutorEventRow,
     OfficeExecutorReportRow,
     OfficeExecutorRow,
 )
@@ -98,18 +99,56 @@ async def test_report_without_limits_keeps_profile_and_prunes_old(sqlite_db, mon
     assert len(reports) == 2
 
 
+PASSPORT_COLUMNS = ("plan", "account_label", "account_provider", "model", "hardware",
+                    "limits", "limits_source", "limits_measured_at", "work")
+HELLO_KEYS = {"ok", "executor_id", "epoch", "status", "tier", "capabilities", "ready_ttl_s",
+              "projects_verified", "account_checked", "rules"}
+
+
+async def _hello_event(sqlite_db, executor_id: str) -> dict:
+    async with sqlite_db() as s:
+        row = await s.get(OfficeExecutorRow, executor_id)
+        event = (await s.scalars(select(OfficeExecutorEventRow).where(
+            OfficeExecutorEventRow.executor_id == executor_id))).one()
+    return {"row": row, "event": event}
+
+
 async def test_v1_and_v2_clients_unchanged(sqlite_db, monkeypatch):
+    """v1/v2 — ответ, событие и строка такие же, как на master до A1; паспорт не трогается."""
     monkeypatch.setenv(tools.ENV, "claude")
     old = await register_instance(principal="claude")
     legacy = await tools.office_hello(_ctx("claude"), old["instance"], "shell", "box")
-    assert legacy["ok"] and not legacy["account_checked"]
     v2 = await register_instance(principal="claude")
     checked = await tools.office_hello(_ctx("claude"), v2["instance"], "shell", "box",
                                        account="claude", registration_version=2)
-    assert checked["account_checked"]
-    async with sqlite_db() as s:
-        row = await s.get(OfficeExecutorRow, v2["instance_id"])
-    assert row.account_label is None and row.limits is None
+    for reply, flag in ((legacy, False), (checked, True)):
+        assert set(reply) == HELLO_KEYS and reply["ok"] and reply["status"] == "enrolling"
+        assert reply["account_checked"] is flag and reply["capabilities"] == []
+        assert reply["projects_verified"] == []
+    for issued, flag in ((old, False), (v2, True)):
+        got = await _hello_event(sqlite_db, issued["instance_id"])
+        assert got["event"].kind == "hello" and got["event"].data == {
+            "epoch": issued["epoch"], "runtime": "shell", "claimed_projects": [],
+            "account_checked": flag}
+        assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)
+
+
+async def test_v3_empty_passport_is_accepted_without_marker(sqlite_db, monkeypatch):
+    """Фактическое поведение: v3 без паспорта принимается как v2, полей нет, пометки
+    «неполный паспорт» нет, готовность по-прежнему даёт только проба (#12688)."""
+    monkeypatch.setenv(tools.ENV, "claude")
+    issued = await register_instance(principal="claude", label="E")
+    reply = await tools.office_hello(_ctx("claude"), issued["instance"], "claude-code", "acer",
+                                     account="claude", registration_version=3)
+    assert set(reply) == HELLO_KEYS and reply["account_checked"] and reply["status"] == "enrolling"
+    got = await _hello_event(sqlite_db, issued["instance_id"])
+    assert got["event"].data["registration_version"] == 3
+    assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)
+    async with client(console_app()) as api:
+        response = await api.get("/console/api/overview")
+    row = next(r for r in response.json()["registrations"] if r["label"] == "E")
+    assert row["account"] == "claude" and row["status"] == "enrolling"
+    assert row["passport"]["account_key"] is None and row["passport"]["limits"] is None
 
 
 async def test_overview_groups_two_accounts_with_limits(sqlite_db, monkeypatch):

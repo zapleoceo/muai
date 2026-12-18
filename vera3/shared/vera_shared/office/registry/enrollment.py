@@ -75,10 +75,12 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         if claim.profile is not None:
             apply_profile(row, claim.profile)
         await s.flush()
-        repo.add_event(s, row.executor_id, kind, naive_at(now),
-                       {"epoch": ident.epoch, "runtime": claim.runtime,
-                        "claimed_projects": projects, "account_checked": checked,
-                        "registration_version": claim.registration_version})
+        data = {"epoch": ident.epoch, "runtime": claim.runtime,
+                "claimed_projects": projects, "account_checked": checked}
+        if claim.registration_version >= 3:
+            # v1/v2 пишут событие ровно как до A1; версию отмечаем только у v3.
+            data["registration_version"] = claim.registration_version
+        repo.add_event(s, row.executor_id, kind, naive_at(now), data)
         out = {"executor_id": row.executor_id, "epoch": row.epoch, "status": row.status,
                "tier": row.tier, "capabilities": [], "ready_ttl_s": READY_TTL_S,
                "projects_verified": [], "account_checked": checked}
