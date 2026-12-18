@@ -82,7 +82,7 @@ DECLARE
     v_account bigint;
 BEGIN
     INSERT INTO fin_accounts AS a (source, external_hash, provider_ref, owner, name, currency, kind, archived)
-    VALUES (p_source, fin_account_key(p_currency, p_name), p_ref, p_owner, p_name, upper(p_currency),
+    VALUES (p_source, coalesce(p_ref, fin_account_key(p_currency, p_name)), p_ref, p_owner, p_name, upper(p_currency),
             p_kind, coalesce(p_archived, false))
     ON CONFLICT (external_hash) DO UPDATE SET
         name = EXCLUDED.name,
@@ -96,13 +96,37 @@ BEGIN
     RETURN v_account;
 END $$;
 
--- Текущий ключ Bybit: остаток «Bybit» в USD пишет только он.
+-- Текущий ключ Bybit: остаток «Bybit» в USD пишет только он. В KV это один
+-- ряд на все ключи, поэтому после смены профиля ряд остатков переходит к
+-- счёту нового ключа; операции старого ключа остаются на его счёте.
+CREATE OR REPLACE FUNCTION fin_bybit_ref() RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT 'bybit:' || id FROM console_studio_items
+    WHERE kind = 'finance_bybit' AND position('/' in id) = 0
+    ORDER BY body->>'last_sync' DESC NULLS LAST LIMIT 1
+$$;
+
 CREATE OR REPLACE FUNCTION fin_bybit_account() RETURNS bigint
 LANGUAGE sql AS $$
-    SELECT fin_account_upsert('bybit', 'Bybit', 'USD', NULL, 'exchange',
-        (SELECT 'bybit:' || id FROM console_studio_items
-         WHERE kind = 'finance_bybit' AND position('/' in id) = 0
-         ORDER BY body->>'last_sync' DESC NULLS LAST LIMIT 1))
+    SELECT fin_account_upsert('bybit', 'Bybit', 'USD', NULL, 'exchange', fin_bybit_ref())
+$$;
+
+-- Точка остатка KV → ключ счёта: у Mono и Bybit — провайдер и область, иначе валюта и имя.
+CREATE OR REPLACE FUNCTION fin_point_is_bybit(doc_id text, p jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT NOT p ? 'mono' AND p->>'provider' = 'bybit' AND lower(p->>'account') = 'bybit'
+           AND upper(doc_id) = 'USD'
+$$;
+
+CREATE OR REPLACE FUNCTION fin_point_ref(doc_id text, p jsonb) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN p ? 'mono' THEN 'mono:' || nullif(p->>'mono', '')
+                WHEN fin_point_is_bybit(doc_id, p) THEN fin_bybit_ref() END
+$$;
+
+CREATE OR REPLACE FUNCTION fin_point_source(p jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN p ? 'mono' THEN 'mono' WHEN p->>'provider' = 'bybit' THEN 'bybit' ELSE 'manual' END
 $$;
 
 CREATE OR REPLACE FUNCTION fin_mono_account(account_key text) RETURNS bigint
@@ -135,14 +159,13 @@ BEGIN
     FOR p IN SELECT value FROM jsonb_array_elements(fin_array(body->'snapshots')) LOOP
         point_day := fin_date(p->>'day');
         CONTINUE WHEN point_day IS NULL OR coalesce(p->>'account', '') = '';
-        point_source := CASE WHEN p ? 'mono' THEN 'mono'
-                             WHEN p->>'provider' = 'bybit' THEN 'bybit' ELSE 'manual' END;
-        IF point_source = 'bybit' AND lower(p->>'account') = 'bybit' AND upper(doc_id) = 'USD' THEN
+        point_source := fin_point_source(p);
+        IF fin_point_is_bybit(doc_id, p) THEN
             v_account := fin_bybit_account();
         ELSE
             v_account := fin_account_upsert(point_source, p->>'account', doc_id, NULL,
                 CASE point_source WHEN 'mono' THEN 'card' WHEN 'bybit' THEN 'exchange' ELSE 'manual' END,
-                CASE WHEN point_source = 'mono' THEN 'mono:' || (p->>'mono') END);
+                fin_point_ref(doc_id, p));
         END IF;
         INSERT INTO fin_balances AS b (account_id, day, amount, source, estimated, observed_at, kv_ref)
         VALUES (v_account, point_day, fin_num(p->'balance'), point_source,
@@ -370,44 +393,93 @@ BEGIN
     RETURN done;
 END $$;
 
--- Сверка KV и таблиц: число и суммы остатков по дням, число операций и записей.
--- Строка «…_days_differ» — число дней (валюта, день), где сумма или число остатков разошлись.
+-- Сверка KV и таблиц. Числа: остатки, операции Mono и карты Bybit, записи.
+-- «…_days_differ» — число (валюта, день), где сумма или число остатков разошлись.
+-- «…_rows_differ» — строки, которые есть только с одной стороны при сравнении
+-- ключей, значений и связи со счётом (ключ счёта); должно быть 0.
 CREATE OR REPLACE FUNCTION finance_parity()
 RETURNS TABLE (check_name text, kv numeric, tables numeric)
 LANGUAGE sql STABLE AS $$
     WITH kv_points AS (
-        SELECT k.id AS currency, fin_date(p->>'day') AS day, fin_num(p->'balance') AS amount
+        SELECT k.id AS currency, fin_date(p->>'day') AS day, fin_num(p->'balance') AS amount,
+               fin_point_source(p) AS source, coalesce((p->>'estimated')::boolean, false) AS estimated,
+               fin_tstz(p->>'observed_at') AS observed_at,
+               coalesce(fin_point_ref(k.id, p), fin_account_key(k.id, p->>'account')) AS account
         FROM console_studio_items k, jsonb_array_elements(fin_array(k.body->'snapshots')) p
         WHERE k.kind = 'finance_balances' AND fin_date(p->>'day') IS NOT NULL
           AND coalesce(p->>'account', '') <> ''
+    ), tb_points AS (
+        SELECT b.kv_ref AS currency, b.day, b.amount, b.source, b.estimated, b.observed_at,
+               a.external_hash AS account
+        FROM fin_balances b JOIN fin_accounts a ON a.id = b.account_id WHERE b.kv_ref IS NOT NULL
     ), kv_days AS (
         SELECT currency, day, count(*) AS n, sum(amount) AS total FROM kv_points GROUP BY 1, 2
     ), tb_days AS (
-        SELECT kv_ref AS currency, day, count(*) AS n, sum(amount) AS total
-        FROM fin_balances WHERE kv_ref IS NOT NULL GROUP BY 1, 2
+        SELECT currency, day, count(*) AS n, sum(amount) AS total FROM tb_points GROUP BY 1, 2
     ), mono AS (
         SELECT count(*) AS n FROM console_studio_items k, jsonb_each(fin_object(k.body->'items')) i
         WHERE k.kind = 'finance_mono_month'
+    ), kv_mono AS (
+        SELECT 'finance_mono_month/' || k.id AS ref, 'mono:' || i.key AS hash,
+               'mono:' || split_part(k.id, ':', 1) AS account, to_timestamp(fin_num(i.value->'at')) AS at,
+               fin_date(i.value->>'day') AS day, fin_num(i.value->'amount') AS amount,
+               fin_num(i.value->'balance') AS balance
+        FROM console_studio_items k, jsonb_each(fin_object(k.body->'items')) i
+        WHERE k.kind = 'finance_mono_month' AND fin_num(i.value->'amount') IS NOT NULL
+          AND fin_num(i.value->'at') IS NOT NULL AND fin_date(i.value->>'day') IS NOT NULL
+    ), tb_mono AS (
+        SELECT t.kv_ref, t.external_hash, a.external_hash, t.at, t.day, t.amount, t.balance_after
+        FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id
+        WHERE t.kv_ref LIKE 'finance\_mono\_month/%'
     ), card AS (
         SELECT count(DISTINCT i.value->>'proof') AS n
         FROM console_studio_items k, jsonb_each(fin_object(k.body->'items')) i
         WHERE k.kind = 'finance_bybit' AND position('/' in k.id) > 0
+    ), kv_card AS (
+        SELECT DISTINCT 'bybit-card:' || (i.value->>'proof') AS hash,
+               'bybit:' || split_part(k.id, '/', 1) AS account, fin_date(i.value->>'day') AS day,
+               CASE WHEN i.value->>'kind' = 'refund' THEN 1 ELSE -1 END * abs(fin_num(i.value->'amount')) AS amount,
+               upper(i.value->>'currency') AS currency, i.value->>'title' AS title
+        FROM console_studio_items k, jsonb_each(fin_object(k.body->'items')) i
+        WHERE k.kind = 'finance_bybit' AND position('/' in k.id) > 0
+          AND fin_num(i.value->'amount') IS NOT NULL AND fin_date(i.value->>'day') IS NOT NULL
+          AND coalesce(i.value->>'proof', '') <> ''
+    ), tb_card AS (
+        SELECT t.external_hash, a.external_hash, t.day, t.amount, t.currency, t.description
+        FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id
+        WHERE t.kv_ref LIKE 'finance\_bybit/%'
+    ), kv_records AS (
+        SELECT id, body FROM console_studio_items WHERE kind = 'finance'
+    ), tb_records AS (
+        SELECT id, kv FROM fin_records
     )
-    SELECT 'balances', (SELECT count(*) FROM kv_points),
-           (SELECT count(*) FROM fin_balances WHERE kv_ref IS NOT NULL)
+    SELECT 'balances', (SELECT count(*) FROM kv_points), (SELECT count(*) FROM tb_points)
     UNION ALL
     SELECT 'balances_days_differ', 0,
            (SELECT count(*) FROM kv_days k FULL JOIN tb_days t USING (currency, day)
             WHERE k.n IS DISTINCT FROM t.n OR k.total IS DISTINCT FROM t.total)
     UNION ALL
-    SELECT 'mono_operations', (SELECT n FROM mono),
-           (SELECT count(*) FROM fin_transactions WHERE kv_ref LIKE 'finance\_mono\_month/%')
+    SELECT 'balances_rows_differ', 0,
+           (SELECT count(*) FROM ((SELECT * FROM kv_points EXCEPT ALL SELECT * FROM tb_points)
+                                  UNION ALL (SELECT * FROM tb_points EXCEPT ALL SELECT * FROM kv_points)) d)
     UNION ALL
-    SELECT 'bybit_card_operations', (SELECT n FROM card),
-           (SELECT count(*) FROM fin_transactions WHERE kv_ref LIKE 'finance\_bybit/%')
+    SELECT 'mono_operations', (SELECT n FROM mono), (SELECT count(*) FROM tb_mono)
     UNION ALL
-    SELECT 'records', (SELECT count(*) FROM console_studio_items WHERE kind = 'finance'),
-           (SELECT count(*) FROM fin_records)
+    SELECT 'mono_rows_differ', 0,
+           (SELECT count(*) FROM ((SELECT * FROM kv_mono EXCEPT ALL SELECT * FROM tb_mono)
+                                  UNION ALL (SELECT * FROM tb_mono EXCEPT ALL SELECT * FROM kv_mono)) d)
+    UNION ALL
+    SELECT 'bybit_card_operations', (SELECT n FROM card), (SELECT count(*) FROM tb_card)
+    UNION ALL
+    SELECT 'bybit_card_rows_differ', 0,
+           (SELECT count(*) FROM ((SELECT * FROM kv_card EXCEPT SELECT * FROM tb_card)
+                                  UNION ALL (SELECT * FROM tb_card EXCEPT SELECT * FROM kv_card)) d)
+    UNION ALL
+    SELECT 'records', (SELECT count(*) FROM kv_records), (SELECT count(*) FROM tb_records)
+    UNION ALL
+    SELECT 'records_rows_differ', 0,
+           (SELECT count(*) FROM ((SELECT * FROM kv_records EXCEPT ALL SELECT * FROM tb_records)
+                                  UNION ALL (SELECT * FROM tb_records EXCEPT ALL SELECT * FROM kv_records)) d)
 $$;
 
 -- Перенос под той же транзакцией, что и включение триггеров: документ,

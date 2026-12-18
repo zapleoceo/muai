@@ -18,8 +18,9 @@ SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS fin_accounts (
     id             BIGSERIAL PRIMARY KEY,
     source         VARCHAR(16)  NOT NULL,          -- mono | bybit | manual
-    -- Счёт определяется так же, как в KV: валюта + имя без учёта регистра.
-    external_hash  VARCHAR(200) NOT NULL UNIQUE,   -- name:<валюта>:<имя в нижнем регистре>
+    -- Ключ счёта: у Mono и Bybit — провайдер и область (mono:<счёт>, bybit:<ключ>),
+    -- у ручных — как в KV, валюта + имя без учёта регистра (name:<валюта>:<имя>).
+    external_hash  VARCHAR(200) NOT NULL UNIQUE,
     provider_ref   VARCHAR(160),                   -- mono:<хеш счёта> | bybit:<хеш ключа>
     owner          VARCHAR(16),                    -- self | mother
     name           VARCHAR(160) NOT NULL,

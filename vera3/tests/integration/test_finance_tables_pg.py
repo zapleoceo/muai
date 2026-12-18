@@ -216,3 +216,82 @@ async def test_journals_and_status_updates_do_not_double_postings(pg_schema_rese
     finally:
         await conn.close()
         await close_engine()
+
+
+async def _account_of(conn: asyncpg.Connection, tx_hash: str) -> str:
+    return await conn.fetchval("SELECT a.external_hash FROM fin_transactions t JOIN fin_accounts a"
+                               " ON a.id = t.account_id WHERE t.external_hash=$1", tx_hash)
+
+
+@pytest.mark.asyncio
+async def test_same_name_accounts_and_bybit_scope_change_stay_apart(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        # Вторая карта Mono с тем же именем и валютой.
+        mono = await st.find("finance_mono", "self")
+        mono["accounts"]["k2"] = {"account": MONO_NAME, "currency": "UAH", "active": True, "credit": 0}
+        await st.put("finance_mono", "self", mono)
+        await st.put("finance_mono_month", "k2:2026-12", {"items": {
+            "s9": _statement(1764547300, "2026-12-01", "-3.00", "7.00")}})
+        balances = await st.find("finance_balances", "UAH")
+        balances["snapshots"].append({"account": MONO_NAME, "day": "2026-12-01", "balance": "7.00", "mono": "k2"})
+        await st.put("finance_balances", "UAH", balances)
+
+        assert await _account_of(conn, "mono:s1") == "mono:k1"
+        assert await _account_of(conn, "mono:s9") == "mono:k2"
+        same_name = await conn.fetch("SELECT external_hash FROM fin_accounts WHERE name=$1 ORDER BY 1", MONO_NAME)
+        assert [r["external_hash"] for r in same_name] == ["mono:k1", "mono:k2"]
+        day_points = await conn.fetch("SELECT a.external_hash, b.amount FROM fin_balances b JOIN fin_accounts a"
+                                      " ON a.id = b.account_id WHERE b.day='2026-12-01' AND a.name=$1 ORDER BY 1",
+                                      MONO_NAME)
+        assert [(r["external_hash"], r["amount"]) for r in day_points] == [
+            ("mono:k1", Decimal("90.00")), ("mono:k2", Decimal("7.00"))]
+
+        # Смена профиля Bybit: новый ключ, своя покупка картой и свой журнал.
+        old_account = await repo.bybit_account(SCOPE)
+        new_scope = "b" * 64
+        await st.put("finance_bybit", new_scope, {"configured": True, "last_sync": "2026-12-03T04:00:00+00:00"})
+        await st.put("finance_bybit", new_scope + "/2026-12", {"items": {"bybit-202612p2": {
+            "id": "bybit-202612p2", "proof": "p2", "kind": "expense", "amount": "4", "currency": "usd",
+            "day": "2026-12-03", "title": "Покупка по карте · Bybit"}}})
+        new_account = await repo.bybit_account(new_scope)
+        assert new_account != old_account
+        await repo.upsert_operations(old_account, [_withdrawal("success")])
+        await conn.fetchval("SELECT finance_resync()")
+
+        assert await _account_of(conn, "bybit-card:p1") == "bybit:" + SCOPE
+        assert await _account_of(conn, "bybit-card:p2") == "bybit:" + new_scope
+        assert await _account_of(conn, "bybit-withdrawal:w1") == "bybit:" + SCOPE
+        assert await conn.fetchval("SELECT account_id FROM fin_balances WHERE source='bybit'") == new_account
+        await _parity_ok()
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_parity_compares_keys_values_and_links(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        # Суммы и числа те же, но остатки двух счетов поменяны местами, операция на чужом счёте, запись правлена.
+        await conn.execute(
+            "UPDATE fin_balances b SET amount = CASE b.amount WHEN 90 THEN 40 ELSE 90 END"
+            " WHERE b.day='2026-12-01' AND b.kv_ref='UAH' AND b.amount IN (40, 90)")
+        await conn.execute("UPDATE fin_transactions SET account_id=$1 WHERE external_hash='mono:s1'",
+                           await repo.bybit_account(SCOPE))
+        await conn.execute("UPDATE fin_records SET kv = kv || '{\"amount\": \"8\"}' WHERE id='r1'")
+        await conn.execute("UPDATE fin_transactions SET description='другое' WHERE external_hash='bybit-card:p1'")
+
+        checks = {r["check"]: (r["kv"], r["tables"]) for r in await repo.parity()}
+        assert checks["balances"][0] == checks["balances"][1]
+        assert checks["balances_days_differ"] == (0, 0)
+        assert checks["mono_operations"][0] == checks["mono_operations"][1]
+        assert {name: checks[name] for name in checks if name.endswith("_rows_differ")} == {
+            "balances_rows_differ": (0, 4), "mono_rows_differ": (0, 2),
+            "bybit_card_rows_differ": (0, 2), "records_rows_differ": (0, 2)}
+
+        await conn.fetchval("SELECT finance_resync()")
+        await _parity_ok()
+    finally:
+        await conn.close()
+        await close_engine()
