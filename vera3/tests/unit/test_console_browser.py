@@ -1755,6 +1755,9 @@ async def test_broker_provider_keys(served, chromium, width):
            "daily_used": 0, "daily_cost_used_usd": 0, "monthly_cost_used_usd": 0, "total_cost_usd": 0,
            "error_count": 0, "last_error": None, "cooldown_until": None, "last_used_at": None,
            "last_alive_check_at": None, "created_at": "2026-12-18T00:00:00", "version": "0" * 64}
+    price = {"provider": "vivix", "model": "vivix-a1", "variant": "720p", "unit": "usd_per_second",
+             "usd_per_unit": None, "source": "not published", "note": "цена не задана",
+             "effective_date": None, "version": "0" * 64}
     keys, posts, errors = [], [], []
 
     async def intercept(route):
@@ -1777,6 +1780,13 @@ async def test_broker_provider_keys(served, chromium, width):
             else:
                 keys[0].update(is_active=False, version="1" * 64)
                 await route.fulfill(json=keys[0])
+        elif "/api/studio/broker/prices" in url:
+            if method == "GET":
+                await route.fulfill(json=[price])
+            else:
+                posts.append((url.rsplit("/api/studio/broker/", 1)[1], route.request.post_data_json))
+                price.update(usd_per_unit=0.05, version="1" * 64, note="")
+                await route.fulfill(json={**price, "settled_jobs": 1})
         elif "/api/studio/broker/projects" in url:
             await route.fulfill(json=[])
         elif "/api/studio/" in url:
@@ -1809,6 +1819,12 @@ async def test_broker_provider_keys(served, chromium, width):
     await admin.get_by_role("button", name="Выключить").click()
     await admin.get_by_text("Ключ выключен").wait_for()
     assert posts[-1] == ("keys/7", {"version": "0" * 64, "is_active": False})
+    prices = admin.locator(".pk-prices")
+    await prices.get_by_text("цена не задана").first.wait_for()
+    await prices.get_by_label("Цена vivix-a1 720p").fill("0.05")
+    await prices.get_by_role("button", name="Сохранить").click()
+    await prices.get_by_text("досчитано задач: 1", exact=False).wait_for()
+    assert posts[-1] == ("prices/vivix/vivix-a1/720p", {"version": "0" * 64, "usd_per_unit": 0.05})
     assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-broker-keys")
     assert not errors

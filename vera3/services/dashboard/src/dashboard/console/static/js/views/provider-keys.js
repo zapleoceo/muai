@@ -1,5 +1,6 @@
 /** Broker provider keys: the secret is typed once, sent once and never shown again. */
 import { api, box, button, h, icon, number, stamp, usd } from "../../studio/ui.js";
+import { providerPrices } from "./provider-prices.js";
 
 const base = "studio/broker/keys";
 const tiers = [["paid", "Платный"], ["free", "Бесплатный"], ["trial", "Пробный"]];
@@ -19,8 +20,9 @@ export function providerKeys(root) {
   const status = h("div", {class:"bl-status", role:"status", "aria-live":"polite"});
   const list = box("pk-list");
   const add = button("Добавить ключ", () => edit(null), "bl-save", "plus");
-  const reload = button("Обновить", () => load(), "bl-reload", "refresh");
-  const view = box("bl-content pk", box("bl-actions pk-head", add, reload), status, list);
+  const reload = button("Обновить", () => { load(); prices.load(); }, "bl-reload", "refresh");
+  const prices = providerPrices();
+  const view = box("bl-content pk", box("bl-actions pk-head", add, reload), status, list, prices.node);
   root.replaceChildren(view);
 
   function home() {

@@ -85,3 +85,6 @@
 .bl-sheet .pk-check input { width:18px; height:18px; }
 .bl-content button.pk-danger { color:var(--red,#be3947); }
 @container (max-width:510px) { .ba-tabs button { padding:4px 6px; font-size:12px; } }
+.pk-prices { display:grid; gap:10px; margin-top:28px; padding-top:18px; border-top:1px solid var(--line); }
+.pk-prices > small { color:var(--muted); font-size:13px; line-height:1.45; }
+.pk-card .bl-sheet.pk-price { padding:0; border:0; background:none; gap:12px; }
