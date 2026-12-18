@@ -23,6 +23,7 @@ from dashboard.console.inbox import (
     ci,
     delivery,
     dispatch,
+    echo,
     jobs,
     payments,
     repo,
@@ -90,6 +91,10 @@ async def _routing() -> Row:
 async def _reaction(row: Row, budget: float) -> Row:
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
+    if (own := await echo.own_echo(row)) is not None:
+        if own == "echo":
+            return {"route": "memory", "reaction": "own_echo"}
+        return {"route": "fallback", "reaction": "verify_after_triage"}
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
     if payments.payment_notice(row):

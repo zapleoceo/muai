@@ -229,7 +229,7 @@ async def main():
         workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
                                            name="office-questions"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
-        workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
+        workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since, (OWNER_ID, OWNER_ID, bot.id)),
                                            name="office-closure-notices"))
     if office_mode == "shadow":
         workers.append(asyncio.create_task(office_dispatch.run_forever(shadow_router()),

@@ -1,16 +1,17 @@
 """Owner-only ordinary closure dispatch. No scan or backfill of historic done events."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import BigInteger, DateTime, String, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.office_report import closure_report
+from vera_shared.timeutil import utc_naive_now
 
 
 def _report(title: str, result: str, check: str, start: str, end: datetime, spent: str) -> str:
@@ -91,7 +92,10 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | None:
+async def claim_notice(since: datetime, target: tuple[int, int, int] | None = None
+                       ) -> tuple[int, str, datetime | None] | None:
+    """Берёт один отчёт и до отправки записывает адресата (аккаунт, чат, бот) и время намерения."""
+    account, chat, bot = target or (None, None, None)
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
@@ -114,9 +118,11 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | No
                 AND NOT EXISTS (SELECT 1 FROM room_task_events x WHERE x.room=e.room
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
-            UPDATE office_notice n SET state='sending',attempts=n.attempts+1 FROM picked p WHERE n.event_id=p.event_id
+            UPDATE office_notice n SET state='sending',attempts=n.attempts+1,account_id=:acc,chat_id=:chat,
+                   bot_id=:bot,sent_at=clock_timestamp() AT TIME ZONE 'UTC'
+              FROM picked p WHERE n.event_id=p.event_id
             RETURNING n.event_id,n.body,n.permit_until
-        """), {"cut": since.astimezone(UTC).replace(tzinfo=None)})).one_or_none()
+        """), {"cut": since.astimezone(UTC).replace(tzinfo=None), "acc": account, "chat": chat, "bot": bot})).one_or_none()
         return (row[0], row[1], row[2]) if row else None
 
 
@@ -140,3 +146,34 @@ async def notice_status(task_id: str) -> dict[str, Any] | None:
             SELECT event_id,state,attempts,message_id FROM office_notice WHERE task_id=:task
         """), {"task": task_id})).mappings().one_or_none()
         return dict(row) if row else None
+
+
+GRACE = timedelta(seconds=120)
+
+
+async def notice_origin(*, account_id: int, bot_id: int, message_id: int | None, at: datetime,
+                        now: datetime | None = None) -> str | None:
+    """Журнал доставки: «echo» — входящее есть отправленный нами отчёт, «wait» — отправка идёт и квитанции
+    ещё нет, None — не наше.
+
+    Ищем только в своём пространстве: тот же аккаунт получателя, личный чат с тем же ботом и тот же бот.
+    «echo» требует подтверждённую отправку с тем же номером сообщения. «wait» — запись о намерении
+    того же адресата без квитанции, созданную не раньше чем за GRACE до проверки и рядом по времени с
+    входящим. Текст сообщений не сравниваем. Ничего не пишем.
+    """
+    now = now or utc_naive_now()
+    async with get_session() as db:
+        probe = ("SELECT to_regclass('office_notice') IS NOT NULL" if db.bind.dialect.name == "postgresql"
+                 else "SELECT count(*) FROM sqlite_master WHERE name='office_notice'")
+        if not await db.scalar(text(probe)):
+            return None
+        rows = (await db.execute(text("""
+            SELECT state,message_id,sent_at FROM office_notice
+             WHERE account_id=:acc AND chat_id=:acc AND bot_id=:bot AND state IN ('sending','sent')
+        """).columns(state=String, message_id=BigInteger, sent_at=DateTime), {"acc": account_id, "bot": bot_id})).all()
+    if message_id is not None and any(state == "sent" and mid == message_id for state, mid, _ in rows):
+        return "echo"
+    if any(state == "sending" and mid is None and sent_at is not None and now - sent_at < GRACE
+           and abs(at - sent_at) <= GRACE for state, mid, sent_at in rows):
+        return "wait"
+    return None

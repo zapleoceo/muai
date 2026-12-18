@@ -24,8 +24,9 @@ def notice_cutover() -> datetime | None:
     return value
 
 
-async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: datetime) -> bool:
-    row = await claim_notice(since)
+async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: datetime,
+                           target: tuple[int, int, int] | None = None) -> bool:
+    row = await claim_notice(since, target)
     if row is None:
         return False
     event_id, body, deadline = row
@@ -46,10 +47,11 @@ async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: da
     return True
 
 
-async def notice_loop(send: Callable[[str, str], Awaitable[int]], since: datetime) -> None:
+async def notice_loop(send: Callable[[str, str], Awaitable[int]], since: datetime,
+                      target: tuple[int, int, int] | None = None) -> None:
     while True:
         try:
-            await send_next_notice(send, since)
+            await send_next_notice(send, since, target)
         except Exception as exc:
             log.warning("Office notice pass failed: %s", type(exc).__name__)
         await asyncio.sleep(10)

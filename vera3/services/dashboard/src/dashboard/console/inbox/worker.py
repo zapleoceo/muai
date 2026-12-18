@@ -9,7 +9,7 @@ from uuid import uuid4
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, payments, repo, selection
+from dashboard.console.inbox import ci, context, dispatch, echo, payments, repo, selection
 from dashboard.console.inbox.policy import Row, classify, signals, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -53,6 +53,13 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
         ident = row["id"]
         if ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
+        elif (own := await echo.own_echo(row)) is not None:
+            if own == "echo":
+                # Наш же отчёт вернулся входящим: карточку не открываем, журнал доставки не трогаем.
+                await dispatch.save_decision(ident, "memory", "Собственное отправленное сообщение · "
+                                             "отчёт Офиса, карточка не создаётся")
+            else:
+                waiting += 1  # отправка идёт, квитанции ещё нет: решим на следующем проходе
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
