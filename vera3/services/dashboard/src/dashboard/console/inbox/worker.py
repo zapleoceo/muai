@@ -9,7 +9,15 @@ from uuid import uuid4
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, echo, payments, repo, selection
+from dashboard.console.inbox import (
+    ci,
+    context,
+    dispatch,
+    echo,
+    payments,
+    repo,
+    selection,
+)
 from dashboard.console.inbox.policy import Row, classify, signals, visible, work
 from dashboard.console.studio_team import state as st
 

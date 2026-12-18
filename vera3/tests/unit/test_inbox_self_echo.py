@@ -57,7 +57,7 @@ async def test_negative_cases_go_to_agent(sqlite_db):
         msg(4, forwarded=True),              # пересланная копия
         msg(5, msg_id=2687),                 # другой номер сообщения
         event(6, meta={"sender_id": BOT, "chat_id": BOT, "msg_id": 2686}))  # аккаунт неизвестен
-    assert got == {i: None for i in range(1, 7)}
+    assert got == dict.fromkeys(range(1, 7))
 
 
 async def test_early_event_waits_only_for_same_target_and_window(sqlite_db):
