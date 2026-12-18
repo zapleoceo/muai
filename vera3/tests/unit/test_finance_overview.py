@@ -34,6 +34,7 @@ async def test_proposals_visible_without_affecting_the_ledger(served, chromium, 
                             occurred_at=utc_naive_now(), triage_status="done", content_text=text))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     view = browser.window(page, "finance").locator(".fin-page")
+    await view.get_by_role("button", name="Ручной журнал и исключения").click()
     try:
         panel = view.locator(".fin-proposals")
         await panel.get_by_text("На проверку · 4", exact=True).wait_for()

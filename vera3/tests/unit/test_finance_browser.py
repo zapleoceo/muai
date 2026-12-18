@@ -29,6 +29,7 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
     page.set_default_timeout(8000)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await view.get_by_text("На проверку · 1", exact=True).wait_for()
         assert "10,5 USD" in await view.locator(".fin-metric").inner_text()
         assert await view.locator("progress").count() == 1
@@ -89,6 +90,7 @@ async def test_background_pause_and_automatic_followup(served, chromium, monkeyp
         await page.route("**/api/finance/suggestions?**", batch)
         await page.evaluate("location.hash='finance'")
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения", include_hidden=True).evaluate("(button)=>button.click()")
         await view.get_by_text("На проверку · 2 +", exact=True).wait_for(state="attached", timeout=6000)
         assert len(seen) == 1
         await view.evaluate("el => el.hidden=false")
@@ -133,6 +135,7 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         await page.evaluate("location.hash='department'")
         await page.locator('[data-profile="office-budget"]').click()
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await view.get_by_text("На проверку · 1", exact=True).wait_for()
         assert "70 USD" in await view.locator(".fin-metric.total").inner_text()
         assert "30 USD" in await view.locator(".fin-metric.minus").inner_text()
@@ -184,6 +187,7 @@ async def test_finance_history_shows_bank_archive_without_mail(served, chromium,
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await view.get_by_role("button", name="Разобрать историю", exact=True).click()
         await view.get_by_text("Выписки mono · 2", exact=True).wait_for()
         await view.get_by_text("Мой тестовый счёт", exact=False).wait_for()
@@ -213,6 +217,7 @@ async def test_finance_history_preview_drilldown_and_undo(served, chromium, monk
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     page.set_default_timeout(12000)
     view = browser.window(page, "finance").locator(".fin-page")
+    await view.get_by_role("button", name="Ручной журнал и исключения").click()
     try:
         await view.get_by_text("На проверку · 3", exact=True).wait_for()
         await view.get_by_text("Разобрать историю", exact=True).click()
@@ -265,6 +270,7 @@ async def test_finance_review_distinguishes_gaps_repeats_and_empty_ledger(served
                             occurred_at=utc_naive_now(), triage_status=state, content_text=text))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     view = browser.window(page, "finance").locator(".fin-page")
+    await view.get_by_role("button", name="Ручной журнал и исключения").click()
     try:
         await view.get_by_text("На проверку · 2", exact=True).wait_for()
         await view.get_by_role("button", name="Журнал", exact=True).click()

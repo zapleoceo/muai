@@ -173,3 +173,25 @@ body.dark .fin-page { --fin-income: #66d7b9; --fin-expense: #ff9d87; }
 
 .fin-mono summary{cursor:pointer;padding:.25rem 0}.fin-mono input{box-sizing:border-box;min-width:0;max-width:100%}.fin-mono input[type=password]{width:100%}
 .fin-mono input[type=checkbox]{width:auto;vertical-align:middle}
+
+.fin-centres-row:not(:has(input)) { grid-template-columns: 10px minmax(0,1fr) minmax(0,auto); cursor: default; }
+.fin-results > .fin-entry { width: 100%; }
+
+/* Keep the primary chart and the transaction controls in a single reading flow. */
+.fin-page:has(.fin-head-unified) { gap: 9px; }
+.fin-page .fin-head-unified h1 { font-size: clamp(21px,4.2cqw,28px); }
+.fin-page .fin-centres-unified { gap: 4px; padding: 10px 12px; }
+.fin-centres-unified .fin-centres-total { font-size: clamp(20px,4cqw,26px); }
+.fin-centres-unified .fin-centres-plot { height: clamp(98px,18cqw,150px); }
+.fin-centres-unified .fin-centres-row { min-height: 25px; padding-block: 1px; }
+@container (max-width:420px) {
+  .fin-page .fin-head-unified ~ .fin-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .fin-page .fin-head-unified ~ .fin-tabs button { grid-area: auto; padding: 6px 2px; font-size: 11px; }
+  .fin-head-unified ~ .fin-period select { min-height: 33px; padding-block: 4px; }
+  .fin-head-unified ~ .fin-card > .fin-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.fin-head-unified ~ .fin-card[aria-label="История транзакций"] { padding: 10px 12px; gap: 7px; }
+@container (max-width:420px) {
+  .fin-page:has(.fin-head-unified) { padding-top: 7px; gap: 6px; }
+  .fin-head-unified ~ .fin-card[aria-label="История транзакций"] .fin-filters select { min-height: 34px; padding: 5px 7px; }
+}

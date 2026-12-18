@@ -1,0 +1,86 @@
+from datetime import timedelta
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.finance import balances, ledger
+from dashboard.console.studio_team import state as st
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.room import tasks
+from vera_shared.timeutil import utc_naive_now
+
+chromium = browser.chromium
+served = browser.served
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_unified_finance_history_keeps_filters(served, chromium, monkeypatch, width):
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    now = ledger.today()
+    old = now.replace(day=1) - timedelta(days=2)
+    for name, currency, value in (("Карта A", "USD", "100"), ("Карта B", "VND", "10000")):
+        await balances.save(balances.Snapshot(month=old.isoformat()[:7], currency=currency,
+                                              rev=0, account=name, day=old, balance=value))
+    for key, account, kind, title in (("older", "Карта A", "expense", "Списано тогда"),
+                                        ("newer", "Карта B", "income", "Новое поступление")):
+        rec = ledger.Record(rev=0, kind=kind, title=title, amount="9", currency="USD" if key=="older" else "VND",
+                            day=old if key=="older" else now, account=account)
+        await st.edit(ledger.STORE, key, 0, {**rec.clean(), "source": "Fixture"})
+    async with get_session() as db:
+        db.add(EventRow(source="gmail", project="personal", account="fixture", source_event_id="unclear",
+                        occurred_at=utc_naive_now(), content_text="Transaction 11 USD", triage_status="done"))
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view=browser.window(page, "finance").locator(".fin-page")
+        history=view.get_by_role("region", name="История транзакций")
+        await history.get_by_text("Списано тогда", exact=True).wait_for()
+        await history.get_by_text("Уточнить:", exact=False).wait_for()
+        assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")
+        filters = await view.get_by_label("Направление", exact=True).bounding_box()
+        window = await browser.window(page, "finance").bounding_box()
+        assert filters and window and filters["y"] + filters["height"] <= window["y"] + window["height"]
+        await browser.shot(page, f"synthetic-finance-history-{width}")
+        await view.get_by_role("button", name="Неразобранные", exact=True).click()
+        await history.get_by_text("Уточнить:", exact=False).wait_for()
+        assert not await history.get_by_text("Списано тогда", exact=True).is_visible()
+        await browser.shot(page, f"synthetic-finance-unresolved-{width}")
+        candidate = history.locator(".fin-entry").filter(has_text="Уточнить")
+        assert "направление" in await candidate.inner_text()
+        assert "счёт" in await candidate.inner_text()
+        await candidate.click()
+        await view.get_by_label("Тип", exact=True).select_option("expense")
+        await view.get_by_label("Счёт", exact=True).fill("Карта A")
+        await view.get_by_label("Плательщик", exact=True).select_option("self")
+        await view.get_by_label("Владелец счёта", exact=True).select_option("self")
+        await view.get_by_label("Категория", exact=True).fill("Тестовая")
+        await view.get_by_label("Название", exact=True).fill("Исправленная операция")
+        await view.get_by_role("button",name="Подтвердить запись").click()
+        await history.get_by_text("Нет записей",exact=False).wait_for()
+        records = await st.rows(ledger.STORE)
+        assert sum(row["title"] == "Исправленная операция" for row in records) == 1
+        await view.get_by_role("button", name="История", exact=True).click()
+        await view.get_by_label("Счёт", exact=True).select_option("Карта A")
+        await view.get_by_label("Направление", exact=True).select_option("expense")
+        assert not await history.get_by_text("Новое поступление", exact=True).is_visible()
+        await page.locator("html[data-live=online]").wait_for(state="attached")
+        await page.evaluate("() => {const current=Date.now; Date.now=()=>current()+130000;}")
+        async with page.expect_response(lambda r: "/api/finance/overview" in r.url, timeout=20000):
+            await tasks.claim(room="main", task_id="finance-refresh", agent="fixture", lease_seconds=900)
+        await history.get_by_text("Списано тогда", exact=True).wait_for()
+        assert await view.get_by_label("Счёт", exact=True).input_value()=="Карта A"
+        assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
+        await view.locator(".fin-centres-plot").press("End")
+        assert await view.locator(".fin-centres-total").inner_text()=="89 USD"
+        assert await browser.no_sideways_scroll(page)
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        sources = view.get_by_role("region", name="Источники счетов")
+        await sources.get_by_text("Карта A", exact=True).wait_for()
+        assert await sources.get_by_text("По выпискам / Нет подключения", exact=True).count() == 2
+        assert await sources.get_by_text("Дата баланса: "+old.isoformat(), exact=True).count() == 2
+        assert await sources.get_by_text("Получение данных: не подтверждена", exact=True).count() == 2
+        assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")
+        await browser.shot(page, f"synthetic-finance-sources-{width}")
+        assert not errors
+    finally:
+        await page.context.close()
