@@ -118,7 +118,7 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: problems.append(str(e)))
     page.set_default_timeout(11000)
-    await page.goto(f"{base}/console/{fragment}")
+    await page.goto(f"{base}/console/{fragment}", wait_until="domcontentloaded")
     return page, problems
 
 
@@ -426,7 +426,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await window(page, "team").locator('[data-studio-section="people"]').locator("[data-agent='claude'][data-session='s-1']").wait_for()
     await shot(page, f"{width}-executors")
 
-    await go(page, "office", "sla")
+    await go(page, "office", "tasks")
+    await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).click()
     await view(page, "sla").get_by_role("heading", name="Цель выполнена", exact=False).or_(
         view(page, "sla").get_by_role("heading", name="Пока нечего считать")).first.wait_for()
 
@@ -605,7 +606,8 @@ async def test_board_done_has_no_daily_filter(served, chromium, sqlite_db):
     page, problems = await open_console(chromium, served, 1280, "#tasks")
     done = view(page, "tasks").locator("[data-column='done']")
     await done.locator("[data-task='done-ui-0']").wait_for()
-    assert await done.get_by_role("heading", name="Готово 3").count() == 1
+    assert "Готово" in await done.get_by_role("heading").inner_text()
+    assert await done.locator(".count").inner_text() == "3"
     assert await done.locator("[data-task]").evaluate_all("xs=>xs.map(x=>x.dataset.task)") == [
         "done-ui-2", "done-ui-0", "done-ui-1",
     ]
@@ -1004,8 +1006,7 @@ async def test_phone_section_menu_reserves_its_own_space(served, chromium, width
             return tab.dataset.section === key && side.right <= menu.left && menu.right <= innerWidth &&
                 active.left >= side.left - 1 && active.right <= side.right + 1;
         }""", arg=key, timeout=2000)
-        if key == "sla":
-            await shot(page, f"{width}-sections")
+    await shot(page, f"{width}-sections")
     assert problems == []
 
 
