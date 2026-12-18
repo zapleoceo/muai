@@ -161,3 +161,39 @@ def test_no_channel_creates_cards_outside_submit():
         text = (root / rel).read_text(encoding="utf-8")
         assert re.search(r"\bsubmit\(", text), rel
         assert not re.search(r"\b(create_task|open_task)\(", text), rel
+
+
+async def test_trusted_telegram_http_path_is_addressed_and_acceptable(monkeypatch):
+    """Настоящий вход бота Veranda (HTTP): карточка адресована, сообщение в комнате есть,
+    исполнитель принимает её захватом (приём = аренда), результат уходит по получателю."""
+    import httpx
+    from vera_mcp.server import build_app
+    from vera_shared.db.models_room import RoomMessageRow
+    from vera_shared.room import tasks
+
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "1")
+    token = "v" * 40
+    monkeypatch.setenv("OFFICE_SERVICE_TOKENS", f"veranda_bot:Veranda:{token}")
+    payload = {"client_task_id": "tg-owner-1", "title": TITLE, "body": BODY,
+               "origin": {"channel": "telegram", "chat": OWNER, "message": "5",
+                          "from_id": int(OWNER)},
+               "result_recipient": {"channel": "telegram", "chat": OWNER, "reply_to": "5"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app()),
+                                 base_url="http://t") as c:
+        r = await c.post("/office/v1/tasks", json=payload,
+                         headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 201
+    task_id = r.json()["task_id"]
+    task = await _card(task_id)
+    assert (task.responsible, task.auto_pickup, task.waiting_reason) == (
+        task_intake.TRIAGE, True, None)
+    async with get_session() as s:
+        msgs = (await s.execute(select(RoomMessageRow).where(
+            RoomMessageRow.task_id == task_id))).scalars().all()
+    assert [m.status for m in msgs] == ["request"] and msgs[0].body == BODY
+    held = await tasks.claim(room=ROOM, task_id=task_id, agent="acer_dispatcher",
+                             lease_seconds=300)
+    assert (await _card(task_id)).status == "in_progress" and held["fencing_token"] >= 1
+    async with get_session() as s:
+        origin = (await s.execute(select(RoomTaskOriginRow))).scalars().one()
+    assert origin.result_recipient["chat"] == OWNER

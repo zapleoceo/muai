@@ -5,7 +5,7 @@
 Все каналы создают карточку только через `vera_shared.office.task_intake.submit`:
 MCP `room_task_intake` (Duet, Dot, сессии Claude/Codex), `POST /office/v1/tasks`
 (Telegram-чат задач через бота), пульт (`/console/api/studio/tasks`, загрузка файла),
-диспетчер входящих (`inbox/dispatch.enqueue`). Маршрут — `task_intake.route_for(assignee)`;
+диспетчер входящих (`inbox/dispatch.enqueue`). Маршрут — `task_intake.route_for(assignee)` (возвращает `Route`: ответственный, автоподбор, причина ожидания);
 функция не принимает `origin`, принципала и получателя результата, поэтому канал
 происхождения не меняет ни исполнителя, ни автоподбор, ни ссылки, ни права. `origin`
 пишется один раз в `room_task_origin` только для справки. Первичный разбор по
