@@ -58,7 +58,7 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     await page.goto(f"{served}/console/#inbox")
     inbox_view = browser.view(page, "inbox")
     await inbox_view.get_by_role("button", name="Лента", exact=True).click()
-    await inbox_view.get_by_text("До события", exact=True).wait_for()
+    await inbox_view.locator(".inbox-subject", has_text="До события").wait_for()
     await page.evaluate("emit('hello', 1)")
     search = inbox_view.get_by_role("searchbox")
     await search.fill("письмо")
@@ -71,7 +71,7 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     title = "После события"
     await search.press("End")
     await page.evaluate("emit('change', 2)")
-    await inbox_view.get_by_text("После события", exact=True).wait_for()
+    await inbox_view.locator(".inbox-subject", has_text="После события").wait_for()
     assert await search.input_value() == "письмо"
     assert await inbox_view.locator('[data-filter="action"]').get_attribute("aria-pressed") == "true"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
