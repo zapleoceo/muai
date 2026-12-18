@@ -8,7 +8,7 @@ from pathlib import Path
 
 from vera_shared.db.engine import close_engine, init_engine
 
-from dashboard.console.finance import bybit_worker, mono_sync
+from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 
 HEARTBEAT = Path(os.getenv("FINANCE_HEARTBEAT", "/tmp/finance-alive"))
 HEARTBEAT_EVERY = 60
@@ -30,7 +30,9 @@ async def main() -> None:
     await init_engine()
     try:
         # Connect in the console cannot wake this process; the Bybit loop rechecks at least every 15 minutes.
-        await asyncio.gather(_heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop())
+        await asyncio.gather(
+            _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop()
+        )
     finally:
         await close_engine()
 
