@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from contextlib import suppress
 from datetime import date, datetime
@@ -11,7 +12,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 from vera_shared import crypto
 
-from dashboard.console.finance import balances, mono
+from dashboard.console.finance import balances, enrichment, mono
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_mono"
@@ -96,12 +97,18 @@ async def connect(owner: str, token: str, since: date) -> None:
     await _save_profile(owner, token, person, accounts, now, _start(since))
 
 
-async def _archive(a: dict, items: dict) -> None:
+async def _archive(a: dict, items: dict, *, capture_from: int | None = None) -> None:
     for month in {r["day"][:7] for r in items.values()}:
         key = a["key"] + ":" + month
         old = await st.find(CACHE, key) or {}
         rows = old.get("items", {})
-        rows.update({k: r for k, r in items.items() if r["day"].startswith(month)})
+        for native, row in items.items():
+            if not row["day"].startswith(month):
+                continue
+            previous = rows.get(native, {}).get("enrichment")
+            if capture_from is not None and row["at"] >= capture_from:
+                previous = enrichment.import_facts(a["key"], native, a, row, previous)
+            rows[native] = {**row, **({"enrichment": previous} if previous else {})}
         await st.put(CACHE, key, {"items": rows})
         closing = {}
         grouped = {}
@@ -159,8 +166,12 @@ async def tick(owner: str, now: int) -> None:
         current = await st.require(STORE, owner)
         if current["encrypted"] != doc["encrypted"] or current["due"] != doc["due"]:
             return
-        await _archive(account, items)
         a = current["accounts"][key]
+        capture_from = None
+        if owner == "self" and recent and os.environ.get("VERA_FINANCE_MONO_ENRICHMENT", "0") == "1":
+            # Opt in for newly arriving operations only; neither activate an old import nor backfill.
+            capture_from = a.setdefault("enrichment_from", now)
+        await _archive(account, items, capture_from=capture_from)
         if recent:
             if not a["recent"] or cursor >= start or a["recent"] < start:
                 a["cursor"] = cursor
