@@ -43,6 +43,7 @@ class Ent:
     def brief(self) -> dict[str, Any]:
         return {"name": self.name, "type": self.type, "degree": self.degree,
                 "tg_id": self.tg_id,
+                **{k: self.attributes.get(k) for k in ("username", "tg_username", "email")},
                 "aliases": [f"{s}:{i}" for s, i in self.aliases]}
 
 
