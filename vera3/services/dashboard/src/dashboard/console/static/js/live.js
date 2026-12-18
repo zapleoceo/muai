@@ -83,7 +83,8 @@ export function startLive(onChange) {
     if (event.currentTarget !== source) return;
     // Поздний коммит внутри LOOKBACK даёт ещё один change с тем же id.
     if (event.lastEventId) cursor = event.lastEventId;
-    if (event.type !== "hello") changed();
+    // `lease` — только продления аренды: курсор для переподключения, экран не перечитывается.
+    if (event.type !== "hello" && event.type !== "lease") changed();
   }
 
   function connect() {
@@ -102,6 +103,7 @@ export function startLive(onChange) {
     });
     source.addEventListener("change", receive);
     source.addEventListener("resync", receive);
+    source.addEventListener("lease", receive);
     source.onerror = () => {
       if (stream !== source) return;
       source = null;

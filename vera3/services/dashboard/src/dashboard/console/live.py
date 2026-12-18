@@ -27,7 +27,9 @@ MAX_STREAMS = 8
 # поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
 MAX_STREAM_S = 600
 
-# продление аренды (≈86% журнала) ничего не меняет на экране: курсор двигаем, кадр не шлём
+# продление аренды (≈86% журнала) ничего не меняет на экране: курсор двигаем, change не шлём.
+# Сдвинутый курсор уходит браузеру кадром `lease` не чаще пульса — без перечитывания экрана,
+# чтобы переподключение продолжало с него, а не догоняло сотни продлений и не уходило в resync
 QUIET_KINDS = frozenset({"heartbeat"})
 
 _log = logging.getLogger(__name__)
@@ -106,17 +108,19 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
     try:
         cursor, hello = await _first(after)
         yield f"retry: {RETRY_MS}\n{hello}"
+        sent = cursor.at
         quiet = 0.0
         while not await disconnected():
             if not await allowed() or time.monotonic() - started >= max_s:
                 break
             cursor, frame = await _tick(cursor)
             if frame is not None:
-                quiet = 0.0
+                quiet, sent = 0.0, cursor.at
                 yield frame
             elif quiet >= heartbeat_s:
                 quiet = 0.0
-                yield ": ping\n\n"
+                yield sse_frame("lease", cursor.at, {"cursor": cursor.at}) if cursor.at > sent else ": ping\n\n"
+                sent = cursor.at
             # LISTEN/NOTIFY нет на SQLite и в пуле asyncpg: один индексный запрос раз в 2 с дешевле
             await asyncio.sleep(poll_s)
             quiet += poll_s

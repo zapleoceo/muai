@@ -1861,3 +1861,31 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         assert not writes and not errors
     finally:
         await page.context.close()
+
+
+async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    await page.locator("#bar [data-live-status][data-state='online']").wait_for()
+    await go(page, "office", "tasks")
+    board = view(page, "tasks")
+    held = await tasks.claim(room="main", task_id="T-lease", agent="codex", lease_seconds=900,
+                             title="Продлеваемая задача")
+    card = board.locator("[data-task='T-lease']")
+    await card.wait_for(timeout=15000)
+    assert await card.get_attribute("title") == "в работе"
+    await page.wait_for_timeout(1000)
+    reads: list[str] = []
+    page.on("request", lambda r: reads.append(r.url) if "/api/queue" in r.url else None)
+    for _ in range(3):
+        await tasks.update(room="main", task_id="T-lease", agent="codex",
+                           fencing_token=held["fencing_token"], extend_seconds=900)
+    # два цикла потока (2 с) и окно склейки: продления не перечитывают доску
+    await page.wait_for_timeout(5000)
+    assert reads == []
+    assert await card.get_attribute("title") == "в работе"
+    assert await page.evaluate("document.documentElement.dataset.live") == "online"
+    async with page.expect_request(lambda r: "/api/queue" in r.url, timeout=15000):
+        await tasks.update(room="main", task_id="T-lease", agent="codex",
+                           fencing_token=held["fencing_token"], note="шаг после продлений")
+    assert await card.get_attribute("title") == "в работе"
+    assert problems == []
