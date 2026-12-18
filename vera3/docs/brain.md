@@ -591,8 +591,9 @@ processing is paused/paced.
 `EventContextQuery`, `EventContext`, `ThreadItem`, `Author`, `Related`, `TransactionQuery`,
 `TransactionContext`, `Candidate`, `Match` (`context/models.py`); `Deadline`
 (`context/deadline.py`); `event_context` (`context/event_context.py`); `load_event`,
-`thread_before`, `author_of` (→ `Person`), `role_to_owner`, `recent_with`, `open_tasks`
-(`context/event_repo.py`); `transaction_context` (`context/tx_context.py`); `Row`,
+`thread_before`, `recent_with`, `open_tasks` (`context/event_repo.py`); автор — `author_of`
+(→ `Person`) и `role_to_owner` в `vera_shared/graph/repo_event_author.py` (графовые таблицы
+сервисы читают только через `graph.repo`); `transaction_context` (`context/tx_context.py`); `Row`,
 `integer_pattern`, `rows_with_amount` (`context/tx_repo.py`); `find_amount`,
 `counterparty_tokens`, `score_row` (`context/tx_match.py`). Окно соседей по источнику —
 `window_for` в `vera_shared/events/neighbours.py`; заголовки письма для дозаполнения —

@@ -10,6 +10,7 @@ import asyncio
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.events.neighbours import brief
+from vera_shared.graph.repo import author_of, role_to_owner
 from vera_shared.links.context_data import owner_entity_id
 
 from brain_search.context import event_repo as repo
@@ -57,13 +58,13 @@ async def _people(dl: Deadline, hit: EventRow) -> tuple[Author | None, list[Rela
     owner = await _owner()
     async with get_session() as s:
         await dl.limit(s)
-        person = await repo.author_of(s, hit.id)
+        person = await author_of(s, hit.id)
         if person is None:
             return None, []
         if person.entity_id == owner:
             role = OWNER_ROLE
         else:
-            role = await repo.role_to_owner(s, person.entity_id, owner) if owner else None
+            role = await role_to_owner(s, person.entity_id, owner) if owner else None
         recent = await repo.recent_with(s, person.entity_id, hit, RECENT_FETCH)
     author = Author(entity_id=person.entity_id, name=person.name, role=role,
                     last_contact_at=repo.iso(recent[0].occurred_at) if recent else None)
