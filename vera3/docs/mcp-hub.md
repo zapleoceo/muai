@@ -308,7 +308,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubCategoryRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
 | `shared/vera_shared/hub/repo_categories.py` | `list_categories`, `save_category` |
 | `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view` |
-| `services/dashboard/src/dashboard/console/hub_api.py` | `GET /console/api/hub/status`, `POST /console/api/hub/categories` |
+| `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
 | `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
