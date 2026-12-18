@@ -1905,6 +1905,81 @@ async def test_broker_projects_and_settings(served, chromium, width):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_broker_runs_explorer(served, chromium, width):
+    """All projects' requests: filter, open a card, export the same filters as CSV."""
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    run = {"ref": "job-12", "request_id": "job-12", "created_at": "2026-12-18T10:00:00Z", "is_job": True,
+           "is_agent": False, "state": "failed", "tries": 2, "project_id": 1, "project": "stepan",
+           "workflow": None, "capability": "chat:deep", "provider": "groq", "model": "llama", "model_served": None,
+           "key_label": "k2", "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
+           "cost_usd": 0.01, "billing": None, "wait_ms": 5, "latency_ms": 900, "job_retries": 1,
+           "job_error": "all providers failed", "labels": {}, "http_status": 500, "error_kind": "X",
+           "error_label": "Ошибка провайдера"}
+    filters = {"projects": [{"id": 1, "name": "stepan"}, {"id": 2, "name": "vera"}], "providers": ["groq"],
+               "capabilities": ["chat:deep"], "workflows": [], "statuses": ["ok", "failed", "pending"],
+               "kinds": ["job", "direct", "agent"], "queue": {"by_status": {"pending": 3}, "failed_24h": 1}}
+    card = {"summary": run, "job": {"id": 12, "capability": "chat:deep", "status": "error", "retry_count": 1,
+                                    "created_at": "2026-12-18T10:00:00Z", "started_at": None, "completed_at": None,
+                                    "error_message": "all providers failed"},
+            "attempts": [{"id": 9, "created_at": "2026-12-18T10:00:01Z", "provider": "groq", "model": "llama",
+                          "model_served": None, "key_label": "k2", "capability": "chat:deep", "workflow": None,
+                          "status": "error", "http_status": 500, "error_kind": "X", "error_label": "Сбой",
+                          "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                          "cost_usd": 0.01, "latency_ms": 900}]}
+    lists, errors = [], []
+
+    async def intercept(route):
+        url = route.request.url
+        if not url.startswith(served + "/"):
+            await route.fulfill(status=410)
+        elif "/api/studio/broker/runs/filters" in url:
+            await route.fulfill(json=filters)
+        elif "/api/studio/broker/runs/job-12" in url:
+            await route.fulfill(json=card)
+        elif "/api/studio/broker/runs?" in url:
+            lists.append(url.split("?", 1)[1])
+            await route.fulfill(json={"runs": [run], "page": 0, "page_size": 50, "has_more": True})
+        elif "/api/studio/broker/projects" in url:
+            await route.fulfill(json=[])
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        else:
+            await route.continue_()
+
+    await context.route("**/*", intercept)
+    page = await context.new_page()
+    page.set_default_timeout(8500)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(served + "/console/#broker-admin")
+    admin = window(page, "broker").locator("[data-view=broker-admin]")
+    await admin.get_by_role("tab", name="Запросы").click()
+    await admin.get_by_text("job-12 · stepan").wait_for()
+    assert "range=7d" in lists[0] and "tz=" in lists[0]
+    await admin.get_by_label("Проект").select_option("2")
+    await admin.get_by_role("button", name="Дальше").click()
+    await page.wait_for_function("() => true")
+    await admin.get_by_text("Страница 2").wait_for()
+    assert "project=2" in lists[-1] and "page=1" in lists[-1]
+    href = await admin.get_by_role("link", name="CSV").get_attribute("href")
+    assert href.startswith("api/studio/broker/runs.csv?") and "project=2" in href and "page" not in href
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-runs")
+    await admin.get_by_text("job-12 · stepan").click()
+    await admin.get_by_text("Задача очереди №12").wait_for()
+    await admin.get_by_text("ключ k2", exact=False).wait_for()
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-run-card")
+    await admin.get_by_role("button", name="К списку").click()
+    await admin.get_by_text("Страница 2").wait_for()
+    await admin.get_by_role("button", name="Ждут").click()
+    await admin.get_by_text("Страница 1").wait_for()
+    assert "type=job" in lists[-1] and "status=pending" in lists[-1]
+    assert not errors
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     page, problems = await open_console(chromium, served, width)
     page.set_default_timeout(9000)
