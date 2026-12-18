@@ -35,8 +35,8 @@ action — одно из:
 new_task — новое дело для Дмитрия или его агентов. brief: действие и ожидаемый результат, без имён, контактов,
 сумм и ссылок. route: tech, ops, research, reply, finance или personal. executor из доступных: acer — ноутбук
 и личный координатор, dot — разработка и координация проектов, pm_astra_cloud — облачные задачи и анализ.
-fact_to_card — продолжение или факт к открытой карточке. card: ключ карточки из candidates или office,
-либо id более раннего входящего из inputs, если это одно дело.
+fact_to_card — продолжение или факт к открытой карточке. card: ключ карточки из candidates этого входящего
+либо id более раннего входящего того же dialog, если это одно дело. Иначе ask_owner.
 ask_owner — сам решить не можешь. question: короткий вопрос Дмитрию.
 memory — полезный факт без действия. noise — реклама, рассылка, шум. work — IT STEP, школа, академия,
 Sintegrum: это ведётся в Jira.
@@ -69,31 +69,36 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
         raise ValueError("Неверные идентификаторы событий")
     if len(items) != len(rows) or set(out) != {r["id"] for r in rows}:
         raise ValueError("Неполный разбор")
-    known = {*payload["office"], *(c["card"] for i in payload["inputs"] for c in i.get("candidates", ()))}
-    order = [r["id"] for r in rows]
+    inputs = {i["id"]: i for i in payload["inputs"]}
     for item in items:
         if item.get("action") not in ACTIONS:
             raise ValueError("Неизвестное действие")
-        _target(item, known, links, order)
+        own = inputs[item["id"]]
+        # Цель факта берётся только из контекста этого входящего: его кандидаты или более раннее
+        # входящее того же диалога в пакете. Чужой диалог в том же пакете целью не становится.
+        allowed = {c["card"] for c in own.get("candidates", ())}
+        earlier = [i["id"] for i in payload["inputs"][:payload["inputs"].index(own)] if i["dialog"] == own["dialog"]]
+        _target(item, allowed, {k: v for k, v in links.items() if v in allowed}, earlier)
         if item.get("executor") not in ("dot", "pm_astra_cloud"):
             item["executor"] = "acer"
     return out
 
 
-def _target(item: Row, known: set[str], links: dict[int, str], order: list[int]) -> None:
-    """Переводит решение агента в маршрут исполнителя. Неизвестная карточка становится вопросом владельцу."""
+def _target(item: Row, allowed: set[str], links: dict[int, str], earlier: list[int]) -> None:
+    """Переводит решение агента в маршрут. Цель вне контекста входящего становится вопросом владельцу."""
     action, card = item["action"], item.get("card")
     item.pop("linked", None)
+    item.pop("same", None)
     if action == "fact_to_card":
-        if isinstance(card, str) and card in known:
+        if isinstance(card, str) and card in allowed:
             item["linked"] = card
         elif type(card) is int and card in links:
             item["linked"] = links[card]
-        elif type(card) is int and card in order[:order.index(item["id"])]:
+        elif type(card) is int and card in earlier:
             item["same"] = card
         else:
             action = item["action"] = "ask_owner"
-            item["question"] = "К какой карточке это относится? Агент указал карточку, которой нет среди открытых"
+            item["question"] = "К какой карточке это относится? Агент указал карточку вне контекста этого сообщения"
     if action == "new_task" and item.get("route") not in ROLES:
         item["route"] = "ops"
     item["route"] = {"fact_to_card": "linked", "ask_owner": "ask"}.get(action, item.get("route") if action == "new_task"

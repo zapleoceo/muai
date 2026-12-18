@@ -31,6 +31,13 @@ async def add(db, *rows):
         s.add_all(rows)
 
 
+def card_from(chat, key="vera-inbox-100", source=50):
+    """Открытая карточка, заведённая по более раннему сообщению диалога chat."""
+    return [RoomTaskRow(room="main", task_id=key, status="open", created_by="t", title="x",
+                        refs=[{"kind": "event", "ref": str(source)}]),
+            event(source, "Исходное поручение", chat_id=chat, chat_type="user", at=utc_naive_now() - timedelta(hours=1))]
+
+
 def agent(answer, seen=None):
     async def ask(**kw):
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
@@ -82,7 +89,7 @@ async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
 async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "85:secret")
     await worker.configure(True)
-    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+    await add(sqlite_db, *card_from(7),
               event(1, CLOSURE, chat_id=85, chat_type="user", sender_id=85),
               event(2, "Посылка доставлена", chat_id=7, chat_type="user"),
               event(3, "Сделай отчёт по продажам", chat_id=8, chat_type="user"),
@@ -190,7 +197,7 @@ RAW = ("пишите ivan.petrov@example.com, +7 916 123-45-67, IBAN DE893704004
 
 async def test_model_reason_with_contacts_never_reaches_the_card(sqlite_db, monkeypatch):
     await worker.configure(True)
-    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+    await add(sqlite_db, *card_from(7),
               event(1, "Счёт оплачен", chat_id=7, chat_type="user"),
               event(2, "Нужно оплатить поставщику", chat_id=8, chat_type="user"))
     plan = {1: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": RAW[0]},
@@ -211,7 +218,7 @@ async def test_model_reason_with_contacts_never_reaches_the_card(sqlite_db, monk
 
 async def test_partial_batch_failure_keeps_done_items_and_comment_once(sqlite_db, monkeypatch):
     await worker.configure(True)
-    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+    await add(sqlite_db, *card_from(7),
               event(1, "Посылка доставлена", chat_id=7, chat_type="user"),
               event(2, "Сделай отчёт", chat_id=8, chat_type="user"))
     plan = {1: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": "доставка"},
@@ -238,3 +245,37 @@ async def test_partial_batch_failure_keeps_done_items_and_comment_once(sqlite_db
     async with sqlite_db() as db:
         posts = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "vera-inbox-100")))
     assert len(posts) == 1
+
+
+async def test_fact_target_must_come_from_the_items_own_context(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, *card_from(7), event(1, "Посылка доставлена", chat_id=7, chat_type="user"),
+              event(2, "Совсем другой разговор", chat_id=9, chat_type="user"))
+    seen = {}
+    # Модель ошибочно относит B (другой диалог) к карточке A и подсовывает linked/same напрямую.
+    plan = {1: {"action": "fact_to_card", "card": "vera-inbox-100"},
+            2: {"action": "fact_to_card", "card": "vera-inbox-100", "linked": "vera-inbox-100", "same": 1}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]], seen))
+    await worker.tick()
+    assert seen[1]["dialog"] != seen[2]["dialog"] and "candidates" not in seen[2]
+    assert (await st.find(repo.RECEIPT, "1"))["task_id"] == "vera-inbox-100"
+    other = await st.find(repo.RECEIPT, "2")
+    assert other["review"] and not other["task_id"] and "вне контекста" in other["reason"]
+    async with sqlite_db() as db:
+        posts = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "vera-inbox-100")))
+    assert [p.body.rsplit(":", 1)[-1] for p in posts] == ["1"]
+
+
+async def test_batch_reference_only_within_the_same_dialog(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    at = utc_naive_now()
+    await add(sqlite_db, event(1, "Сделай отчёт", chat_id=7, chat_type="user", at=at + timedelta(seconds=1)),
+              event(2, "И добавь графики", chat_id=7, chat_type="user", at=at + timedelta(seconds=2)),
+              event(3, "Купи билеты", chat_id=9, chat_type="user", at=at + timedelta(seconds=3)))
+    plan = {1: {"action": "new_task", "route": "research", "brief": "Подготовить отчёт"},
+            2: {"action": "fact_to_card", "card": 1}, 3: {"action": "fact_to_card", "card": 1}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    got = {n: await st.find(repo.RECEIPT, str(n)) for n in (1, 2, 3)}
+    assert got[1]["task_id"] == got[2]["task_id"] == "vera-inbox-1"
+    assert got[3]["review"] and not got[3]["task_id"]
