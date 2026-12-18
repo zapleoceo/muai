@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections.abc import Awaitable, Callable
 
 from vera_shared.hub.repo_upstreams import set_health
@@ -14,7 +15,7 @@ from vera_hub.upstreams import Registry, Upstream
 
 log = logging.getLogger(__name__)
 
-HealthWriter = Callable[[int, str, str, int | None], Awaitable[None]]
+HealthWriter = Callable[[int, str, str, int | None, int | None], Awaitable[None]]
 
 
 def interval_s() -> float:
@@ -23,14 +24,15 @@ def interval_s() -> float:
 
 async def _check(up: Upstream, catalog: Catalog, write: HealthWriter) -> None:
     if (reason := up.blocker()) is not None:
-        await write(up.id, reason, "", None)
+        await write(up.id, reason, "", None, None)
         return
+    started = time.monotonic()
     try:
         tools = await catalog.refresh(up)
     except UpstreamError as exc:
-        await write(up.id, "down", f"{exc.kind}: {exc}", None)
+        await write(up.id, "down", f"{exc.kind}: {exc}", None, None)
         return
-    await write(up.id, "ok", "", len(tools))
+    await write(up.id, "ok", "", len(tools), int((time.monotonic() - started) * 1000))
 
 
 async def check_all(registry: Registry, catalog: Catalog,

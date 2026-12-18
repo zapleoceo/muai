@@ -62,9 +62,14 @@ stateless, JSON-ответы), за которым стоят все серве�
   токена для опознания (`token_prefix`), список прав `allow`, `enabled`.
 - Токен (`vhub_…`, `new_agent_token`) выдаётся владельцем в админке
   (`create_agent`, `rotate_agent`) и показывается **один раз**; в БД — только хеш.
-- Права (`normalize_allow`, `allowed`): `проект` — все апстримы проекта,
-  `проект/апстрим` — один. Подстановки `*` нет: «доступ ко всему» — явный
-  список всех проектов.
+- Права (`normalize_allow`, `allowed`): `*` (`ALL`) — все коннекторы, включая
+  будущие (так по ТЗ владельца #12805 заведены Duet и DOT, T1 §18.2 п.2);
+  `проект` — все апстримы проекта, `проект/апстрим` — один. `*` поглощает
+  остальные записи. Чтение и запись хаб не разделяет: что умеет коннектор, то
+  агенту и доступно.
+- `tools_mode` (миграция 102): `full` — `tools/list` отдаёт все инструменты (как
+  раньше, для Claude Code и Codex со своим поиском); `catalog` — три инструмента
+  каталога для серверных агентов (ленивая загрузка, T1 §18.2 п.4).
 - Вход (`AgentAuth.resolve`): поиск по хешу (`agent_by_token`), кэш 30 с на
   найденного и на неверный токен; кэши раздельные, поток мусорных токенов не
   вытесняет настоящих агентов (`CACHE_LIMIT`). Отключение агента или ротация токена
@@ -125,6 +130,42 @@ stateless, JSON-ответы), за которым стоят все серве�
 `needs_secret` (секрет нужен, но не задан), `needs_config` (нет URL/команды).
 Такие апстримы не попадают в `tools/list`.
 
+### Категории и каталог коннекторов
+
+Категории — в базе, а не в коде: таблица `hub_categories` (`HubCategoryRow`:
+`id`, `title`, `sort`; миграция `102_hub_categories.sql`; `list_categories`,
+`save_category` в `vera_shared/hub/repo_categories.py`). Новая категория
+добавляется из пульта (`POST /console/api/hub/categories`) без выката. Стартовые:
+Память, Переписка, Деньги, Агенты, Проекты, Личное.
+
+Поля коннектора в `hub_upstreams` (миграция 102, проверка в `UpstreamSpec.validate`):
+`category_id` (категория; без неё — «Без категории»), `summary` (одна строка «что
+умеет», до 200 символов), `direct_for` (темы, для которых это прямой источник, до 20),
+`cache_ttl_s` (срок кеша ответов на чтение, 0–3600, по умолчанию 60; использует H2),
+`last_ok_at` и `latency_ms` (время последнего успеха и длительность последней
+проверки, пишет `set_health`). Имена инструментов `проект__апстрим__инструмент` не
+меняются: категория — группировка в каталоге, а не часть имени.
+
+### Статус для пульта
+
+`hub_status()` (`vera_shared/hub/status.py`, `build_status`, `connector_state`,
+`connector_view`) — единственный источник числа «коннекторы N из M». Его отдают
+`GET /hub/status` хаба (`STATUS_PATH`, только внутри сети стека — nginx наружу
+пускает один `/hub/mcp`) и `GET /console/api/hub/status` пульта
+(`dashboard/console/hub_api.py`, вход владельца). Ответ:
+
+```
+{"total":11,"ok":4,"categories":[{"id":"memory","title":"Память","connectors":[
+  {"id":"vera/memory","title":"…","project":"Vera","summary":"…","direct_for":[],
+   "state":"ok|down|off|no_secret","last_ok_at":"…Z","checked_at":"…Z",
+   "latency_ms":40,"tools":25,"error":""}]}]}
+```
+
+`state`: `off` — выключен или нет адреса/команды; `no_secret` — нужен секрет;
+`ok` — последняя проверка прошла; `down` — не прошла или ещё не было
+(`NOT_CHECKED`). M = `total` (все коннекторы), N = `ok`. Тема живых обновлений
+`hub` (`pg_notify` из триггеров миграции 102 при смене видимого состояния).
+
 ### Каталог и здоровье
 
 - `Catalog` кэширует `tools/list` каждого апстрима на 5 минут (с пагинацией
@@ -134,7 +175,8 @@ stateless, JSON-ответы), за которым стоят все серве�
 - `health_loop` раз в `HUB_HEALTH_INTERVAL_S` (60 с, не меньше 15) делает
   `check_all`: `initialize` + `tools/list` на каждый апстрим, итог —
   `set_health` в `hub_upstreams` (`ok` / `down` с видом ошибки / `needs_secret` /
-  `needs_config` / `disabled`, число инструментов). Это и есть статус в админке.
+  `needs_config` / `disabled`, число инструментов, `latency_ms`; при `ok` —
+  `last_ok_at`). Это и есть статус в админке и в `/hub/status`.
 
 ## Секреты
 
@@ -263,13 +305,16 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 
 | Где | Что |
 |---|---|
-| `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
-| `shared/vera_shared/hub/names.py` | `PROJECTS`, `HubNameError`, `valid_slug`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
+| `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubCategoryRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
+| `shared/vera_shared/hub/repo_categories.py` | `list_categories`, `save_category` |
+| `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view` |
+| `services/dashboard/src/dashboard/console/hub_api.py` | `GET /console/api/hub/status`, `POST /console/api/hub/categories` |
+| `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
 | `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
-| `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, lifespan с `health_loop` |
+| `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
 | `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
@@ -289,5 +334,6 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 Тесты: `tests/unit/test_hub_protocol.py` (протокол, права, изоляция секретов),
 `test_hub_upstreams.py` (таймаут и лимит апстрима, сессии, SSE, stdio,
 здоровье), `test_hub_store.py` (имена, проверка настроек, шифрование,
-репозитории, CLI), `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
+репозитории, CLI), `test_hub_catalog_status.py` (категории, поля каталога,
+`/hub/status` и тема `hub`), `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью).

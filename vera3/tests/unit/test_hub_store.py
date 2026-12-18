@@ -45,7 +45,9 @@ def test_tool_names_round_trip_and_reject_foreign():
 
 def test_grants_are_explicit():
     assert normalize_allow([" Sniffer ", "vera/room", "", "vera/room"]) == ["sniffer", "vera/room"]
-    for bad in ("*", "unknown", "vera/Room!", "vera/a"):
+    assert normalize_allow(["sniffer", "*"]) == ["*"]
+    assert allowed(["*"], "personal", "telegram")
+    for bad in ("unknown", "vera/Room!", "vera/a", "**"):
         with pytest.raises(HubNameError):
             normalize_allow([bad])
     assert allowed(["sniffer"], "sniffer", "personal")
