@@ -1,4 +1,4 @@
-"""Owner-only facade for the two approved Broker operations. No project or admin credentials."""
+"""Owner-only facade for Broker project limits and provider keys. No project or admin credentials."""
 from __future__ import annotations
 
 import os

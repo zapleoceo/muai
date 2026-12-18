@@ -1738,6 +1738,84 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_broker_provider_keys(served, chromium, width):
+    """Add, test and disable a provider key; the typed secret is posted once and never rendered."""
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    secret = "sk-test-" + "z" * 24
+    catalogue = [{"provider": "elevenlabs", "paid": True, "routed": True, "scopes": ["llm:speech"],
+                  "models": {"speech": "elevenlabs/eleven_multilingual_v2"}, "probe": True,
+                  "needs_account_id": False},
+                 {"provider": "vivix", "paid": True, "routed": False, "scopes": ["llm:video"],
+                  "models": {}, "probe": True, "needs_account_id": False}]
+    key = {"id": 7, "provider": "elevenlabs", "label": "main", "tier": "paid", "scopes": ["llm:speech"],
+           "is_active": True, "is_alive": True, "is_reserve": False, "account_id": None,
+           "daily_cost_cap_usd": 2.0, "monthly_cost_cap_usd": None, "manual_req_limit": None,
+           "manual_tok_limit": None, "manual_tok_in_limit": None, "manual_tok_out_limit": None,
+           "daily_used": 0, "daily_cost_used_usd": 0, "monthly_cost_used_usd": 0, "total_cost_usd": 0,
+           "error_count": 0, "last_error": None, "cooldown_until": None, "last_used_at": None,
+           "last_alive_check_at": None, "created_at": "2026-12-18T00:00:00", "version": "0" * 64}
+    keys, posts, errors = [], [], []
+
+    async def intercept(route):
+        url, method = route.request.url, route.request.method
+        if not url.startswith(served + "/"):
+            await route.fulfill(status=410)
+        elif url.endswith("/api/studio/broker/keys/catalogue"):
+            await route.fulfill(json=catalogue)
+        elif "/api/studio/broker/keys" in url:
+            if method == "GET":
+                await route.fulfill(json=keys)
+                return
+            posts.append((url.rsplit("/api/studio/broker/", 1)[1], route.request.post_data_json))
+            if url.endswith("/test"):
+                await route.fulfill(json={"id": 7, "verdict": "alive", "http_status": 200, "hint": "",
+                                          "balances": []})
+            elif url.endswith("/keys"):
+                keys.append(dict(key))
+                await route.fulfill(json=key)
+            else:
+                keys[0].update(is_active=False, version="1" * 64)
+                await route.fulfill(json=keys[0])
+        elif "/api/studio/broker/projects" in url:
+            await route.fulfill(json=[])
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        else:
+            await route.continue_()
+
+    await context.route("**/*", intercept)
+    page = await context.new_page()
+    page.set_default_timeout(8500)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(served + "/console/#broker-admin")
+    admin = window(page, "broker").locator("[data-view=broker-admin]")
+    await admin.get_by_role("tab", name="Ключи провайдеров").click()
+    await admin.get_by_text("Ключей пока нет").wait_for()
+    await admin.get_by_role("button", name="Добавить ключ").click()
+    await admin.get_by_label("Метка").fill("main")
+    token = admin.get_by_label("Секрет ключа")
+    assert await token.get_attribute("type") == "password"
+    await token.fill(secret)
+    await admin.get_by_label("Лимит в день, $").fill("2")
+    await admin.get_by_role("button", name="Сохранить").click()
+    await admin.get_by_text("Ключ добавлен", exact=False).wait_for()
+    assert posts[0] == ("keys", {"provider": "elevenlabs", "label": "main", "tier": "paid",
+                                 "is_reserve": False, "scopes": ["llm:speech"], "daily_cost_cap_usd": 2,
+                                 "monthly_cost_cap_usd": None, "account_id": None, "token": secret})
+    assert secret not in await page.content()
+    await admin.get_by_role("button", name="Проверить").click()
+    await admin.get_by_text("Ключ работает", exact=False).wait_for()
+    await admin.get_by_role("button", name="Выключить").click()
+    await admin.get_by_text("Ключ выключен").wait_for()
+    assert posts[-1] == ("keys/7", {"version": "0" * 64, "is_active": False})
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-keys")
+    assert not errors
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     page, problems = await open_console(chromium, served, width)
     page.set_default_timeout(9000)
