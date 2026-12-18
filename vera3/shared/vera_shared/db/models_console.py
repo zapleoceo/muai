@@ -1,4 +1,4 @@
-"""Таблицы пульта: вход (072), секреты владельца (078), отозванные входы (081), Студия (084)."""
+"""Таблицы пульта: вход (072), секреты (078), отзывы входа (081), Студия (084), настройки (100)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -57,3 +57,13 @@ class ConsoleStudioItemRow(Base):
     kind: Mapped[str] = mapped_column(String(32), primary_key=True)
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     body: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False)
+
+
+class ConsolePrefRow(Base):
+    """Настройка владельца пульта (миграция 100): окна, область, вид доски; value — JSON ≤16 КБ."""
+    __tablename__ = "console_prefs"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JsonType, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now())

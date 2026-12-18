@@ -19,6 +19,7 @@ from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
+from dashboard.console.finance import service as finance_service
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
@@ -58,9 +59,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
     app.state.bybit_wake = asyncio.Event()
-    bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
-    mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
-    fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
+    bybit_task: asyncio.Task[None] | None = None
+    mono_task: asyncio.Task[None] | None = None
+    fx_task: asyncio.Task[None] | None = None
+    if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
+        bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
+        mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
+        fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield

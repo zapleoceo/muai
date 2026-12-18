@@ -10,6 +10,7 @@ from typing import Any
 from vera_shared.graph.sender_entity import sender_entity
 from vera_shared.ingest import AuthorExtractor
 from vera_shared.ingest.gmail_ids import event_key
+from vera_shared.ingest.gmail_thread import thread_fields
 from vera_shared.text_chunks import clip_content
 from vera_shared.timeutil import utc_naive_now
 
@@ -157,5 +158,6 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "subject": subject,
             "from": from_,
             "to": to_,
+            **thread_fields(msg),
         },
     }

@@ -196,7 +196,7 @@ Compose передаёт `OFFICE_ACCESS_TOOLS` только сервису `mcp`
    workspace_id, фактическим именем машины и абсолютным путём. Исполнитель проверяет
    корень, origin и доступность Git через ls-remote своими учётными данными.
 3. В той же сессии подтвердите `room_inbox.agent`, вызовите `room_executor_register`
-   с версией модели, прочтите правила, подтвердите `room_rules_ack`. Передайте тот же
+   с версией модели, прочтите правила (отметка `room_rules_ack` не обязательна). Передайте тот же
    instance в `office_hello` с registration_version=2, account=dot, machine, runtime,
    projects_available=["vera"]. Через `office_wait` получите challenge и ответьте
    `office_probe_result`. Проверьте текущий ready_until.

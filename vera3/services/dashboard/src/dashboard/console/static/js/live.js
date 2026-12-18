@@ -1,4 +1,6 @@
-/** Живые обновления: поток `api/stream`, при сбоях — опрос раз в 10 с, а поток пробуется дальше. */
+/** Живые обновления: поток `api/stream` с темами, при сбоях — опрос раз в 10 с, а поток пробуется дальше.
+ * Кадр `change` с данными `{topic, cursor}` будит только эту тему; кадр без темы, resync и
+ * опрос — все сразу (`onChange(null)`). Протокол — docs/console-live-store.md. */
 
 const POLL_MS = 10000;
 const FIRST_RETRY_MS = 1000;
@@ -37,8 +39,14 @@ export function stopLive() {
   stop();
 }
 
-/** @param {() => Promise<boolean>} onChange false — повторить чтение даже без нового события. */
-export function startLive(onChange) {
+/** @param {(topics: Map<string,string>|null) => Promise<boolean>} onChange null — все темы;
+ * false — повторить чтение даже без нового события. */
+const parse = (data) => {
+  try { return data ? JSON.parse(data) : null; } catch { return null; }
+};
+
+/** @param onHello курсоры всех тем из первого hello: ресурсы сверяют, не отстали ли. */
+export function startLive(onChange, onHello = null) {
   stopLive();
   let stopped = false;
   let source = null;
@@ -50,28 +58,34 @@ export function startLive(onChange) {
   let reconnect;
   let retry;
   let revision = 0;
+  // null — будить всё; иначе темы с последними курсорами за пачку
+  let topics = new Map();
 
   async function flush() {
     settle = null;
     if (stopped || document.hidden) return;
     missed = false;
     const current = ++revision;
-    const ok = await onChange();
+    const batch = topics;
+    topics = new Map();
+    const ok = await onChange(batch);
     // Курсор потока уже продвинулся. При сбое GET следующий сигнал может не прийти.
     if (ok === false && !stopped && current === revision && !missed) {
-      retry = setTimeout(changed, POLL_MS);
+      retry = setTimeout(() => changed(), POLL_MS);
     }
   }
 
-  function changed() {
+  function changed(topic = null, cursor = null) {
     if (stopped) return;
+    if (topic === null) topics = null;
+    else topics?.set(topic, cursor);
     missed = true;
     clearTimeout(retry);
     if (!document.hidden && settle === null) settle = setTimeout(flush, SETTLE_MS);
   }
 
   const polling = (on) => {
-    if (on && !poller) poller = setInterval(changed, POLL_MS);
+    if (on && !poller) poller = setInterval(() => changed(), POLL_MS);
     if (!on && poller) {
       clearInterval(poller);
       poller = null;
@@ -84,7 +98,10 @@ export function startLive(onChange) {
     // Поздний коммит внутри LOOKBACK даёт ещё один change с тем же id.
     if (event.lastEventId) cursor = event.lastEventId;
     // `lease` — только продления аренды: курсор для переподключения, экран не перечитывается.
-    if (event.type !== "hello" && event.type !== "lease") changed();
+    if (event.type === "hello" || event.type === "lease") return;
+    const data = parse(event.data);
+    if (event.type === "change" && typeof data?.topic === "string") changed(data.topic, String(data.cursor ?? ""));
+    else changed();
   }
 
   function connect() {
@@ -99,7 +116,9 @@ export function startLive(onChange) {
       polling(false);
       setState("online");
       receive(event);
+      const known = parse(event.data)?.topics;
       if (resumed) changed();
+      else if (known && typeof known === "object") onHello?.(new Map(Object.entries(known)));
     });
     source.addEventListener("change", receive);
     source.addEventListener("resync", receive);
@@ -116,7 +135,7 @@ export function startLive(onChange) {
     };
   }
 
-  const resume = () => { if (!document.hidden && missed) changed(); };
+  const resume = () => { if (!document.hidden && missed) { topics = null; changed(); } };
   document.addEventListener("visibilitychange", resume);
   stop = () => {
     stopped = true;
