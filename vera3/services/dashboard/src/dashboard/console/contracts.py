@@ -62,6 +62,19 @@ class QueueView(BaseModel):
     # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
     done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
+    # курсор журнала до чтения: дельта `queue/changes?since=` начинается с него
+    cursor: int | None = None
+
+
+class QueueChanges(BaseModel):
+    """Дельта очереди (docs/console-live-store.md). full — перечитать `queue` целиком."""
+    generated_at: datetime
+    cursor: int
+    full: bool = False
+    items: list[QueueItem] = []
+    removed: list[list[str]] = []
+    done_day: dict[str, int] = {}
+    done_projects: dict[str, dict[str, int]] = {}
 
 
 class EventView(BaseModel):
