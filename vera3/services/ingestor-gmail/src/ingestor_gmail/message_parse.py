@@ -111,6 +111,19 @@ def _internal_date_ms(raw: object) -> int | None:
     return None
 
 
+_BULK_CATEGORIES = ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS")
+
+
+def bulk_markers(headers: dict[str, str], labels: object) -> list[str]:
+    """Явные признаки массовой рассылки: только заголовки отправителя и категории Gmail."""
+    found = [name for name in ("list-unsubscribe", "list-id") if headers.get(name)]
+    if headers.get("precedence", "").strip().lower() in ("bulk", "list", "junk"):
+        found.append("precedence")
+    if isinstance(labels, list):
+        found += [x.lower() for x in labels if x in _BULK_CATEGORIES]
+    return found
+
+
 def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
     headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
     from_ = headers.get("from", "")
@@ -157,5 +170,6 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "subject": subject,
             "from": from_,
             "to": to_,
+            **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),
         },
     }

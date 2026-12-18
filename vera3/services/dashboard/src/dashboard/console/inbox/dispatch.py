@@ -47,7 +47,10 @@ vera_chat — слова владельца. Прямое поручение р�
 dot — разработка и координация проектов, pm_astra_cloud — облачные задачи и анализ.
 Если это то же самое поручение, поставь same равным id из previous того же dialog, либо id
 предыдущего в списке inputs задания того же dialog. Для существующей задачи office верни её
-строковый ключ в same. Только точное совпадение цели, а не просто проект. Иначе same=0."""
+строковый ключ в same. Только точное совпадение цели, а не просто проект. Иначе same=0.
+Добавь confidence — целое 0..100, насколько ты уверен, что это новое обязательство Дмитрия.
+При сомнении ставь низкое значение: такие входящие отправятся на ручной разбор."""
+CONFIDENCE = 60
 
 
 async def decide(rows: list[Row], job: int | str | None = None, *,
@@ -80,11 +83,34 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
             result["linked"] = links[same]
         else:
             result.pop("linked", None)
+        thread_card = _open_thread_card(payload, links, result["id"]) if result.get("route") in ROLES else None
+        if thread_card and "linked" not in result:
+            result["linked"] = thread_card
         if result.get("executor") not in ("dot", "pm_astra_cloud"):
             result["executor"] = "acer"
         if result["route"] not in (*ROLES, *SKIP):
             raise ValueError("Неизвестный маршрут")
     return out
+
+
+def _open_thread_card(payload: dict, links: dict[int, str], ident: int) -> str | None:
+    """Факт из той же переписки, где уже есть открытая карточка, дописывается в неё."""
+    row = next(r for r in payload["inputs"] if r["id"] == ident)
+    if row["channel"] == "telegram":
+        parent = row.get("reply_to")
+        ticket = links.get(parent) if parent else None
+    elif row["channel"] == "gmail":
+        found = {links[p["id"]] for p in payload["previous"]
+                 if p["dialog"] == row["dialog"] and p["id"] in links}
+        ticket = found.pop() if len(found) == 1 else None
+    else:
+        return None
+    return ticket if ticket in payload["office"] else None
+
+
+def uncertain(item: Row) -> bool:
+    value = item.get("confidence")
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value < CONFIDENCE
 
 
 async def save_decision(ident: int, decision: str, reason: str, task_id: str | None = None, **facts: object) -> Row:
@@ -155,6 +181,9 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
         item = decisions[ident]
         if item["route"] in SKIP:
             await save_decision(ident, item["route"], SKIP[item["route"]])
+            continue
+        if uncertain(item) and not item.get("linked"):
+            await save_decision(ident, "memory", "На ручной разбор · низкая уверенность диспетчера")
             continue
         prior = linked.get(item.get("same")) if isinstance(item.get("same"), int) else None
         same = prior[1] if prior and prior[0] == context.thread(row) else item.get("linked")
