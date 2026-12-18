@@ -1,5 +1,6 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников, запуски и пул ключей. */
 import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "./ui.js";
+import {touched} from "../js/preserve.js";
 import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 
@@ -83,7 +84,7 @@ function modelList(ctx,models) {
         const caps = new Set(rows.flatMap(m=>m.capabilities||[]));
         const types = [...new Set(rows.map(m=>billing[m.billing_type]).filter(Boolean))];
         const ready = rows.filter(m=>m.eligible).length;
-        return h("button",{class:"record",onclick:()=>{provider.value=name;view="models";refresh();}},
+        return h("button",{class:"record",onclick:()=>{provider.value=name;touched(provider);view="models";refresh();}},
           box("copy",h("b",{},name),sub(types.join(" · ")+" · возможностей "+caps.size),
             ready>0 && sub("Для агентов · "+ready)),span("Модели · "+rows.length,"tag"),icon("next",14));
       }));

@@ -1,6 +1,7 @@
 /** Общий жизненный цикл экрана: загрузка, ошибка, перерисовка без потери набранного. */
 import { h } from "./dom.js";
 import { patchChildren } from "./patch.js";
+import { preserve } from "./preserve.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
 function isEditing(root) {
@@ -79,14 +80,21 @@ export function liveView(root, load, draw) {
       root.querySelector(":scope > .load-error")?.remove();
       if (background && previous === version) return;
       const nodes = draw(data, () => refresh(), background ? root : null);
-      if (background && !editable) {
-        if (nodes[0] !== root.firstElementChild) {
-          keepDrafts(root, nodes[0]);
-          patchChildren(root, nodes);
+      const apply = () => {
+        if (background && !editable) {
+          if (nodes[0] !== root.firstElementChild) {
+            keepDrafts(root, nodes[0]);
+            patchChildren(root, nodes);
+          }
+        } else {
+          root.replaceChildren(...nodes);
         }
-      } else {
+      };
+      // Фоновое обновление не сбрасывает прокрутку, фокус, набранное и раскрытые блоки.
+      if (background) preserve(root, apply);
+      else {
         const scroll = root.scrollTop;
-        root.replaceChildren(...nodes);
+        apply();
         root.scrollTop = scroll;
       }
       previous = version;
