@@ -552,6 +552,42 @@ processing is paused/paced.
   post-deploy answer and source checks remain required. Other sources have no
   original link until account-specific resolution is implemented.
 
+### API контекста (`context/`, часть V1 «Офиса с нуля», 18.12.2026)
+
+`POST /context/event` и `POST /context/transaction` — пакет контекста для агентов
+одним вызовом, без LLM (формы — `api.md`). Свободный `/search` для агентов медленный
+(7–10 с без фильтров, T0), поэтому контекст собирается прямыми запросами по индексам.
+
+- **Дедлайн** (`context/deadline.py`): части ответа идут параллельно, каждая в своей
+  сессии. Каждая получает остаток `budget_ms` и как `asyncio.wait_for`, и как
+  `statement_timeout` в Postgres. Опоздавшая часть отдаёт пустое значение, ответ
+  получает `degraded=true`; вызов не падает.
+- **Переписка** (`thread`) — `vera_shared/events/neighbours.py` (`chat_scope`,
+  `side_query`): тот же чат Telegram/Slack/WhatsApp в пределах суток, та же цепочка
+  письма Gmail (`metadata.thread_id`) в пределах 90 дней. Тот же аккаунт, скрытое не
+  попадает. Источник без чата (запись голоса, письмо без `thread_id`) — только само событие.
+- **Автор** — связь `author` из `event_entities`; `role` — самая уверенная текущая связь
+  с владельцем из `relationships` (`client_of`, `boss_of`…), `owner` — пишет сам владелец.
+  `last_contact_at` и `related` — последние события с человеком до этого: id берутся по
+  индексу `(entity_id, role, event_id DESC)` отдельно на каждую роль присутствия
+  (общий запрос с сортировкой по времени шёл 1,2 с).
+- **Карточки** — незакрытые `room_tasks` со ссылкой `refs` `{kind: event, ref: <id>}`.
+- `owner_actions` пока пустой: журнал действий владельца (миграция 092) ведёт часть D2.
+- **Транзакция** (`tx_repo.py`, `tx_match.py`): личные источники (gmail, telegram без
+  каналов, whatsapp, instagram, voice) в окне `at ± window_days` (+12 ч). Регулярка в базе
+  отсекает строки без целой части суммы с любыми разделителями разрядов
+  (`1500` → `1[., ]?500`); сумму и валюту проверяет `vera_shared.money.amounts`
+  (общая с Финансами: `MONEY`, `parse_money`, `MASK`). `match.amount`: `exact` — та же сумма
+  и валюта, `amount` — то же число без валюты или в другой. Оценка: 0,55 сумма + 0,25 близость
+  даты + 0,2 контрагент (слова из `counterparty_raw` без банковского шума в тексте или
+  авторе). Отрывок ±120 знаков вокруг суммы, номера карт, почта и ссылки скрыты.
+  Когда появится `event_money` (часть V2), выборка перейдёт на неё.
+
+**Созвоны в поиске.** Триаж ставит всем событиям `voice` `nature=conversation_with_me`
+(`brain_triage/postprocess.py`), и поиск их отбрасывал вместе с разговорами с Верой:
+`kind=call` давал 0 результатов. Теперь `retrieval_filters.NOT_A_WORLD_EVENT`,
+`project_clause` и видимость соседей пропускают `source='voice'`, остальное как было.
+
 ### Полнотекст на нескольких языках (`fts.py`, миграция 031)
 
 Все FTS-выражения — в `brain_search/fts.py`: `FTS_CONFIGS`,

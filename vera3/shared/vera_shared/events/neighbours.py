@@ -1,4 +1,5 @@
-"""Соседние сообщения найденного события — из того же чата telegram или slack.
+"""Соседние сообщения найденного события — тот же чат telegram, slack или whatsapp,
+та же цепочка письма gmail (`metadata.thread_id`).
 
 Поиск отдаёт отдельное сообщение, и на вопрос находится сам вопрос без ответа.
 Соседи берутся из уже сохранённых событий: без LLM и без изменения ранжирования.
@@ -27,6 +28,8 @@ log = logging.getLogger(__name__)
 
 #: Дальше этого соседнее сообщение — уже другой разговор.
 WINDOW = timedelta(hours=24)
+#: Цепочка письма — один разговор, ответ в ней может прийти через недели.
+THREAD_WINDOW = timedelta(days=90)
 #: Контекст получают только верхние попадания: ответ поиска читает агент.
 MAX_HITS = 10
 TEXT_CHARS = 240
@@ -36,6 +39,11 @@ TIMEOUT_SQL = text("SET LOCAL statement_timeout = '2s'")
 # стоять литералом, иначе планировщик частичный индекс не возьмёт.
 _TG_SOURCE = text("events.source = 'telegram'")
 _SL_SOURCE = text("events.source = 'slack'")
+# Выражения совпадают с индексами 097: ix_events_wa_chat_time, ix_events_gmail_thread_time.
+_WA_SOURCE = text("events.source = 'whatsapp'")
+_WA_CHAT = "events.metadata->>'chat_id' = :wa_chat"
+_GM_SOURCE = text("events.source = 'gmail'")
+_GM_THREAD = "events.metadata->>'thread_id' = :gm_thread"
 _SL_CHANNEL = "CAST(events.metadata->>'channel_id' AS TEXT) = :channel"
 _SL_THREAD = ("(CAST(events.metadata->>'thread_ts' AS TEXT) = :root "
               "OR CAST(events.metadata->>'ts' AS TEXT) = :root)")
@@ -44,8 +52,16 @@ _SL_FEED = ("(COALESCE(CAST(events.metadata->>'thread_ts' AS TEXT), '') "
             "IN ('', CAST(events.metadata->>'ts' AS TEXT), :ts))")
 
 
-def _chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None:
+def window_for(source: str) -> timedelta:
+    return THREAD_WINDOW if source == "gmail" else WINDOW
+
+
+def chat_scope(source: str, meta: dict[str, Any]) -> list[ColumnElement] | None:
     """Условия «тот же чат» для события; None — у источника нет понятия чата."""
+    if source == "whatsapp" and meta.get("chat_id"):
+        return [_WA_SOURCE, text(_WA_CHAT).bindparams(wa_chat=str(meta["chat_id"]))]
+    if source == "gmail" and meta.get("thread_id"):
+        return [_GM_SOURCE, text(_GM_THREAD).bindparams(gm_thread=str(meta["thread_id"]))]
     if source == "telegram" and meta.get("chat_id") is not None:
         key = marked_chat_id(meta)
         if key is None:
@@ -71,47 +87,50 @@ def _filter_scope(flt: EventFilter | None, owner_id: int | None) -> list[ColumnE
     return [text(f"({where})").bindparams(*binds)]
 
 
-def _visible(hit: EventRow) -> list[ColumnElement]:
-    """Тот же аккаунт и та же видимость, что у выдачи поиска: скрытое и разговоры
-    с Верой в неё не попадают."""
-    return [EventRow.account.is_not_distinct_from(hit.account),
-            EventRow.triage_status != HIDDEN_STATUS,
-            or_(EventRow.nature.is_(None), EventRow.nature != "conversation_with_me")]
+def visible(hit: EventRow, *, same_account: bool = True) -> list[ColumnElement]:
+    """Та же видимость, что у выдачи поиска: скрытое и разговоры с Верой в неё не
+    попадают (запись у ноутбука `voice` — попадает); по умолчанию и тот же аккаунт."""
+    conds = [EventRow.triage_status != HIDDEN_STATUS,
+             or_(EventRow.nature.is_(None), EventRow.nature != "conversation_with_me",
+                 EventRow.source == "voice")]
+    if same_account:
+        conds.append(EventRow.account.is_not_distinct_from(hit.account))
+    return conds
 
 
-def _side(scope: list[ColumnElement], hit: EventRow, size: int, *, after: bool) -> Select:
-    at, eid = EventRow.occurred_at, EventRow.id
+def side_query(scope: list[ColumnElement], hit: EventRow, size: int, *, after: bool) -> Select:
+    at, eid, window = EventRow.occurred_at, EventRow.id, window_for(hit.source)
     if after:
-        bounds = [at >= hit.occurred_at, at <= hit.occurred_at + WINDOW,
+        bounds = [at >= hit.occurred_at, at <= hit.occurred_at + window,
                   or_(at > hit.occurred_at, eid > hit.id)]
         order = [at.asc(), eid.asc()]
     else:
-        bounds = [at <= hit.occurred_at, at >= hit.occurred_at - WINDOW,
+        bounds = [at <= hit.occurred_at, at >= hit.occurred_at - window,
                   or_(at < hit.occurred_at, eid < hit.id)]
         order = [at.desc(), eid.desc()]
     return (select(EventRow)
-            .where(*scope, *_visible(hit), *bounds)
+            .where(*scope, *visible(hit), *bounds)
             .order_by(*order).limit(size))
 
 
-def _brief(row: EventRow) -> dict[str, Any]:
+def brief(row: EventRow, chars: int = TEXT_CHARS) -> dict[str, Any]:
     meta = row.metadata_ or {}
     body = " ".join(message_body(row.content_text).split())
     body = redact_view(body)
-    if len(body) > TEXT_CHARS:
-        body = body[:TEXT_CHARS - 1].rstrip() + "…"
+    if len(body) > chars:
+        body = body[:chars - 1].rstrip() + "…"
     return {"event_id": row.id, "occurred_at": row.occurred_at.isoformat(),
             "author": meta.get("author_label") or meta.get("sender_username"), "text": body}
 
 
 async def _around(s: AsyncSession, hit: EventRow, size: int,
                   filters: list[ColumnElement]) -> list[EventRow]:
-    chat = _chat_scope(hit.source, hit.metadata_ or {})
+    chat = chat_scope(hit.source, hit.metadata_ or {})
     if chat is None:
         return []
     scope = [*chat, *filters]
-    before = (await s.scalars(_side(scope, hit, size, after=False))).all()
-    after = (await s.scalars(_side(scope, hit, size, after=True))).all()
+    before = (await s.scalars(side_query(scope, hit, size, after=False))).all()
+    after = (await s.scalars(side_query(scope, hit, size, after=True))).all()
     return [*reversed(before), *after]
 
 
@@ -137,7 +156,7 @@ async def neighbours(event_ids: list[int], size: int, flt: EventFilter | None = 
                 around = [r for r in await _around(s, hits[event_id], size, filters) if r.id not in shown]
                 if around:
                     shown.update(r.id for r in around)
-                    found[event_id] = [_brief(r) for r in around]
+                    found[event_id] = [brief(r) for r in around]
     except DBAPIError as e:
         log.warning("соседние сообщения не прочитаны: %s", type(e.orig or e).__name__)
     return found

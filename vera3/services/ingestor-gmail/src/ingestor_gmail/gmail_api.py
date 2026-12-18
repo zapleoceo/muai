@@ -135,6 +135,13 @@ async def fetch_full_messages(access_token: str, ids: list[str]) -> list[dict]:
     return messages
 
 
+async def fetch_headers(client: httpx.AsyncClient, access_token: str, mid: str,
+                        headers: tuple[str, ...]) -> dict | None:
+    """Only threadId and the named headers: 5 quota units instead of 60 for format=full."""
+    return await _get(client, access_token, "messages/" + mid, format="metadata",
+                      metadataHeaders=list(headers), fields="id,threadId,payload/headers")
+
+
 async def fetch_messages(access_token: str, query: str, max_total: int = 500) -> list[dict]:
     ids = await fetch_message_ids(access_token, query, cap=max_total)
     return await fetch_full_messages(access_token, ids)
