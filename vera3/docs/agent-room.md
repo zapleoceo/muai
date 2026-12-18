@@ -458,7 +458,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 `PERSONAL_PROJECTS`, `NO_PROJECT`, `WORK_BLOCK`, `PERSONAL_BLOCK`), `tasks_groups_view` (`grouped_rows`,
 `GROUP_CSS`), `tasks_view` (`tasks_body`, `tabs_nav`, `task_row`,
 `task_detail`), `tasks_routes` (`tasks_page`, `task_fragment`). Внимание считает
-`task_attention.attention_map` — тот же `attention`, что у MCP.
+`task_attention.attention_map` — тот же `attention`, что у MCP. Входы (открытые вопросы, ответы, паузы, захваты) читаются одним `UNION ALL` и только для незакрытых задач.
 В истории карточки у каждого события видно, кто и через что: `data.actor` (иначе `agent`)
 и канал `data.via` подписью из `VIA_LABELS` (`telegram` — «Telegram-бот», `dashboard` — «дашборд»),
 плюс время в UTC. Так отмена с пульта в боте читается как `cancelled owner · Telegram-бот`.

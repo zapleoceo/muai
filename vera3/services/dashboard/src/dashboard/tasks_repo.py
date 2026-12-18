@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
@@ -22,11 +22,27 @@ async def all_tasks(s: AsyncSession) -> list[RoomTaskRow]:
     return list((await s.execute(q)).scalars().all())
 
 
-async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
-    # Terminal attention uses updated_at for its state_since.
+async def board_rows(s: AsyncSession, since: datetime) -> tuple[list[RoomTaskRow], list[RoomTaskRow]]:
+    """Одно чтение на доску: очередь (`all_tasks`) и закрытые с `since` (окно закрытий за сутки).
+
+    Порядок тот же, что у `all_tasks`. Закрытая строка, не попавшая в архив, стоит после
+    `CLOSED_LIMIT` архивных, поэтому архив — первые `CLOSED_LIMIT` закрытых строк ответа."""
     t = RoomTaskRow
-    q = select(t).where(t.status == "done", t.updated_at >= since)
-    return list((await s.execute(q)).scalars().all())
+    closed = t.status.in_(("done", "cancelled"))
+    order = (t.updated_at.desc(), t.room, t.task_id)
+    archive = select(t.room, t.task_id).where(closed).order_by(*order).limit(CLOSED_LIMIT)
+    recent = and_(t.status == "done", t.updated_at >= since)
+    q = select(t).where(or_(~closed, tuple_(t.room, t.task_id).in_(archive), recent)).order_by(*order)
+    rows = list((await s.execute(q)).scalars().all())
+    queue, done, seen_closed = [], [], 0
+    for row in rows:
+        is_closed = row.status in ("done", "cancelled")
+        if not is_closed or seen_closed < CLOSED_LIMIT:
+            queue.append(row)
+        seen_closed += is_closed
+        if row.status == "done" and row.updated_at >= since:
+            done.append(row)
+    return queue, done
 
 
 async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:
