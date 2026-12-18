@@ -198,3 +198,48 @@ async def test_logout_needs_same_origin(sqlite_db):
         assert foreign.status_code == 403
         out = await c.post("/console/logout")
     assert out.status_code == 200 and 'vera3_console=""' in out.headers["set-cookie"]
+
+
+async def test_direct_login_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("CONSOLE_LOGIN_HOSTS", raising=False)
+    async with browser(console_app(), **{}) as b:
+        resp = await b.get("/console/login", headers={"host": "my.zapleo.com"})
+        assert resp.headers["location"].startswith("https://dima.veranda.my/console-sso?")
+        assert (await b.get("/console/auth/tg?id=1", headers={"host": "my.zapleo.com"})).status_code == 404
+
+
+async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(monkeypatch):
+    from dashboard.console import direct_login
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID)
+    host = {"host": "my.zapleo.com"}
+    async with browser(console_app()) as b:
+        page = await b.get("/console/login", headers=host)
+        assert page.status_code == 200 and 'data-telegram-login="' in page.text
+        assert 'data-auth-url="https://my.zapleo.com/auth/tg"' in page.text
+        assert "oauth.telegram.org" in page.headers["content-security-policy"]
+        other = await b.get("/console/auth/tg?id=1", headers={"host": "evil.example"})
+        assert other.status_code == 404 and session.CONSOLE_COOKIE not in b.cookies
+        ok = await b.get("/console/auth/tg?id=1", headers={"host": "my.zapleo.com:8443"})
+        assert ok.status_code == 303 and ok.headers["location"] == "/"
+        assert session.session_times(ok.cookies[session.CONSOLE_COOKIE]) is not None
+
+
+async def test_direct_login_rejects_bad_signature_and_foreign_user(monkeypatch):
+    from dashboard.console import direct_login
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    host = {"host": "my.zapleo.com"}
+    async with browser(console_app()) as b:
+        monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: None)
+        assert (await b.get("/console/auth/tg?id=1", headers=host)).status_code == 403
+        monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID + 1)
+        denied = await b.get("/console/auth/tg?id=2", headers=host)
+    assert denied.status_code == 403 and "set-cookie" not in denied.headers
+
+
+async def test_old_domain_only_points_to_console_when_direct_login_on(monkeypatch):
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    async with browser(dashboard_app) as b:
+        resp = await b.get(f"/console-sso?state={'a' * 64}")
+    assert resp.headers["location"] == "https://my.zapleo.com/login"
+    assert session.SSO_STATE_COOKIE not in resp.headers.get("set-cookie", "")

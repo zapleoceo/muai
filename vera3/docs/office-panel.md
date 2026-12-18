@@ -97,6 +97,34 @@
 дашборда. Базовые адреса: `console_base_url` (`CONSOLE_BASE_URL`),
 `dashboard_base_url` (`DASHBOARD_BASE_URL`).
 
+### Вход прямо на my.zapleo.com (`CONSOLE_LOGIN_HOSTS`)
+
+Код: `console/direct_login.py` (`login_hosts`, `is_direct_host`, `widget_page`, ручка `console_tg_login`). Пока `CONSOLE_LOGIN_HOSTS` пуст, работает вход через дашборд
+(выше). Со значением `my.zapleo.com`:
+
+- `/login` на этом хосте (`/console/login`) отдаёт страницу с виджетом бота
+  (`TELEGRAM_BOT_USERNAME`), `data-auth-url` = `CONSOLE_BASE_URL/auth/tg`; у страницы свой CSP
+  (скрипт `telegram.org`, фрейм `oauth.telegram.org`).
+- `/auth/tg` (`/console/auth/tg`) проверяет hash Telegram (`verify_telegram_auth`), что id — владелец,
+  и хост запроса из списка; ставит host-only cookie пульта. На другом хосте — 404.
+- `dima.veranda.my/console-sso` и `/console/login` на старом хосте только перенаправляют на
+  `my.zapleo.com/login`. Вход в дашборд и админку Веранды не меняется.
+
+Виджет работает на одном домене бота, поэтому переключение двухшаговое:
+
+1. Выкатить код с пустым `CONSOLE_LOGIN_HOSTS` (поведение прежнее, `dima.veranda.my`).
+2. Договориться о минуте с Duet. В эту минуту: Duet в BotFather `/setdomain` для
+   `@Dimondra_Ai_Bot` → `my.zapleo.com` (ответ `Success! Domain updated.`).
+3. Сразу после: на сервере `CONSOLE_LOGIN_HOSTS=my.zapleo.com` в `.env` дашборда и
+   `docker compose up -d dashboard`.
+4. Проверить вход на `https://my.zapleo.com/login`, затем выход и повторный вход.
+5. Откат: вернуть `CONSOLE_LOGIN_HOSTS=` и `/setdomain dima.veranda.my`.
+
+Окно между шагами 2 и 3 (виджет на новом домене, флаг ещё нет) — вход в пульт недоступен;
+держать его в пределах минуты. Вход в дашборд виджетом на `dima.veranda.my` после шага 2 не
+работает: сессия дашборда нужна только странице `/connect` источников, её вход тоже
+переезжает на пульт отдельной задачей.
+
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
 Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
