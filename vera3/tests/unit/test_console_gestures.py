@@ -104,10 +104,14 @@ async def test_gestures(served, chromium, width):
             await title.dblclick()
             assert (await win.bounding_box())==dragged
             await go(p,"office","settings")
-            await win.locator(".content").hover()
+            # The window shell opens before the lazy settings view and its guard data load.
+            await win.locator("[data-view=settings]").get_by_role("heading", name="История изменений").wait_for()
+            content = win.locator(".content")
+            assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Settings must overflow"
+            await content.hover()
             await p.mouse.wheel(0,570)
             for _ in range(40):
-                if await win.locator(".content").evaluate("el => el.scrollTop>0"):
+                if await content.evaluate("el => el.scrollTop>0"):
                     break
                 await asyncio.sleep(.05)
             else:
