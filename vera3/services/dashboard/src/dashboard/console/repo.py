@@ -6,7 +6,6 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 
 SANDBOX_PROJECT = "sandbox"
 
@@ -16,12 +15,6 @@ async def live_leases(s: AsyncSession, now: datetime) -> list[RoomTaskRow]:
          .where(RoomTaskRow.lease_holder.is_not(None), RoomTaskRow.lease_until > now,
                 RoomTaskRow.status.notin_(("done", "cancelled")))
          .order_by(RoomTaskRow.lease_holder, RoomTaskRow.task_id))
-    return list((await s.execute(q)).scalars().all())
-
-
-async def recent_instances(s: AsyncSession, since: datetime) -> list[RoomLeaseInstanceRow]:
-    q = (select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.last_seen_at >= since)
-         .order_by(RoomLeaseInstanceRow.last_seen_at.desc()).limit(100))
     return list((await s.execute(q)).scalars().all())
 
 

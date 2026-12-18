@@ -207,7 +207,7 @@ async def test_office_tasks_and_protected_projects(sqlite_db):
         assert (await c.post(task + "/actions/pause", json={"reason": "Тест"})).status_code == 200
         assert (await c.post(ROOT + "/tasks/main/no/actions/pause",
                              json={"reason": "Тест"})).status_code == 404
-        for project in ("SIM", "Veranda", "SnifferBot"):
+        for project in ("SIM", "Veranda", "Sniffer"):
             assert (await c.post(ROOT + "/tasks", json={**draft, "project": project})).status_code == 422
             await open_task(room="main", task_id=project, title="Защищённая",
                             project=project, agent="test", paths=None)

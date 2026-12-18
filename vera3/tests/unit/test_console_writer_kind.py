@@ -65,9 +65,7 @@ async def test_console_hides_test_lease_holders(sqlite_db):
     with writing_as("test"):
         await tasks.claim(room="main", task_id="T-probe", agent="probe", lease_seconds=900)
     async with client(console_app()) as c:
-        holders = (await c.get("/console/api/executors")).json()["holders"]
         people = (await c.get("/console/api/overview")).json()["executors"]
-    assert [h["agent"] for h in holders] == ["claude"]
     assert [p["agent"] for p in people] == ["claude"]
 
 
@@ -79,7 +77,5 @@ async def test_console_keeps_a_holder_with_service_and_real_events(sqlite_db):
     with writing_as("agent"):
         await tasks.claim(room="main", task_id="T-run", agent="vera", lease_seconds=900)
     async with client(console_app()) as c:
-        holders = (await c.get("/console/api/executors")).json()["holders"]
         people = (await c.get("/console/api/overview")).json()["executors"]
-    assert [h["agent"] for h in holders] == ["vera"]
     assert [p["agent"] for p in people] == ["vera"]

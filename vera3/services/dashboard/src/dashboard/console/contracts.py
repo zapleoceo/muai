@@ -102,46 +102,6 @@ class TaskCard(BaseModel):
     questions: list[QuestionView]
 
 
-class LeaseHolderView(BaseModel):
-    agent: str
-    session: str | None
-    account: str | None
-    tasks: list[str]
-    lease_until: datetime
-
-
-class InstanceView(BaseModel):
-    instance_id: str
-    principal: str
-    label: str | None
-    epoch: int
-    seen_age_s: int
-
-
-class ExecutorEntry(BaseModel):
-    """Поля реестра по контракту e0-1 (`office_executors`)."""
-    executor_id: str
-    principal: str
-    runtime: str
-    machine: str
-    account: str | None
-    status: Literal["enrolling", "ready", "busy", "sleeping", "quota", "offline", "disabled"]
-    tier: str
-    quota_state: Literal["ok", "low", "exhausted"]
-    quota_reset_at: datetime | None
-    ready_until: datetime | None
-
-
-class RegistryView(Availability):
-    executors: list[ExecutorEntry] = []
-
-
-class ExecutorsView(BaseModel):
-    holders: list[LeaseHolderView]
-    instances: list[InstanceView]
-    registry: RegistryView
-
-
 class SlaView(BaseModel):
     window_days: int
     target_s: int
