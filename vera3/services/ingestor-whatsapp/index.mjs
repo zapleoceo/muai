@@ -31,8 +31,15 @@ const server=createServer(async(req,res)=>{
     switch (req.url) {
       case '/status': output=receiver.status(); break
       case '/media':
-        res.setHeader('Content-Type','application/octet-stream')
-        res.end(await receiver.download(body))
+        try {
+          const data=await receiver.download(body)
+          res.setHeader('Content-Type','application/octet-stream')
+          res.end(data)
+        } catch (error) {
+          // Keys of a revoked or unknown account are gone: tell the dashboard, not a generic failure.
+          res.writeHead(error.message==='missing' ? 410 : 404)
+          res.end('{}')
+        }
         return
       case '/start': case '/poll': case '/cancel': case '/disconnect':
         output=await receiver.action(req.url.slice(1),body)

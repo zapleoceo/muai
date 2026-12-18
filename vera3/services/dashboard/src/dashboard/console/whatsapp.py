@@ -127,6 +127,21 @@ async def pair(action: Literal["start", "poll", "cancel", "revoke"], body: Pair,
         raise HTTPException(503, "Повторите подключение") from None
 
 
+REVOKED = "Аккаунт отключён, вложения недоступны"
+
+
+class Revoked(Exception):
+    """The account that owned the file was disconnected: its media keys are gone."""
+
+
+async def active(slot: str) -> bool:
+    """False only when the receiver reports this account as not linked. Unknown means keep trying."""
+    accounts = (await summary()).get("accounts")
+    if not accounts:
+        return True
+    return any(a["id"] == slot and a["linked"] for a in accounts)
+
+
 async def download(ident: str, account: str, limit: int) -> bytes:
     if not re.fullmatch(r"wa:[a-f0-9]{64}", ident or "") or not re.fullmatch(r"wa:[a-f0-9]{24}", account or ""):
         raise ValueError
@@ -139,6 +154,8 @@ async def download(ident: str, account: str, limit: int) -> bytes:
                                 trust_env=False) as client, client.stream(
         "POST", "http://receiver/media", json=payload,
     ) as response:
+        if response.status_code == 410:
+            raise Revoked
         response.raise_for_status()
         if response.headers.get("content-type") != "application/octet-stream":
             raise ValueError

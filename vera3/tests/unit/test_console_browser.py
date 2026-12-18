@@ -414,11 +414,13 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     files = []
     page.on("response", lambda r: files.append(r.status) if "/files/0" in r.url else None)
     await inbox.get_by_text("private 3", exact=False).first.click()
-    await page.wait_for_timeout(1500)
-    assert files and set(files) == {502}
+    placeholder = view(page, "inbox").get_by_text("Аккаунт отключён, вложения недоступны", exact=False)
+    await placeholder.first.wait_for()
+    assert not files and not await page.locator('img[src*="/files/"]').count()
     assert await inbox.get_by_text("private 3", exact=False).count()
-    # The browser logs the expected refusal of the revoked attachment, nothing else.
-    assert all("502" in text for text in errors)
+    gone = await page.request.get(f"{served}/console/api/inbox/3/files/0")
+    assert gone.status == 410 and (await gone.json())["detail"] == "Аккаунт отключён, вложения недоступны"
+    assert not errors
     await page.context.close()
 
 

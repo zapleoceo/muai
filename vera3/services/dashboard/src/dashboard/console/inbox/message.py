@@ -46,9 +46,17 @@ async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], 
             meta = row.get("meta") or {}
             if row["source"] == "whatsapp" and meta.get("server_media") is True:
                 item = media.describe(meta["media_meta"])
-                if index != 0 or item.problem:
+                if item.problem:
                     return [item], None
-                data = await whatsapp.download(row["source_event_id"], row["account"], media.MAX_BYTES)
+                try:
+                    if not await whatsapp.active(str(meta.get("whatsapp_slot") or "primary")):
+                        raise whatsapp.Revoked
+                    if index != 0:
+                        return [item], None
+                    data = await whatsapp.download(row["source_event_id"], row["account"], media.MAX_BYTES)
+                except whatsapp.Revoked:
+                    item.problem = whatsapp.REVOKED
+                    return [item], None
                 return [item], data
             return media.stored(row, index)
     except (httpx.HTTPError, InvalidToken, TimeoutError, KeyError, TypeError, ValueError,
@@ -88,6 +96,8 @@ async def attachment(request: Request, event_id: int, index: int) -> Response:
         files, data = await _files(row, index)
     except media.Unavailable:
         raise HTTPException(502, _UNAVAILABLE) from None
+    if index < len(files) and files[index].problem == whatsapp.REVOKED:
+        raise HTTPException(410, whatsapp.REVOKED)
     if not data or index >= len(files) or files[index].problem:
         raise HTTPException(404, "Вложение недоступно")
     item = files[index]

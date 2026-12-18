@@ -162,6 +162,8 @@ async def test_private_attachment_lookup(sqlite_db, monkeypatch):
     photo = b"\xff\xd8\xffsynthetic"
 
     def receiver(request):
+        if request.url.path == "/status":  # no account list: keep trying the file
+            return httpx.Response(200, json={"state": "connected"})
         calls.append(json.loads(request.content))
         assert request.url.path == "/media"
         return httpx.Response(200, content=photo, headers={"Content-Type": "application/octet-stream"})
@@ -198,22 +200,35 @@ async def test_revoked_account_keeps_history_but_not_files(sqlite_db, monkeypatc
     old = event(1, source="whatsapp", meta=meta, account=ACCOUNT)
     old.source_event_id = ID
     await add(sqlite_db, old, event(2, source="whatsapp", meta={"whatsapp_slot": "primary"}))
-    revoked = []
+    revoked, media_calls = [], []
 
     def receiver(request):
+        if request.url.path == "/status":
+            return httpx.Response(200, json={"state": "connected", "accounts": [
+                {"id": "primary", "name": "Основной", "state": "connected", "linked": True},
+                {"id": slot, "name": "Второй", "state": "new" if revoked else "connected",
+                 "linked": not revoked}]})
         assert request.url.path == "/media"
-        if revoked:
-            return httpx.Response(404)
+        media_calls.append(1)
         return httpx.Response(200, content=b"\xff\xd8\xffsynthetic", headers={"Content-Type": "application/octet-stream"})
 
     async with client(console_app()) as c:
         _stub(monkeypatch, receiver)
         assert (await c.get(ROOT+"1/files/0")).status_code == 200
         revoked.append(True)
+        before = len(media_calls)
         page = (await c.get(ROOT.rstrip("/")+"?source=whatsapp&decision=history&wa="+slot)).json()
         assert [r["id"] for r in page["items"]] == ["1"]
         info = (await c.get(ROOT+"1/message")).json()
-        assert info["text"] == "private 1" and info["source"].endswith("Второй") and info["attachments"]
-        assert (await c.get(ROOT+"1/files/0")).status_code == 502
+        assert info["text"] == "private 1" and info["source"].endswith("Второй") and not info["problem"]
+        assert info["attachments"][0]["problem"] == whatsapp.REVOKED
+        gone = await c.get(ROOT+"1/files/0")
+        assert gone.status_code == 410 and gone.json() == {"detail": whatsapp.REVOKED}
+        assert len(media_calls) == before  # the receiver is not even asked
+        # If the status is unknown, the receiver's own 410 gives the same answer.
+        revoked.clear()
+        _stub(monkeypatch, lambda r: httpx.Response(410) if r.url.path == "/media" else httpx.Response(404))
+        again = await c.get(ROOT+"1/files/0")
+        assert again.status_code == 410 and again.json() == {"detail": whatsapp.REVOKED}
         # The first account is untouched and its history stays readable.
         assert (await c.get(ROOT+"2/message")).json()["text"] == "private 2"
