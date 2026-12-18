@@ -11,17 +11,15 @@ from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
-    ExecutorsView,
     GuardsView,
     QueueView,
     SlaView,
     TaskCard,
 )
-from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
-from dashboard.console.ports import ExecutorRegistry, GuardStore
+from dashboard.console.ports import GuardStore
 from dashboard.console.queue_view import queue_view, task_card
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
@@ -62,12 +60,6 @@ async def get_task(room: str, task_id: str) -> TaskCard:
     if card is None:
         raise HTTPException(404, "задача не найдена")
     return card
-
-
-@api.get("/executors", response_model=ExecutorsView)
-async def get_executors(
-        registry: Annotated[ExecutorRegistry, Depends(deps.executor_registry)]) -> ExecutorsView:
-    return await executors_view(registry)
 
 
 @api.get("/sla", response_model=SlaView)

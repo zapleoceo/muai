@@ -61,7 +61,6 @@ export const api = {
   closeQuestion: (room, id, qid, reason, version) =>
     post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
-  executors: () => request("api/executors"),
   overview: () => request("api/overview"),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
