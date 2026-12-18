@@ -70,8 +70,9 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         assert await view.get_by_label("Счёт", exact=True).input_value()=="Карта A"
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
-        await view.locator(".fin-centres-plot").press("End")
-        assert await view.locator(".fin-centres-total").inner_text()=="89 USD"
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        await usd.locator(".fin-lines-plot").press("End")
+        assert await usd.locator(".fin-lines-total").inner_text()=="89"
         assert await browser.no_sideways_scroll(page)
         await view.get_by_role("button", name="Источники", exact=True).click()
         sources = view.get_by_role("region", name="Источники счетов")

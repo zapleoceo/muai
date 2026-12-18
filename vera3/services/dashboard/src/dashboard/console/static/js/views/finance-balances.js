@@ -96,8 +96,8 @@ function plot(days,accounts,totals,initial,show) {
   return box("chart",box("scale",note(short.format(high)),note(short.format(low))),pad,labels);
 }
 
-export function balanceChart({data,code,finance,onChange,readOnly=false,cursor={}}){
-  const root=h("section",{class:"fin-card fin-centres"+(readOnly?" fin-centres-unified":""),"aria-label":"Баланс по счетам"});
+export function balanceChart({data,code,finance,onChange}){
+  const root=h("section",{class:"fin-card fin-centres","aria-label":"Баланс по счетам"});
   const title=h("h2",{},"Баланс по счетам");
   const report=data.balances;
   if(!report){
@@ -108,9 +108,8 @@ export function balanceChart({data,code,finance,onChange,readOnly=false,cursor={
   const {accounts=[],totals=[],rev=0}=currencies[code]||{};
   const total=box("total"),stamp=note(""),hint=note("");
   const active=accounts.filter(a=>!a.excluded);
-  const last=days.findLastIndex((_,i)=>active.some(a=>a.values[i]!=null));
-  const previous=readOnly ? days.indexOf(cursor.day) : selected.get(data);
-  let day=previous>=0?previous:Math.max(0,readOnly?last:days.length-1);
+  const previous=selected.get(data);
+  let day=previous>=0?previous:Math.max(0,days.length-1);
   const error=h("div",{class:"fin-warning",role:"alert"});
   root.append(box("top",title,stamp),total);
   async function save(path,body){
@@ -139,7 +138,7 @@ export function balanceChart({data,code,finance,onChange,readOnly=false,cursor={
     outputs.push(value);
     const mark=svg("svg",{width:10,height:10,"aria-hidden":"true"});
     mark.append(svg("circle",{cx:5,cy:5,r:5,fill:palette[i%palette.length]}));
-    const line=h("label",{class:"fin-centres-row"},readOnly?null:check,mark,h("span",{},a.account),value);
+    const line=h("label",{class:"fin-centres-row"},check,mark,h("span",{},a.account),value);
     rows.append(line);
     names.append(h("option",{value:a.account}));
     check.onchange=async()=>{
@@ -150,14 +149,13 @@ export function balanceChart({data,code,finance,onChange,readOnly=false,cursor={
   function show(d){
     day=d;
     selected.set(data,d);
-    if(readOnly) cursor.day=days[d];
     const times=[...new Set(active.map(a=>a.observed_at?.[days[d]]?.slice(11,16)).filter(Boolean))];
     stamp.textContent=date(days[d])+(times.length===1?" · "+times[0]:"");
     total.textContent=(totals[d]==null?"—":amount.format(totals[d]))+" "+code;
     hint.textContent=!active.length?"Выберите счета для расчёта.":totals[d]==null?
       active.some(a=>a.estimated?.[d])?"Нет точного итога. Для mono не подтверждён лимит или остаток на эту дату. Оценки отмечены ≈.":
       "Итог неизвестен. Для счетов с прочерком нужен остаток на эту дату или раньше.":
-      readOnly?"Итог по счетам этой валюты.":"Линия показывает сумму выбранных счетов. Галочки сохраняются.";
+      "Линия показывает сумму выбранных счетов. Галочки сохраняются.";
     outputs.forEach((el,i)=>{
       const v=accounts[i].values[d];
       el.textContent=v==null?"—":(accounts[i].estimated?.[d]?"≈ ":"")+amount.format(v);
@@ -178,7 +176,6 @@ export function balanceChart({data,code,finance,onChange,readOnly=false,cursor={
     total.hidden=true;
     root.append(note("Пока нет остатков в "+code+". Добавьте счёт и укажите сумму на конец дня по выписке."));
   }
-  if(readOnly) return root;
   const account=h("input",{required:true,maxLength:100,placeholder:"Название без номера"});
   account.setAttribute("list",names.id);
   const iso=h("input",{type:"date",required:true,min:days[0],max:days.at(-1),value:days[day]});
