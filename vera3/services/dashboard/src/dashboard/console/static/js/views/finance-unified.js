@@ -11,7 +11,7 @@ function select(label, choices, value, onChange) {
 }
 
 function missingFields(row) {
-  if (row.origin==="statement") return [];
+  if (row.origin==="statement") return row.missing_fields || [];
   const missing=[];
   if (!row.kind || row.kind==="unknown" || row.origin!=="ledger" && row.classification==="unverified") missing.push("направление");
   if (!row.amount) missing.push("сумма");

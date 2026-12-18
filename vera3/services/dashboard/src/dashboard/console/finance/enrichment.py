@@ -1,6 +1,8 @@
-"""Dry-run decision for a future authorized worker. Never writes to the ledger."""
+"""Admission and evidence capture for scoped, already imported bank facts."""
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 
 
 @dataclass(frozen=True)
@@ -45,3 +47,31 @@ def inspect(evidence: Evidence, known: set[tuple[str, str, str]]) -> tuple[str, 
     if evidence.transfer_or_reversal:
         missing.append("counterpart")
     return ("review", tuple(missing)) if missing else ("eligible", ())
+
+
+def import_facts(scope: str, native: str, account: dict, row: dict, previous: dict | None) -> dict:
+    """Materialize bank facts without classifying a debit/credit as an expense/income."""
+    legacy = previous or {}
+    captured = {
+        "identity": sha256(f"mono:v1:{scope}:{native}".encode()).hexdigest(),
+        "account": account["account"],
+        "currency": account["currency"],
+        "day": date.fromisoformat(row["day"]).isoformat(),
+        "amount": format(Decimal(row["amount"]), "f"),
+    }
+    status = "hold" if row.get("hold") else "review"
+    missing = ["категория", "плательщик", "назначение операции"]
+    if row.get("transfer"):
+        missing.append("встречный счёт")
+    if row.get("hold"):
+        missing.append("окончательное списание")
+    # A provider replay cannot silently restore facts replaced after a collision.
+    if legacy.get("status") == "conflict" or legacy.get("facts") not in (None, captured):
+        if legacy.get("status") == "conflict":
+            return legacy
+        return {**legacy, "rev": legacy["rev"] + 1, "status": "conflict",
+                "missing": [*missing, "новые сведения банка расходятся с исходными"]}
+    result = {"facts": captured, "status": status, "missing": missing}
+    if all(legacy.get(name) == value for name, value in result.items()):
+        return legacy
+    return {**result, "rev": legacy.get("rev", 0) + 1}

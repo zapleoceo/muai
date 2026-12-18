@@ -550,6 +550,7 @@ services:
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
+      VERA_FINANCE_MONO_ENRICHMENT: "${VERA_FINANCE_MONO_ENRICHMENT:-0}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}

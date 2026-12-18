@@ -136,3 +136,66 @@ async def test_resume_after_offline_month(sqlite_db, bank, monkeypatch):
         await mono_sync.tick("self", past + delta)
     assert len(calls) >= 3 and calls[-1][0] < NOW
     assert all(later[0] == earlier[1] + 1 for later, earlier in zip(calls, calls[1:], strict=False))
+
+
+async def test_enabled_recent_import_captures_once_and_preserves_manual_row(sqlite_db, bank, monkeypatch):
+    monkeypatch.setenv("VERA_FINANCE_MONO_ENRICHMENT", "1")
+    await mono_sync.connect("self", PAYLOAD["token"], date(2026, 1, 1))
+    await mono_sync.tick("self", NOW)  # opt in; old statements must not be enriched
+    doc = (await st.rows(mono_sync.CACHE))[0]
+    assert all("enrichment" not in row for row in doc["items"].values())
+
+    async def statement(_token, _account, _start, _end):
+        base = {"day": "2026-01-08", "at": NOW+1, "amount": "-9.00", "balance": "10.00"}
+        return {"native-1": base, "native-2": {**base, "hold": True},
+                "native-3": {**base, "transfer": True}}, NOW
+
+    monkeypatch.setattr(mono, "statement", statement)
+    await mono_sync.tick("self", NOW+901)
+    current = await st.find(mono_sync.CACHE, doc["id"])
+    initial = current["items"]["native-1"]["enrichment"]
+    assert initial["rev"] == 1 and initial["status"] == "review"
+    assert initial["facts"]["amount"] == "-9.00" and initial["facts"]["currency"] == "UAH"
+    assert "плательщик" in initial["missing"] and "категория" in initial["missing"]
+    assert current["items"]["native-2"]["enrichment"]["status"] == "hold"
+    assert "встречный счёт" in current["items"]["native-3"]["enrichment"]["missing"]
+    manual = ledger.Record(rev=0, kind="expense", amount="9", day="2026-01-08", currency="UAH",
+                           account=initial["facts"]["account"], title="Подтверждено вручную", category="Тест")
+    await st.edit(ledger.STORE, "manual", 0, {**manual.clean(), "proof": "mono:v1:" + initial["facts"]["identity"]})
+    await mono_sync.tick("self", NOW+1802)
+    current = await st.find(mono_sync.CACHE, doc["id"])
+    assert current["items"]["native-1"]["enrichment"] == initial
+    async with client(console_app()) as c:
+        response = await c.get("/console/api/finance/overview")
+        assert response.status_code == 200
+        report = response.json()
+    hold = next(r for r in report["items"] if r.get("status") == "hold" and r.get("missing_fields"))
+    assert "окончательное списание" in hold["missing_fields"]
+    matching = [r for r in report["items"] if r["id"] == "manual"]
+    assert len(matching) == 1 and matching[0]["statement_verified"]
+    assert all(r["id"] != "statement:"+initial["facts"]["identity"] for r in report["items"])
+    assert (await st.find(ledger.STORE, "manual"))["rev"] == 1
+
+    old_statement = statement
+
+    async def correction(*args):
+        rows, cursor = await old_statement(*args)
+        rows["native-1"]["amount"] = "-8.00"
+        return rows, cursor
+
+    monkeypatch.setattr(mono, "statement", correction)
+    await mono_sync.tick("self", NOW+2703)
+    after = await st.find(mono_sync.CACHE, doc["id"])
+    assert after["items"]["native-1"]["enrichment"]["status"] == "conflict"
+    assert (await st.find(ledger.STORE, "manual"))["category"] == "Тест"
+    assert len(await st.rows(ledger.STORE)) == 1
+
+
+async def test_conflicting_notifications_with_one_native_id_fail_closed(monkeypatch, bank):
+    async def bank_rows(*_args):
+        first = {"id": "same", "time": NOW, "amount": -100, "balance": 100}
+        return [first, {**first, "amount": -200}]
+
+    monkeypatch.setattr(mono, "_get", bank_rows)
+    with pytest.raises(ValueError, match="Conflicting rows"):
+        await mono.statement("synthetic", {"key": "fixture", "ref": "first"}, NOW-60, NOW)

@@ -1,4 +1,5 @@
 """Read-only overview of retained finance data; never calls a bank or posts."""
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -66,7 +67,11 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     registered = {
         key: (doc["id"], account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
     }
-    proven = {row["proof"]: row for row in operations if row.get("proof", "").startswith("mono:v1:")}
+    proven = defaultdict(list)
+    for row in operations:
+        proof = row.get("proof") or ""
+        if proof.startswith("mono:v1:"):
+            proven[proof].append(row)
     for doc in await st.rows(mono_sync.CACHE):
         key, _, _ = doc["id"].rpartition(":")
         if key not in registered:
@@ -76,11 +81,17 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
             if tx["day"] > through:
                 continue
             stamp = statement_key(key, native)
-            linked = proven.get("mono:v1:" + stamp)
-            if linked and not tx.get("hold") and matches_statement(linked, stamp, account, tx):
+            links = proven.get("mono:v1:" + stamp, [])
+            linked = links[0] if len(links) == 1 else None
+            if linked and not tx.get("hold") and (tx.get("enrichment") or {}).get("status") != "conflict" and matches_statement(linked, stamp, account, tx):
                 linked["statement_verified"] = True
                 continue
+            facts = tx.get("enrichment") or {}
+            missing = list(facts.get("missing", [])) if owner == "self" else []
+            if links and owner == "self":
+                missing.append("связь с записью журнала")
             operations.append({
+                "missing_fields": missing,
                 "id": "statement:" + stamp, "movement_day": tx["day"], "day": tx["day"],
                 "account": account["account"], "currency": account["currency"],
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",

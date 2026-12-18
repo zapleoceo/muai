@@ -63,3 +63,24 @@ confirmed personal ledger entries. It does not update the ledger or contact a ba
 Check that `GET /console/api/finance/calendar?month=YYYY-MM` as owner returns that
 ICT date as `nightly_as_of_day` after the worker's first eligible tick. The live
 forecast still reads the current ledger even if nightly materialization is disabled.
+
+## Automatic Mono evidence capture
+
+The existing successful Mono import tick calls the evidence capture inside its cache
+transaction. Set `VERA_FINANCE_MONO_ENRICHMENT=1` in the dashboard environment to
+opt in; default off. The first successful **recent** self-owned poll sets a start
+timestamp per account, so old fetched pages are not bulk-enriched. The worker
+stores normalized facts and a revision on the existing cached operation; replay with
+unchanged evidence keeps that revision and never creates a journal record. A bank
+correction against the same native ID marks review conflict and leaves the ledger
+untouched. An existing journal row supersedes the statement display only on exactly
+one identical proof link and matching financial facts. Nothing here submits orders,
+transfers funds, or changes any manually confirmed ledger row.
+
+Mono's normalized statement payload proves a signed movement in the registered
+account currency, not the purchaser/payer or bookkeeping category. Transfer hints
+do not prove the other leg. Holds remain unresolved; this adapter has no
+authoritative reversal/cancellation link. A missing payer/category/counterpart
+remains in review. Mono cannot use email notification fingerprints as statement IDs.
+BIDV/Gmail and Bybit Card candidates are unchanged: no automatic ledger posting
+without a verified, cross-source native movement link and confirmed interpretation.
