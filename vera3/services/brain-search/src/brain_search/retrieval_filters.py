@@ -16,8 +16,9 @@ UNTRIAGED_GRACE = timedelta(days=2)
 #: Разговоры с Верой — не «события мира». Системно по nature (её проставляет
 #: триаж), source-фильтр остаётся для ещё не классифицированных. Запись у ноутбука
 #: (`voice`) триаж тоже помечает conversation_with_me, но это созвоны и встречи
-#: владельца с людьми — их ищут (`kind=call`), поэтому voice не отбрасывается.
-VOICE_IS_WORLD = "source = 'voice'"
+#: владельца с людьми — их ищут (`kind=call`), поэтому пропускается только эта пара
+#: (voice + conversation_with_me); прочие исключённые классы (my_intent) — как были.
+VOICE_IS_WORLD = "(source = 'voice' AND nature = 'conversation_with_me')"
 NOT_A_WORLD_EVENT = (f" AND (nature IS NULL OR nature <> 'conversation_with_me' OR {VOICE_IS_WORLD})"
                      " AND source <> 'vera_chat'"
                      f" AND {NOT_HIDDEN_SQL}")

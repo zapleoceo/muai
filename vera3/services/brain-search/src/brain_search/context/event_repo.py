@@ -35,7 +35,8 @@ async def thread_before(s: AsyncSession, hit: EventRow, size: int) -> list[Event
 
 async def recent_with(s: AsyncSession, entity_id: int, hit: EventRow,
                       limit: int) -> list[EventRow]:
-    """Последние видимые события с человеком до данного, новые первыми."""
+    """Последние видимые события с человеком до данного в том же аккаунте, новые первыми:
+    та же граница, что у соседей поиска (`neighbours.visible`)."""
     ids: set[int] = set()
     for role in PRESENCE_ROLES:
         ids.update((await s.scalars(text(
@@ -46,7 +47,7 @@ async def recent_with(s: AsyncSession, entity_id: int, hit: EventRow,
         return []
     rows = await s.scalars(
         select(EventRow).where(EventRow.id.in_(ids), EventRow.occurred_at <= hit.occurred_at,
-                               *visible(hit, same_account=False))
+                               *visible(hit))
         .order_by(EventRow.occurred_at.desc()).limit(limit))
     return list(rows.all())
 

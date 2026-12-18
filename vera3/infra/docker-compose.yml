@@ -280,6 +280,8 @@ services:
       TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
       # без него фильтр with_owner отвечает 422: владельца в графе не найти
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
+      # те же личные каналы, что у Финансов пульта: граница /context/transaction
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
     ports:
       - "127.0.0.1:8002:8000"
     # до 200 строк с векторами по 1024 float из JSONB на запрос

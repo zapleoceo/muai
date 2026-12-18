@@ -81,10 +81,11 @@ async def test_author_role_and_recent_contact(sqlite_db):
               event(2, -300, "voice", nature="conversation_with_me"),
               event(3, -200, "gmail", status="hidden"),
               event(4, 0, "whatsapp", chat_id="9"),
-              event(5, 60, "telegram", chat_id=5, chat_type="user"))
+              event(5, 60, "telegram", chat_id=5, chat_type="user"),
+              event(6, -100, "gmail", account="work"))
     await add(*[EventEntityRow(event_id=e, entity_id=IVAN, role=r, source_of_link="alias")
                 for e, r in ((1, "author"), (2, "participant"), (3, "recipient"),
-                             (4, "author"), (5, "author"))])
+                             (4, "author"), (5, "author"), (6, "author"))])
     got = await ctx(4)
     assert got.author is not None
     assert (got.author.name, got.author.role) == ("Ivan", "client_of")

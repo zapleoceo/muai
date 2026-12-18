@@ -12,7 +12,7 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, DateTime, Select, bindparam, or_, select, text
+from sqlalchemy import ColumnElement, DateTime, Select, and_, bindparam, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,15 +87,13 @@ def _filter_scope(flt: EventFilter | None, owner_id: int | None) -> list[ColumnE
     return [text(f"({where})").bindparams(*binds)]
 
 
-def visible(hit: EventRow, *, same_account: bool = True) -> list[ColumnElement]:
-    """Та же видимость, что у выдачи поиска: скрытое и разговоры с Верой в неё не
-    попадают (запись у ноутбука `voice` — попадает); по умолчанию и тот же аккаунт."""
-    conds = [EventRow.triage_status != HIDDEN_STATUS,
-             or_(EventRow.nature.is_(None), EventRow.nature != "conversation_with_me",
-                 EventRow.source == "voice")]
-    if same_account:
-        conds.append(EventRow.account.is_not_distinct_from(hit.account))
-    return conds
+def visible(hit: EventRow) -> list[ColumnElement]:
+    """Тот же аккаунт и та же видимость, что у выдачи поиска: скрытое и разговоры
+    с Верой в неё не попадают; запись у ноутбука (`voice`) — попадает."""
+    return [EventRow.account.is_not_distinct_from(hit.account),
+            EventRow.triage_status != HIDDEN_STATUS,
+            or_(EventRow.nature.is_(None), EventRow.nature != "conversation_with_me",
+                and_(EventRow.source == "voice", EventRow.nature == "conversation_with_me"))]
 
 
 def side_query(scope: list[ColumnElement], hit: EventRow, size: int, *, after: bool) -> Select:
