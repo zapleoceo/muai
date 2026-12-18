@@ -3,6 +3,7 @@
 -- 2) NOTIFY console_live с именем темы: поток пульта просыпается сразу, а не по опросу раз в 2 с.
 --    Сигнал без данных: что изменилось, поток читает пробой курсора темы.
 --    Продления аренды (heartbeat) не будят: на экране они ничего не меняют.
+\set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -28,6 +29,15 @@ FOR EACH STATEMENT EXECUTE FUNCTION console_live_notify('inbox');
 
 CREATE OR REPLACE TRIGGER console_live_inbox_items AFTER INSERT OR UPDATE ON console_studio_items
 FOR EACH ROW WHEN (NEW.kind LIKE 'inbox%') EXECUTE FUNCTION console_live_notify('inbox');
+
+-- Хранилище Входящих (I1, миграция 090): его пишет и зеркало 091, и будущие прямые писатели (I2).
+DO $$
+BEGIN
+    IF to_regclass('public.inbox_items') IS NOT NULL THEN
+        CREATE OR REPLACE TRIGGER console_live_inbox_store AFTER INSERT OR UPDATE OR DELETE ON inbox_items
+        FOR EACH STATEMENT EXECUTE FUNCTION console_live_notify('inbox');
+    END IF;
+END $$;
 
 CREATE OR REPLACE TRIGGER console_live_prefs AFTER INSERT OR UPDATE OR DELETE ON console_prefs
 FOR EACH STATEMENT EXECUTE FUNCTION console_live_notify('prefs');

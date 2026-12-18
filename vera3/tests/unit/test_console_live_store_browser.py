@@ -229,3 +229,71 @@ async def test_inbox_instant_filter_unchanged_refetch_and_held_new_rows(served, 
     await view.locator(".inbox-subject", has_text="Свежее").wait_for()
     assert not problems
     await context.close()
+
+
+async def test_missed_event_is_caught_up_after_reconnect(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    items = [task(i) for i in range(10)]
+
+    async def queue(route):
+        active = "tab=active" in route.request.url
+        await route.fulfill(json={"generated_at": AT, "tab": "active", "counts": {}, "cursor": 10,
+                                  "items": items if active else [], "done_day": {"all": 0}})
+
+    await context.route(re.compile(r"/console/api/queue\?"), queue)
+    await page.goto(f"{served}/console/#tasks")
+    board = browser.view(page, "tasks").locator(".board")
+    await board.locator("[data-task='T-9']").wait_for()
+    await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10', inbox: '0', prefs: ''}}, 10)")
+    # Событие произошло, пока потока не было: сигнал о нём не придёт никогда.
+    items[7] = task(7, title="Пропущено")
+    await page.evaluate("streams[0].onerror()")
+    await page.locator("html").evaluate("""async () => {
+      while (streams.length < 2) await new Promise(r => setTimeout(r, 50));
+    }""")
+    elapsed = await page.evaluate("""() => timeUntil(
+      () => emit('hello', {cursor: 10, topics: {tasks: '10', inbox: '0', prefs: ''}}, 10),
+      () => document.querySelector("[data-task='T-7'] .title")?.textContent === 'Пропущено')""")
+    assert elapsed <= 2000
+    assert not problems
+    await context.close()
+
+
+async def test_foreign_change_keeps_inbox_filter_draft_focus_and_scroll(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    state = {"rows": inbox_rows()}
+
+    async def inbox(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        rows = [r for r in state["rows"] if not query.get("q") or query["q"][0] in r["title"]]
+        await route.fulfill(json={
+            "sources": [{"id": "gmail", "title": "Почта", "connected": True, "last_at": AT, "count_24h": 3,
+                         "detail": "Источник Почта", "link": None}],
+            "next": None, "counts": {"pending": 0, "action": 30, "memory": 0, "noise": 0, "work": 0,
+                                     "open": 0, "unclaimed": 0, "stuck": 0},
+            "items": rows, "etag": str(len(json.dumps(rows))) + rows[0]["title"] if rows else "0",
+            "automation": {"enabled": True, "detail": "Приём включён"}})
+
+    await context.route(re.compile(r"/console/api/inbox(\?|$)"), inbox)
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    await view.get_by_role("button", name="Лента", exact=True).click()
+    await view.locator(".inbox-subject", has_text="Письмо 29").wait_for()
+    await page.evaluate("emit('hello', {cursor: 1, topics: {tasks: '1', inbox: '1', prefs: ''}}, 1)")
+    await view.locator('[data-filter="action"]').click()
+    search = view.get_by_role("searchbox")
+    await search.fill("Письмо")
+    await page.wait_for_load_state("networkidle")
+    await search.evaluate("el => { el.focus({preventScroll: true}); el.setSelectionRange(2, 4); }")
+    content = page.locator(".win[data-win='office'] .content")
+    await content.evaluate("el => { el.scrollTop = 200; }")
+    scroll = await content.evaluate("el => el.scrollTop")
+    state["rows"] = inbox_rows("Письмо 0 чужая правка")
+    await page.evaluate("emit('change', {topic: 'inbox', cursor: '2'}, 1)")
+    await view.locator(".inbox-subject", has_text="Письмо 0 чужая правка").wait_for(state="attached")
+    assert await view.locator('[data-filter="action"]').get_attribute("aria-pressed") == "true"
+    assert await search.input_value() == "Письмо"
+    assert await search.evaluate("el => document.activeElement === el && el.selectionStart === 2 && el.selectionEnd === 4")
+    assert abs(await content.evaluate("el => el.scrollTop") - scroll) < 1
+    assert not problems
+    await context.close()

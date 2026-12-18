@@ -19,6 +19,9 @@ CHANNEL = "console_live"
 _log = logging.getLogger(__name__)
 _version = 0
 _topics: dict[str, int] = {}
+# Переподключение LISTEN: NOTIFY за время обрыва потеряны — потоки шлют `resync`.
+_reconnects = 0
+_connected_once = False
 _cond: asyncio.Condition | None = None
 _conn: Any = None
 _lock: asyncio.Lock | None = None
@@ -47,6 +50,10 @@ def version() -> int:
     return _version
 
 
+def reconnects() -> int:
+    return _reconnects
+
+
 def topic_versions() -> dict[str, int]:
     """Счётчики NOTIFY по темам: поток сравнивает их со своим снимком."""
     return dict(_topics)
@@ -62,7 +69,7 @@ def _on_close(_closed: Any) -> None:
 
 
 async def _ensure_listener() -> None:
-    global _conn
+    global _conn, _connected_once, _reconnects
     url = database_url()
     if not url.startswith("postgresql"):
         return
@@ -81,6 +88,10 @@ async def _ensure_listener() -> None:
             _log.warning("console live: LISTEN unavailable, polling: %s", type(e).__name__)
             return
         _conn = conn
+        if _connected_once:
+            _reconnects += 1
+            await bump("*")
+        _connected_once = True
 
 
 async def wait_since(seen: int, timeout: float) -> int:

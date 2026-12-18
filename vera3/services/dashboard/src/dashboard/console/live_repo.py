@@ -53,3 +53,10 @@ async def changed_tasks(s: AsyncSession, after: int,
     keys = {(r, t) for _, r, t, k, d in rows
             if k != "heartbeat" or (d or {}).get("metadata_changed")}
     return top, sorted(keys)
+
+
+async def events_between(s: AsyncSession, low: int, high: int) -> int:
+    """Число событий журнала в (low, high]: рост — поздний коммит ниже окна перечитывания."""
+    q = select(func.count(RoomTaskEventRow.id)).where(RoomTaskEventRow.id > low,
+                                                      RoomTaskEventRow.id <= high)
+    return int((await s.execute(q)).scalar() or 0)

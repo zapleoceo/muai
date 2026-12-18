@@ -92,3 +92,66 @@ async def test_hub_wakes_waiters_and_counts_topics():
     assert await live_hub.wait_since(seen, 0.01) == seen + 1
     assert live_hub.topic_versions()["inbox"] >= 1
     assert await live_hub.wait_since(seen + 1, 0.01) == seen + 1
+
+
+async def test_queue_cursor_is_read_before_rows_so_a_racing_event_reaches_the_delta(sqlite_db, monkeypatch):
+    from dashboard.console import queue_view
+
+    real = queue_view.load_tabs
+
+    async def racing(now):
+        rows = await real(now)
+        # событие между чтением курсора и строк: в снимок не попало, в дельту обязано
+        await tasks.claim(room="main", task_id="T-race", agent="claude", lease_seconds=900, title="Гонка")
+        return rows
+
+    monkeypatch.setattr(queue_view, "load_tabs", racing)
+    view = await queue_view.queue_view("active")
+    assert "T-race" not in [i.task_id for i in view.items]
+    delta = await queue_changes.queue_changes(view.cursor)
+    assert "T-race" in [i.task_id for i in delta.items]
+
+
+async def test_late_commit_below_the_window_is_detected(sqlite_db, monkeypatch):
+    from dashboard.console import live
+
+    counts = iter([5, 5, 5, 6, 6])
+
+    async def between(_s, _low, _high):
+        return next(counts)
+
+    monkeypatch.setattr(live.live_repo, "events_between", between)
+    cursor = live._Cursor(at=5000)
+    assert await live._late_commit(cursor) is False      # первое окно запомнено
+    assert await live._late_commit(cursor) is False      # прошлое окно без изменений
+    assert await live._late_commit(cursor) is True       # в прошлом окне стало больше событий
+
+
+async def frames_until_resync(monkeypatch, cause: str) -> list[str]:
+    from contextlib import aclosing
+
+    from dashboard.console import live
+
+    async def never() -> bool:
+        return False
+
+    async def always() -> bool:
+        return True
+
+    if cause == "late":
+        async def late(_cursor):
+            return True
+        monkeypatch.setattr(live, "_late_commit", late)
+    out: list[str] = []
+    async with aclosing(live.change_stream(None, never, always, poll_s=0, heartbeat_s=999)) as stream:
+        out.append(await stream.__anext__())
+        if cause == "listen":
+            monkeypatch.setattr(live_hub, "_reconnects", live_hub.reconnects() + 1)
+        out.append(await stream.__anext__())
+    return out
+
+
+@pytest.mark.parametrize("cause", ["late", "listen"])
+async def test_lost_signals_force_a_resync_frame(sqlite_db, monkeypatch, cause):
+    _hello, frame = await frames_until_resync(monkeypatch, cause)
+    assert "event: resync" in frame and '"topic":"*"' in frame

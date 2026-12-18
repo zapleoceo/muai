@@ -27,6 +27,10 @@ RETRY_MS = 3000
 # id журнала выдаётся до коммита: транзакция с меньшим id может стать видна позже большей,
 # поэтому окно ниже курсора перечитывается, а уже отданные id помнятся
 LOOKBACK = 64
+# Ниже окна LOOKBACK поздний коммит ищется счётом событий в хвосте (TAIL id) раз в TAIL_EVERY
+# тиков: число выросло — кадр `resync`, клиент перечитывает всё, что видно.
+TAIL = 1024
+TAIL_EVERY = 5
 RESYNC_AFTER = 200
 MAX_STREAMS = 8
 # поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
@@ -60,6 +64,7 @@ def sse_frame(kind: str, cursor: int, payload: dict[str, object]) -> str:
 class _Cursor:
     at: int
     seen: set[int] = field(default_factory=set)
+    tail: tuple[int, int, int] | None = None
 
     def remember(self, ids: list[int]) -> None:
         self.seen.update(ids)
@@ -94,6 +99,19 @@ async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
     return cursor, sse_frame("change", cursor.at, {"topic": "tasks", "cursor": cursor.at})
 
 
+async def _late_commit(cursor: _Cursor) -> bool:
+    """Хвост (at-TAIL, at-LOOKBACK]: пересчитать прошлое окно и запомнить текущее."""
+    high = max(cursor.at - LOOKBACK, 0)
+    low = max(high - TAIL, 0)
+    async with get_session() as s:
+        late = False
+        if cursor.tail is not None:
+            old_low, old_high, count = cursor.tail
+            late = await live_repo.events_between(s, old_low, old_high) != count
+        cursor.tail = (low, high, await live_repo.events_between(s, low, high))
+    return late
+
+
 async def _first(after: int | None) -> _Cursor:
     async with get_session() as s:
         top = await live_repo.last_event_id(s)
@@ -119,6 +137,7 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
     try:
         cursor = await _first(after)
         woke, notified = live_hub.version(), live_hub.topic_versions()
+        reconnects, ticks = live_hub.reconnects(), 0
         topics = await live_topics.probe_all()
         hello = sse_frame("hello", cursor.at, {"cursor": cursor.at,
                                                "topics": {"tasks": str(cursor.at), **topics}})
@@ -130,6 +149,13 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
                 break
             versions = live_hub.topic_versions()
             cursor, frame = await _tick(cursor)
+            ticks += 1
+            lost = live_hub.reconnects() != reconnects
+            if lost or (ticks % TAIL_EVERY == 1 and await _late_commit(cursor)):
+                # NOTIFY за обрыв LISTEN или коммит ниже окна могли потеряться: перечитать всё
+                reconnects = live_hub.reconnects()
+                cursor = await _known(cursor.at)
+                frame = sse_frame("resync", cursor.at, {"topic": "*", "cursor": cursor.at})
             fresh = await live_topics.probe_all()
             frames = (frame or "") + _topic_frames(cursor.at, topics, fresh, notified, versions)
             topics, notified = fresh, versions
