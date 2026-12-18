@@ -27,6 +27,9 @@ MAX_STREAMS = 8
 # поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
 MAX_STREAM_S = 600
 
+# продление аренды (≈86% журнала) ничего не меняет на экране: курсор двигаем, кадр не шлём
+QUIET_KINDS = frozenset({"heartbeat"})
+
 _log = logging.getLogger(__name__)
 _open_streams = 0
 
@@ -60,7 +63,7 @@ class _Cursor:
 async def _known(cursor: int) -> _Cursor:
     async with get_session() as s:
         rows = await live_repo.events_after(s, max(cursor - LOOKBACK, 0), LOOKBACK)
-    return _Cursor(cursor, {i for i in rows if i <= cursor})
+    return _Cursor(cursor, {i for i, _ in rows if i <= cursor})
 
 
 async def _resync() -> tuple[_Cursor, str]:
@@ -73,12 +76,14 @@ async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
     limit = LOOKBACK + RESYNC_AFTER + 1
     async with get_session() as s:
         rows = await live_repo.events_after(s, max(cursor.at - LOOKBACK, 0), limit)
-    if sum(1 for i in rows if i > cursor.at) > RESYNC_AFTER:
+    if sum(1 for i, _ in rows if i > cursor.at) > RESYNC_AFTER:
         return await _resync()
-    fresh = [i for i in rows if i not in cursor.seen]
+    fresh = [(i, k) for i, k in rows if i not in cursor.seen]
     if not fresh:
         return cursor, None
-    cursor.remember(fresh)
+    cursor.remember([i for i, _ in fresh])
+    if all(k in QUIET_KINDS for _, k in fresh):
+        return cursor, None
     return cursor, sse_frame("change", cursor.at, {"cursor": cursor.at})
 
 

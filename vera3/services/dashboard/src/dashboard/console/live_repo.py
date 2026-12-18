@@ -18,7 +18,11 @@ async def last_event_id(s: AsyncSession) -> int:
     return int((await s.execute(q)).scalar() or 0)
 
 
-async def events_after(s: AsyncSession, after: int, limit: int) -> list[int]:
-    q = (select(RoomTaskEventRow.id).join(RoomTaskRow, _VISIBLE)
+async def events_after(s: AsyncSession, after: int, limit: int) -> list[tuple[int, str]]:
+    """Пары (id, kind): вид нужен потоку, чтобы не будить экран событиями, которых не видно."""
+    q = (select(RoomTaskEventRow.id, RoomTaskEventRow.kind, RoomTaskEventRow.data)
+         .join(RoomTaskRow, _VISIBLE)
          .where(RoomTaskEventRow.id > after).order_by(RoomTaskEventRow.id).limit(limit))
-    return [int(i) for i in (await s.execute(q)).scalars().all()]
+    # продление аренды с правкой метаданных виден на доске: как в task_changes, это metadata_updated
+    return [(int(i), "metadata_updated" if k == "heartbeat" and (d or {}).get("metadata_changed")
+             else str(k)) for i, k, d in (await s.execute(q)).all()]

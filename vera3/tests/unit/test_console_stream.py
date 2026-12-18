@@ -204,3 +204,41 @@ async def test_too_many_streams_get_503(sqlite_db, monkeypatch):
 ])
 async def test_parse_cursor(raw, expected):
     assert live.parse_cursor(raw) == expected
+
+
+async def beat(task_id: str, token: int, **fields) -> None:
+    await tasks.update(room="main", task_id=task_id, agent="claude", fencing_token=token,
+                       extend_seconds=900, **fields)
+
+
+async def test_heartbeat_only_events_emit_no_change_but_advance_the_cursor(sqlite_db):
+    token = await claim("T-1")
+    async with get_session() as s:
+        base = (await s.execute(select(RoomTaskEventRow.id).order_by(
+            RoomTaskEventRow.id.desc()).limit(1))).scalar_one()
+    cursor = live._Cursor(base)
+    await beat("T-1", token)
+    await beat("T-1", token)
+    cursor, frame = await live._tick(cursor)
+    assert frame is None and cursor.at == base + 2
+    cursor, frame = await live._tick(cursor)
+    assert frame is None and cursor.at == base + 2
+
+
+async def test_progress_and_metadata_heartbeat_still_emit_change(sqlite_db):
+    token = await claim("T-1")
+    async with get_session() as s:
+        base = (await s.execute(select(RoomTaskEventRow.id).order_by(
+            RoomTaskEventRow.id.desc()).limit(1))).scalar_one()
+    cursor = live._Cursor(base)
+    await beat("T-1", token)
+    await beat("T-1", token, priority=0)
+    cursor, frame = await live._tick(cursor)
+    assert parse(frame)[0] == "change" and cursor.at == base + 2
+    await beat("T-1", token)
+    cursor, frame = await live._tick(cursor)
+    assert frame is None and cursor.at == base + 3
+    await tasks.update(room="main", task_id="T-1", agent="claude", fencing_token=token,
+                       note="сделал шаг")
+    cursor, frame = await live._tick(cursor)
+    assert parse(frame)[0] == "change" and cursor.at == base + 4
