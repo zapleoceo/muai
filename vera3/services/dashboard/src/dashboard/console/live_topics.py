@@ -20,6 +20,7 @@ async def _inbox(s: AsyncSession) -> str:
 PROBES: dict[str, Callable[[AsyncSession], Awaitable[str]]] = {
     "inbox": _inbox,
     "prefs": live_repo.prefs_version,
+    "hub": live_repo.hub_version,
 }
 
 

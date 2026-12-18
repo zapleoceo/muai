@@ -127,10 +127,13 @@ async def test_health_pass_records_each_state(monkeypatch):
     reg = _registry(rows, {"c.example": FakeUpstream(["a", "b"])})
     seen: dict[int, tuple] = {}
 
-    async def write(uid, health, error, tools):
+    async def write(uid, health, error, tools, latency):
         seen[uid] = (health, error, tools)
+        latencies[uid] = latency
+    latencies: dict[int, int | None] = {}
     await check_all(reg, Catalog(reg), write)
     assert seen[1] == ("ok", "", 2)
+    assert latencies[1] is not None and latencies[2] is None
     assert seen[2][0] == "down" and seen[2][1].startswith("down:")
     assert seen[3] == ("needs_secret", "", None)
     assert interval_s() >= 15

@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.hub.status import hub_status
 
 from vera_hub.auth import AgentAuth
 from vera_hub.calls import drain_calls
@@ -20,6 +21,7 @@ from vera_hub.rpc import INVALID_REQUEST, PARSE_ERROR, HubRpc, error
 from vera_hub.upstreams import Registry
 
 MCP_PATH = "/hub/mcp"
+STATUS_PATH = "/hub/status"
 MAX_REQUEST = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
 _CHALLENGE = {"WWW-Authenticate": "Bearer", **_NO_STORE}
@@ -63,6 +65,10 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
     async def healthz(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
+    # Только внутри сети стека: nginx отдаёт наружу один /hub/mcp. Пульт читает то же из БД.
+    async def status(_request: Request) -> JSONResponse:
+        return JSONResponse(await hub_status(), headers=_NO_STORE)
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         await init_engine()
@@ -81,4 +87,5 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
     return Starlette(routes=[
         Route(MCP_PATH, mcp_endpoint, methods=["GET", "POST", "DELETE"]),
         Route("/healthz", healthz, methods=["GET"]),
+        Route(STATUS_PATH, status, methods=["GET"]),
     ], lifespan=lifespan)

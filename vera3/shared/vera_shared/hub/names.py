@@ -33,6 +33,10 @@ def valid_slug(value: str) -> bool:
     return bool(_SLUG.fullmatch(value or ""))
 
 
+def valid_category(value: str) -> bool:
+    return valid_slug(value)
+
+
 def valid_agent_name(value: str) -> bool:
     return bool(_AGENT.fullmatch(value or ""))
 
@@ -52,14 +56,18 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
     return project, upstream, tool
 
 
+ALL = "*"
+
+
 def normalize_allow(entries: Iterable[str]) -> list[str]:
-    """Права агента: `проект` (все его апстримы) или `проект/апстрим`. Без «*»:
-    доступ ко всему — это явный список всех проектов, а не подстановка."""
+    """Права агента: `*` (все коннекторы, и будущие тоже), `проект` или `проект/апстрим`."""
     out: set[str] = set()
     for raw in entries:
         entry = (raw or "").strip().lower()
         if not entry:
             continue
+        if entry == ALL:
+            return [ALL]
         project, _, upstream = entry.partition("/")
         if project not in PROJECTS or (upstream and not valid_slug(upstream)):
             raise HubNameError(f"invalid grant {entry!r}: use project or project/upstream")
@@ -69,4 +77,4 @@ def normalize_allow(entries: Iterable[str]) -> list[str]:
 
 def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     grants = set(allow)
-    return project in grants or f"{project}/{upstream}" in grants
+    return ALL in grants or project in grants or f"{project}/{upstream}" in grants

@@ -5,10 +5,13 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsolePrefRow
+from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
@@ -60,3 +63,14 @@ async def events_between(s: AsyncSession, low: int, high: int) -> int:
     q = select(func.count(RoomTaskEventRow.id)).where(RoomTaskEventRow.id > low,
                                                       RoomTaskEventRow.id <= high)
     return int((await s.execute(q)).scalar() or 0)
+
+
+async def hub_version(s: AsyncSession) -> str:
+    """Отпечаток видимого состояния хаба: ежеминутная проверка без перемен экран не будит."""
+    up = HubUpstreamRow
+    rows = (await s.execute(select(
+        up.id, up.health, up.enabled, up.tool_count, up.category_id, up.title, up.summary,
+        up.secret_enc.is_(None)).order_by(up.id))).all()
+    cats = (await s.execute(select(HubCategoryRow.id, HubCategoryRow.title, HubCategoryRow.sort)
+                            .order_by(HubCategoryRow.id))).all()
+    return hashlib.sha1(repr((rows, cats)).encode()).hexdigest()[:16]
