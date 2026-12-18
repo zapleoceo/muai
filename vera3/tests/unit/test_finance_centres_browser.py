@@ -29,6 +29,7 @@ async def test_daily_chart_and_bybit_wizard(served, chromium, monkeypatch, width
     page.set_default_timeout(9000)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         plot = view.locator(".fin-centres-plot")
         await plot.press("Home")
         total = view.locator(".fin-centres-total")
@@ -39,6 +40,7 @@ async def test_daily_chart_and_bybit_wizard(served, chromium, monkeypatch, width
         if os.getenv("LOCAL_CHART_PREVIEW"):
             await view.locator(".fin-centres").screenshot(path=Path(os.environ["LOCAL_CHART_PREVIEW"])/f"plot-{width}.png")
         await page.reload()
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await plot.wait_for()
         assert not await view.get_by_label("Включить Кредит").is_checked()
         await view.get_by_role("button", name="Источники", exact=True).click()
