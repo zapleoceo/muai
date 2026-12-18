@@ -14,7 +14,12 @@ from vera_shared.hub.names import HubNameError
 from vera_shared.hub.repo_categories import list_categories, save_category
 from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream, set_health
 from vera_shared.hub.spec import UpstreamSpec
-from vera_shared.hub.status import NOT_CHECKED, build_status, connector_state
+from vera_shared.hub.status import (
+    NOT_CHECKED,
+    build_status,
+    connector_state,
+    public_error,
+)
 
 CHECKED = datetime(2026, 12, 19, 9, 0)
 
@@ -35,7 +40,20 @@ def test_connector_states_follow_the_contract():
         == ("down", NOT_CHECKED)
     assert connector_state(row(6, "sniffer", "personal", "https://p", health="down",
                                health_at=CHECKED, health_error="timeout: slow")) \
-        == ("down", "timeout: slow")
+        == ("down", "не ответил вовремя")
+
+
+def test_visible_error_never_carries_addresses_or_provider_text():
+    assert public_error("down: upstream refused credentials (401)") \
+        == "отказал в доступе: проверьте ключ (HTTP 401)"
+    assert public_error("down: upstream HTTP 503") == "недоступен (HTTP 503)"
+    leaky = ("rpc: token https://u:p@crm.example/mcp?key=SECRET rejected 403",
+             "down: upstream unreachable: ConnectError https://x.example/?t=SECRET",
+             "weird https://a:b@h/ 500", "")
+    assert public_error("down: upstream unreachable: ConnectError host:443") == "недоступен"
+    for raw in leaky:
+        shown = public_error(raw)
+        assert "SECRET" not in shown and "http" not in shown and "@" not in shown
 
 
 def test_status_groups_by_category_and_counts_ok():

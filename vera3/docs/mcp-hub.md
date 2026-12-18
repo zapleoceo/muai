@@ -163,7 +163,14 @@ stateless, JSON-ответы), за которым стоят все серве�
 
 `state`: `off` — выключен или нет адреса/команды; `no_secret` — нужен секрет;
 `ok` — последняя проверка прошла; `down` — не прошла или ещё не было
-(`NOT_CHECKED`). M = `total` (все коннекторы), N = `ok`. Тема живых обновлений
+(`NOT_CHECKED`). Поле `error` — только вид ошибки и код HTTP (`public_error`): сырой
+`health_error` может нести текст ответа апстрима, а у `auth_kind=url` секрет — сам адрес,
+поэтому наружу он не отдаётся; в ответе нет и `url`.
+
+Кто видит: `/console/api/hub/status` и `POST /console/api/hub/categories` — под
+`require_console` (сессия пульта выдаётся только после входа владельца, `is_owner_session`
+в `auth_routes`); запись — ещё и `require_same_origin`. `GET /hub/status` хаба наружу не
+проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. M = `total` (все коннекторы), N = `ok`. Тема живых обновлений
 `hub` (`pg_notify` из триггеров миграции 102 при смене видимого состояния).
 
 ### Каталог и здоровье
@@ -307,7 +314,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 |---|---|
 | `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubCategoryRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
 | `shared/vera_shared/hub/repo_categories.py` | `list_categories`, `save_category` |
-| `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view` |
+| `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view`, `public_error` |
 | `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
 | `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |

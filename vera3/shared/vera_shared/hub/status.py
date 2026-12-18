@@ -1,6 +1,7 @@
 """Состояние хаба для пульта: единственный источник числа «коннекторы N из M» (T1 §18.2 п.5)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -12,6 +13,20 @@ from vera_shared.hub.spec import needs_secret
 
 OTHER = {"id": "other", "title": "Без категории"}
 NOT_CHECKED = "ещё не проверялся"
+# В health_error бывают текст ошибки апстрима (rpc) и подробности транспорта. Наружу —
+# только вид ошибки и код HTTP: ни адресов (у auth_kind=url секрет и есть адрес), ни ответов.
+_KIND_TEXT = {"timeout": "не ответил вовремя", "busy": "занят", "down": "недоступен",
+              "protocol": "ответ не по протоколу MCP", "rpc": "вернул ошибку"}
+_HTTP_CODE = re.compile(r"(?:HTTP |\()([1-5][0-9]{2})\b")
+
+
+def public_error(health_error: str) -> str:
+    kind, _, detail = (health_error or "").partition(":")
+    text = _KIND_TEXT.get(kind.strip(), "недоступен")
+    if "credentials" in detail:
+        text = "отказал в доступе: проверьте ключ"
+    code = _HTTP_CODE.search(detail) if kind.strip() == "down" else None
+    return f"{text} (HTTP {code.group(1)})" if code else text
 
 
 def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
@@ -27,7 +42,7 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
         return "ok", ""
     if row.health == "unknown" or row.health_at is None:
         return "down", NOT_CHECKED
-    return "down", row.health_error or row.health
+    return "down", public_error(row.health_error or row.health)
 
 
 def _iso(value: datetime | None) -> str | None:
