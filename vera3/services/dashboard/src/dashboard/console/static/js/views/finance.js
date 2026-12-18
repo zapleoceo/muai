@@ -3,6 +3,7 @@ import { balanceChart } from "./finance-balances.js";
 import { monoPanel } from "./finance-mono.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
+import { preserve } from "../preserve.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
 import { icon } from "../../studio/ui.js";
 
@@ -521,7 +522,7 @@ export function financeView(root,ctx) {
     if (editing || ["plan","budget","history"].includes(tab)) return;
     if (tab==="book") {updateReviewLink();return;}
     if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus")) return;
-    draw();
+    preserve(page,draw);
   }
   async function loadSources(seq){
     if (busy || !visible() || !data || editing || sourceError || (drafts && !next)) return;
@@ -574,9 +575,10 @@ export function financeView(root,ctx) {
   async function refresh({keepInput=false}={}){
     if (editing || (keepInput&&(page.querySelector("details[open]")||!visible()||busy||Date.now()-checked<120000||tab!=="home"))) return;
     const seq=++generation;
-    data=null;
+    // Фоновое чтение рисует поверх нынешнего экрана: без заставки и без сброса прокрутки.
+    const background=keepInput&&Boolean(data);
     checked=Date.now();
-    page.replaceChildren(note("Загружаем финансы…"));
+    if(!background){data=null;page.replaceChildren(note("Загружаем финансы…"));}
     try {
       const [result,balances,bybit]=await Promise.all([
         finance("?month="+month),finance("/balances?month="+month).catch(()=>null),
@@ -586,7 +588,7 @@ export function financeView(root,ctx) {
       data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;next=null;
       busy=false;seen.clear();signatures.clear();
       if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
-      draw();
+      if(background)preserve(page,draw);else draw();
       loadSources(seq);
       const hit=costs.get(month);
       const b=hit && Date.now()-hit.at<120000 ? hit.value :
@@ -596,7 +598,7 @@ export function financeView(root,ctx) {
         broker=b;repaint();
       }
     } catch(err) {
-      if(seq===generation)page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
+      if(seq===generation&&!background)page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
     }
   }
   const resume=()=>{

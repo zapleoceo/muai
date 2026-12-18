@@ -5,6 +5,7 @@
 import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../../studio/ui.js";
 import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
+import { preserve } from "../preserve.js";
 
 const NARROW = 851;
 const primaryTab = { sources: "Состояние", hub: "Серверы", tasks: "Доска", settings: "Режимы",
@@ -211,12 +212,10 @@ export function desktop({ render, mount, onChange }) {
       // В Studio фильтры и их списки связаны замыканиями. Сохраняем виджет,
       // если он не изменился или содержит локальные значения.
       if (current.isEqualNode(next)) return;
-      const controls = [...next.querySelectorAll(fields)];
-      if ([...current.querySelectorAll(fields)].some((f, i) =>
-        f.value !== controls[i]?.value || f.checked !== controls[i]?.checked)) return;
-      current.replaceChildren(...next.childNodes);
+      // Значения полей и прокрутка возвращаются в новое дерево; фильтры пересчитываются через oninput.
+      preserve(current, () => current.replaceChildren(...next.childNodes), { fields: "all", fire: true });
     } else {
-      patchChildren(w.rendered, [next], true);
+      preserve(current, () => patchChildren(w.rendered, [next], true), { fields: "all" });
     }
   }
 

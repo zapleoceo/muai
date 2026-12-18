@@ -1,6 +1,7 @@
 /** Коннекторы Офиса. Только переход в существующую форму начинает вход. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { preserve } from "../preserve.js";
 import { icon } from "../../studio/ui.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
@@ -246,7 +247,8 @@ export function connectorsView(root, ctx) {
     } finally {
       if (current === sequence) {
         root.removeAttribute("aria-busy");
-        render();
+        if (keepInput) preserve(root, render);
+        else render();
         if (view.key && (!keepInput || !lastBefore)) reveal();
       }
     }

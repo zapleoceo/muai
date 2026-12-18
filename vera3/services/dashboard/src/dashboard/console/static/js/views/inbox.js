@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { patchChildren } from "../patch.js";
+import { preserve } from "../preserve.js";
 import { when } from "../format.js";
 import { icon } from "../../studio/ui.js";
 import { decisions, inboxItem } from "./inbox-item.js";
@@ -145,9 +146,7 @@ export function inboxView(root, ctx) {
   function drawSources() {
     const active = data.sources.find(s => s.id === source);
     const mode = data.automation;
-    const left = sources.scrollLeft;
-    sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id)));
-    sources.scrollLeft = left;
+    preserve(channels, () => sources.replaceChildren(...data.sources.map(s => sourceTile(s, selectSource, source === s.id))));
     checkWidth();
     sourceDetail.replaceChildren(...(active ? [sourceInfo(active, ctx.open)] : []));
     automation.replaceChildren(h("summary", {}, icon("settings", 15),
