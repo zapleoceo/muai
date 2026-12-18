@@ -78,7 +78,9 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             assert data["agent"] == actor
             assert data["rules"] == snapshot()
         assert data["required"] == "room_executor_register"
-        assert not (await tool(b, "room_task_claim", task_id="fixture-task"))["ok"]
+        # G1: rules are advisory; an unregistered agent still works.
+        unregistered = await tool(b, "room_task_claim", task_id="fixture-unregistered")
+        assert unregistered["ok"]
         one = await tool(b, "room_executor_register", model="fixture-1")
         two = await tool(b, "room_executor_register", model="fixture-2")
         assert one["instance_id"] != two["instance_id"]
@@ -87,8 +89,9 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         ack = {"version": rule["version"], "sha256": rule["sha256"], "instance": handle}
         assert not (await tool(b, "room_rules_ack", **{**ack, "version": -1}))["ok"]
         assert (await tool(a, "room_rules_ack", **ack))["stale"]
-        assert not (
-            await tool(b, "room_post", body="test", status="request", instance=handle)
+        assert (
+            await tool(b, "room_post", body="test", status="request",
+                       task_id="fixture-unregistered", instance=handle)
         )["ok"]
         for _ in range(2):
             assert (await tool(b, "room_rules_ack", **ack))["ok"]
@@ -98,7 +101,8 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         ] == "room_rules_ack"
         with monkeypatch.context() as changed:
             changed.setattr("vera_mcp.office_rules.VERSION", rule["version"] + 1)
-            assert (await tool(b, "room_task_next", instance=handle))["rules_outdated"]
+            assert (await tool(b, "room_inbox", instance=handle))["rules_outdated"]
+            assert (await tool(b, "room_task_next", instance=handle))["ok"]
         msg = (
             await tool(
                 a,

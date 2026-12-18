@@ -20,7 +20,7 @@ from vera_shared.office.registry import enrollment, probing
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Project
-from vera_mcp.room_enrollment import onboarding, rules_reminder
+from vera_mcp.room_enrollment import rules_reminder
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
@@ -93,8 +93,6 @@ async def office_accept(
     offer_epoch: Annotated[int, Field(ge=1)],
 ) -> dict[str, Any]:
     """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Название и проект задачи — только здесь: офер из office_wait непрозрачен. Повтор того же accept после потери ответа вернёт тот же fencing. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
-    if required := await onboarding(_principal(ctx), instance):
-        return required
     got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch)
     return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
             "instance_id": got.instance_id, "epoch": got.epoch, "project": got.project,

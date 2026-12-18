@@ -83,9 +83,6 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    required = await onboarding(client_of(ctx), instance)
-    if status == "request" and required:
-        return required
     me = client_of(ctx)
     if not body.strip():
         raise ToolError("body must not be blank")
@@ -151,7 +148,6 @@ async def room_inbox(
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
     policy = await onboarding(me, instance)
-    policy.pop("ok", None)
     if include_rules or (not instance and not cursor and since_id is None and after_id is None):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,

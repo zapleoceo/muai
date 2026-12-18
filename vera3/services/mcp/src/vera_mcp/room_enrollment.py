@@ -63,7 +63,7 @@ async def room_rules_ack(
 
 
 async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
-    """Return an actionable refusal for a missing registration or outdated acknowledgement."""
+    """Advisory only: rules are shown, work is never refused between agents (T1 §0, G1)."""
     info = await instance_profile(actor, instance) if instance else {}
     registered = bool(info.get("executor_model"))
     if not registered and not _strict(actor):
@@ -76,7 +76,6 @@ async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
     ):
         return {}
     return {
-        "ok": False,
         "rules_outdated": True,
         "rules": office_rules.snapshot(),
         "required": "room_rules_ack" if registered else "room_executor_register",
