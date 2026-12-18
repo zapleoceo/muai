@@ -106,15 +106,16 @@ def _why(item: Row) -> str:
 
 
 async def attach(ident: int, card: str, reason: str) -> Row:
-    """Факт дописывается в карточку комментарием. Карточка не закрывается и не меняет статус."""
+    """Факт дописывается в карточку комментарием без текста модели. Статус карточки не меняется."""
     if card not in await repo.outstanding({card}):
         return await save_decision(ident, "memory", "Вопрос владельцу · карточка закрыта или недоступна. "
                                    + reason, review=True)
     digest = hashlib.sha256(f"{card}:{ident}".encode()).hexdigest()[:32]
+    # В общую карточку не попадает текст модели или письма: только основание и ссылка на входящее,
+    # открытое по правам владельца. Постоянное тело делает повтор того же message_id дублем.
     await post_message(room=office_room(), message_id="inbox-fact-" + digest, from_agent="office_dashboard",
                        task_id=card, status="info",
-                       body=f"Новый факт из входящих: {context.brief(reason) or 'продолжение переписки'}. "
-                            f"Источник: https://my.zapleo.com/#event:{ident}")
+                       body=f"Новый факт из входящих по этой карточке. Источник: https://my.zapleo.com/#event:{ident}")
     return await save_decision(ident, "action", "Агент: факт к карточке · " + reason, card)
 
 

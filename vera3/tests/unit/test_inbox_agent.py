@@ -182,3 +182,59 @@ async def test_comparative_run(sqlite_db, monkeypatch):
     print("\n" + "\n".join(lines))  # видно с pytest -s: таблица для сравнения в PR
     assert [got[str(n)]["decision"] for n in (1, 2, 3)] == ["noise", "action", "action"]
     assert got["2"]["task_id"] == "vera-inbox-100" and got["3"]["task_id"] == "vera-inbox-3"
+
+
+RAW = ("пишите ivan.petrov@example.com, +7 916 123-45-67, IBAN DE89370400440532013000, "
+       "оплата по QR https://pay.example/qr?id=9", "Полный текст письма: «Переведите 50 000 руб на карту 4111 1111 1111 1111»")
+
+
+async def test_model_reason_with_contacts_never_reaches_the_card(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+              event(1, "Счёт оплачен", chat_id=7, chat_type="user"),
+              event(2, "Нужно оплатить поставщику", chat_id=8, chat_type="user"))
+    plan = {1: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": RAW[0]},
+            2: {"action": "new_task", "route": "finance", "brief": RAW[1], "reason": RAW[0] + RAW[1]}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    async with sqlite_db() as db:
+        cards = [" ".join(filter(None, (t.title, t.next_action, t.note)))
+                 for t in await db.scalars(select(RoomTaskRow))]
+        posts = [m.body for m in await db.scalars(select(RoomMessageRow))]
+    assert len(cards) == 2 and posts
+    shared = " ".join(cards + posts)
+    for leak in ("ivan.petrov", "916", "DE89", "pay.example", "4111", "50 000", "Переведите"):
+        assert leak not in shared, leak
+    assert (await st.find(repo.RECEIPT, "1"))["task_id"] == "vera-inbox-100"
+    assert (await st.find(repo.RECEIPT, "2"))["task_id"] == "vera-inbox-2"
+
+
+async def test_partial_batch_failure_keeps_done_items_and_comment_once(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+              event(1, "Посылка доставлена", chat_id=7, chat_type="user"),
+              event(2, "Сделай отчёт", chat_id=8, chat_type="user"))
+    plan = {1: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": "доставка"},
+            2: {"action": "new_task", "route": "research", "brief": "Подготовить отчёт"}}
+    asked = {}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]], asked))
+    real = dispatch.enqueue
+
+    async def broken(*a, **k):
+        raise RuntimeError("room unavailable")
+
+    monkeypatch.setattr(dispatch, "enqueue", broken)
+    assert await worker.tick() == 60
+    first = await st.find(repo.RECEIPT, "1")
+    assert first["decision"] == "action" and first["task_id"] == "vera-inbox-100"
+    assert (await st.find(repo.RECEIPT, "2"))["decision"] == "pending"
+    monkeypatch.setattr(dispatch, "enqueue", real)
+    asked.clear()
+    await worker.tick()
+    assert set(asked) == {2}
+    assert await st.find(repo.RECEIPT, "1") == first
+    assert (await st.find(repo.RECEIPT, "2"))["task_id"] == "vera-inbox-2"
+    await dispatch.attach(1, "vera-inbox-100", "повтор")
+    async with sqlite_db() as db:
+        posts = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "vera-inbox-100")))
+    assert len(posts) == 1
