@@ -181,7 +181,6 @@ async def save_message(client: TelegramClient, msg) -> None:
             "author_role": author_role,
             "author_label": author_label,
             "msg_id": msg.id,
-            "forwarded": bool(getattr(msg, "fwd_from", None)),
             **reply_metadata(msg),
             **await private_proof(client, msg, chat, sender, me.id),
             # chat_kind — единственное поле для различения приватный/группа/

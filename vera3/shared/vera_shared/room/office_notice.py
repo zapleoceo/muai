@@ -140,24 +140,3 @@ async def notice_status(task_id: str) -> dict[str, Any] | None:
             SELECT event_id,state,attempts,message_id FROM office_notice WHERE task_id=:task
         """), {"task": task_id})).mappings().one_or_none()
         return dict(row) if row else None
-
-
-async def sent_notice(message_id: int | None, body: str) -> bool:
-    """Журнал доставки: это сообщение наш бот отправил (или уже начал отправлять) как отчёт о закрытии.
-
-    По номеру сообщения — только подтверждённая отправка. По полному тексту отчёта — ещё и `sending`
-    и `unknown`: запись о намерении появляется до отправки, поэтому входящее, пришедшее раньше квитанции,
-    всё равно находит её. Ничего не пишем и не меняем.
-    """
-    body = body.strip()
-    if not body and not message_id:
-        return False
-    async with get_session() as db:
-        probe = ("SELECT to_regclass('office_notice') IS NOT NULL" if db.bind.dialect.name == "postgresql"
-                 else "SELECT count(*) FROM sqlite_master WHERE name='office_notice'")
-        if not await db.scalar(text(probe)):
-            return False
-        return bool(await db.scalar(text("""
-            SELECT 1 FROM office_notice WHERE (state='sent' AND message_id=:mid)
-               OR (state IN ('sending','sent','unknown') AND :body<>'' AND body=:body) LIMIT 1
-        """), {"mid": message_id, "body": body}))
