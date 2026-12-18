@@ -16,7 +16,7 @@ nginx и SSO у Студии больше нет. Интерфейс (`static/st
 | `studio.py` | профили E9 (`studio_agents`, `studio_history`, `studio_save`, `studio_run`), Брокер (`studio_result`, `studio_cancel`), настройки Веры (`studio_settings`, `studio_setting`); формы `Form`, `AgentForm`, `RunForm`, `SettingForm` |
 | `studio_broker.py` | запросы к Брокеру ключом проекта Веры с меткой `vera-studio`: `request`, `fields`, `models`, `resolve_model`, `catalog`, `pool`, `usage`, `submit`, `brief`, `jobs`, `job_detail` |
 | `studio_tasks.py` | задачи Офиса из Студии: `NewTask`, `create_office_task` (только Vera, Office, AIbroker) и те же действия, что у пульта |
-| `protected.py` | подключённые проекты только для чтения (точный список имён `PROTECTED_PROJECTS`, задачи `vb-*`): `is_protected_task`, `is_protected_guard` |
+| `protected.py` | подключённые проекты только для чтения: `is_protected_task`, `is_protected_guard` |
 | `studio_team/api.py` | команда, права, процессы, запуски: `team`, `policy`, `preview`, `save_plan`, `start`, `plan_action`, `run_detail`, `decision`, `backfill`; формы `Toggle`, `Launch`, `Decision`, `Revision` |
 | `studio_team/plans.py` | `Policy`, `Step`, `Plan`, `roster`, `current`, `save_policy`, `next_time`, `validate`, `save` |
 | `studio_team/engine.py` | отправка и переходы запусков: `check_agent`, `send`, `enqueue`, `change`, `transition`, `advance`, `dispatch`, `cancel_quietly` |
