@@ -1,12 +1,14 @@
-/** Management uses the console session and the scoped management API: projects, provider keys, requests, settings. */
+/** Management uses the console session and the scoped management API: projects, keys, requests, subscriptions, holds, audit, settings. */
 import { box, h, icon } from "../../studio/ui.js";
 import { projectLimits } from "./project-limits.js";
 import { providerKeys } from "./provider-keys.js";
 import { brokerSettings } from "./broker-settings.js";
 import { brokerRuns } from "./broker-runs.js";
+import { brokerAudit, brokerHolds, brokerSubscriptions } from "./broker-ops.js";
 
 const tabs = [["projects", "Проекты и лимиты", projectLimits], ["keys", "Ключи провайдеров", providerKeys],
-  ["runs", "Запросы", brokerRuns], ["settings", "Настройки", brokerSettings]];
+  ["runs", "Запросы", brokerRuns], ["subscriptions", "Подписки", brokerSubscriptions],
+  ["holds", "Неясные холды", brokerHolds], ["audit", "Аудит", brokerAudit], ["settings", "Настройки", brokerSettings]];
 
 export function brokerAdmin(root, ctx) {
   const pane = box("ba-projects");

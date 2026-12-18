@@ -1980,6 +1980,88 @@ async def test_broker_runs_explorer(served, chromium, width):
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_broker_subscriptions_holds_audit(served, chromium, width):
+    """Re-login a subscription (the code is typed once, never rendered), then holds and the audit log."""
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    code = "http://127.0.0.1:1455/auth/callback?code=only-once-777"
+    account = {"provider": "codex-sub", "account_id": "owner", "name": "GPT_ZAPO", "app": "Codex", "email": None,
+               "plan": "plus", "state": "logged_out", "reason": "not logged in", "checked_at": None, "session": None}
+    waiting = {"id": 5, "state": "awaiting_user", "message": None, "active": True, "wants_code": True,
+               "verify_url": "https://auth.openai.com/authorize?x=1", "updated_at": "2026-12-18T10:00:00Z"}
+    posts, errors = [], []
+
+    async def intercept(route):
+        url, method = route.request.url, route.request.method
+        if not url.startswith(served + "/"):
+            await route.fulfill(status=410)
+        elif "/api/studio/broker/subscriptions" in url:
+            if method == "GET":
+                await route.fulfill(json=[account])
+                return
+            posts.append((url.split("/api/studio/broker/", 1)[1], route.request.post_data_json))
+            if url.endswith("/owner/login"):
+                account["session"] = waiting
+            else:
+                account.update(state="ok", session={**waiting, "state": "code_submitted", "wants_code": False,
+                                                    "verify_url": None, "active": True})
+            await route.fulfill(json=account["session"])
+        elif "/api/studio/broker/holds" in url:
+            await route.fulfill(json={"age_hours": 72, "total_usd": 0.4, "holds": [
+                {"ref": "r-1", "job_id": "7", "project_id": 1, "project": "Atlas", "kind": "video",
+                 "model": "vivix/v1", "amount_usd": 0.4, "since": "2026-12-01T00:00:00Z", "provider_ref": "vx-9",
+                 "aged": True, "undetermined": False, "guidance": "Проверьте вызов в счёте провайдера."}]})
+        elif "/api/studio/broker/audit" in url:
+            before = "before=" in url
+            await route.fulfill(json={"entries": [{"id": 3 if before else 9, "actor": "console:owner",
+                                                   "action": "key.test" if before else "key.edit",
+                                                   "target": "groq/main", "metadata": {"key_id": 1}, "ip": None,
+                                                   "created_at": "2026-12-18T10:00:00Z"}],
+                                      "next_before": None if before else 9})
+        elif "/api/studio/broker/projects" in url:
+            await route.fulfill(json=[])
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        else:
+            await route.continue_()
+
+    await context.route("**/*", intercept)
+    page = await context.new_page()
+    page.set_default_timeout(8500)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(served + "/console/#broker-admin")
+    admin = window(page, "broker").locator("[data-view=broker-admin]")
+    await admin.get_by_role("tab", name="Подписки").click()
+    await admin.get_by_text("Вход потерян").wait_for()
+    page.once("dialog", lambda dialog: dialog.accept())
+    await admin.get_by_role("button", name="Войти заново").click()
+    link = admin.get_by_role("link", name="Открыть страницу входа")
+    await link.wait_for()
+    assert await link.get_attribute("rel") == "noopener noreferrer"
+    field = admin.get_by_label("Адрес страницы 127.0.0.1:1455")
+    assert await field.get_attribute("type") == "password"
+    await field.fill(code)
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-subscriptions")
+    await admin.get_by_role("button", name="Войти", exact=True).click()
+    await admin.get_by_text("Вход в порядке").wait_for()
+    assert posts == [("subscriptions/codex-sub/owner/login", {}), ("subscriptions/login/5/code", {"code": code})]
+    assert "only-once-777" not in await page.content()
+    await admin.get_by_role("tab", name="Неясные холды").click()
+    await admin.get_by_text("Оценка, не сверено", exact=True).wait_for()
+    await shot(page, f"{width}-broker-holds")
+    await admin.get_by_role("tab", name="Аудит").click()
+    await admin.get_by_text("key.edit").wait_for()
+    await admin.get_by_role("button", name="Ещё").click()
+    await admin.get_by_text("key.test").wait_for()
+    assert await admin.get_by_role("button", name="Ещё").is_hidden()
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-audit")
+    assert not errors
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     page, problems = await open_console(chromium, served, width)
     page.set_default_timeout(9000)

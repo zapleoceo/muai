@@ -110,3 +110,11 @@
 .rx-pager { justify-content:space-between; margin-top:12px; }
 .rx-card { gap:12px; }
 @container (max-width:620px) { .rx-bar { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.ps-login { display:grid; gap:8px; margin-top:4px; }
+.ps-login .bl-sheet { gap:12px; }
+.ps-login input { width:100%; height:44px; border-radius:9px; padding:8px 10px; font-size:16px;
+  border:1px solid var(--line-strong,var(--line)); background:var(--bg); color:var(--ink); }
+.ps-steps { margin:0; padding-left:20px; display:grid; gap:6px; font-size:14px; color:var(--ink); }
+.ps-meta { display:block; font-size:12px; color:var(--muted); overflow-wrap:anywhere; white-space:pre-wrap; }
+.ps-audit { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; width:100%; }
+@container (max-width:510px) { .ps-audit { grid-template-columns:1fr; } }
