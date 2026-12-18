@@ -39,7 +39,7 @@ from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, ro
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.claim_gate import check_new_lease
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_instances import LeaseGate, LeaseIdentity, resolve_instance
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
 from vera_shared.room.task_store import _locked
@@ -49,7 +49,7 @@ ACCEPT_LEASE_S = 900
 
 
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
-                        access: ProjectAccess | None = None) -> Accepted:
+                        access: ProjectAccess | None = None, lease_gate: LeaseGate | None = None) -> Accepted:
     async with get_session() as s:
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
@@ -61,6 +61,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         await hold_policy(s, exclusive=False)
         offer = await offers_repo.offer_for_update(s, offer_id)
         executor = await registry_repo.executor_for_update(s, ident.instance_id)
+        session = account = None
+        if lease_gate is not None:
+            session, account = await lease_gate(s, ident)
         now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
         if task is None or offer is None or offer.executor_id != ident.instance_id:
             raise OfferLost("unknown offer")
@@ -75,13 +78,13 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if refusal is not None:
             raise OfferLost(refusal.code)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
-                    session=None, account=None, identity=ident)
+                    session=session, account=account, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (
             "accepted", task.fencing_token, now)
         data = {"offer_id": offer.offer_id, "offer_epoch": offer.offer_epoch,
                 "executor_id": offer.executor_id, "round": offer.round}
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
-                           agent=principal, fencing_token=task.fencing_token,
+                           agent=principal, session=session, account=account, fencing_token=task.fencing_token,
                            data={"via": "office_accept", **data})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)

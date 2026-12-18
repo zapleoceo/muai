@@ -10,10 +10,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
@@ -32,6 +34,9 @@ class StaleInstance(StaleLease):
 class LeaseIdentity:
     instance_id: str
     epoch: int
+
+
+LeaseGate = Callable[[AsyncSession, LeaseIdentity | None], Awaitable[tuple[str, str]]]
 
 
 def _digest(secret: str) -> str:

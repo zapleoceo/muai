@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import LeaseGate, resolve_instance
 from vera_shared.room.office_notice import queue_closure_report
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
@@ -37,14 +37,22 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 title: str | None = None, paths: list[str] | None = None,
                 session: str | None = None, account: str | None = None,
                 instance: str | None = None, takeover: bool = False,
+                lease_gate: LeaseGate | None = None,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
             identity = await resolve_instance(s, agent, instance)
             require_instance_if_canary(agent, identity)
             row = await _locked(s, room, task_id)
+            if lease_gate is not None:
+                session, account = await lease_gate(s, identity)
             # время — после блокировки строки: ожидание лока могло длиться дольше аренды
             now = utc_naive_now()
+            if (lease_gate is not None and row is not None and row.lease_holder == agent
+                    and row.lease_until is not None and row.lease_until > now
+                    and (identity is None or row.holder_instance != identity.instance_id
+                         or row.holder_session != session)):
+                raise TaskBusy("live lease belongs to a different executor session")
             if row is None:
                 row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
                                   status="open", fencing_token=0, paths=paths or [])

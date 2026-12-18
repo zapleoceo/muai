@@ -23,6 +23,7 @@ from vera_shared.room.task_fields import IncompleteTask
 from vera_shared.voice_help.status_read import voice_status_for_task
 
 from vera_mcp.auth import client_of
+from vera_mcp.office_passport import admission
 from vera_mcp.room_common import (
     DEFAULT_LEASE_S,
     MAX_LEASE_S,
@@ -75,7 +76,8 @@ async def room_task_claim(
     task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
-                             instance=instance, takeover=takeover)
+                             instance=instance, takeover=takeover,
+                             lease_gate=admission(client_of(ctx), session, account))
     return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **rules_reminder()}
 
 
@@ -171,7 +173,8 @@ async def room_task_next(
         return required
     task = await task_queue.next_task(
         room=_room(room), agent=client_of(ctx), project=project, lease_seconds=lease_seconds,
-        session=check_session(client_of(ctx), session), account=account, instance=instance)
+        session=check_session(client_of(ctx), session), account=account, instance=instance,
+        lease_gate=admission(client_of(ctx), session, account))
     return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **rules_reminder()}
 
 

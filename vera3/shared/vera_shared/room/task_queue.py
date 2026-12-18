@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room.claim_gate import check_new_lease
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import LeaseGate, resolve_instance
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import require_instance_if_canary
@@ -92,7 +92,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     required_ref: str | None = None,
                     created_by: str | None = None,
                     skip_origin: tuple[str, str] | None = None,
-                    instance: str | None = None) -> dict[str, Any] | None:
+                    instance: str | None = None, lease_gate: LeaseGate | None = None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
     q = (select(RoomTaskRow.task_id).where(
@@ -115,7 +115,10 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     if required_ref:
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
     async with get_session() as s:
-        require_instance_if_canary(agent, await resolve_instance(s, agent, instance))
+        identity = await resolve_instance(s, agent, instance)
+        require_instance_if_canary(agent, identity)
+        if lease_gate is not None:
+            await lease_gate(s, identity)
         candidates = (await s.execute(q)).scalars().all()
     for task_id in candidates:
         async with get_session() as s:
@@ -138,6 +141,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     r.get("ref") == required_ref
                     for r in row.refs or []):
                 continue
+            if lease_gate is not None:
+                session, account = await lease_gate(s, identity)
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,

@@ -11,6 +11,7 @@ from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
 
 from vera_mcp.auth import client_of
+from vera_mcp.office_passport import admission
 from vera_mcp.room_common import Instance, check_session
 from vera_mcp.room_enrollment import onboarding, rules_reminder
 from vera_mcp.room_redact import task_view
@@ -23,11 +24,12 @@ async def room_task_handoff(
     task_id: Ident, fencing_token: Token, to: Agent, ctx: Context, room: Room = "main",
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
+    to_session: Annotated[str | None, Field(min_length=1, max_length=128)] = None,
 ) -> dict[str, Any]:
     """Предложить задачу агенту to. Аренда остаётся у тебя, пока он не примет (room_task_handoff_accept); ему уйдёт сообщение в комнате. Отозвать — room_task_handoff_decline с cancel=true. Offer a task to another agent; the lease stays yours until accepted."""
     task = await handoff.offer(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                fencing_token=fencing_token, instance=instance,
-                               to_agent=to, note=note)
+                               to_agent=to, note=note, to_session=check_session(to, to_session))
     return {"ok": True, "task": task_view(task)}
 
 
@@ -49,6 +51,7 @@ async def room_task_handoff_accept(
     room, actor = _room(room), client_of(ctx)
     if required := await onboarding(actor, instance):
         return required
+    gate = admission(actor, session, account)
     session = check_session(actor, session)
     # Some installed clients cache the older schema; use an explicit opt-in in an
     # existing supported field. This is a mode selector, never a source of identity.
@@ -69,7 +72,7 @@ async def room_task_handoff_accept(
             offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
                                     account=account, lease_seconds=lease_seconds, offer_id=offer_id,
-                                    instance=instance)
+                                    instance=instance, lease_gate=gate)
     except handoff.HandoffError:
         if receive_voice_dispatch:
             state = await receive_state(room=room, task_id=task_id, actor=actor)

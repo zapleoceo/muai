@@ -16,7 +16,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room.claim_gate import check_new_lease
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import LeaseGate, resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
@@ -38,7 +38,7 @@ def _pending(row: Any, task_id: str) -> str:
 
 
 async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None,
-                   *, lookup: bool = False) -> str | None:
+                   *, lookup: bool = False, required_session: str | None = None) -> str | None:
     """Read the latest addressed offer under the same task lock as acceptance."""
     event = RoomTaskEventRow
     stmt = (select(event.data).where(event.room == room, event.task_id == task_id,
@@ -46,6 +46,8 @@ async def _attempt(s: Any, room: str, task_id: str, to: str, offered: str | None
             event.data["to"].as_string() == to).order_by(event.id.desc()).limit(2))
     attempts = (await s.execute(stmt)).scalars().all()
     latest = attempts[0].get("offer_id") if attempts else None
+    if required_session is not None and (not attempts or attempts[0].get("to_session") != required_session):
+        raise HandoffError("handoff is not addressed to this executor session; reissue with to_session")
     if offered is not None and offered != latest:
         raise HandoffError("stale offer_id: check the latest addressed request")
     if not lookup and latest and len(attempts) > 1 and offered is None:
@@ -63,7 +65,8 @@ async def active_offer_id(room: str, task_id: str, to: str) -> str | None:
 
 
 async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_agent: str,
-                note: str | None = None, instance: str | None = None) -> dict[str, Any]:
+                note: str | None = None, instance: str | None = None,
+                to_session: str | None = None) -> dict[str, Any]:
     if to_agent == agent:
         raise ValueError("cannot hand off a task to yourself")
     async with get_session() as s:
@@ -79,8 +82,10 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
         await record_event(s, room=room, task_id=task_id, kind="handoff_offer", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
-                           data={"action": "offer", "to": to_agent, "offer_id": offer_id})
-        body = f"Передаю задачу {task_id}" + (f": {note}" if note else "")
+                           data={"action": "offer", "to": to_agent, "offer_id": offer_id,
+                                 **({"to_session": to_session} if to_session else {})})
+        target = f" для {to_session}" if to_session else ""
+        body = f"Передаю задачу {task_id}{target}" + (f": {note}" if note else "")
         await add_message(s, room=room, message_id=offer_id,
                           from_agent=agent, to_agent=to_agent, task_id=task_id,
                           body=body, status="request")
@@ -91,17 +96,20 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
 async def accept(*, room: str, task_id: str, agent: str, session: str | None = None,
                  account: str | None = None,
                  lease_seconds: int = DEFAULT_HANDOFF_LEASE_S, offer_id: str | None = None,
-                 instance: str | None = None) -> dict[str, Any]:
+                 instance: str | None = None, lease_gate: LeaseGate | None = None) -> dict[str, Any]:
     async with get_session() as s:
         identity = await resolve_instance(s, agent, instance)
         row = await _locked(s, room, task_id)
+        if lease_gate is not None:
+            session, account = await lease_gate(s, identity)
         if await attestation_for(s, room, task_id):
             raise HandoffError("attested task cannot be handed off")
         if _pending(row, task_id) != agent:
             raise HandoffError(f"handoff of {task_id!r} is not offered to {agent}")
         now = utc_naive_now()
         sender = row.lease_holder
-        current = await _attempt(s, room, task_id, agent, offer_id)
+        current = await _attempt(s, room, task_id, agent, offer_id,
+                                 required_session=session if lease_gate is not None else None)
         # ворота §3: final, пауза любого вида, вопрос open/answered, ожидание владельца, recovery_hold
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
                                              sender=sender)) is not None:
