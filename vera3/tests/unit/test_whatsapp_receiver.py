@@ -188,3 +188,32 @@ async def test_private_attachment_lookup(sqlite_db, monkeypatch):
             assert (await c.get(ROOT+"1/files/0")).status_code == 502
         monkeypatch.delenv("WA_SOCKET")
         assert (await c.get(ROOT+"1/files/0")).status_code == 502
+
+
+async def test_revoked_account_keeps_history_but_not_files(sqlite_db, monkeypatch):
+    """After revocation the receiver forgets media keys: text stays, the file is unavailable."""
+    slot = "e" * 16
+    meta = {"media_meta": {"mime": "image/jpeg", "name": "test.jpg"}, "server_media": True,
+            "whatsapp_slot": slot, "whatsapp_label": "Второй", "history": True}
+    old = event(1, source="whatsapp", meta=meta, account=ACCOUNT)
+    old.source_event_id = ID
+    await add(sqlite_db, old, event(2, source="whatsapp", meta={"whatsapp_slot": "primary"}))
+    revoked = []
+
+    def receiver(request):
+        assert request.url.path == "/media"
+        if revoked:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"\xff\xd8\xffsynthetic", headers={"Content-Type": "application/octet-stream"})
+
+    async with client(console_app()) as c:
+        _stub(monkeypatch, receiver)
+        assert (await c.get(ROOT+"1/files/0")).status_code == 200
+        revoked.append(True)
+        page = (await c.get(ROOT.rstrip("/")+"?source=whatsapp&decision=history&wa="+slot)).json()
+        assert [r["id"] for r in page["items"]] == ["1"]
+        info = (await c.get(ROOT+"1/message")).json()
+        assert info["text"] == "private 1" and info["source"].endswith("Второй") and info["attachments"]
+        assert (await c.get(ROOT+"1/files/0")).status_code == 502
+        # The first account is untouched and its history stays readable.
+        assert (await c.get(ROOT+"2/message")).json()["text"] == "private 2"

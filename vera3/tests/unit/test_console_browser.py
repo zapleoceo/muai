@@ -318,6 +318,111 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
 
 
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, sqlite_db, monkeypatch, width):
+    """Коннекторы: аккаунты раздельно. Старый QR гаснет. Отзыв второго не трогает первый,
+    история второго видна во Входящих, а его вложения недоступны."""
+    import base64
+
+    from dashboard.console import whatsapp
+    from test_inbox_dispatch import add, event
+
+    primary = {"id": "primary", "name": "Основной", "revision": "a"*24, "state": "connected", "linked": True}
+    second = {"id": "2"*16, "name": "Рабочий", "revision": "b"*24, "state": "connected", "linked": True}
+    calls, live, revoked = [], {}, []
+
+    async def receiver(action, **body):
+        if action == "status":
+            return {"state": "connected", "linked": True, "accounts": [primary, second]}
+        calls.append((action, body.get("id")))
+        if action == "revoke" or action == "disconnect":
+            assert body["id"] == second["id"] and body["revision"] == second["revision"]
+            second.update(state="new", linked=False)
+            second.pop("revision")
+            revoked.append(True)
+            return {"state": "new", "linked": False, "check_phone": False}
+        if action == "cancel":
+            live.pop(body["id"], None)
+            return {"state": "new"}
+        third = body["id"]
+        assert third not in (primary["id"], second["id"])
+        if action == "start":
+            live[third] = sum(c[0] == "start" for c in calls)
+        # A new checkerboard per attempt, so an old QR is recognisable.
+        shift = live.get(third, 0) * 7
+        pixels = base64.b64encode(bytes((i + shift) % 2 for i in range(21**2))).decode()
+        return {"state": "pairing", "remaining": 119, "image": {"size": 21, "pixels": pixels}}
+
+    async def download(ident, account, limit):
+        if revoked:
+            raise ValueError
+        return b"\xff\xd8\xffsynthetic"
+
+    monkeypatch.setenv("WA_SOCKET", "/fixture")
+    monkeypatch.setattr(whatsapp, "call", receiver)
+    monkeypatch.setattr(whatsapp, "download", download)
+    media_id = "wa:" + "a"*64
+    photo = event(3, source="whatsapp", account="wa:" + "b"*24, meta={
+        "whatsapp_slot": second["id"], "whatsapp_label": "Рабочий", "history": True, "server_media": True,
+        "media_meta": {"mime": "image/jpeg", "name": "test.jpg"}})
+    photo.source_event_id = media_id
+    await add(sqlite_db, event(1, source="whatsapp"), event(2, source="whatsapp", meta={
+        "whatsapp_slot": second["id"], "whatsapp_label": "Рабочий", "history": True}), photo)
+    page, errors = await open_console(chromium, served, width, "#connectors")
+    page.set_default_timeout(8000)
+    section = view(page, "connectors")
+    panel = section.locator('[data-connector="whatsapp"]')
+    # Connectors list the accounts separately.
+    await panel.locator("details", has_text="Основной").wait_for()
+    await panel.locator("details", has_text="Рабочий").wait_for()
+    assert await panel.locator("details.wa-account").count() == 2
+    # Old QR: leaving the form cancels the attempt for that account; a new one is a new code.
+    await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
+    await section.get_by_label("Имя аккаунта").fill("Третий")
+    await section.get_by_role("button", name="Показать QR-код").click()
+    await section.locator("canvas").wait_for()
+    shown = await section.locator("canvas").evaluate("el => el.toDataURL()")
+    async with page.expect_response(re.compile("whatsapp/cancel")):
+        await section.get_by_role("button", name="Отменить", exact=True).click()
+    assert [c[0] for c in calls] == ["start", "cancel"] and not live
+    assert not await section.locator("canvas").count()
+    await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
+    await section.get_by_label("Имя аккаунта").fill("Третий")
+    await section.get_by_role("button", name="Показать QR-код").click()
+    await section.locator("canvas").wait_for()
+    assert await section.locator("canvas").evaluate("el => el.toDataURL()") != shown
+    async with page.expect_response(re.compile("whatsapp/cancel")):
+        await section.get_by_role("button", name="Отменить", exact=True).click()
+    # Revoking only the selected account (after the status refresh that follows closing the form).
+    await page.wait_for_load_state("networkidle")
+    row = panel.locator("details", has_text="Рабочий")
+    await row.locator("summary").click()
+    await row.get_by_role("button", name="Отключить", exact=True).click()
+    await row.get_by_role("button", name="Подтвердить отключение").click()
+    await row.get_by_text("Не подключён", exact=True).wait_for()
+    assert ("disconnect", second["id"]) in calls or ("revoke", second["id"]) in calls
+    assert primary["linked"] and primary["state"] == "connected"
+    assert not await panel.locator("details", has_text="Основной").get_by_text("Не подключён").count()
+    # Inbox keeps account selection and the revoked account's history, without its file.
+    await page.goto(f"{served}/console/#inbox")
+    inbox = view(page, "inbox")
+    await inbox.locator(".inbox-source", has_text="WhatsApp").click()
+    account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
+    await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
+    await account.select_option(label="Рабочий")
+    await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for(state="detached")
+    assert await inbox.get_by_text("WhatsApp · Рабочий", exact=True).count() == 2
+    files = []
+    page.on("response", lambda r: files.append(r.status) if "/files/0" in r.url else None)
+    await inbox.get_by_text("private 3", exact=False).first.click()
+    await page.wait_for_timeout(1500)
+    assert files and set(files) == {502}
+    assert await inbox.get_by_text("private 3", exact=False).count()
+    # The browser logs the expected refusal of the revoked attachment, nothing else.
+    assert all("502" in text for text in errors)
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, width):
     import base64
 

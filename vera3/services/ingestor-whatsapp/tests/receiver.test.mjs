@@ -263,3 +263,38 @@ test('separate slots preserve the original vault, route media and deduplicate ac
   assert.deepEqual(hub.status().accounts.map(s=>s.delivered),[2,2,1])
   assert.deepEqual(hub.status().accounts[0],original)
 })
+
+test('a cancelled or replaced QR is dead: late events of the old socket change nothing',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-qr-'))
+  const key=randomBytes(32), session='a'.repeat(64)
+  const sockets=[]
+  const make=({auth})=>{
+    const ev=new EventEmitter()
+    const sock={ev,auth,ended:false,end(){this.ended=true},async logout(){}}
+    sockets.push(sock)
+    return sock
+  }
+  const hub=accounts(folder,key,make)
+  t.after(async()=>{await hub.close();rmSync(folder,{recursive:true,force:true})})
+  const id='4'.repeat(16)
+  await hub.action('start',{session,id,name:'Второй'})
+  const first=sockets.at(-1)
+  first.ev.emit('connection.update',{qr:'old-qr'})
+  const oldImage=(await hub.action('poll',{session,id})).image.pixels
+  await hub.action('cancel',{session,id})
+  assert.equal(first.ended,true)
+  assert.equal(hub.status().accounts.length,1)
+  await hub.action('start',{session,id,name:'Второй'})
+  const second=sockets.at(-1)
+  assert.notEqual(second,first)
+  // The old socket keeps talking: neither its QR nor a late login may reach the new attempt.
+  first.ev.emit('connection.update',{qr:'old-qr'})
+  first.ev.emit('creds.update',{me:{id:'909:1@s.whatsapp.net'}})
+  first.ev.emit('connection.update',{connection:'open'})
+  assert.equal((await hub.action('poll',{session,id})).image,undefined)
+  second.ev.emit('connection.update',{qr:'new-qr'})
+  const next=await hub.action('poll',{session,id})
+  assert.notEqual(next.image.pixels,oldImage)
+  assert.equal(next.linked,false)
+  assert.equal(hub.status().accounts[1].linked,false)
+})
