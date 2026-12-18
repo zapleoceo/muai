@@ -84,8 +84,9 @@ async def room_post(
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
     me = client_of(ctx)
-    if status == "request" and (required := await registration_gate(me, instance)):
-        return required
+    if status == "request" and (refused := await registration_gate(me, instance)):
+        return refused
+    hint = await onboarding(me, instance)
     if not body.strip():
         raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
@@ -121,7 +122,7 @@ async def room_post(
     if not deduped:
         room_push.schedule_push(view)
         await room_wake.bump()
-    return {**required, "ok": True, "deduped": deduped, "message": view}
+    return {**hint, "ok": True, "deduped": deduped, "message": view}
 
 
 async def room_inbox(
