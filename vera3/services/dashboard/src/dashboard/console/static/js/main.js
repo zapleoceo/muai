@@ -9,7 +9,7 @@ import { topBar } from "./shell/bar.js";
 import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
 import { watchSignOut } from "./signout.js";
-import { activeQueue, invalidate } from "./store.js";
+import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
 
@@ -81,14 +81,11 @@ function route(hash) {
 }
 
 /** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на рабочем столе. */
-let badgeVersion = 0;
-async function badge() {
-  const version = ++badgeVersion;
-  const queue = await activeQueue().catch(() => null);
-  if (queue && version === badgeVersion) {
-    desk.badge("office", "tasks", queue.items.filter((item) => item.asks_owner).length);
-  }
-  return Boolean(queue);
+function badge(state) {
+  if (!state.ready) return;
+  let asks = 0;
+  for (const item of state.items.values()) if (item.asks_owner && item.state !== "done") asks += 1;
+  desk.badge("office", "tasks", asks);
 }
 
 const desk = desktop({
@@ -102,15 +99,20 @@ const board = widgets(ctx, officeOpen);
 desk.onReveal = board.show;
 if (!route(location.hash)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
-badge();
+store.subscribe("tasks", badge);
 watchSignOut();
 // Выбор области общий у стола и доски.
 addEventListener(AREA_EVENT, () => {
-  const views = desk.windows.get("office")?.mounted;
   board.areaChanged();
-  views?.get("tasks")?.view.refresh();
 });
-startLive(() => {
-  invalidate();
-  return Promise.all([desk.refreshVisible(), refreshCard(), badge(), board.changed()]).then((results) => !results.includes(false));
+/** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
+startLive((topics) => {
+  const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
+  if (topics === null || topics.has("tasks")) {
+    invalidate();
+    jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
+  }
+  return Promise.all(jobs).then((results) => !results.includes(false));
+}, (cursors) => {
+  for (const [topic, cursor] of cursors) store.topic(topic, cursor, { initial: true });
 });
