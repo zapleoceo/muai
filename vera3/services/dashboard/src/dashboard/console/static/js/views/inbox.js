@@ -62,7 +62,7 @@ export function inboxView(root, ctx) {
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   root.replaceChildren(div("screen", header, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, resetAll), filters, columns, newer, list, pager));
+    div("search", icon("search", 17), search, owners, sourceSelect, resetAll), filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();

@@ -124,3 +124,9 @@
 .inbox-file-info a { color:var(--accent); padding:12px 0; text-underline-offset:3px }
 .inbox-file-info small { flex:none; color:var(--muted) }
 .inbox-file-status { display:block; padding:0 12px 12px; font-size:13px; color:var(--muted) }
+/* «Новых: N» висит над списком в слоте нулевой высоты: слот есть всегда, поэтому появление
+   кнопки ничего не сдвигает. */
+.inbox-newer-slot { position:sticky; top:8px; z-index:2; height:0; display:flex; justify-content:center }
+.inbox-newer { height:32px; padding:0 14px; border-radius:16px; background:var(--accent); color:#fff;
+  box-shadow:0 2px 8px rgb(0 0 0 / .2) }
+.inbox-newer[hidden] { display:none }
