@@ -554,6 +554,8 @@ services:
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       INBOX_STORE: "${INBOX_STORE:-kv}"
+      # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
+      FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -595,6 +597,35 @@ services:
       - "127.0.0.1:8003:8000"
     # htmx-рендер + кэш статистики
     mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ─── Finance sync ───────────────────────────────────────────────────────
+  # Синхронизация Mono и Bybit вне процесса пульта (docs/finance-store.md).
+  # Тот же образ и роль БД; секреты расшифровываются тем же TOKEN_SECRET.
+  finance:
+    build:
+      context: ..
+      dockerfile: services/dashboard/Dockerfile
+    container_name: vera3-finance
+    # Выключена до наката 094/095 и сверки: включение — COMPOSE_PROFILES=finance и FINANCE_SYNC=service.
+    profiles: ["finance"]
+    command: ["python", "-m", "dashboard.console.finance.service"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
+      TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
+      FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/finance-alive -mmin -3 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+    mem_limit: 160m
     restart: unless-stopped
     logging: *default-logging
 

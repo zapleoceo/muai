@@ -58,12 +58,12 @@ async def test_total_includes_unified_and_card_clearing_only(api):
         if request.url.path == bybit._TOTAL:
             return {"total": "12.345678912345", "stat": 0, "quoteTotal": "1",
                     "list": [{"stat": 0, "items": [{"type": "ACCOUNT_TYPE_UNIFIED", "origb": "10"}]}]}
-        assert request.url.path == bybit._CARD
-        params = request.url.params
-        assert params["createBeginTime"] == "10" and params["createEndTime"] == "19"
+        assert request.url.path == bybit._CARD and not request.url.query
+        params = json.loads(request.content)
+        assert params["createBeginTime"] == 10 and params["createEndTime"] == 19
         refund = card("refund", "5", basicAmount="-1.50")
         if params["type"] == "SIDE_QUERY_FINANCIAL_ALL":
-            batch = [card("one"), refund] if params["page"] == "1" else [card("two", "7"), card("one")]
+            batch = [card("one"), refund] if params["page"] == 1 else [card("two", "7"), card("one")]
             return {"totalCount": 4, "data": batch}
         if params["type"] == "SIDE_QUERY_FINANCIAL_REFUND":
             return {"totalCount": 2, "data": [refund, card("unsettled", "4")]}
@@ -89,9 +89,9 @@ async def test_incomplete_snapshot_and_failed_second_page(api):
         if request.url.path == bybit._WALLET:
             assert request.url.query == b"accountType=UNIFIED"
             return {"list": [{"accountType": "UNIFIED", "totalEquity": "8.00"}]}
-        params = request.url.params
+        params = json.loads(request.content)
         if params["type"] == "SIDE_QUERY_FINANCIAL_ALL":
-            if params["page"] == "1":
+            if params["page"] == 1:
                 return {"totalCount": 2, "data": [card("partial")]}
             raise httpx.ReadTimeout("fixture-sign")
         if params["type"] == "SIDE_QUERY_FINANCIAL_REFUND":
@@ -109,8 +109,7 @@ async def test_json_post_and_bad_rows(api):
     def respond(request):
         if request.method == "GET":
             return httpx.Response(200, json={"retCode": 10005, "retMsg": "private"})
-        if request.url.query:
-            return httpx.Response(200, json={"retCode": 10001})
+        assert not request.url.query
         params = json.loads(request.content)
         if params["type"] != "SIDE_QUERY_FINANCIAL_ALL":
             return {"totalCount": 0, "data": []}
@@ -122,7 +121,32 @@ async def test_json_post_and_bad_rows(api):
     result = await bybit.snapshot(10, 20)
     assert result["errors"] == ["portfolio", "unified"] and result["total_usd"] is None
     assert result["ignored"] == 3 and len(result["transactions"]) == 1
+    assert result["refusals"] == {bybit._TOTAL: 10005, bybit._WALLET: 10005}
     assert "private" not in json.dumps(result)
+
+
+async def test_card_rate_limit_is_retried_then_reported(api, monkeypatch):
+    sleeps = []
+
+    async def no_wait(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(bybit.asyncio, "sleep", no_wait)
+    replies = iter([{"retCode": 10006, "retMsg": "busy"}, {"retCode": 0, "result": {"totalCount": 0, "data": []}}])
+
+    def respond(request):
+        if request.method == "GET":
+            return {"stat": 0, "total": "1", "list": []}
+        params = json.loads(request.content)
+        if params["type"] == "SIDE_QUERY_FINANCIAL_ALL":
+            return httpx.Response(200, json=next(replies))
+        return httpx.Response(200, json={"retCode": 120110001, "retMsg": "param_illegal"})
+
+    api(respond)
+    result = await bybit.snapshot(10, 20)
+    assert sleeps == [2]
+    assert result["errors"] == ["refunds", "authorizations"]
+    assert result["refusals"] == {bybit._CARD: 120110001}
 
 
 @pytest.mark.parametrize("encoded", [True, False])
