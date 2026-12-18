@@ -6,8 +6,7 @@ import re
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from vera_shared.office import images, intake
-from vera_shared.office.task_intake import submit
+from vera_shared.office import images
 from vera_shared.office.acl import DASHBOARD_UPLOAD_PRINCIPAL, DASHBOARD_UPLOAD_RECEIVER
 from vera_shared.office.file_repository import StorageFull
 from vera_shared.office.intake_common import IntakeBusy, IntakeConflict
@@ -17,6 +16,7 @@ from vera_shared.office.intake_input import (
     MAX_IMAGE_BYTES,
     InvalidInput,
 )
+from vera_shared.office.task_intake import submit
 
 from dashboard.csrf import owner_post_gate
 from dashboard.office_files_view import (

@@ -111,7 +111,7 @@ async def test_same_input_from_every_channel_gives_same_card_and_route():
         made, _ = await send(f"same-{name}")
         shapes[name] = _shape(await _card(made["task_id"]))
     # Проект принципала у Telegram-бота свой (Veranda); остальное, включая маршрут, общее.
-    comparable = {k: (v[1:] if k == "telegram" else v[1:]) for k, v in shapes.items()}
+    comparable = {k: v[1:] for k, v in shapes.items()}
     assert len(set(map(repr, comparable.values()))) == 1, comparable
     assert all(v[3] == task_intake.TRIAGE for v in shapes.values())
 

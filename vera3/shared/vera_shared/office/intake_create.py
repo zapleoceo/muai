@@ -22,7 +22,6 @@ from vera_shared.office.intake_common import (
     IntakeBusy,
     IntakeConflict,
     IntakeNotFound,
-    auto_pickup,
     office_room,
 )
 from vera_shared.office.intake_input import (

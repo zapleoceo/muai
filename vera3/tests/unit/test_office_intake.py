@@ -104,7 +104,7 @@ async def test_origin_is_write_once():
     made = await _create()
     assert not [n for n in dir(repository) if "update_origin" in n or "set_origin" in n]
     from vera_shared.db.engine import get_session
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(Exception):  # noqa: B017
         async with get_session() as s:
             await repository.insert_origin(
                 s, room=ROOM, task_id="vb-x", creator_principal="vbot", client_task_id="c-1",

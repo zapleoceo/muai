@@ -10,10 +10,10 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from vera_shared.office.intake_common import IntakeConflict, office_room
-from vera_shared.redact_view import redact_view
 from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.task_intake import submit
+from vera_shared.redact_view import redact_view
 
 from dashboard.console import actions, routes, session
 from dashboard.console.contracts import TaskCard
