@@ -8,6 +8,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
+from dashboard.console.finance import bybit_ops
 from dashboard.console.studio_team import state as st
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
@@ -67,22 +68,28 @@ async def _parity_ok() -> None:
     assert rows and all(r["kv"] == r["tables"] for r in rows), rows
 
 
-@pytest.mark.asyncio
-async def test_migration_mirror_parity_and_repo(pg_schema_reset):
+async def _migrated(pg_schema_reset) -> asyncpg.Connection:
     url = _test_url()
     await close_engine()
     engine = await init_engine(url)
     conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    async with engine.begin() as db:
+        await pg_schema_reset(db)
+    await conn.execute("DROP VIEW IF EXISTS fin_postings")
+    await conn.execute("DROP TABLE IF EXISTS fin_tx_links, fin_transactions, fin_balances, fin_records,"
+                       " fin_sync_state, fin_accounts")
+    await _seed()
+    for _ in range(2):
+        await conn.execute(_sql("094_finance_tables.sql"))
+        await conn.execute(_sql("095_finance_mirror.sql"))
+    await _parity_ok()
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_migration_mirror_parity_and_repo(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
     try:
-        async with engine.begin() as db:
-            await pg_schema_reset(db)
-        await conn.execute("DROP TABLE IF EXISTS fin_tx_links, fin_transactions, fin_balances, fin_records,"
-                           " fin_sync_state, fin_accounts")
-        await _seed()
-        for _ in range(2):
-            await conn.execute(_sql("094_finance_tables.sql"))
-            await conn.execute(_sql("095_finance_mirror.sql"))
-        await _parity_ok()
 
         mono = await conn.fetchrow("SELECT * FROM fin_accounts WHERE provider_ref='mono:k1'")
         assert (mono["owner"], mono["currency"], mono["source"]) == ("self", "UAH", "mono")
@@ -141,3 +148,71 @@ async def _repository(account: int) -> None:
     assert (deposit["imported"], deposit["ret_code"], deposit["missing_permission"]) == (1, 10005, "Assets: Read")
     assert deposit["last_ok_at"] is not None
     await _parity_ok()
+
+
+T0 = 1764657000000  # одна отметка времени на все события дня (мс)
+
+
+def _journals_of_one_day() -> list[Operation]:
+    """Одна покупка картой p1 (-12.3), одна сделка, перевод и конвертация — так, как их повторяют журналы Bybit."""
+    trade = {"execId": "e1", "execTime": T0, "side": "Buy", "execQty": "0.001", "symbol": "BTCUSDT"}
+    convert = {"exchangeTxId": "c1", "fromCoin": "USDT", "toCoin": "USDC", "fromAmount": "10", "toAmount": "10"}
+    return [
+        bybit_ops.execution("spot")(trade),
+        bybit_ops.transaction_log({"id": "l1", "transactionTime": T0, "change": "-12.3", "currency": "USDT",
+                                   "type": "CARD", "cashBalance": "87.7"}),
+        bybit_ops.transaction_log({"id": "l2", "transactionTime": T0, "change": "0.001", "currency": "BTC",
+                                   "type": "TRADE", "tradeId": "e1"}),
+        bybit_ops.transaction_log({"id": "l3", "transactionTime": T0, "change": "-100", "currency": "USDT",
+                                   "type": "TRANSFER_OUT"}),
+        bybit_ops.transfer({"transferId": "t1", "timestamp": T0, "coin": "USDT", "amount": "100",
+                            "fromAccountType": "UNIFIED", "toAccountType": "FUND"}),
+        # Конвертация приходит и из истории конвертаций, и из заказов обмена — под одним exchangeTxId.
+        bybit_ops.convert({**convert, "createdAt": T0}),
+        bybit_ops.convert({**convert, "createdTime": T0 // 1000}),
+    ]
+
+
+def _withdrawal(status: str) -> Operation:
+    return bybit_ops.withdrawal({"withdrawId": "w1", "coin": "USDT", "amount": "20", "createTime": T0,
+                                 "status": status})
+
+
+@pytest.mark.asyncio
+async def test_journals_and_status_updates_do_not_double_postings(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        account = await repo.bybit_account(SCOPE)
+        deposit = bybit_ops.deposit({"id": "d1", "coin": "USDT", "amount": "50", "successAt": T0, "status": 3})
+        for status in ("Pending", "BlockchainConfirmed", "success", "success"):
+            await repo.upsert_operations(account, [*_journals_of_one_day(), deposit, _withdrawal(status)])
+        tx_id = await conn.fetchval("SELECT id FROM fin_transactions WHERE external_hash='bybit-withdrawal:w1'")
+        # Статус покупки по карте в KV меняется — строка та же.
+        for title in ("Покупка по карте · Bybit · ожидает", "Покупка по карте · Bybit"):
+            doc = await st.find("finance_bybit", SCOPE + "/2026-12")
+            doc["items"]["bybit-202612p1"]["title"] = title
+            await st.put("finance_bybit", SCOPE + "/2026-12", doc)
+
+        by_type = dict(await conn.fetch("SELECT op_type, count(*) FROM fin_transactions WHERE account_id=$1"
+                                        " GROUP BY 1", account))
+        assert by_type == {"card": 1, "execution": 1, "transaction_log": 3, "transfer": 1, "convert": 1,
+                           "deposit": 1, "withdrawal": 1}
+        postings = await conn.fetch("SELECT external_hash, amount FROM fin_postings WHERE account_id=$1"
+                                    " ORDER BY external_hash", account)
+        assert [(r["external_hash"], r["amount"]) for r in postings] == [
+            ("bybit-card:p1", Decimal("-12.3")), ("bybit-deposit:d1", Decimal(50)),
+            ("bybit-withdrawal:w1", Decimal(-20))]
+        assert await conn.fetchval("SELECT sum(amount) FROM fin_postings WHERE account_id=$1", account) \
+            == Decimal("17.7")
+        withdrawal = await conn.fetchrow("SELECT id, raw->>'status' AS status FROM fin_transactions"
+                                         " WHERE external_hash='bybit-withdrawal:w1'")
+        assert (withdrawal["id"], withdrawal["status"]) == (tx_id, "success")
+        assert await conn.fetchval("SELECT description FROM fin_transactions"
+                                   " WHERE external_hash='bybit-card:p1'") == "Покупка по карте · Bybit"
+        # Журналы живут только в таблицах (kv_ref NULL): сверка с KV и ручные записи не меняются.
+        assert await conn.fetchval("SELECT count(*) FROM fin_transactions WHERE kv_ref IS NULL") == 8
+        assert await conn.fetchval("SELECT count(*) FROM fin_records") == 1
+        await _parity_ok()
+    finally:
+        await conn.close()
+        await close_engine()

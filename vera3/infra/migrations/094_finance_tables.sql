@@ -73,6 +73,13 @@ CREATE INDEX IF NOT EXISTS ix_fin_tx_at ON fin_transactions (at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS ix_fin_tx_status ON fin_transactions (status, at DESC);
 CREATE INDEX IF NOT EXISTS ix_fin_tx_kv ON fin_transactions (kv_ref);
 
+-- Проводки — деньги счёта с внешним миром: выписка Mono, карта Bybit,
+-- пополнение и вывод. Сделки, журнал изменений баланса, внутренние переводы
+-- и конвертации — журналы биржи: они повторяют те же деньги внутри Bybit,
+-- поэтому суммы и графики берут только fin_postings.
+CREATE OR REPLACE VIEW fin_postings AS
+    SELECT * FROM fin_transactions WHERE op_type IN ('statement', 'card', 'deposit', 'withdrawal');
+
 CREATE TABLE IF NOT EXISTS fin_tx_links (
     tx_id       BIGINT      NOT NULL REFERENCES fin_transactions(id) ON DELETE CASCADE,
     event_id    BIGINT      NOT NULL,
