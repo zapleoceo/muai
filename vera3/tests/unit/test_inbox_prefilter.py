@@ -229,3 +229,106 @@ async def test_user_reply_to_closure_notice_goes_to_card(monkeypatch):
     payload = {"inputs": [{"id": 40, "channel": "telegram", "reply_to": 39, "dialog": 0}],
                "previous": [{"id": 39, "dialog": 0, "summary": "", "refs": []}], "office": {"vera-inbox-9": "t"}}
     assert dispatch._open_thread_card(payload, {39: "vera-inbox-9"}, 40) == "vera-inbox-9"
+
+
+def _patch_repo(monkeypatch, priors, cards=("vera-inbox-5",)):
+    async def neighbours(rows, days=7):
+        return priors
+
+    async def refs(ids):
+        return {}
+
+    async def outstanding(keys=None):
+        return {c: "t" for c in cards}
+
+    posted = []
+
+    async def post(**kw):
+        posted.append(kw["task_id"])
+
+    monkeypatch.setattr(repo, "neighbours", neighbours)
+    monkeypatch.setattr(repo, "obligation_refs", refs)
+    monkeypatch.setattr(repo, "outstanding", outstanding)
+    monkeypatch.setattr(service, "post_message", post)
+    monkeypatch.setattr(service, "office_room", lambda: "main")
+    return posted
+
+
+def _asus(n, text, **kw):
+    return full(n, "gmail", content="---\n" + text, subject="ASUS RMA", thread_id="ASUS1", **kw)
+
+
+OLD = utc_naive_now().replace(year=2020)
+QUOTE = ("\n\nOn Mon, 14 Dec 2026 at 10:00 ASUS Support <support@asus.example> wrote:\n"
+         "> Order 99887 total 100 USD, RMA 11111\n> Payment pending\n")
+
+
+async def test_asus_same_thread_links_by_rma_without_amount_and_ignores_quote(monkeypatch):
+    prior = _asus(5, "Ваш ремонт RMA 55123 принят. К оплате 5 000 руб.", at=OLD,
+                  receipt={"task_id": "vera-inbox-5"})
+    posted = _patch_repo(monkeypatch, [prior])
+    new = _asus(31, "Payment confirmed, your device RMA 55123 is being packed for shipping." + QUOTE,
+                bulk=["list-unsubscribe"])
+    assert markers_refs(new) == {"rma:55123"}  # цитата с чужим заказом и RMA не учитывается
+    result = await service.settle(new, set())
+    assert result["decision"] == "action" and result["task_id"] == "vera-inbox-5"
+    assert posted == ["vera-inbox-5"] and "номер заказа" in result["reason"]
+
+
+async def test_asus_old_quote_never_creates_false_link(monkeypatch):
+    prior = _asus(5, "Ремонт RMA 55123 принят. К оплате 5 000 руб.", at=OLD, receipt={"task_id": "vera-inbox-5"})
+    _patch_repo(monkeypatch, [prior])
+    # Номер в новом теле другой, а в цитате стоит номер карточки: связи быть не должно.
+    new = _asus(32, "Payment confirmed for RMA 77001, packing started.\n\n> RMA 55123 5 000 руб.", bulk=["list-id"])
+    result = await service.settle(new, set())
+    assert result["decision"] == "memory" and "task_id" not in result
+
+
+async def test_same_amount_does_not_link_when_numbers_contradict(monkeypatch):
+    prior = mail(5, "Счёт на заказ №4711, 1 500 руб.", "Заказ", at=OLD, receipt={"task_id": "vera-inbox-5"})
+    _patch_repo(monkeypatch, [prior])
+    new = mail(33, "Оплата заказа №9000 на сумму 1 500 руб. прошла", "Чек", bulk=["list-id"])
+    assert (await service.settle(new, set()))["decision"] == "memory"
+
+
+async def test_strict_payment_route_runs_first_and_is_unchanged(monkeypatch):
+    calls = []
+
+    async def strict(row, chats):
+        calls.append("strict")
+        return {"decision": "action", "task_id": "vera-inbox-1", "reason": "строгая сверка", "review": False}
+
+    async def fallback(row, chats):
+        calls.append("fallback")
+        return {"decision": "action", "task_id": "other", "reason": "x"}
+
+    monkeypatch.setattr(service.payments, "reconcile_payment", strict)
+    monkeypatch.setattr(service, "reconcile", fallback)
+    pay = full(50, content="---\nСчёт 4711 оплачен, 500 руб.", chat_id=5, chat_type="user")
+    assert (await service.settle(pay, set()))["task_id"] == "vera-inbox-1" and calls == ["strict"]
+
+    async def unmatched(row, chats):
+        calls.append("strict2")
+        return {"decision": "action", "reason": "вручную", "review": True}
+
+    monkeypatch.setattr(service.payments, "reconcile_payment", unmatched)
+    calls.clear()
+    assert (await service.settle(pay, set()))["task_id"] == "other" and calls == ["strict2", "fallback"]
+
+    async def nothing(row, chats):
+        return {"decision": "memory", "reason": "нет"}
+
+    monkeypatch.setattr(service, "reconcile", nothing)
+    assert (await service.settle(pay, set()))["review"] is True  # строгий разбор «вручную» сохранён
+
+
+def markers_refs(row):
+    from dashboard.console.inbox import markers
+    return markers.references(row)
+
+
+def test_strip_quotes_variants():
+    from dashboard.console.inbox import markers
+    assert "заказ 5" not in markers.strip_quotes("Ок\n\n12 дек. Иван пишет:\nзаказ 5\n")
+    assert markers.strip_quotes("Новое\n> старое\nещё новое") == "Новое\nещё новое"
+    assert markers.case_refs("rma: ab123 и заказ №77") == ["77", "rma:ab123"]

@@ -113,9 +113,7 @@ async def tick() -> int:
         for row in notices:
             if (await st.find("inbox", "config") or {}).get("lock") != cfg["lock"]:
                 return 30
-            verdict = await (service.reconcile(row, chats) if row["source"] == "gmail"
-                             else payments.reconcile_payment(row, chats))
-            await dispatch.save_decision(row["id"], **verdict)
+            await dispatch.save_decision(row["id"], **await service.settle(row, chats))
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
                          if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
         for key in ("job", "ids", "batch", "error"):

@@ -14,9 +14,15 @@ _AMOUNT = re.compile(r"(?<![\d,.])(\d+(?:[ \u00a0]\d{3})*(?:[,.]\d{1,2})?)\s*"
                      r"(₽|руб(?:ля|лей)?|rub|usd|\$|vnd|₫|eur|€|грн|uah|₴)(?!\w)", re.I)
 _UNITS = {"₽": "rub", "руб": "rub", "рубля": "rub", "рублей": "rub", "$": "usd",
           "₫": "vnd", "€": "eur", "грн": "uah", "₴": "uah"}
+_RMA = re.compile(r"\brma\s*(?:№|#|n[o.]?)?\s*[:\-]?\s*([a-z0-9-]*\d[a-z0-9-]*)\b", re.I)
+# Цитата предыдущего письма: чужие номера и суммы из неё не считаются данными этого письма.
+_QUOTE_HEAD = re.compile(r"^(?:on\s.{0,300}?wrote:|.{0,200}?(?:пишет|написал\(а\)|написал|wrote):"
+                         r"|-{2,}\s*(?:original message|пересланное сообщение|forwarded message).*)\s*$",
+                         re.I | re.M)
 _SERVICE = re.compile(
     r"чек|квитанц|оплат|плат[её]ж|сч[её]т|заказ|доставк|посылк|отправлен|трек[- ]?номер|"
-    r"receipt|invoice|payment|order|shipped|shipment|delivery|tracking|confirmation|подтвержд", re.I)
+    r"receipt|invoice|payment|order|shipped|shipment|delivery|tracking|confirmation|подтвержд|"
+    r"упаков|packed|packing|rma", re.I)
 
 
 def invoice_refs(body: str) -> list[str]:
@@ -33,13 +39,26 @@ def paid_amount(body: str) -> tuple[Decimal, str] | None:
     return Decimal("".join(number.split()).replace(",", ".")), _UNITS.get(unit, unit)
 
 
+def strip_quotes(body: str) -> str:
+    """Только новый текст письма: без строк «> …» и всего после «On … wrote:» или «… пишет:»."""
+    cut = _QUOTE_HEAD.search(body)
+    body = body[:cut.start()] if cut else body
+    return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
+
+
+def case_refs(body: str) -> list[str]:
+    """Номера счетов, заказов и RMA. RMA помечен префиксом, чтобы не совпасть с номером заказа."""
+    return [*invoice_refs(body), *("rma:" + x for x in _RMA.findall(body))]
+
+
 def text_of(row: Row) -> str:
-    """Тема и текст письма в нижнем регистре, без шапки ингестора."""
-    return f"{(row['meta'] or {}).get('subject') or ''}\n{message_body(row.get('content'))}".casefold()
+    """Тема и новый текст письма в нижнем регистре, без шапки ингестора и без цитаты."""
+    body = strip_quotes(message_body(row.get("content")))
+    return f"{(row['meta'] or {}).get('subject') or ''}\n{body}".casefold()
 
 
 def references(row: Row) -> frozenset[str]:
-    return frozenset(invoice_refs(text_of(row)))
+    return frozenset(case_refs(text_of(row)))
 
 
 def service_notice(row: Row) -> bool:
@@ -47,4 +66,4 @@ def service_notice(row: Row) -> bool:
     if row["source"] not in ("gmail", "telegram"):
         return False
     body = text_of(row)
-    return bool(_SERVICE.search(body)) and bool(invoice_refs(body) or paid_amount(body))
+    return bool(_SERVICE.search(body)) and bool(case_refs(body) or paid_amount(body))

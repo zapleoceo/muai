@@ -12,7 +12,7 @@ import hashlib
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import post_message
 
-from dashboard.console.inbox import context, markers, repo
+from dashboard.console.inbox import context, markers, payments, repo
 from dashboard.console.inbox.policy import Row, visible, work
 
 TIERS = {3: "номер заказа или счёта", 2: "сумма и валюта", 1: "та же переписка"}
@@ -47,6 +47,17 @@ async def match_card(row: Row, chats: set[str]) -> tuple[str, str] | None:
     top = max(ranked.values())
     winners = [card for card, tier in ranked.items() if tier == top]
     return (winners[0], TIERS[top]) if len(winners) == 1 else None
+
+
+async def settle(row: Row, chats: set[str]) -> Row:
+    """Сначала прежний строгий маршрут оплаты; общая сверка только запасной вариант. Закрытий нет."""
+    if not payments.payment_notice(row):
+        return await reconcile(row, chats)
+    strict = await payments.reconcile_payment(row, chats)
+    if strict.get("task_id"):
+        return strict
+    fallback = await reconcile(row, chats)
+    return fallback if fallback.get("task_id") else strict
 
 
 async def reconcile(row: Row, chats: set[str]) -> Row:
