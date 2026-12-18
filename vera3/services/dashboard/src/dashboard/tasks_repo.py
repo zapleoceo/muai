@@ -29,6 +29,13 @@ async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow
     return list((await s.execute(q)).scalars().all())
 
 
+async def tasks_by_keys(s: AsyncSession, keys: list[tuple[str, str]]) -> list[RoomTaskRow]:
+    if not keys:
+        return []
+    t = RoomTaskRow
+    return list((await s.execute(select(t).where(tuple_(t.room, t.task_id).in_(keys)))).scalars().all())
+
+
 async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:
     return await s.get(RoomTaskRow, (room, task_id))
 

@@ -13,6 +13,7 @@ from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     ExecutorsView,
     GuardsView,
+    QueueChanges,
     QueueView,
     SlaView,
     TaskCard,
@@ -22,6 +23,7 @@ from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore
+from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import queue_view, task_card
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
@@ -54,6 +56,11 @@ async def get_activity() -> ActivityView:
 async def get_queue(tab: str = "work", area: Area | None = None,
                     project: str | None = None) -> QueueView:
     return await queue_view(tab, area=area, project=project)
+
+
+@api.get("/queue/changes", response_model=QueueChanges)
+async def get_queue_changes(since: Annotated[int, Query(ge=0)]) -> QueueChanges:
+    return await queue_changes(since)
 
 
 @api.get("/tasks/{room}/{task_id}", response_model=TaskCard)

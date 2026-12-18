@@ -1,7 +1,9 @@
-/** Доска без переключателей: старая задача сверху, новая добавляется внизу колонки. */
+/** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
+ * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
+ * (docs/console-live-store.md). */
 import { h } from "../dom.js";
-import { patchChildren } from "../patch.js";
 import { duration, parseUtc } from "../format.js";
+import { reconcile } from "../keyed.js";
 import { actorName, firstSentence, GROUPS, statusPill, statusText } from "../ui.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", stuck:"Проблемы", done:"Готово" };
@@ -23,6 +25,11 @@ function janitorLine(item) {
   return h("p", { class: "kmeta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
 }
 
+const cardKey = item => JSON.stringify([item.room, item.task_id]);
+// Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
+const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
+  item.holder, item.responsible, item.age_s == null ? null : duration(item.age_s), item.janitor]);
+
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
   const facts = [
@@ -32,36 +39,17 @@ function card(item, open) {
     item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
-  return h("li", { "data-key": JSON.stringify([item.room, item.task_id]) }, h("div", {
+  return h("li", {}, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
 }
 
-function column([id, title], items, open) {
+function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, String(items.length))),
-    items.length
-      ? h("ul", { class: "kcards" }, ...items.map((item) => card(item, open)))
-      : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
-}
-
-// Не строим сотни копий карточек при смене только заголовков и времени.
-// Смена порядка, исполнителя или любых других данных идёт через обычную сверку.
-function refreshText(col, items) {
-  const set = (node, value) => {
-    if (node.firstChild?.data !== value) {
-      if (node.firstChild) node.firstChild.data = value;
-      else node.textContent = value;
-    }
-  };
-  const cards = col.querySelectorAll(".kcard");
-  items.forEach((item, i) => {
-    set(cards[i].querySelector(".title"), item.title);
-    set(cards[i].querySelector(".status"), statusText(item));
-    if (item.age_s != null) set(cards[i].querySelector(".age"), duration(item.age_s));
-  });
+    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, "0")),
+    h("ul", { class: "kcards" }));
 }
 
 function slaChip(sla, open) {
@@ -74,44 +62,54 @@ function slaChip(sla, open) {
     h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
 }
 
-export function kanbanBoard({ firstColumn = null } = {}) {
-  const signatures = new WeakMap();
-  function reveal(board) {
+const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+
+/** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
+export function kanbanBoard({ firstColumn = null, open }) {
+  const columns = COLUMNS.map(column);
+  const board = h("div", { class: "board" }, ...columns);
+  const sla = h("span", { class: "ksla-slot" });
+  const root = h("div", { class: "kanban" },
+    h("div", { class: "toolbar kbar" }, sla,
+      h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
+    board);
+
+  function reveal() {
     if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
     const target = board.querySelector(`[data-column="${firstColumn}"]`);
     firstColumn = null;
-    if (target) queueMicrotask(() => target.scrollIntoView({block:"nearest", inline:"nearest"}));
+    if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }
 
-  function draw(groups, sla, open, mounted = null) {
-    const prior = mounted?.querySelector(".board");
-    const columns = COLUMNS.map((col, i) => {
-      const items = [...(groups[col[0]] || [])].sort(oldestFirst);
-      const signature = JSON.stringify(items.map(({ title, age_s, ...rest }) => [age_s != null, rest]));
-      const existing = prior?.children[i];
-      if (existing && signatures.get(existing) === signature) {
-        refreshText(existing, items);
-        return existing;
-      }
-      const next = column(col, items, open);
-      signatures.set(next, signature);
-      if (!existing) return next;
-      patchChildren(existing, [...next.childNodes]);
-      signatures.set(existing, signature);
-      return existing;
-    });
-    if (prior) {
-      const toolbar = mounted.querySelector(".kbar");
-      patchChildren(toolbar, [slaChip(sla, open), toolbar.querySelector("[data-new-task]")]);
-      reveal(prior);
-      return [mounted.firstElementChild];
+  function counts() {
+    for (const col of columns) {
+      const shown = col.querySelector(".kcards").children.length;
+      setText(col.querySelector(".count"), String(shown));
+      const empty = col.querySelector(".kempty");
+      if (!shown && !empty) col.append(h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
+      if (shown && empty) empty.remove();
     }
-    const board = h("div", {class:"board"}, ...columns);
-    reveal(board);
-    return [h("div", {class:"kanban"},
-      h("div", {class:"toolbar kbar"}, slaChip(sla, open),
-        h("button", {type:"button", class:"primary", "data-new-task":"", onclick:() => open("new-task")}, "Новая задача")),
-      board)];
   }
-  return { draw, aim: column => { firstColumn = column; } };
+
+  /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
+  function update(groups) {
+    let held = false;
+    COLUMNS.forEach(([id], i) => {
+      const items = [...(groups[id] || [])].sort(oldestFirst);
+      const stats = reconcile(columns[i].querySelector(".kcards"), items,
+        { key: cardKey, sig: cardSig, create: (item) => card(item, open) });
+      held ||= stats.held;
+    });
+    counts();
+    reveal();
+    return held;
+  }
+
+  function setSla(data) {
+    const next = slaChip(data, open);
+    const current = sla.firstElementChild;
+    if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
+  }
+
+  return { root, update, setSla, aim: (col) => { firstColumn = col; reveal(); } };
 }

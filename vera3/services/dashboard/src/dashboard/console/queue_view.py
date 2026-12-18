@@ -12,6 +12,7 @@ from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console import live_repo
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -71,6 +72,8 @@ async def queue_view(tab: str, now: datetime | None = None,
     now = now or utc_naive_now()
     tab = tab if tab in (*TABS, "active") else "work"
     rules = load_rules()
+    async with get_session() as s:
+        cursor = await live_repo.last_event_id(s)
 
     def matches(item: TaskItem) -> bool:
         return ((project is None or (item.row.project or "") == project)
@@ -92,7 +95,8 @@ async def queue_view(tab: str, now: datetime | None = None,
         items = (today + archive)[:DONE_LIMIT]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     projects = done_projects(recent_done, now, rules)
-    return QueueView(generated_at=now, tab=tab, counts={k: len(v) for k, v in tabs.items()},
+    return QueueView(generated_at=now, tab=tab, cursor=cursor,
+                     counts={k: len(v) for k, v in tabs.items()},
                      done_day=done_day(projects),
                      done_projects=projects,
                      items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
