@@ -63,3 +63,19 @@ confirmed personal ledger entries. It does not update the ledger or contact a ba
 Check that `GET /console/api/finance/calendar?month=YYYY-MM` as owner returns that
 ICT date as `nightly_as_of_day` after the worker's first eligible tick. The live
 forecast still reads the current ledger even if nightly materialization is disabled.
+
+
+## Implementation entry points
+
+- `get_calendar` serves the authenticated owner calendar and its last successful nightly date.
+  `refresh_forecast` reads the current ledger and `build_forecast` derives the requested month
+  without modifying source records.
+- `nightly_tick` is called by the dashboard worker independently of Studio schedule activation.
+  `nightly_refresh` persists one derived calendar snapshot per ICT day from 02:00 onwards.
+  A rollout after 02:00 is eligible on its first healthy worker tick; someone does not have to
+  wait until the next day. Confirm the matching `nightly_as_of_day` in the owner calendar rather
+  than inferring execution from the deployment or from the live forecast.
+- `posted_operations` materializes settled ledger movements for the overview. `statement_key`
+  provides a stable opaque identity for an account-scoped provider transaction.
+  `matches_statement` requires confirmed account, provider proof and matching facts before
+  treating a statement line and an existing ledger entry as one operation.
