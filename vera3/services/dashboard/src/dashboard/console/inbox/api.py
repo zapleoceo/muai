@@ -1,6 +1,9 @@
 """Приватная лента владельца."""
 from __future__ import annotations
 
+import hashlib
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dashboard.console import actions, session
@@ -15,10 +18,14 @@ router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["
 
 @router.get("")
 async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
-                    before: str = Query("", max_length=512), owner: str = Query("", max_length=256)) -> dict:
+                    before: str = Query("", max_length=512), owner: str = Query("", max_length=256),
+                    since: str = Query("", max_length=64)) -> dict:
+    """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
-    return await feed.inbox(source, decision, q.strip(), before, owner)
+    page = await feed.inbox(source, decision, q.strip(), before, owner)
+    etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
+    return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 
 
 @router.get("/rules")

@@ -69,6 +69,15 @@ async def test_only_marked_veranda_task_is_dispatched(monkeypatch):
         {"channel": "telegram", "chat": "-1002884053196", "message": 12885,
          "from_id": 169510539},
         {"channel": "telegram", "chat": "-1002884053196", "reply_to": 12885})
+    # Приём больше не повышает карточку по origin (T2): маркер ставит исполнитель вручную,
+    # а диспетчер по-прежнему сверяет неизменяемый origin.
+    held = await tasks.claim(room=ROOM, task_id=made["task_id"], agent="alice",
+                             lease_seconds=300)
+    await tasks.update(room=ROOM, task_id=made["task_id"], agent="alice",
+                       fencing_token=held["fencing_token"], auto_pickup=True,
+                       refs=[{"kind": "source", "ref": "owner_dispatch: dot"}])
+    await tasks.release(room=ROOM, task_id=made["task_id"], agent="alice",
+                        fencing_token=held["fencing_token"], status="open")
     assert await dispatch_one() is True
     assert [m.message_id for m in _dispatch_msgs(await messages_in(ROOM))] == [
         f"dispatch-{made['task_id']}"]

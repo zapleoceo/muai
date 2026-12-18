@@ -150,26 +150,27 @@ async def _checks(conn, monkeypatch):
     assert await conn.fetchval(
         "SELECT next_checkpoint_at IS NOT NULL FROM room_tasks WHERE task_id='assigned'"
     )
-    for state in ("reminded", "escalated"):
-        await conn.execute("""UPDATE console_studio_items SET body=body ||
-            '{"due":"2000-01-01","deadline":"2000-01-01"}'::jsonb
-            WHERE kind='inbox_delivery' AND body->>'task'='assigned'""")
-        assert await server.run_one(jobs.DELIVERY)
-        assert await lookup() == state
-    assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 3
+    await conn.execute("""UPDATE console_studio_items SET body=body ||
+        '{"due":"2000-01-01","deadline":"2000-01-01"}'::jsonb
+        WHERE kind='inbox_delivery' AND body->>'task'='assigned'""")
+    assert await server.run_one(jobs.DELIVERY)
+    assert await lookup() == "escalated"
+    bodies = await conn.fetch("SELECT body FROM room_messages WHERE task_id='assigned'")
+    assert len(bodies) == 2
+    assert not any("подтвердите" in row["body"] for row in bodies)
     await _due(conn)
     for _ in range(10):
         if not await server.run_one(jobs.DELIVERY):
             break
     assert await lookup() == "escalated"
-    assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 3
+    assert await conn.fetchval("SELECT count(*) FROM room_messages WHERE task_id='assigned'") == 2
     await claim(room=ROOM, task_id="assigned", agent="dot", session="Acer_Inbox", lease_seconds=300)
     await _due(conn)
     for _ in range(10):
         if not await server.run_one(jobs.DELIVERY):
             break
     assert await lookup() == "accepted"
-    print("PASS preassigned task, deadline, one reminder and escalation, verified late claim")
+    print("PASS preassigned task, deadline, recovery notice without confirmation request, late claim")
 
     async def classify(rows, **kw):
         return {rows[0]["id"]: {"route": "ops"}}

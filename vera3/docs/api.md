@@ -92,6 +92,8 @@ FastAPI. Two properties are the reason it's one function:
 |---|---|---|---|
 | `/healthz` | GET | none | Liveness |
 | `/search` | POST | `X-Internal-Secret` | Hybrid retrieval + agent loop |
+| `/context/event` | POST | `X-Internal-Secret` | Контекст события без LLM: переписка до него, автор, недавнее, карточки |
+| `/context/transaction` | POST | `X-Internal-Secret` | События-кандидаты к операции банка без LLM |
 
 `/search` requires the same `X-Internal-Secret` header as the gateway,
 checked by brain-search's fail-closed `check_internal_secret()` wrapper over
@@ -138,6 +140,29 @@ Returns `AnswerResponse` with `answer`, `results`, `provider`, `cost_usd`,
 для живого звонка (SIM): полнотекст и смысловой шаг под потолком 2 с (`budget.LIVE`),
 превышение обедняет выдачу вместо ожидания. Иное значение — 422. Подробнее — `brain.md`
 → «Задержка живого поиска».
+
+### `POST /context/event` и `POST /context/transaction` (часть V1 «Офиса с нуля»)
+
+Пакет контекста для агентов (диспетчер Входящих D1, зрение D3, Финансы F5) одним вызовом,
+без LLM и под дедлайном. Контракт — T1 §11 «Контракты».
+
+```json
+{"event_id": 123, "before": 10, "budget_ms": 1500}
+```
+
+→ `{event_id, source, thread:[{event_id, at, author, text}], author:{entity_id, name, role,
+last_contact_at} | null, related:[{event_id, at, source, text}], open_tasks:[task_id],
+owner_actions:[], degraded}`. `before` 0–50 (по умолчанию 10), `budget_ms` 100–5000 (1500).
+`thread` — переписка до события и само событие последним; `related` — до 5 последних событий
+с автором до этого, без уже показанных в `thread`. Нет события — 404.
+
+```json
+{"amount": "1500", "currency": "USD", "at": "2026-12-10T12:00:00Z", "direction": "out",
+ "counterparty_raw": "GRAB*TAXI", "window_days": 3, "limit": 10, "budget_ms": 1500}
+```
+
+→ `{candidates:[{event_id, at, source, match:{amount: "exact"|"amount", date, counterparty},
+score, excerpt}], degraded}`. Скрытое событие для `/context/event` — 404, как в выдаче `/search`. Подробнее — `brain.md` → «API контекста».
 
 ## Dashboard (`vera3-dashboard`, internal port 8000)
 

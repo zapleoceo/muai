@@ -4,6 +4,11 @@ function key(node) {
   return node.dataset?.key ?? (node.nodeName === "OPTION" ? node.value : null);
 }
 
+/** Привести узел к новому дереву на месте: обработчики, фокус и раскрытые блоки остаются. */
+export function patchNode(node, next, studio = false) {
+  sync(node, next, studio);
+}
+
 function sync(node, next, studio) {
   if (node === next) return;
   if (node.nodeType === Node.TEXT_NODE) {

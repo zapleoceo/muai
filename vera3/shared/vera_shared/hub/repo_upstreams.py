@@ -29,7 +29,8 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
             row = HubUpstreamRow(project=spec.project, slug=spec.slug)
             session.add(row)
         for key in ("project", "slug", "title", "transport", "url", "command", "auth_kind",
-                    "auth_header", "enabled", "hint", "timeout_s", "max_concurrency"):
+                    "auth_header", "enabled", "hint", "timeout_s", "max_concurrency",
+                    "category_id", "summary", "direct_for", "cache_ttl_s"):
             setattr(row, key, getattr(spec, key))
         if clear_secret or spec.auth_kind == "none":
             row.secret_enc = None
@@ -43,12 +44,18 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
 
 
 async def set_health(upstream_id: int, health: str, error: str = "",
-                     tool_count: int | None = None) -> None:
+                     tool_count: int | None = None, latency_ms: int | None = None) -> None:
     async with get_session() as session:
         row = await session.get(HubUpstreamRow, upstream_id)
         if row is None:
             return
-        row.health, row.health_error, row.health_at = health, error[:200], utc_naive_now()
+        now = utc_naive_now()
+        row.health, row.health_error, row.health_at = health, error[:200], now
+        if health == "ok":
+            row.last_ok_at = now
+        if latency_ms is not None:
+            row.latency_ms = latency_ms
         if tool_count is not None:
             row.tool_count = tool_count
         await session.commit()
+

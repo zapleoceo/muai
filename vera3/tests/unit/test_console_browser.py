@@ -536,18 +536,19 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
     page, problems = await open_console(chromium, served, 375)
     result = await page.evaluate("""async () => {
       const {kanbanBoard} = await import("./static/js/views/kanban.js");
-      const {draw} = kanbanBoard();
-      const root = document.createElement("div");
       const selected = [];
       const open = (_, p) => selected.push(p.taskId);
+      const kanban = kanbanBoard({open});
+      const root = document.createElement("div");
       const items = Array.from({length:200}, (_, i) => ({
         task_id:String(i), room:"main", title:"Задача " + i, area:"personal",
         state:"in_progress", age_s:30, responsible:"Acer"
       }));
       items.forEach((item, i) => { item.created_at = new Date(1700000000000 + i).toISOString(); });
-      root.append(...draw({work:items}, null, open));
+      root.append(kanban.root);
+      kanban.update({work:items});
       const first = root.querySelector(".kcard");
-      const refresh = () => draw({work:items}, null, open, root);
+      const refresh = () => kanban.update({work:items});
       items.forEach(item => { item.title += " готова"; item.age_s = 120; });
       refresh();
       first.click();

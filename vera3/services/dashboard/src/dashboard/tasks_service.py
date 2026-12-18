@@ -140,6 +140,17 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
                        for r in rows for key in [(r.room, r.task_id)]])
 
 
+async def load_items(keys: list[tuple[str, str]], now: datetime) -> list[TaskItem]:
+    """Только названные задачи — для дельты живых обновлений; пропавшие строки не возвращает."""
+    async with get_session() as s:
+        rows = await tasks_repo.tasks_by_keys(s, keys)
+        amap = await attention_map(s, rows, now)
+        delivery = await load_voice_delivery(s, rows, now)
+        closed = await tasks_repo.closed_times(s, list(delivery))
+    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
+            for r in rows for key in [(r.room, r.task_id)]]
+
+
 async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
     async with get_session() as s:
         rows = await tasks_repo.recent_done_rows(s, since)
