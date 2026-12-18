@@ -583,6 +583,17 @@ processing is paused/paced.
   авторе). Отрывок ±120 знаков вокруг суммы, номера карт, почта и ссылки скрыты.
   Когда появится `event_money` (часть V2), выборка перейдёт на неё.
 
+Код по файлам: маршруты `context_event`, `context_transaction` (`app.py`); формы
+`EventContextQuery`, `EventContext`, `ThreadItem`, `Author`, `Related`, `TransactionQuery`,
+`TransactionContext`, `Candidate`, `Match` (`context/models.py`); `Deadline`
+(`context/deadline.py`); `event_context` (`context/event_context.py`); `load_event`,
+`thread_before`, `author_of` (→ `Person`), `role_to_owner`, `recent_with`, `open_tasks`
+(`context/event_repo.py`); `transaction_context` (`context/tx_context.py`); `Row`,
+`integer_pattern`, `rows_with_amount` (`context/tx_repo.py`); `find_amount`,
+`counterparty_tokens`, `score_row` (`context/tx_match.py`). Окно соседей по источнику —
+`window_for` в `vera_shared/events/neighbours.py`; заголовки письма для дозаполнения —
+`fetch_headers` в `ingestor_gmail/gmail_api.py`.
+
 **Созвоны в поиске.** Триаж ставит всем событиям `voice` `nature=conversation_with_me`
 (`brain_triage/postprocess.py`), и поиск их отбрасывал вместе с разговорами с Верой:
 `kind=call` давал 0 результатов. Теперь `retrieval_filters.NOT_A_WORLD_EVENT`,
