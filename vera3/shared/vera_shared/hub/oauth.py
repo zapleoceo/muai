@@ -41,7 +41,8 @@ async def agent_by_grant(token: str) -> HubAgentRow | None:
         row = await session.get(RoomOAuthGrant, grant_hash(token))
         if not grant_alive(row) or row.kind != "access" or row.actor not in hub_actors():
             return None
-        if json.loads(row.data_json).get("resource") != HUB_RESOURCE:
+        data = json.loads(row.data_json)
+        if data.get("resource") != HUB_RESOURCE or not set(HUB_SCOPES) <= set(data.get("scopes") or []):
             return None
         found = await session.execute(select(HubAgentRow).where(
             HubAgentRow.name == row.actor, HubAgentRow.enabled.is_(True)))

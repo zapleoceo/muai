@@ -91,3 +91,33 @@ async def test_star_agent_sees_every_connector_and_gets_an_oauth_challenge(monke
     assert names == {"sniffer__catalog__search", "personal__telegram__send"}
     assert denied.status_code == 401
     assert HUB_METADATA_PATH in denied.headers["www-authenticate"]
+
+
+@pytest.mark.asyncio
+async def test_grant_needs_the_hub_resource_scope_live_access_and_a_listed_actor(sqlite_db):
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from vera_shared.db.models_room_oauth import RoomOAuthGrant
+    from vera_shared.db.oauth_grants import grant_hash
+
+    await _hub_agent("claude-duet", ["*"])
+    later, past = datetime.now(UTC) + timedelta(hours=1), datetime.now(UTC) - timedelta(minutes=1)
+    cases = {
+        "ok": ("access", "claude-duet", HUB_RESOURCE, HUB_SCOPES, later),
+        "no-scope": ("access", "claude-duet", HUB_RESOURCE, ["room:read"], later),
+        "room-resource": ("access", "claude-duet", "https://dima.veranda.my/mcp", HUB_SCOPES, later),
+        "expired": ("access", "claude-duet", HUB_RESOURCE, HUB_SCOPES, past),
+        "refresh": ("refresh", "claude-duet", HUB_RESOURCE, HUB_SCOPES, later),
+        "unlisted": ("access", "codex", HUB_RESOURCE, HUB_SCOPES, later),
+    }
+    async with get_session() as session:
+        for token, (kind, actor, resource, scopes, expires) in cases.items():
+            session.add(RoomOAuthGrant(
+                token_hash=grant_hash(token), kind=kind, client_id="c", actor=actor,
+                data_json=json.dumps({"resource": resource, "scopes": scopes}),
+                expires_at=expires, family_id="f", source_kind="agent"))
+        await session.commit()
+    assert (await agent_by_grant("ok")).name == "claude-duet"
+    for token in cases.keys() - {"ok"}:
+        assert await agent_by_grant(token) is None, token
