@@ -32,6 +32,12 @@ async def test_upsert_updates_rate_and_quote_time(sqlite_db):
     assert (r["rate"], r["source"], r["stale"], r["gap"]) == ("46", "monobank", False, False) and r["quoted_at"]
 
 
+async def test_late_older_response_does_not_overwrite_newer_quote(sqlite_db):
+    await seed()
+    await fx_repo.upsert([("USD", "UAH", Decimal(1), src.MONOBANK, fresh(hours=2))])
+    assert (await fx_repo.lookup("USD", "UAH"))["rate"] == "45.3"
+
+
 async def test_old_quote_is_flagged_not_updated_instead_of_passed_as_today(sqlite_db):
     await seed(mono_age=timedelta(days=1))
     r = await fx_repo.lookup("USD", "UAH")

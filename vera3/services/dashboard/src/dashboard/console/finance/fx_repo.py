@@ -44,7 +44,8 @@ async def upsert(rows: list[src.Rate]) -> int:
                                             quoted_at=quoted_at, fetched_at=now)
             await s.execute(stmt.on_conflict_do_update(
                 index_elements=["base", "quote", "source"],
-                set_={"rate": stmt.excluded.rate, "quoted_at": stmt.excluded.quoted_at, "fetched_at": now}))
+                set_={"rate": stmt.excluded.rate, "quoted_at": stmt.excluded.quoted_at, "fetched_at": now},
+                where=FxRateRow.quoted_at <= stmt.excluded.quoted_at))  # поздний старый ответ не затирает свежий
         await s.commit()
     return len(rows)
 

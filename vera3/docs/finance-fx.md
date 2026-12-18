@@ -8,6 +8,8 @@
 | `currency-api` | USD/VND и USD/USDT, рыночные (fawazahmed0/currency-api) | дата файла источника |
 | `bybit` | `<монета>/USDT`, последняя цена спота; монеты — `VERA_FX_CRYPTO` | `time` ответа биржи |
 
+Старый ответ источника не затирает более свежую котировку (`upsert` сравнивает `quoted_at`).
+
 Воркер `fx_worker` (в lifespan дашборда) раз в час вызывает `fx_service.collect`; сбой источника не мешает остальным (прежний курс остаётся, но по возрасту котировки получает пометку), повтор через 10 минут.
 
 `GET /console/api/finance/fx?base=USD&quote=UAH` (`fx_api.get_rate`) → `{rate, source, quoted_at, stale, approximate, gap, reason, notes?}`:
