@@ -185,6 +185,16 @@ resets_at: resetsAt, measured_at}`, `limits_source=get_usage`. Если данн
 расходится больше чем на минуту, окно подсвечено. Клиенты v1 и v2 работают как
 раньше, паспорт у них пустой. Тесты: `tests/unit/test_office_passport.py`.
 
+Код паспорта:
+- `vera_shared/office/registry/passport.py`: `Profile`, `UsageReport`, `apply_profile`,
+  `office_report`.
+- SQL: `add_report` и `prune_reports` в `registry_repo.py`.
+- Модель журнала: `OfficeExecutorReportRow`.
+- Типы MCP: `vera_mcp/office_passport_types.py` (`Hardware`, `ModelClaim`,
+  `AccountClaim`, `LimitWindow`, `WorkItem`, `profile_of`, `limits_of`).
+- Показ в Пульте: `dashboard/console/passport_view.py` (`passport_view` →
+  `PassportView` с `LimitView`) и `static/js/shell/accounts.js`.
+
 Сначала обновляется сервер. Уже установленные клиенты без версии продолжают
 работать по протоколу 1. Их заявления об учётке остаются неподтверждёнными.
 При смене учётки нужна новая эпоха через resume. Серверная проверка
