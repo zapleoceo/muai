@@ -204,3 +204,4 @@ async def test_too_many_streams_get_503(sqlite_db, monkeypatch):
 ])
 async def test_parse_cursor(raw, expected):
     assert live.parse_cursor(raw) == expected
+
