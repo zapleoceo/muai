@@ -17,6 +17,7 @@ from dashboard.console.inbox import (
     prefilter,
     repo,
     selection,
+    service,
 )
 from dashboard.console.inbox.policy import Row, classify, signals, visible, work
 from dashboard.console.studio_team import state as st
@@ -61,8 +62,8 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
         ident = row["id"]
         if ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
-        elif skip := prefilter.reason(row):
-            await dispatch.save_decision(ident, "noise", skip)
+        elif prefilter.own_notice(row):
+            await dispatch.save_decision(ident, "noise", prefilter.reason(row))
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
@@ -71,8 +72,10 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
                 waiting += 1
             else:
                 await dispatch.save_decision(ident, **result)
-        elif payments.payment_notice(row):
+        elif payments.payment_notice(row) or prefilter.service_held(row):
             notices.append(row)
+        elif skip := prefilter.reason(row):
+            await dispatch.save_decision(ident, "noise", skip)
         elif ((row["triage"] or {}).get("needs_action") is True or row["nature"] == "my_intent"
               or (row["source"] == "vera_chat" and (row["meta"] or {}).get("private") is True)
               or any(s.get("type") == "task" for s in signals(row))):
@@ -110,7 +113,9 @@ async def tick() -> int:
         for row in notices:
             if (await st.find("inbox", "config") or {}).get("lock") != cfg["lock"]:
                 return 30
-            await dispatch.save_decision(row["id"], **await payments.reconcile_payment(row, chats))
+            verdict = await (service.reconcile(row, chats) if row["source"] == "gmail"
+                             else payments.reconcile_payment(row, chats))
+            await dispatch.save_decision(row["id"], **verdict)
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
                          if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
         for key in ("job", "ids", "batch", "error"):

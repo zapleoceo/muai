@@ -168,6 +168,7 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "author_role": author_role,
             "author_label": author_label,
             "subject": subject,
+            **({"thread_id": thread} if (thread := msg.get("threadId")) else {}),
             "from": from_,
             "to": to_,
             **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),

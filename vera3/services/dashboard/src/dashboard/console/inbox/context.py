@@ -8,7 +8,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.telegram_peer import marked_chat_id
 
 from dashboard.console.areas import load_rules
-from dashboard.console.inbox import repo
+from dashboard.console.inbox import markers, repo
 from dashboard.console.inbox.policy import Row, preview, visible, work
 
 
@@ -80,11 +80,13 @@ async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
         inputs.append({"id": row["id"], "channel": row["source"], "project": row["project"], "reply_to": parent,
                        "signals": [{"type": s.get("type"), "date": s.get("date")}
                                    for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)][:5],
+                       "refs": sorted(markers.references(row))[:5],
                        "at": current.isoformat(), "dialog": dialog, "kind": m.get("chat_type"),
                        "group": m.get("is_group") or m.get("is_channel") or m.get("is_supergroup"),
                        "participant": m.get("owner_participates"), "nature": row["nature"],
                        "summary": title, "excerpt": body[:520], "context": context})
-    previous = [{"id": e["id"], "dialog": threads[thread(e)], "summary": preview(e)[0]}
+    previous = [{"id": e["id"], "dialog": threads[thread(e)], "summary": preview(e)[0],
+                 "refs": sorted(markers.references(e))[:5]}
                 for e in nearby if e["id"] in links and thread(e) in threads][:60]
     rules = load_rules()
     office = {key: value for key, value in (await repo.outstanding()).items()

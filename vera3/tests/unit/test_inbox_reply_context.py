@@ -35,7 +35,7 @@ async def test_reply_in_single_batch_and_replayed_decision(sqlite_db, monkeypatc
     async def decide(**kwargs):
         packet = json.loads(kwargs["messages"][1]["content"])
         packets.append(packet)
-        return json.dumps({"items": [{"id": r["id"], "route": "tech", "same": r["reply_to"] or 0}
+        return json.dumps({"items": [{"id": r["id"], "confidence": 90, "route": "tech", "same": r["reply_to"] or 0}
                                      for r in packet["inputs"]]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", decide)

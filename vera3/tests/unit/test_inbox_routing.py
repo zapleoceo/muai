@@ -34,7 +34,7 @@ async def test_new_non_action_decisions_no_replay_and_no_jira(sqlite_db, monkeyp
 
     async def decide(rows, job):
         assert [r["id"] for r in rows] == [7]
-        return {7: {"route": "research", "brief": "Проверить срок"}}
+        return {7: {"confidence": 90, "route": "research", "brief": "Проверить срок"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()
@@ -157,7 +157,7 @@ async def test_free_private_text_without_flag_bot_excluded_and_delayed_triage(sq
 
     async def decide(rows, job):
         observed.extend(r["id"] for r in rows)
-        return {1: {"route": "tech", "brief": "Проверить проект"}}
+        return {1: {"confidence": 90, "route": "tech", "brief": "Проверить проект"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()

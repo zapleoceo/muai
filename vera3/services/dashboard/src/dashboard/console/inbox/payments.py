@@ -3,26 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import re
-from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import post_message
 from vera_shared.telegram_peer import marked_chat_id
 
-from dashboard.console.inbox import context, repo
+from dashboard.console.inbox import context, markers, repo
 from dashboard.console.inbox.policy import Row, visible, work
 
 _PAID = re.compile(r"\b(?:оплачено|оплачен[аы]?|оплатил[аи]?|перев[её]л[аи]?|"
                    r"оплата (?:прошла|получена|поступила)|плат[её]ж (?:прош[её]л|получен)|"
                    r"paid|payment received|payment successful)\b", re.I)
 _NEGATIVE = re.compile(r"\b(?:не|нет|отмен\w*|ошиб\w*|верну\w*|not|unpaid|failed|cancelled)\b|\?", re.I)
-_INVOICE = re.compile(r"(?:сч[её]т[ау]?|заказ[ау]?|invoice|order)\s*(?:№|#|n[o.]?)?\s*"
-                      r"([a-zа-я0-9-]*\d[a-zа-я0-9-]*)\b", re.I)
-_AMOUNT = re.compile(r"(?<![\d,.])(\d+(?:[ \u00a0]\d{3})*(?:[,.]\d{1,2})?)\s*"
-                     r"(₽|руб(?:ля|лей)?|rub|usd|\$|vnd|₫|eur|€|грн|uah|₴)(?!\w)", re.I)
-_UNITS = {"₽": "rub", "руб": "rub", "рубля": "rub", "рублей": "rub", "$": "usd",
-          "₫": "vnd", "€": "eur", "грн": "uah", "₴": "uah"}
 
 
 def _body(row: Row) -> str:
@@ -31,14 +24,6 @@ def _body(row: Row) -> str:
 
 def payment_notice(row: Row) -> bool:
     return row["source"] == "telegram" and bool(_PAID.search(_body(row)))
-
-
-def _amount(body: str) -> tuple[Decimal, str] | None:
-    pairs = _AMOUNT.findall(body)
-    if len(pairs) != 1:
-        return None
-    number, unit = pairs[0]
-    return Decimal("".join(number.split()).replace(",", ".")), _UNITS.get(unit, unit)
 
 
 async def _matching(row: Row, chats: set[str]) -> dict[str, Row]:
@@ -52,13 +37,13 @@ async def _matching(row: Row, chats: set[str]) -> dict[str, Row]:
                and (peer > 0 or (r["meta"] or {}).get("sender_id") == meta["sender_id"])
                and visible(r) and not work(r, chats) and not payment_notice(r)]
     bindings = await repo.obligation_refs([r["id"] for r in earlier])
-    refs = _INVOICE.findall(_body(row))
+    refs = markers.invoice_refs(_body(row))
     reply = meta.get("reply_to_msg_id")
     matches = {}
     for prior in earlier:
         if reply and (prior["meta"] or {}).get("msg_id") != reply:
             continue
-        if refs and _INVOICE.findall(_body(prior)) != refs:
+        if refs and markers.invoice_refs(_body(prior)) != refs:
             continue
         receipt = prior["receipt"] or {}
         keys = bindings.get(prior["id"], set())
@@ -75,12 +60,12 @@ async def _matching(row: Row, chats: set[str]) -> dict[str, Row]:
 async def reconcile_payment(row: Row, chats: set[str]) -> Row:
     candidates = await _matching(row, chats)
     body = _body(row)
-    refs = _INVOICE.findall(body)
+    refs = markers.invoice_refs(body)
     if len(candidates) != 1:
         return {"decision": "action", "reason": "Сверка оплаты · обязательство не определено однозначно. "
                 "Проверьте вручную, автоматической привязки нет", "review": True}
     key, prior = next(iter(candidates.items()))
-    expected, amount = _amount(_body(prior)), _amount(body)
+    expected, amount = markers.paid_amount(_body(prior)), markers.paid_amount(body)
     certain = bool(expected and amount and expected == amount and amount[0] > 0
                    and not _NEGATIVE.search(body) and len(refs) <= 1)
     if certain:

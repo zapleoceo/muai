@@ -55,7 +55,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
         asked = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], "route": {2: "noise", 6: "memory"}.get(r["id"], "tech")}
+        return json.dumps({"items": [{"id": r["id"], "confidence": 90, "route": {2: "noise", 6: "memory"}.get(r["id"], "tech")}
                                       for r in asked]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
@@ -114,7 +114,7 @@ async def test_invalid_and_grouping(sqlite_db, monkeypatch):
     assert not await st.rows(repo.RECEIPT)
 
     async def choose(rows, job):
-        return {r["id"]: {"route": "reply", "same": 1} for r in rows}
+        return {r["id"]: {"confidence": 90, "route": "reply", "same": 1} for r in rows}
 
     monkeypatch.setattr(dispatch, "decide", choose)
     await dispatch.process(sorted(await repo.events(), key=lambda r: r["id"]))
@@ -146,7 +146,7 @@ async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
         payload = json.loads(kw["messages"][1]["content"])
         assert payload["previous"][0]["id"] == 1
         assert any(m["owner"] for row in payload["inputs"] for m in row["context"])
-        return json.dumps({"items": [{"id": n, "route": "reply", "same": 1, "brief": "Уточнить срок сдачи"}
+        return json.dumps({"items": [{"id": n, "confidence": 90, "route": "reply", "same": 1, "brief": "Уточнить срок сдачи"}
                                       for n in (2, 5)]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
@@ -166,7 +166,7 @@ async def test_switch_off_while_waiting(sqlite_db, monkeypatch):
 
     async def choose(rows, job):
         await worker.configure(False)
-        return {1: {"route": "tech"}}
+        return {1: {"confidence": 90, "route": "tech"}}
 
     monkeypatch.setattr(dispatch, "decide", choose)
     await worker.configure(True)
