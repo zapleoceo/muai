@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from dashboard.auth import COOKIE_NAME, is_owner_session, require_owner
+from dashboard.console import direct_login
 from dashboard.csrf import same_origin_or_403
 from dashboard.render import esc
 from dashboard.source_registry import resolve_source
@@ -43,10 +44,12 @@ async def connector_start(key: str, request: Request):
     if not src.connect_url:
         return HTMLResponse("Нет формы подключения", status_code=404)
     if not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        login_href = (direct_login.dashboard_login_url(f"/sources/{src.key}/connect")
+                      if direct_login.login_hosts() else "/login")
         return HTMLResponse(standalone_html("Вход в дашборд", f"""
           <h1>Подключение {esc(src.title)}</h1>
           <p>Войдите в дашборд Веры в новой вкладке. Вернитесь сюда и нажмите «Продолжить».</p>
-          <a href="/login" target="_blank" rel="noreferrer">Войти в дашборд</a>
+          <a href="{esc(login_href)}" target="_blank" rel="noreferrer">Войти в дашборд</a>
           <a href="/sources/{esc(src.key)}/connect">Продолжить</a>
         """), headers={"Cache-Control": "no-store"})
     return RedirectResponse(src.connect_url, status_code=303, headers={"Cache-Control": "no-store"})

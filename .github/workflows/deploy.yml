@@ -249,7 +249,7 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-        run: pytest tests/unit/test_console_browser.py tests/unit/test_console_gestures.py tests/unit/test_inbox_media_browser.py -q
+        run: pytest tests/unit/test_console_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_inbox_media_browser.py -q
 
   # ─── 4. Build gate ───────────────────────────────────────────────────────
   # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
