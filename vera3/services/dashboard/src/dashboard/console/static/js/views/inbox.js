@@ -156,7 +156,11 @@ export function inboxView(root, ctx) {
       if (background && JSON.stringify(data) === JSON.stringify(result)) return;
       data = result;
       renderedQuery = query;
+      const scroller = background ? root.closest(".content") : null;
+      const top = scroller?.scrollTop;
       draw();
+      // Frame updates must not scroll the window when a row changes its height.
+      if (scroller && scroller.scrollTop !== top) scroller.scrollTop = top;
     } catch (err) {
       if (current !== sequence) return;
       if (background) return false;

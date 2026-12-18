@@ -69,10 +69,12 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     before = await content.evaluate("el => el.scrollTop")
     assert before > 0
     title = "После события"
-    await search.press("End")
+    await search.evaluate("el => el.focus({preventScroll:true})")
+    assert await content.evaluate("el => el.scrollTop") == before
     await page.evaluate("emit('change', 2)")
     await inbox_view.locator(".inbox-subject", has_text="После события").wait_for()
     assert await search.input_value() == "письмо"
+    assert await search.evaluate("el => el === document.activeElement")
     assert await inbox_view.locator('[data-filter="action"]').get_attribute("aria-pressed") == "true"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
     assert not problems
