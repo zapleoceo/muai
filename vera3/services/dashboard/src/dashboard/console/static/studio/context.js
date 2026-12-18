@@ -1,7 +1,7 @@
 /** Связка модулей Vera Studio со столом: кэш запросов `api/studio/*`, штат, карточка запуска,
  * черновик задачи и тихое обновление окон Брокера, Веры и Агентов (Офис обновляет поток `live.js`). */
 import { style } from "../js/apps.js";
-import { invalidate } from "../js/store.js";
+import { forget, invalidate, sharedRead } from "../js/store.js";
 import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, toast } from "./ui.js";
 
@@ -27,6 +27,8 @@ function schedulerEnabled(team, settings) {
 export function studioContext(desk, { task }) {
   const cache = new Map();
   function load(path) {
+    const shared = sharedRead(path);
+    if (shared) return shared;
     const rec = cache.get(path);
     if (rec && Date.now() - rec.time < (path === "studio/models" ? 90000 : 14000)) return rec.value;
     const value = api(path).catch((err) => {
@@ -96,7 +98,7 @@ export function studioContext(desk, { task }) {
     if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
     if (id === "team") {
       cache.delete("studio/team");
-      if (w.section === "org") cache.delete("queue?tab=active");
+      if (w.section === "org") forget("active");
     }
     if (id === "broker") cache.delete("studio/jobs");
     w.refreshing = true;

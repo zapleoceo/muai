@@ -1,28 +1,29 @@
-/** Общие чтения одного поколения. Устаревший ответ не заполняет новый кэш. */
+/** Общие чтения без хранения: одинаковый GET в полёте отдаёт один промис, а после ответа
+ * (или отказа) запись удаляется — следующий читатель всегда идёт на сервер. */
 import { api } from "./api.js";
 import { GROUPS, statusOf } from "./ui.js";
 
-const FRESH_MS = 5000;
 const reads = new Map();
 
 function read(key, load) {
   const current = reads.get(key);
-  if (current && Date.now() < current.until) return current.promise;
-  const entry = { until: Infinity };
-  entry.promise = load().then((data) => {
-    entry.until = Date.now() + FRESH_MS;
-    return data;
-  }, (error) => {
-    if (reads.get(key) === entry) reads.delete(key);
-    throw error;
+  if (current) return current;
+  const promise = load().finally(() => {
+    if (reads.get(key) === promise) reads.delete(key);
   });
-  reads.set(key, entry);
-  return entry.promise;
+  reads.set(key, promise);
+  return promise;
 }
 
 export const invalidate = () => reads.clear();
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
+
+/** Пути `api/*`, которые окна Studio (`studio/context.js`) читают через общий `read`:
+ * одинаковый GET, пока он в полёте, отдаёт один и тот же промис. */
+const SHARED = { "queue?tab=active": activeQueue, overview: overviewData };
+export const sharedRead = (path) => SHARED[path]?.();
+export const forget = (key) => reads.delete(key);
 export const daySla = () => read("sla", () => api.sla(1));
 
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */

@@ -1769,6 +1769,96 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         await page.context.close()
 
 
+
+async def test_summary_and_studio_share_reads_refresh_on_change_and_retry_after_failure(served, chromium):
+    """Сводка, нижняя панель и окно Studio делят чтение очереди и обзора, пока оно в полёте:
+    один GET на каждый; законченное чтение не хранится; после сбоя одного GET — повтор."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": WIDTHS[1280]},
+                                         reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(),
+                                "url": served}])
+    await context.route(re.compile(r"/console/api/studio/"), studio_api)
+    hits = {"queue": 0, "overview": 0, "failed": 0}
+    gate = asyncio.Event()
+    fail = {"next": False}
+
+    async def count(route) -> None:
+        url = route.request.url
+        key = ("queue" if re.search(r"/console/api/queue\?tab=active$", url)
+               else "overview" if re.search(r"/console/api/overview$", url) else None)
+        if key is None:
+            await route.continue_()
+            return
+        hits[key] += 1
+        # первые ответы держим, пока не откроются и сводка, и окно Studio: все читатели в полёте
+        await gate.wait()
+        if key == "queue" and fail["next"]:
+            fail["next"] = False
+            hits["failed"] += 1
+            await route.fulfill(status=503, json={"detail": "сбой"})
+            return
+        await route.continue_()
+
+    await context.route(re.compile(r"/console/api/(queue|overview)"), count)
+    page = await context.new_page()
+    page.set_default_timeout(11000)
+    try:
+        await page.goto(f"{served}/console/#summary")
+        await page.locator("#dock [data-id='team']").wait_for()
+        await go(page, "team", "org")
+        await page.wait_for_timeout(300)
+        await go(page, "team", "people")
+        await page.wait_for_timeout(300)
+        assert hits == {"queue": 1, "overview": 1, "failed": 0}
+        gate.set()
+        people = window(page, "team").locator('[data-studio-section="people"]')
+        await people.get_by_placeholder("Найти исполнителя или задачу").wait_for()
+        await go(page, "office", "summary")
+        await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+
+        # законченное чтение не хранится: каждое следующее идёт на сервер, без срока свежести
+        before = dict(hits)
+        await page.evaluate("""async () => {
+          const store = await import("./static/js/store.js");
+          // первое чтение может присоединиться к фоновому GET в полёте, следующие — уже нет
+          await store.activeQueue();
+          await store.sharedRead("queue?tab=active");
+          await store.activeQueue();
+          await store.overviewData();
+          await store.overviewData();
+        }""")
+        assert hits["queue"] >= before["queue"] + 2 and hits["overview"] >= before["overview"] + 1
+
+        await go(page, "team", "org")
+        org = window(page, "team").locator(".content")
+        await org.get_by_role("heading", name="Структура по проектам").wait_for()
+        # фокус на вкладке окна останавливает тихое обновление Studio — как у владельца, который ушёл
+        await page.evaluate("document.activeElement?.blur()")
+        await tasks.claim(room="main", task_id="T-shared", agent="codex", lease_seconds=900,
+                          title="Свежая карточка")
+        await org.get_by_text("Свежая карточка").wait_for(timeout=20000)
+        assert hits["queue"] >= 2
+
+        # один GET падает: отказ не остаётся в общем чтении, следующий читатель идёт на сервер
+        fail["next"] = True
+        before = hits["queue"]
+        rejected = await page.evaluate("""async () => {
+          const store = await import("./static/js/store.js");
+          store.invalidate();
+          const failed = await store.sharedRead("queue?tab=active").then(() => false, () => true);
+          const again = await store.activeQueue();
+          return [failed, again.items.some(i => i.task_id === "T-shared")];
+        }""")
+        assert rejected == [True, True]
+        assert hits["failed"] == 1 and hits["queue"] >= before + 2
+
+        await tasks.claim(room="main", task_id="T-after", agent="codex", lease_seconds=900,
+                          title="После сбоя")
+        await org.get_by_text("После сбоя").wait_for(timeout=20000)
+    finally:
+        await context.close()
+
+
 async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     await page.locator("#bar [data-live-status][data-state='online']").wait_for()
@@ -1779,7 +1869,9 @@ async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chr
     card = board.locator("[data-task='T-lease']")
     await card.wait_for(timeout=15000)
     assert await card.get_attribute("title") == "в работе"
-    await page.wait_for_timeout(1000)
+    # карточка могла прийти первой отрисовкой раньше change от захвата: даём ему (цикл потока 2 с
+    # и склейка) пройти, иначе его чтение попадёт в окно продлений — кэша, который его скрывал, нет
+    await page.wait_for_timeout(3000)
     reads: list[str] = []
     page.on("request", lambda r: reads.append(r.url) if "/api/queue" in r.url else None)
     for _ in range(3):
