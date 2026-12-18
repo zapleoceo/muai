@@ -279,3 +279,34 @@ async def test_batch_reference_only_within_the_same_dialog(sqlite_db, monkeypatc
     got = {n: await st.find(repo.RECEIPT, str(n)) for n in (1, 2, 3)}
     assert got[1]["task_id"] == got[2]["task_id"] == "vera-inbox-1"
     assert got[3]["review"] and not got[3]["task_id"]
+
+
+async def test_owner_rules_reach_agent_and_work_message_makes_no_card(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, "Коллеги из школы просят поправить сборку релиза до пятницы (рабочий чат команды)", chat_id=7, chat_type="user"))
+    prompts = []
+
+    async def ask(**kw):
+        prompts.append(kw["messages"][0]["content"])
+        rule_applies = "SinOS и IT STEP" in prompts[-1]
+        inputs = json.loads(kw["messages"][1]["content"])["inputs"]
+        item = {"action": "memory", "reason": "по правилу владельца"} if rule_applies else {
+            "action": "new_task", "route": "tech", "brief": "Поправить сборку", "reason": "поручение"}
+        return json.dumps({"items": [{"id": r["id"], **item} for r in inputs]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    assert dispatch.DEFAULT_RULES in await dispatch.owner_rules()
+    await worker.tick()
+    assert dispatch.DEFAULT_RULES in prompts[0]
+    [got] = await st.rows(repo.RECEIPT)
+    assert got["decision"] == "memory" and not got.get("task_id")
+    async with sqlite_db() as db:
+        assert not list(await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id == "vera-inbox-1")))
+    assert (await feed.inbox("", "", "", ""))["items"][0]["id"] == "1"
+
+
+async def test_owner_rules_are_editable_at_runtime(sqlite_db, monkeypatch):
+    monkeypatch.setenv("INBOX_OWNER_RULES", "из окружения")
+    assert await dispatch.owner_rules() == "из окружения"
+    await dispatch.set_owner_rules("  Новое правило  ")
+    assert await dispatch.owner_rules() == "Новое правило"
