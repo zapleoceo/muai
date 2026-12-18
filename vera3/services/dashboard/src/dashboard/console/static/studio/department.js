@@ -1,5 +1,6 @@
 /** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "./ui.js";
+import {touched} from "../js/preserve.js";
 import {dispatch} from "./department-journal.js";
 import {libraryView} from "./department-library.js";
 export {toolPanel} from "./department-library.js";
@@ -67,7 +68,7 @@ function eventFields(data, row = {}, schedule = false) {
     const kinds = data.subscriptions[source.value] || [];
     suggestions.hidden = !kinds.length;
     suggestions.replaceChildren(sub("События по подписке"), ...kinds.map(k =>
-      button(eventName(k), () => { kind.value = k; kind.focus(); }, "chip")));
+      button(eventName(k), () => { kind.value = k; touched(kind); kind.focus(); }, "chip")));
   }
   source.onchange = () => { kind.value = ""; update(); };
   update();

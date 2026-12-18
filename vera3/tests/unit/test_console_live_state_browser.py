@@ -155,3 +155,95 @@ async def test_preserve_helper_restores_user_state_after_rerender(served, chromi
                       "open": True, "pick": "b"}
     assert not problems
     await context.close()
+
+
+RECORDS = """(html) => {
+  document.getElementById('probe')?.remove();
+  const root = document.createElement('div');
+  root.id = 'probe';
+  root.innerHTML = html;
+  document.body.append(root);
+}"""
+RERENDER = """async (html) => {
+  const { preserve } = await import('./static/js/preserve.js');
+  preserve(probe, () => { probe.innerHTML = html; });
+  return Object.fromEntries([...probe.querySelectorAll('input, select')].map(
+    (el) => [el.closest('li')?.dataset.key ?? el.id ?? el.name, el.value]));
+}"""
+
+
+def rows(keys, tag="li", attr=' data-key="{k}"'):
+    return "<ul>" + "".join(f"<{tag}{attr.format(k=k)}><input aria-label=\"Заметка\"></{tag}>" for k in keys) + "</ul>"
+
+
+async def probe_page(chromium, served):
+    context, page, problems = await new_page(chromium, served, 1280)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    await page.goto(f"{served}/console/#inbox")
+    return context, page, problems
+
+
+async def test_state_follows_record_id_and_never_moves_to_neighbour(served, chromium):
+    context, page, problems = await probe_page(chromium, served)
+    await page.evaluate(RECORDS, rows(["A", "B", "C"]))
+    await page.locator("#probe li[data-key=B] input").fill("правка B")
+    # Записи переставлены: правка остаётся у B.
+    assert await page.evaluate(RERENDER, rows(["C", "B", "A"])) == {"C": "", "B": "правка B", "A": ""}
+    # Редактируемая запись удалена: правка не переходит к соседней.
+    assert await page.evaluate(RERENDER, rows(["A", "C"])) == {"A": "", "C": ""}
+    assert not problems
+    await context.close()
+
+
+async def test_records_without_stable_key_get_no_state(served, chromium):
+    context, page, problems = await probe_page(chromium, served)
+    await page.evaluate(RECORDS, rows(["A", "B", "C"], attr=""))
+    await page.locator("#probe li >> nth=1").locator("input").fill("правка")
+    await page.locator("#probe li >> nth=1").locator("input").focus()
+    result = await page.evaluate(RERENDER, rows(["C", "B"], attr=""))
+    assert set(result.values()) == {""}
+    assert await page.evaluate("document.activeElement === document.body")
+    assert not problems
+    await context.close()
+
+
+async def test_select_and_untouched_fields_take_new_server_values(served, chromium):
+    context, page, problems = await probe_page(chromium, served)
+    select = '<select id="pick">{}</select>'
+    option = '<option value="{0}">{0}</option>'
+    await page.evaluate(RECORDS, select.format(option.format("a") + option.format("b"))
+                        + '<input id="server" value="1"><input id="mine"><input id="pass" type="password">')
+    await page.locator("#pick").select_option("b")
+    await page.locator("#mine").fill("моё")
+    await page.locator("#pass").fill("секрет")
+    result = await page.evaluate(RERENDER, select.format(option.format("a") + option.format("c"))
+                                 + '<input id="server" value="2"><input id="mine"><input id="pass" type="password">')
+    # Выбранного варианта нет: остаётся значение нового дерева. Нетронутое поле получает данные сервера.
+    assert result == {"pick": "a", "server": "2", "mine": "моё", "pass": ""}
+    assert not problems
+    await context.close()
+
+
+async def test_finance_background_error_keeps_last_data(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    await page.clock.install()
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    await page.goto(f"{served}/console/#finance")
+    pane = browser.window(page, "finance").locator(".fin-page")
+    await pane.get_by_text("Обзор", exact=True).wait_for()
+    await page.evaluate("emit('hello', 1)")
+    heading = pane.get_by_role("heading", name="Финансы")
+    await heading.wait_for()
+
+    async def fail(route):
+        await route.fulfill(status=500, json={"detail": "Сбой фонового чтения"})
+
+    await page.route(re.compile(r"/console/api/finance\?month="), fail)
+    await page.clock.run_for(130000)
+    await page.evaluate("emit('change', 2)")
+    await page.clock.run_for(1000)
+    await pane.locator(".fin-warning", has_text="Сбой фонового чтения").wait_for()
+    await heading.wait_for()
+    assert await pane.get_by_text("Обзор", exact=True).count()
+    assert not await pane.get_by_text("Загружаем финансы…").count()
+    await context.close()

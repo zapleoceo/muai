@@ -213,9 +213,9 @@ export function desktop({ render, mount, onChange }) {
       // если он не изменился или содержит локальные значения.
       if (current.isEqualNode(next)) return;
       // Значения полей и прокрутка возвращаются в новое дерево; фильтры пересчитываются через oninput.
-      preserve(current, () => current.replaceChildren(...next.childNodes), { fields: "all", fire: true });
+      preserve(current, () => current.replaceChildren(...next.childNodes), { fire: true });
     } else {
-      preserve(current, () => patchChildren(w.rendered, [next], true), { fields: "all" });
+      preserve(current, () => patchChildren(w.rendered, [next], true));
     }
   }
 

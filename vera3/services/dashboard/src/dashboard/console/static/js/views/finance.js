@@ -305,7 +305,7 @@ export function financeView(root,ctx) {
       r.settled ? "Исполнено "+date(r.settled) : late ? "Просрочено" : due ? "Ожидается" : ""].filter(Boolean).join(" · ");
     const label=div("line",div("label",bold(r.title),h("small",{},detail)),
       div("value",money(r.amount,r.currency),r.target_amount && h("small",{},"→ "+r.target+" · "+money(r.target_amount,r.target_currency))));
-    return btn(label,()=>edit(r,draft),"fin-entry"+(late?" fin-late":""),{"data-kind":r.kind});
+    return btn(label,()=>edit(r,draft),"fin-entry"+(late?" fin-late":""),{"data-kind":r.kind,"data-key":r.id==null?null:String(r.id)});
   }
   const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
   function review() {
@@ -598,7 +598,10 @@ export function financeView(root,ctx) {
         broker=b;repaint();
       }
     } catch(err) {
-      if(seq===generation&&!background)page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
+      if(seq!==generation)return;
+      // Фоновая ошибка не стирает последние данные: предупреждение ложится сверху до следующего чтения.
+      if(background){page.querySelector(":scope > .fin-warning.fin-background")?.remove();page.prepend(div("warning fin-background",err.message));}
+      else page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
     }
   }
   const resume=()=>{
