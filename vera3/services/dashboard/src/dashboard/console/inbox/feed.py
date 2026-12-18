@@ -24,7 +24,7 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.queue_view import queue_item
 from dashboard.console.studio_team import state as st
-from dashboard.tasks_service import load_tabs
+from dashboard.tasks_board import load_board_shared
 
 PAGE = 30
 STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
@@ -67,7 +67,7 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
 
 
 async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict]:
-    tabs = await load_tabs(now)
+    tabs = (await load_board_shared(now)).tabs
     decisions = await repo.direct_decisions()
     rows, lookup = [], {}
     for tab in ("me", "work", "done"):

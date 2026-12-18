@@ -174,7 +174,7 @@ def test_detail_event_without_via_shows_agent_only():
 def test_delivery_flag_is_work_for_a_day_from_the_close_event_then_done():
     from dashboard.console.queue_view import _actions
     from dashboard.office_voice_delivery import CHECK, SENDING, VOICE_STATUS_TEXT
-    from dashboard.tasks_service import DELIVERY_CHECK_WINDOW, _task_item
+    from dashboard.tasks_service import DELIVERY_CHECK_WINDOW, task_item
     # правка метаданных после закрытия сдвигает updated_at, но не время закрытия
     row = make_row(status="done", lease_holder=None, lease_until=None, updated_at=NOW)
     edge = NOW - DELIVERY_CHECK_WINDOW
@@ -183,7 +183,7 @@ def test_delivery_flag_is_work_for_a_day_from_the_close_event_then_done():
              (None, "done"))
     for phase in (CHECK, SENDING):
         for closed_at, tab in cases:
-            it = _task_item(row, attention(row, NOW), phase, NOW, closed_at)
+            it = task_item(row, attention(row, NOW), phase, NOW, closed_at)
             assert classify(it.attention) == tab, (phase, closed_at)
             assert it.attention.label_ru == VOICE_STATUS_TEXT[phase]
             assert it.attention.state != "needs_owner"

@@ -1,7 +1,7 @@
 """Очередь и карточка: сериализация того, что уже считают сервисы `/tasks`."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from vera_shared.db.engine import get_session
@@ -23,18 +23,17 @@ from dashboard.console.contracts import (
     QueueView,
     TaskCard,
 )
+from dashboard.tasks_board import DONE_WINDOW, load_board_shared
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
     TaskItem,
     load_detail,
-    load_recent_done,
-    load_tabs,
 )
 
 DONE_LIMIT = 100
 # «закрыто за сутки» на сводке: то же окно, что у клиента (state done, state_since за 24 ч)
-DONE_DAY = timedelta(hours=24)
+DONE_DAY = DONE_WINDOW
 
 
 def _text(value: str | None) -> str | None:
@@ -76,8 +75,8 @@ async def queue_view(tab: str, now: datetime | None = None,
         return ((project is None or (item.row.project or "") == project)
                 and (area is None or area_of(item.row, rules) == area))
 
-    tabs = await load_tabs(now)
-    recent_done = await load_recent_done(now, now - DONE_DAY)
+    board = await load_board_shared(now)
+    tabs, recent_done = board.tabs, board.recent_done
     if area is not None or project is not None:
         tabs = {k: [i for i in v if matches(i)] for k, v in tabs.items()}
         recent_done = [i for i in recent_done if matches(i)]

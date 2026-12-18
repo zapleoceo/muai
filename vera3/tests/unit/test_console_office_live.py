@@ -70,14 +70,14 @@ async def test_active_tab_includes_both_owner_and_work_in_one_read(sqlite_db, mo
     from dashboard.console import queue_view
 
     await seed_tasks()
-    original = queue_view.load_tabs
+    original = queue_view.load_board_shared
     calls = []
 
-    async def tabs(now):
+    async def board(now):
         calls.append(now)
         return await original(now)
 
-    monkeypatch.setattr(queue_view, "load_tabs", tabs)
+    monkeypatch.setattr(queue_view, "load_board_shared", board)
     async with client(console_app()) as c:
         data = (await c.get("/console/api/queue?tab=active")).json()
     assert len(calls) == 1

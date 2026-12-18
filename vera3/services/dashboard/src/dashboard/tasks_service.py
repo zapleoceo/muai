@@ -14,7 +14,6 @@ from vera_shared.room.attention import (
     RECOVERY_HOLD,
     WAITING,
     Attention,
-    attention,
 )
 from vera_shared.room.intervals import Segment, build_segments
 from vera_shared.room.question_view import load_questions
@@ -53,7 +52,7 @@ class TaskItem:
     voice_delivery: str | None = None
 
 
-def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
+def task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
                now: datetime | None = None, closed_at: datetime | None = None) -> TaskItem:
     """Идущая или неподтверждённая доставка результата — признак в «В работе», а не дело
     владельца (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW`
@@ -136,17 +135,8 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
         amap = await attention_map(s, rows, now)
         delivery = await load_voice_delivery(s, rows, now)
         closed = await tasks_repo.closed_times(s, list(delivery))
-    return split_tabs([_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
+    return split_tabs([task_item(r, amap[key], delivery.get(key), now, closed.get(key))
                        for r in rows for key in [(r.room, r.task_id)]])
-
-
-async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
-    async with get_session() as s:
-        rows = await tasks_repo.recent_done_rows(s, since)
-        delivery = await load_voice_delivery(s, rows, now)
-        closed = await tasks_repo.closed_times(s, list(delivery))
-    return [_task_item(r, attention(r, now), delivery.get(key), now, closed.get(key))
-            for r in rows for key in [(r.room, r.task_id)]]
 
 
 async def load_detail(room: str, task_id: str, now: datetime | None = None,
@@ -162,7 +152,7 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None,
         delivery = await load_voice_delivery(s, [row], now)
         closed = await tasks_repo.closed_times(s, list(delivery))
     key = (row.room, row.task_id)
-    return _task_item(row, amap[key], delivery.get(key), now, closed.get(key)), events, qs
+    return task_item(row, amap[key], delivery.get(key), now, closed.get(key)), events, qs
 
 
 async def submit_answer(room: str, task_id: str, qid: int, text: str,
