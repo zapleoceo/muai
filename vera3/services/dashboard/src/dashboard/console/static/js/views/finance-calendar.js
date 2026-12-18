@@ -36,6 +36,8 @@ export function financeCalendar({data, forecast, edit, add, currency}) {
     .map(r=>[[r.id,r.day].join(":"),r])).values()].sort((a,b)=>a.day.localeCompare(b.day));
   const hasForecast = forecast?.month===month && Array.isArray(forecast.incomes);
   const incomes = hasForecast ? forecast.incomes.filter(matches) : [];
+  const nightlyDay = hasForecast && /^\d{4}-\d{2}-\d{2}$/.test(forecast.nightly_as_of_day)
+    && forecast.nightly_as_of_day.slice(0,7)===month ? forecast.nightly_as_of_day : null;
   const grid = div("calendar",...["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(day=>h("small",{},day)));
   const details = div("block");
   const buttons = [];
@@ -60,7 +62,8 @@ export function financeCalendar({data, forecast, edit, add, currency}) {
       ...visible.map(incomeLine),
       ...(!visible.length ? [note(hasForecast ? "Подтверждённых поступлений и прогнозов нет." :
         "Прогноз пока недоступен. Платежи показаны из журнала.")] : []),
-      ...(hasForecast ? [note("Пересчитано по журналу на "+date(forecast.as_of_day)+". Прогноз не считается поступлением.")] : []),
+      ...(hasForecast ? [note("Текущий прогноз по журналу на "+date(forecast.as_of_day)+". Прогноз не считается поступлением.")] : []),
+      ...(nightlyDay ? [note("Ночной пересчёт подтверждён · "+date(nightlyDay))] : []),
     );
   }
   for (let i=0;i<first;i++) grid.append(h("span"));

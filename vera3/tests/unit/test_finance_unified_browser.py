@@ -84,3 +84,25 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         assert not errors
     finally:
         await page.context.close()
+
+
+
+@pytest.mark.asyncio
+async def test_finance_calendar_marks_only_same_month_nightly_snapshot(served, chromium):
+    month = ledger.today().isoformat()[:7]
+    await st.put("finance_calendar_snapshot", "latest", {"month": "2000-01", "as_of_day": "2000-01-02"})
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.get_by_text("Текущий прогноз по журналу", exact=False).wait_for()
+        marker = view.get_by_text("Ночной пересчёт подтверждён", exact=False)
+        assert await marker.count() == 0
+        stamp = month + "-01"
+        await st.put("finance_calendar_snapshot", "latest", {"month": month, "as_of_day": stamp})
+        await view.get_by_role("button", name="Обновить финансы", exact=True).click()
+        await marker.wait_for()
+        assert await marker.inner_text() == "Ночной пересчёт подтверждён · " + ".".join(reversed(stamp.split("-")))
+        assert not errors
+    finally:
+        await page.context.close()
