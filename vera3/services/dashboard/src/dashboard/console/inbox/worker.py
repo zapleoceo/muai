@@ -9,17 +9,8 @@ from uuid import uuid4
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import (
-    ci,
-    context,
-    dispatch,
-    payments,
-    prefilter,
-    repo,
-    selection,
-    service,
-)
-from dashboard.console.inbox.policy import Row, classify, signals, visible, work
+from dashboard.console.inbox import ci, context, dispatch, repo, selection
+from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -51,7 +42,7 @@ async def _reserve() -> Row | None:
         return await st.put("inbox", "config", {**cfg, "lock": uuid4().hex, "until": until})
 
 
-async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row]:
+async def _candidates(cfg: Row, chats: set[str]) -> list[Row]:
     since = datetime.fromisoformat(cfg["since"])
     pool = await repo.events(since=since, dispatch=True, unified_since=datetime.fromisoformat(cfg["unified_since"]))
     personal = [r for r in reversed(pool) if visible(r) and not work(r, chats)]
@@ -62,8 +53,6 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
         ident = row["id"]
         if ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
-        elif prefilter.own_notice(row):
-            await dispatch.save_decision(ident, "noise", prefilter.reason(row))
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
@@ -72,17 +61,9 @@ async def _candidates(cfg: Row, chats: set[str], notices: list[Row]) -> list[Row
                 waiting += 1
             else:
                 await dispatch.save_decision(ident, **result)
-        elif payments.payment_notice(row) or prefilter.service_held(row):
-            notices.append(row)
-        elif skip := prefilter.reason(row):
-            await dispatch.save_decision(ident, "noise", skip)
-        elif ((row["triage"] or {}).get("needs_action") is True or row["nature"] == "my_intent"
-              or (row["source"] == "vera_chat" and (row["meta"] or {}).get("private") is True)
-              or any(s.get("type") == "task" for s in signals(row))):
-            rows.append(row)
         else:
-            label, reason = classify({**row, "receipt": None}, chats)
-            await dispatch.save_decision(ident, label, reason)
+            # Каждое входящее читает агент-диспетчер и сам решает, что с ним делать.
+            rows.append(row)
     cfg["pending"] = len(rows) + waiting
     if cfg.get("ids"):
         by_id = {r["id"]: r for r in rows}
@@ -101,19 +82,15 @@ async def tick() -> int:
     if not cfg:
         return 30
     delay = 30
+    rows: list[Row] = []
     try:
-        notices: list[Row] = []
         chats = await repo.work_chats()
-        rows = await _candidates(cfg, chats, notices)
+        rows = await _candidates(cfg, chats)
         if rows:
             cfg["ids"] = [r["id"] for r in rows]
             await dispatch.process(rows, cfg.get("job"), cfg["lock"])
             cfg["pending"] -= len(rows)
             delay = 2
-        for row in notices:
-            if (await st.find("inbox", "config") or {}).get("lock") != cfg["lock"]:
-                return 30
-            await dispatch.save_decision(row["id"], **await service.settle(row, chats))
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
                          if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
         for key in ("job", "ids", "batch", "error"):
@@ -127,6 +104,9 @@ async def tick() -> int:
                    batch=max(1, cfg.get("batch", BATCH) // 2))
         log.warning("inbox dispatch: %s", type(exc).__name__)
         delay = 60
+        # Входящее не пропадает: до ответа агента оно видно во Входящих как ожидающее разбора.
+        for row in rows:
+            await dispatch.save_decision(row["id"], "pending", "Агент-диспетчер недоступен · повтор разбора через минуту")
     async with st.atomic():
         latest = await st.find("inbox", "config")
         if latest and latest.get("lock") == cfg.get("lock"):

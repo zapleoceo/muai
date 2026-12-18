@@ -35,7 +35,8 @@ async def test_reply_in_single_batch_and_replayed_decision(sqlite_db, monkeypatc
     async def decide(**kwargs):
         packet = json.loads(kwargs["messages"][1]["content"])
         packets.append(packet)
-        return json.dumps({"items": [{"id": r["id"], "confidence": 90, "route": "tech", "same": r["reply_to"] or 0}
+        return json.dumps({"items": [{"id": r["id"], "action": "fact_to_card", "card": r["reply_to"]} if r["reply_to"]
+                                     else {"id": r["id"], "action": "new_task", "route": "tech"}
                                      for r in packet["inputs"]]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", decide)
@@ -43,7 +44,7 @@ async def test_reply_in_single_batch_and_replayed_decision(sqlite_db, monkeypatc
     await worker.tick()
     assert len(packets) == 1
     assert [(r["id"], r["reply_to"]) for r in packets[0]["inputs"]] == [(11, None), (12, 11)]
-    assert not packets[0]["previous"] and not any(r["context"] for r in packets[0]["inputs"])
+    assert not any(r["context"] for r in packets[0]["inputs"])
     await dispatch.process(list(reversed(await repo.events())))
     assert await dispatch.enqueue(12) == await dispatch.enqueue(11)
     assert {r["id"]: r["task_id"] for r in await st.rows(repo.RECEIPT)} == {

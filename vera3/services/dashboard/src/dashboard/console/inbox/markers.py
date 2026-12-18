@@ -1,6 +1,10 @@
-"""Проверяемые опоры в тексте: номера заказов и счетов, суммы, признак служебного сообщения."""
+"""Подсказки агенту-диспетчеру: новый текст без цитаты, номера и суммы, кто отправитель.
+
+Здесь ничего не решается. Всё найденное уходит агенту как контекст, решение принимает он.
+"""
 from __future__ import annotations
 
+import os
 import re
 from decimal import Decimal
 
@@ -10,19 +14,16 @@ from dashboard.console.inbox.policy import Row
 
 _INVOICE = re.compile(r"(?:сч[её]т[ау]?|заказ[ау]?|invoice|order)\s*(?:№|#|n[o.]?)?\s*"
                       r"([a-zа-я0-9-]*\d[a-zа-я0-9-]*)\b", re.I)
-_AMOUNT = re.compile(r"(?<![\d,.])(\d+(?:[ \u00a0]\d{3})*(?:[,.]\d{1,2})?)\s*"
+_AMOUNT = re.compile(r"(?<![\d,.])(\d+(?:[  ]\d{3})*(?:[,.]\d{1,2})?)\s*"
                      r"(₽|руб(?:ля|лей)?|rub|usd|\$|vnd|₫|eur|€|грн|uah|₴)(?!\w)", re.I)
 _UNITS = {"₽": "rub", "руб": "rub", "рубля": "rub", "рублей": "rub", "$": "usd",
           "₫": "vnd", "€": "eur", "грн": "uah", "₴": "uah"}
 _RMA = re.compile(r"\brma\s*(?:№|#|n[o.]?)?\s*[:\-]?\s*([a-z0-9-]*\d[a-z0-9-]*)\b", re.I)
-# Цитата предыдущего письма: чужие номера и суммы из неё не считаются данными этого письма.
 _QUOTE_HEAD = re.compile(r"^(?:on\s.{0,300}?wrote:|.{0,200}?(?:пишет|написал\(а\)|написал|wrote):"
                          r"|-{2,}\s*(?:original message|пересланное сообщение|forwarded message).*)\s*$",
                          re.I | re.M)
-_SERVICE = re.compile(
-    r"чек|квитанц|оплат|плат[её]ж|сч[её]т|заказ|доставк|посылк|отправлен|трек[- ]?номер|"
-    r"receipt|invoice|payment|order|shipped|shipment|delivery|tracking|confirmation|подтвержд|"
-    r"упаков|packed|packing|rma", re.I)
+_CARD = re.compile(r"#task:(?:[\w-]+:)?([\w.-]+)")
+DEFAULT_BOT = "Dimondra_Ai_Bot"
 
 
 def invoice_refs(body: str) -> list[str]:
@@ -39,31 +40,54 @@ def paid_amount(body: str) -> tuple[Decimal, str] | None:
     return Decimal("".join(number.split()).replace(",", ".")), _UNITS.get(unit, unit)
 
 
-def strip_quotes(body: str) -> str:
-    """Только новый текст письма: без строк «> …» и всего после «On … wrote:» или «… пишет:»."""
+def split_quote(body: str) -> tuple[str, bool]:
+    """Новый текст письма и признак цитаты: строки «> …» и всё после «On … wrote:» или «… пишет:»."""
     cut = _QUOTE_HEAD.search(body)
-    body = body[:cut.start()] if cut else body
-    return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
+    head = body[:cut.start()] if cut else body
+    lines = head.splitlines()
+    fresh = [x for x in lines if not x.lstrip().startswith(">")]
+    return "\n".join(fresh).strip(), bool(cut) or len(fresh) != len(lines)
 
 
-def case_refs(body: str) -> list[str]:
-    """Номера счетов, заказов и RMA. RMA помечен префиксом, чтобы не совпасть с номером заказа."""
-    return [*invoice_refs(body), *("rma:" + x for x in _RMA.findall(body))]
+def refs(text: str) -> list[str]:
+    """Номера счетов, заказов, RMA и сумма с валютой из нового текста."""
+    text = text.casefold()
+    found = [*invoice_refs(text), *("rma " + x for x in _RMA.findall(text))]
+    if amount := paid_amount(text):
+        found.append(f"{amount[0]} {amount[1]}")
+    return list(dict.fromkeys(found))[:6]
 
 
-def text_of(row: Row) -> str:
-    """Тема и новый текст письма в нижнем регистре, без шапки ингестора и без цитаты."""
-    body = strip_quotes(message_body(row.get("content")))
-    return f"{(row['meta'] or {}).get('subject') or ''}\n{body}".casefold()
+def _own_names() -> frozenset[str]:
+    raw = [os.getenv("TELEGRAM_BOT_USERNAME", DEFAULT_BOT), DEFAULT_BOT, *os.getenv("OWN_BOT_USERNAMES", "").split(",")]
+    return frozenset(x.strip().lstrip("@").casefold() for x in raw if x.strip())
 
 
-def references(row: Row) -> frozenset[str]:
-    return frozenset(case_refs(text_of(row)))
+def _own_ids() -> frozenset[str]:
+    # Числовой id бота — префикс токена. Сам токен не читаем дальше двоеточия и не храним.
+    raw = [os.getenv("TELEGRAM_BOT_TOKEN", "").split(":", 1)[0], *os.getenv("OWN_BOT_IDS", "").split(",")]
+    return frozenset(x.strip() for x in raw if x.strip().isdecimal())
 
 
-def service_notice(row: Row) -> bool:
-    """Чек, платёж, доставка, подтверждение: ключевые слова плюс проверяемая опора, иначе это реклама."""
-    if row["source"] not in ("gmail", "telegram"):
+def own_bot(row: Row) -> bool:
+    if row["source"] != "telegram":
         return False
-    body = text_of(row)
-    return bool(_SERVICE.search(body)) and bool(case_refs(body) or paid_amount(body))
+    meta = row["meta"] or {}
+    name = str(meta.get("sender_username") or "").strip().lstrip("@").casefold()
+    return (bool(name) and name in _own_names()) or str(meta.get("sender_id")) in _own_ids()
+
+
+_VOICE = {"voice": "запись обсуждения со слушателя: это контекст, а не личное поручение Дмитрия",
+          "voice_command": "голосовое поручение Дмитрия через Веру, подтверждено кодовой фразой"}
+
+
+def sender_note(row: Row) -> str | None:
+    """Кто или что породило сообщение: наш бот, запись слушателя, подтверждённая голосовая команда."""
+    if row["source"] in _VOICE:
+        return _VOICE[row["source"]]
+    if not own_bot(row):
+        return None
+    card = _CARD.search(message_body(row.get("content")))
+    if card:
+        return f"отправитель — наш бот; похоже на уведомление Офиса о карточке {card.group(1)}"
+    return "отправитель — наш бот"

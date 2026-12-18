@@ -1,0 +1,184 @@
+"""Агент-диспетчер решает по контексту: проверяем, что он видит, и как исполняется его решение."""
+import json
+from datetime import timedelta
+
+import pytest
+from dashboard.console.inbox import context, dispatch, feed, markers, repo, worker
+from dashboard.console.studio_team import state as st
+from ingestor_gmail.message_parse import bulk_markers
+from sqlalchemy import select
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+HEAD = "Author: @Dimondra_Ai_Bot [counterparty]\nFrom: My_Ai (@Dimondra_Ai_Bot)\nChat: My_Ai (user)\nDirection: received\n---\n"
+CLOSURE = HEAD + ("✅ Разработка · Telegram · №100\n\nРезультат проверен.\n\n"
+                  "Подробности в карточке\nhttps://my.zapleo.com/#task:main:vera-inbox-100")
+ASUS = ("Ваш RMA-номер: RMA 77812. Устройство получено сервисным центром.\n\n"
+        "On Mon, 1 Dec 2026 ASUS Support <rma@asus.example> wrote:\n> Заказ №5501 на 990 usd оформлен\n")
+
+
+def event(n, text, *, source="telegram", at=None, **meta):
+    return EventRow(id=n, source=source, source_event_id=str(n), content_text=text, account="a",
+                    occurred_at=at or utc_naive_now(), metadata_=meta, triage_status="done", importance=50,
+                    triage_metadata={"needs_action": False})
+
+
+async def add(db, *rows):
+    async with db() as s:
+        s.add_all(rows)
+
+
+def agent(answer, seen=None):
+    async def ask(**kw):
+        inputs = json.loads(kw["messages"][1]["content"])["inputs"]
+        if seen is not None:
+            seen.update({r["id"]: r for r in inputs})
+        return json.dumps({"items": [{"id": r["id"], **answer(r)} for r in inputs]}), {}
+    return ask
+
+
+async def test_quote_refs_and_bulk_markers():
+    text, quoted = markers.split_quote(ASUS)
+    assert quoted and "5501" not in text and markers.refs(text) == ["rma 77812"]
+    assert markers.split_quote("Заказ №9 оплачен 10 €\n> старое") == ("Заказ №9 оплачен 10 €", True)
+    assert markers.split_quote("Без цитаты") == ("Без цитаты", False)
+    assert markers.refs("Счёт №14 на 1 200 ₽") == ["14", "1200 rub"]
+    assert bulk_markers({"list-unsubscribe": "<mailto:x>"}, []) == ["list-unsubscribe"]
+    assert bulk_markers({}, ["INBOX", "CATEGORY_PROMOTIONS"]) == ["category_promotions"]
+    assert bulk_markers({"from": "no-reply@bank.example"}, ["CATEGORY_UPDATES"]) == []
+
+
+async def test_context_flags_own_bot_bulk_and_new_text(sqlite_db, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "85:secret")
+    await add(sqlite_db, event(1, CLOSURE, chat_id=85, chat_type="user", sender_id=85),
+              event(2, HEAD + "Вопрос по задаче", chat_id=85, chat_type="user", sender_username="alice"),
+              event(3, "---\n" + ASUS, source="gmail", thread_id="t1", subject="RMA", bulk=["list-id"]))
+    packet, _ = await context.packet(await repo.events())
+    rows = {r["id"]: r for r in packet["inputs"]}
+    assert rows[1]["note"].endswith("о карточке vera-inbox-100")
+    assert "note" not in rows[2]
+    assert rows[3]["bulk"] == ["list-id"] and rows[3]["quoted"] and rows[3]["refs"] == ["rma 77812"]
+    assert "5501" not in rows[3]["excerpt"]
+
+
+async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
+    old = utc_naive_now() - timedelta(hours=2)
+    await add(sqlite_db, event(10, "---\nRMA 77812 принят", source="gmail", thread_id="t1", subject="RMA", at=old),
+              event(11, "---\nЗаказ №1 оформлен", source="gmail", thread_id="t1", subject="RMA", at=old),
+              event(12, "---\n" + ASUS, source="gmail", thread_id="t1", subject="RMA"),
+              *(RoomTaskRow(room="main", task_id=key, status="open", created_by="test", title=key,
+                            last_progress_text="ждём сервис", refs=[{"kind": "event", "ref": ref}])
+                for key, ref in (("vera-inbox-10", "10"), ("vera-inbox-11", "11"))))
+    packet, _ = await context.packet([r for r in await repo.events() if r["id"] == 12])
+    hints = {c["card"]: c for c in packet["inputs"][0]["candidates"]}
+    assert hints["vera-inbox-10"]["why"] == "тот же диалог, совпадает rma 77812"
+    assert hints["vera-inbox-10"]["last"] == "ждём сервис"
+    assert hints["vera-inbox-11"]["why"] == "тот же диалог"
+
+
+async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "85:secret")
+    await worker.configure(True)
+    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t", title="x"),
+              event(1, CLOSURE, chat_id=85, chat_type="user", sender_id=85),
+              event(2, "Посылка доставлена", chat_id=7, chat_type="user"),
+              event(3, "Сделай отчёт по продажам", chat_id=8, chat_type="user"),
+              event(4, "Это про что?", chat_id=9, chat_type="user"),
+              event(5, "Продолжение", chat_id=6, chat_type="user"))
+    plan = {1: {"action": "noise", "reason": "наш отчёт о закрытии карточки"},
+            2: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": "посылка по карточке"},
+            3: {"action": "new_task", "route": "research", "brief": "Подготовить отчёт по продажам",
+                "reason": "прямое поручение"},
+            4: {"action": "ask_owner", "question": "Это новая задача?"},
+            5: {"action": "fact_to_card", "card": "missing", "reason": "?"}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    assert got["1"]["decision"] == "noise" and "закрытии" in got["1"]["reason"]
+    assert got["2"]["task_id"] == "vera-inbox-100" and "посылка по карточке" in got["2"]["reason"]
+    assert got["3"]["task_id"] == "vera-inbox-3" and "прямое поручение" in got["3"]["reason"]
+    assert got["4"]["review"] and got["4"]["reason"] == "Вопрос владельцу · Это новая задача?"
+    assert got["5"]["review"] and not got["5"]["task_id"]
+    async with sqlite_db() as db:
+        card = await db.get(RoomTaskRow, ("main", "vera-inbox-100"))
+        assert card.status == "open"
+        [fact] = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "vera-inbox-100")))
+        assert fact.status == "info" and "event:2" in fact.body
+
+
+async def test_model_failure_keeps_items_visible_as_pending(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, "Привет", chat_id=7, chat_type="user"))
+
+    async def broken(**kw):
+        raise ConnectionError("broker down")
+
+    async def visible_pending():
+        [item] = (await feed.inbox("", "pending", "", ""))["items"]
+        assert item["id"] == "1" and "недоступен" in item["reason"]
+
+    monkeypatch.setattr(dispatch, "chat_async", broken)
+    for _ in range(2):
+        assert await worker.tick() == 60
+        await visible_pending()
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: {"action": "made_up"}))
+    assert await worker.tick() == 60
+    await visible_pending()
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: {"action": "memory", "reason": "приветствие"}))
+    await worker.tick()
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+
+
+async def test_listener_recording_is_context_and_voice_command_is_order(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, "Обсуждали, что надо бы переделать лендинг", source="voice", session_id="s1"),
+              event(2, "Вера, мне нужна помощь. Переделай лендинг", source="voice_command", session_id="c1"))
+    seen = {}
+
+    def answer(row):
+        if "контекст" in row["note"]:
+            return {"action": "memory", "reason": "запись обсуждения, не поручение"}
+        return {"action": "new_task", "route": "tech", "brief": "Переделать лендинг", "reason": "поручение"}
+
+    monkeypatch.setattr(dispatch, "chat_async", agent(answer, seen))
+    await worker.tick()
+    assert "слушателя" in seen[1]["note"] and "кодовой фразой" in seen[2]["note"]
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+    assert (await st.find(repo.RECEIPT, "2"))["task_id"] == "vera-inbox-2"
+
+
+async def test_comparative_run(sqlite_db, monkeypatch):
+    """Три типичных входящих: что видит агент и что он выбрал (LLM подменён правилом по контексту)."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "85:secret")
+    await worker.configure(True)
+    old = utc_naive_now() - timedelta(hours=1)
+    await add(sqlite_db, RoomTaskRow(room="main", task_id="vera-inbox-100", status="open", created_by="t",
+                                     title="Сверить счёт поставщика", refs=[{"kind": "event", "ref": "20"}]),
+              event(20, "Пришлите, пожалуйста, счёт №14", chat_id=7, chat_type="user", at=old),
+              event(1, CLOSURE, chat_id=85, chat_type="user", sender_id=85),
+              event(2, "Счёт №14 отправил, оплатим завтра", chat_id=7, chat_type="user"),
+              event(3, "Дима, подготовь, пожалуйста, договор аренды", chat_id=9, chat_type="user"))
+    seen = {}
+
+    def answer(row):
+        if row.get("note", "").startswith("отправитель — наш бот"):
+            return {"action": "noise", "reason": "наше уведомление о карточке, не поручение"}
+        if row.get("candidates"):
+            return {"action": "fact_to_card", "card": row["candidates"][0]["card"], "reason": "статус по карточке"}
+        return {"action": "new_task", "route": "reply", "brief": "Подготовить договор аренды", "reason": "прямое поручение"}
+
+    monkeypatch.setattr(dispatch, "chat_async", agent(answer, seen))
+    await worker.tick()
+    got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    lines = ["| № | Входящее | Контекст агенту | Действие | Итог |", "|---|---|---|---|---|"]
+    for n, label in ((1, "дубль нашего отчёта о закрытии"), (2, "статус по существующей карточке"),
+                     (3, "обычное прямое поручение")):
+        hint = {k: seen[n][k] for k in ("note", "refs", "candidates") if k in seen[n]}
+        lines.append(f"| {n} | {label} | `{json.dumps(hint, ensure_ascii=False)}` | {answer(seen[n])['action']} | "
+                     f"{got[str(n)]['decision']} · {got[str(n)].get('task_id') or '—'} |")
+    print("\n" + "\n".join(lines))  # видно с pytest -s: таблица для сравнения в PR
+    assert [got[str(n)]["decision"] for n in (1, 2, 3)] == ["noise", "action", "action"]
+    assert got["2"]["task_id"] == "vera-inbox-100" and got["3"]["task_id"] == "vera-inbox-3"

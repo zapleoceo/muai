@@ -96,7 +96,7 @@ async def test_history_is_context_not_an_automatic_task(sqlite_db):
     found = {m["id"]: m["decision"] for m in (await feed.inbox("", "", "", ""))["items"]}
     assert found["1"] == "memory" and "2" not in found
     cfg = await worker.configure(True)
-    assert {r["id"] for r in await worker._candidates(cfg, set(), [])} == {3, 4}
+    assert {r["id"] for r in await worker._candidates(cfg, set())} == {3, 4}
     assert len(await repo.events(sources=("whatsapp",))) == 4
 
 

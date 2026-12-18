@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 
 import pytest
@@ -33,8 +34,9 @@ async def test_new_non_action_decisions_no_replay_and_no_jira(sqlite_db, monkeyp
               event(8, status="media_pending"))
 
     async def decide(rows, job):
-        assert [r["id"] for r in rows] == [7]
-        return {7: {"confidence": 90, "route": "research", "brief": "Проверить срок"}}
+        # Агент читает все новые входящие, а не только отмеченные триажем.
+        assert sorted(r["id"] for r in rows) == [2, 3, 7]
+        return {2: {"route": "memory"}, 3: {"route": "noise"}, 7: {"route": "research", "brief": "Проверить срок"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()
@@ -109,38 +111,56 @@ def telegram(n, body, **meta):
     return row
 
 
-async def test_payment_match_and_discrepancy_stay_in_one_card(sqlite_db):
+def agent(answer):
+    async def ask(**kw):
+        inputs = json.loads(kw["messages"][1]["content"])["inputs"]
+        return json.dumps({"items": [{"id": r["id"], **answer(r)} for r in inputs]}), {}
+    return ask
+
+
+async def test_payment_candidate_goes_to_agent_and_fact_lands_in_card(sqlite_db, monkeypatch):
     await worker.configure(True)
     await add(sqlite_db, telegram(1, "Счёт №14 на 1200 руб"))
     key = (await dispatch.enqueue(1, "finance"))["task_id"]
-    await add(sqlite_db, telegram(2, "Оплачено по счёту №14 1 200 ₽"),
-              telegram(3, "Оплатил 100 USD", reply_to_msg_id=1),
-              telegram(4, "Оплатил 100 USD", reply_to_msg_id=1),
-              telegram(5, "Оплатил 1200 руб", chat_id=18),
-              telegram(6, "Оплачено 1200 руб", chat_type="chat", sender_id=23),
-              telegram(7, "Оплатил 1200 руб", chat_type=None),
-              telegram(8, "Оплатил 1200 руб", external_reply=True))
+    await add(sqlite_db, telegram(2, "Оплачено по счёту №14 1 200 ₽"), telegram(5, "Оплатил 1200 руб", chat_id=18))
+    seen = {}
+
+    def answer(row):
+        seen[row["id"]] = row
+        if row.get("candidates"):
+            return {"action": "fact_to_card", "card": row["candidates"][0]["card"], "reason": "оплата счёта"}
+        return {"action": "ask_owner", "question": "К какому счёту относится оплата?"}
+
+    monkeypatch.setattr(dispatch, "chat_async", agent(answer))
     await worker.tick()
-    await worker.tick()
+    assert [c["card"] for c in seen[2]["candidates"]] == [key] and "совпадает" in seen[2]["candidates"][0]["why"]
+    assert seen[2]["refs"] == ["14", "1200 rub"] and not seen[5].get("candidates")
     data = {r["id"]: r for r in (await feed.inbox("telegram", "", "", ""))["items"]}
-    assert data["2"]["task"]["task_id"] == key and not data["2"]["review"]
-    assert "совпали" in data["2"]["reason"]
-    assert data["3"]["task"]["task_id"] == key and data["3"]["review"]
-    assert all(data[n]["review"] and not data[n]["task"] for n in ("5", "6", "7", "8"))
+    assert data["2"]["task"]["task_id"] == key and not data["2"]["review"] and "оплата счёта" in data["2"]["reason"]
+    assert data["5"]["review"] and not data["5"]["task"] and "К какому счёту" in data["5"]["reason"]
     async with sqlite_db() as db:
         task = (await db.scalars(select(Task))).one()
         assert task.status == "open" and task.lease_holder is None
-        messages = list(await db.scalars(select(Message)))
-        assert sorted(m.status for m in messages) == ["info", "request"]
-        assert all(m.task_id == key and "1200" not in m.body and "USD" not in m.body for m in messages)
+        [fact] = list(await db.scalars(select(Message).where(Message.status == "info")))
+        assert fact.task_id == key and "event:2" in fact.body
 
 
-async def test_payment_with_two_cards_for_one_source_requires_review(sqlite_db):
+async def test_two_candidate_cards_are_shown_and_agent_may_ask(sqlite_db, monkeypatch):
     await worker.configure(True)
-    await add(sqlite_db, telegram(1, "Счёт на 100 руб"), telegram(2, "Оплатил 100 руб"),
-              *(Task(room="main", task_id=key, status="open", created_by="test",
+    bill = telegram(1, "Счёт на 100 руб")
+    bill.occurred_at -= timedelta(minutes=1)
+    await add(sqlite_db, bill, telegram(2, "Оплатил 100 руб"),
+              *(Task(room="main", task_id=key, status="open", created_by="test", title=key,
                      refs=[{"kind": "event", "ref": "1"}]) for key in ("bill-a", "bill-b")))
+    seen = {}
+
+    def answer(row):
+        seen[row["id"]] = row
+        return {"action": "ask_owner" if row["id"] == 2 else "memory", "question": "Какой из двух счетов?"}
+
+    monkeypatch.setattr(dispatch, "chat_async", agent(answer))
     await worker.tick()
+    assert sorted(c["card"] for c in seen[2]["candidates"]) == ["bill-a", "bill-b"]
     receipt = await st.find(repo.RECEIPT, "2")
     assert receipt["review"] and receipt["task_id"] is None
     async with sqlite_db() as db:
@@ -157,7 +177,7 @@ async def test_free_private_text_without_flag_bot_excluded_and_delayed_triage(sq
 
     async def decide(rows, job):
         observed.extend(r["id"] for r in rows)
-        return {1: {"confidence": 90, "route": "tech", "brief": "Проверить проект"}}
+        return {1: {"route": "tech", "brief": "Проверить проект"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()

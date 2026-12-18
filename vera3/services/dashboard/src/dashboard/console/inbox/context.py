@@ -4,11 +4,12 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
+from vera_shared.ingest.envelope import message_body
 from vera_shared.redact_view import redact_view
 from vera_shared.telegram_peer import marked_chat_id
 
 from dashboard.console.areas import load_rules
-from dashboard.console.inbox import markers, repo
+from dashboard.console.inbox import markers, payments, repo
 from dashboard.console.inbox.policy import Row, preview, visible, work
 
 
@@ -55,11 +56,32 @@ def _reply_parent(row: Row, group: list[Row], rows: list[Row], chats: set[str]) 
     return parents.pop() if len(parents) == 1 else None
 
 
+_ALWAYS = ("id", "channel", "dialog", "reply_to", "summary", "excerpt", "context")
+
+
+def _candidates(row: Row, group: list[Row], parent: int | None, cards: dict[int, set[str]],
+                mine: list[str]) -> dict[str, str]:
+    """Карточки из той же переписки как подсказка агенту, с причиной. Решает агент."""
+    found: dict[str, str] = {}
+    for e in sorted(group, key=lambda e: abs(row["at"] - e["at"])):
+        theirs = set(markers.refs(markers.split_quote(message_body(e["content"]))[0]))
+        same = sorted(theirs & set(mine))
+        why = ("ответ на сообщение этой карточки" if e["id"] == parent
+               else f"тот же диалог, совпадает {', '.join(same)}" if same else "тот же диалог")
+        for card in cards.get(e["id"], ()):
+            if card not in found or e["id"] == parent or same:
+                found[card] = why
+    return found
+
+
 async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
     chats = await repo.work_chats()
     nearby = [r for r in await repo.neighbours(rows) if not work(r, chats)
               and (r["source"] != "vera_chat" or visible(r))]
-    threads, inputs, links = {}, [], {}
+    bindings = await repo.obligation_refs([e["id"] for e in nearby])
+    cards = {e["id"]: {*bindings.get(e["id"], ()), *filter(None, [(e["receipt"] or {}).get("task_id")])}
+             for e in nearby}
+    threads, inputs, links, hints = {}, [], {}, {}
     for row in rows:
         key, m = thread(row), row["meta"] or {}
         dialog = threads.setdefault(key, len(threads))
@@ -76,19 +98,28 @@ async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
             if ticket and abs(current - e["at"]) <= timedelta(days=7):
                 links[e["id"]] = ticket
         title, body = preview(row)
+        text, quoted = markers.split_quote(body)
+        mine = markers.refs(text)
         parent = _reply_parent(row, group, rows, chats)
-        inputs.append({"id": row["id"], "channel": row["source"], "project": row["project"], "reply_to": parent,
-                       "signals": [{"type": s.get("type"), "date": s.get("date")}
-                                   for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)][:5],
-                       "refs": sorted(markers.references(row))[:5],
-                       "at": current.isoformat(), "dialog": dialog, "kind": m.get("chat_type"),
-                       "group": m.get("is_group") or m.get("is_channel") or m.get("is_supergroup"),
-                       "participant": m.get("owner_participates"), "nature": row["nature"],
-                       "summary": title, "excerpt": body[:520], "context": context})
-    previous = [{"id": e["id"], "dialog": threads[thread(e)], "summary": preview(e)[0],
-                 "refs": sorted(markers.references(e))[:5]}
-                for e in nearby if e["id"] in links and thread(e) in threads][:60]
+        hints[row["id"]] = _candidates(row, group, parent, cards, mine)
+        if payments.payment_notice(row):
+            for card in await payments.candidates(row, chats):
+                hints[row["id"]].setdefault(card, "сообщение об оплате в чате, где выставлен счёт этой карточки")
+        item = {"id": row["id"], "channel": row["source"], "project": row["project"], "reply_to": parent,
+                "signals": [{"type": s.get("type"), "date": s.get("date")}
+                            for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)][:5],
+                "at": current.isoformat(), "dialog": dialog, "kind": m.get("chat_type"),
+                "group": m.get("is_group") or m.get("is_channel") or m.get("is_supergroup"),
+                "participant": m.get("owner_participates"), "nature": row["nature"],
+                "summary": title, "excerpt": text[:520], "context": context,
+                "note": markers.sender_note(row), "bulk": m.get("bulk"), "quoted": quoted, "refs": mine}
+        inputs.append({k: v for k, v in item.items() if v or k in _ALWAYS})
+    facts = await repo.card_facts({card for found in hints.values() for card in found})
+    for item in inputs:
+        found = [{"card": card, "why": why, **facts[card]} for card, why in hints[item["id"]].items() if card in facts]
+        if found:
+            item["candidates"] = found[:5]
     rules = load_rules()
     office = {key: value for key, value in (await repo.outstanding()).items()
               if not rules.is_work_project(key.split("-")[0])}
-    return {"inputs": inputs, "previous": previous, "office": office}, links
+    return {"inputs": inputs, "office": office}, links
