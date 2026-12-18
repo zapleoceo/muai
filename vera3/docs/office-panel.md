@@ -100,7 +100,7 @@
 ### Вход прямо на my.zapleo.com (`CONSOLE_LOGIN_HOSTS`)
 
 Код: `console/direct_login.py` (`login_hosts`, `is_direct_host`, `widget_page`, ручки
-`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`). Пока
+`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_ok`). Пока
 `CONSOLE_LOGIN_HOSTS` пуст, работает вход через дашборд (выше). Со значением `my.zapleo.com`:
 
 - `/login` на этом хосте (`/console/login`) отдаёт страницу с виджетом бота

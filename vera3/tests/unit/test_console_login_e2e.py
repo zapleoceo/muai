@@ -128,15 +128,8 @@ async def test_widget_login_is_refused(public, chromium, fields):
 async def test_empty_flag_rolls_back_to_dashboard_login(public, chromium, monkeypatch):
     monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "")
     context = await chromium.new_context()
-    hops: list[str] = []
-
-    async def dashboard(route) -> None:
-        hops.append(route.request.url)
-        await route.fulfill(status=200, content_type="text/html", body="dashboard")
-
-    await context.route("https://dima.veranda.my/**", dashboard)
-    page = await context.new_page()
-    await page.goto(f"{public}/login", wait_until="load")
-    assert page.url.startswith("https://dima.veranda.my/console-sso?state=") and hops
+    # без перехода по редиректу: наружу, на настоящий dima.veranda.my, тест не ходит
+    hop = await context.request.get(f"{public}/login", max_redirects=0)
+    assert hop.status == 303 and hop.headers["location"].startswith("https://dima.veranda.my/console-sso?state=")
     assert (await context.request.get(f"{public}/auth/tg?state={'a' * 64}")).status == 404
     await context.close()
