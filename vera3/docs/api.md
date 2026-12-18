@@ -162,7 +162,7 @@ owner_actions:[], degraded}`. `before` 0–50 (по умолчанию 10), `bud
 ```
 
 → `{candidates:[{event_id, at, source, match:{amount: "exact"|"amount", date, counterparty},
-score, excerpt}], degraded}`. Подробнее — `brain.md` → «API контекста».
+score, excerpt}], degraded}`. Скрытое событие для `/context/event` — 404, как в выдаче `/search`. Подробнее — `brain.md` → «API контекста».
 
 ## Dashboard (`vera3-dashboard`, internal port 8000)
 

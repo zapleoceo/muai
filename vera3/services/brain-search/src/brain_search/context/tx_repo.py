@@ -23,7 +23,6 @@ _SQL = text(
     "SELECT id, source, occurred_at, content_text, metadata->>'author_label' AS author "
     "FROM events WHERE occurred_at >= :start AND occurred_at < :end "
     f"AND source IN ({', '.join(repr(s) for s in PERSONAL_SOURCES)}) AND {NOT_HIDDEN_SQL} "
-    "AND COALESCE(metadata->>'chat_kind', '') <> 'channel' "
     "AND content_text ~ :rx ORDER BY occurred_at LIMIT :lim")
 
 

@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.events.neighbours import chat_scope, side_query, visible
+from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.links.model import AUTHOR, PRESENCE_ROLES
 
 #: Последние связи человека берутся по индексу (entity_id, role, event_id DESC) на
@@ -22,7 +23,9 @@ class Person:
 
 
 async def load_event(s: AsyncSession, event_id: int) -> EventRow | None:
-    return await s.get(EventRow, event_id)
+    """Скрытое событие — как отсутствующее: та же видимость, что у /search."""
+    row = await s.get(EventRow, event_id)
+    return None if row is None or row.triage_status == HIDDEN_STATUS else row
 
 
 async def thread_before(s: AsyncSession, hit: EventRow, size: int) -> list[EventRow]:

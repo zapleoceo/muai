@@ -103,6 +103,12 @@ async def test_unknown_event(sqlite_db):
         await ctx(404)
 
 
+async def test_hidden_event_is_not_served(sqlite_db):
+    await add(event(1, 0, "gmail", status="hidden"))
+    with pytest.raises(ec.EventNotFound):
+        await ctx(1)
+
+
 async def test_slow_part_degrades_without_failing(sqlite_db, monkeypatch):
     async def slow(*_a: Any) -> list[str]:
         await asyncio.sleep(1)

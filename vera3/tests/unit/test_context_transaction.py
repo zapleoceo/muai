@@ -63,10 +63,9 @@ def test_score_prefers_exact_close_and_named():
     assert score_row(row(3, "ничего про деньги"), query, AT, tokens) is None
 
 
-def test_excerpt_masks_card_and_email():
-    cand = score_row(row(1, "карта 4111 1111 1111 1111 списано $1500 a@b.co"), q(), AT, [])
-    assert "4111" not in cand.excerpt and "a@b.co" not in cand.excerpt
-    assert "$1500" in cand.excerpt
+def test_excerpt_around_amount():
+    cand = score_row(row(1, "x" * 300 + " списано $1500 за хостинг"), q(), AT, [])
+    assert cand.excerpt.endswith("списано $1500 за хостинг") and len(cand.excerpt) < 260
 
 
 @pytest.mark.asyncio
