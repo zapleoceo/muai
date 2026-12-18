@@ -30,7 +30,7 @@ class NewTask(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     goal: str = Field(min_length=1, max_length=1800)
     project: Literal["Vera", "Office", "AIbroker"]
-    priority: int = Field(ge=0, le=3)
+    priority: int | None = Field(default=None, ge=0, le=3)  # None: приоритет по умолчанию (2)
     client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
