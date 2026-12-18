@@ -41,6 +41,7 @@ class QueueItem(BaseModel):
     state_since: datetime | None
     # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
     closed_24h: bool = False
+    created_at: datetime | None = None
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
     age_s: int | None

@@ -28,7 +28,7 @@ export const daySla = () => read("sla", () => api.sla(1));
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
 export const taskData = (room, id) => read(JSON.stringify([room, id]), () => api.task(room, id));
 
-export async function snapshot() {
+export async function snapshot({archive = false} = {}) {
   const [active, done] = await Promise.all([activeQueue(), read("done", () => api.queue("done"))]);
   // Между чтениями карточка может сменить колонку. Берём более свежую версию.
   const records = new Map();
@@ -38,7 +38,7 @@ export async function snapshot() {
   const groups = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of records.values()) {
     const group = statusOf(item).group;
-    if (group !== "done" || item.closed_24h) groups[group].push(item);
+    if (group !== "done" || item.closed_24h || (archive && item.state === "done")) groups[group].push(item);
   }
   return { groups, doneDay: done.done_day, doneProjects: done.done_projects };
 }

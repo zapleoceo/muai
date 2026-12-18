@@ -116,20 +116,8 @@ async def test_gestures(served, chromium, width):
         board=win.locator(".board")
         await board.wait_for()
         await p.screenshot(path=folder/f"{width}-tasks.png")
-        j=win.locator(".kjump select")
-        await j.wait_for()
-        if touch:
-            await swipe(ctx,p,board)
-            assert await board.evaluate("e=>e.scrollLeft>0")
-        await j.select_option("done")
-        await p.wait_for_timeout(150)
-        assert await board.evaluate("e=>Math.abs(e.scrollWidth-e.scrollLeft-e.clientWidth)<3")
-        await win.locator(".kjump button").first.click()
-        await p.wait_for_timeout(200)
-        assert await j.input_value()!="done"
-        await j.select_option("me")
-        await p.wait_for_timeout(160)
-        assert await board.evaluate("e=>e.scrollLeft<3")
+        assert not await win.locator(".kjump").count()
+        assert await board.evaluate("e=>e.scrollWidth<=e.clientWidth")
         card=board.locator("[data-column=me] .kcard").first
         await card.press("Space")
         await win.locator("dialog[open]").wait_for()

@@ -1,21 +1,20 @@
-/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; в узком окне — колонка на ширину окна со свайпом. */
+/* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; в узком окне колонки идут сверху вниз. */
 .kanban { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .kbar { justify-content: space-between; gap: 10px; }
-.kbar select { min-width: 170px; max-width: 100%; }
-.kfilter-hint { display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  flex-wrap: wrap; background: var(--accent-wash); border-radius: var(--radius-s); padding: 12px 14px; }
-.kfilter-hint > div { min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
-.kfilter-hint strong { color: var(--text); }
+.ov .ksla { display:inline-flex; align-items:center; gap:6px; font-size:13px }
+.ksla strong { font-variant-numeric:tabular-nums }
+.ksla[data-tone=good] strong { color:var(--green) }
+.ksla[data-tone=warning] strong { color:var(--warning) }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; }
 .segmented button { border: 0; border-radius: 0; background: none; color: var(--text-2); padding: 6px 14px; }
 .segmented button + button { border-left: 1px solid var(--line); }
 .segmented button[aria-pressed="true"] { background: var(--accent-wash); color: var(--text); }
 
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(190px, 1fr); gap: 12px;
-  overflow-x: auto; min-width: 0; max-width: 100%; padding-bottom: 6px; overscroll-behavior-x: contain; }
+.board { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:start;
+  gap:10px; min-width:0; max-width:100%; padding-bottom:6px }
 .kcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .kcol-head { font-size: 13px; font-weight: 600; color: var(--text-2); padding-bottom: 6px;
-  border-bottom: 1px solid var(--line); white-space: nowrap; }
+  border-bottom: 1px solid var(--line); overflow-wrap:anywhere; }
 .kcol-head .count { color: var(--text-3); font-weight: 500; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .kempty { color: var(--text-3); opacity: .5; text-align: center; padding: 12px 0; }
 .kcards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -30,22 +29,14 @@
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kmeta .age { color: var(--text-3); margin-left: auto; font-variant-numeric: tabular-nums; }
 
-@container (max-width: 760px) {
-  .board { grid-auto-columns: 100%; gap: 10px; scroll-snap-type: x mandatory; }
-  .kcol { scroll-snap-align: start; }
-  .kbar { flex-direction: column; align-items: stretch; }
-  .segmented button { flex: 1; }
+.kmeta .status { white-space:normal }
+@container (max-width:890px) {
+  .board { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-
-.kmeta .status { white-space: normal; }
-.kjump { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
-.kjump[hidden] { display: none; }
-.ov .kjump select { flex: 1; min-width: 0; min-height: 40px; }
-.ov .kjump button { width: 40px; height: 40px; padding: 0; font-size: 21px; }
-@container (max-width: 760px) {
-  .ov .kjump select { width: 0; }
-  .kcol { min-height: 135px; }
-  .kempty { border: 1px dashed var(--line-strong); border-radius: 12px; opacity: 1; }
-  .kanban { gap: 10px; }
+@container (max-width:620px) {
+  .board { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
-.kcol.current .kcol-head { color: var(--accent); border-color: var(--accent); }
+@container (max-width:460px) {
+  .board { grid-template-columns:minmax(0,1fr) }
+  .kanban { gap:10px }
+}

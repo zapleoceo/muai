@@ -57,6 +57,7 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#inbox")
     inbox_view = browser.view(page, "inbox")
+    await inbox_view.get_by_role("button", name="Лента", exact=True).click()
     await inbox_view.get_by_text("До события", exact=True).wait_for()
     await page.evaluate("emit('hello', 1)")
     search = inbox_view.get_by_role("searchbox")
@@ -225,7 +226,7 @@ async def test_select_and_untouched_fields_take_new_server_values(served, chromi
 
 
 async def test_finance_background_error_keeps_last_data(served, chromium):
-    context, page, problems = await new_page(chromium, served, 1280)
+    context, page, _problems = await new_page(chromium, served, 1280)
     await page.clock.install()
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#finance")

@@ -72,6 +72,9 @@ export function studioContext(desk, { task }) {
     openExecutor(person) {
       ctx.directory = { term: typeof person === "string" ? person : person.label || person.session || person.agent };
       ctx.open("team", "people");
+      if (typeof person !== "string" && person.reference) {
+        return show(import("../js/views/executors.js"), m => m.registrationPassport(person));
+      }
       if (typeof person !== "string" && person.tasks) {
         return show(import("../js/views/executors.js"), m => m.passport(ctx, person));
       }

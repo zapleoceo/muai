@@ -8,7 +8,7 @@ import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 
 const NARROW = 851;
-const primaryTab = { sources: "Состояние", hub: "Серверы", tasks: "Доска", settings: "Режимы",
+const primaryTab = { sources: "Состояние", hub: "Серверы", settings: "Режимы",
   tools: "Каталог", flows: "Сценарии", models: "Каталог" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
@@ -235,7 +235,7 @@ export function desktop({ render, mount, onChange }) {
     const parent = parentOf(section);
     highlight(w);
     if (w.tabs.dataset.parent !== parent) {
-      const group = APPS[id].sections.filter(([key]) => parentOf(key) === parent);
+      const group = menuSections(id, studioEnabled).filter(([key]) => parentOf(key) === parent);
       w.tabs.dataset.parent = parent;
       w.tabs.hidden = group.length < 2;
       w.tabs.replaceChildren(...group.map(([key, label]) => {
