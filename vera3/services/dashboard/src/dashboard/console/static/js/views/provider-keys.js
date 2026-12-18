@@ -6,6 +6,8 @@ const tiers = [["paid", "Платный"], ["free", "Бесплатный"], ["t
 const verdicts = {alive:"Ключ работает", cooldown:"Лимит запросов, ключ на паузе", dead:"Ключ отклонён",
   neterr:"Провайдер не ответил", skip:"Для провайдера нет проверки", unknown:"Ответ неясен"};
 const money = v => v == null ? "без лимита" : usd(v);
+const quotaFields = [["manual_req_limit", "Запросов"], ["manual_tok_limit", "Токенов всего"],
+  ["manual_tok_in_limit", "Токенов на входе"], ["manual_tok_out_limit", "Токенов на выходе"]];
 
 function health(k) {
   if (!k.is_active) return ["Выключен", ""];
@@ -62,6 +64,8 @@ export function providerKeys(root) {
         " · месяц " + usd(k.monthly_cost_used_usd) + " из " + money(k.monthly_cost_cap_usd) +
         " · запросов сегодня " + number(k.daily_used)),
       h("small", {}, "Последний вызов " + stamp(k.last_used_at) + " · всего " + usd(k.total_cost_usd)),
+      quotaFields.some(([n]) => k[n] != null) && h("small", {}, "Квоты на день: " + quotaFields
+        .filter(([n]) => k[n] != null).map(([n, t]) => t.toLowerCase() + " " + number(k[n])).join(", ")),
       k.last_error && h("small", {class:"bl-error"}, k.last_error),
       result,
       box("bl-actions",
@@ -112,6 +116,9 @@ export function providerKeys(root) {
     const cap = (name) => h("input", {type:"number", min:"0", step:"any", inputMode:"decimal",
       placeholder:"Без лимита", value:k?.[name] ?? ""});
     const daily = cap("daily_cost_cap_usd"), monthly = cap("monthly_cost_cap_usd");
+    // Manual daily quotas: when set they replace the limits the broker learned from the provider.
+    const quotas = quotaFields.map(([name, title]) => [name, title, h("input", {type:"number", min:"1", step:"1",
+      inputMode:"numeric", placeholder:"Как у провайдера", value:k?.[name] ?? ""})]);
     const account = h("input", {maxLength:64, value:k?.account_id || "", autocomplete:"off"});
     const reserve = h("input", {type:"checkbox", checked: !!k?.is_reserve});
     const note = h("small");
@@ -134,6 +141,9 @@ export function providerKeys(root) {
       box("bl-fields", field("Лимит в день, $", daily), field("Лимит в месяц, $", monthly),
         field("Account ID", account)),
       h("label", {class:"pk-check"}, reserve, "Резервный ключ: берётся последним"),
+      h("h3", {}, "Квоты на день"),
+      h("small", {}, "Пустое поле — квота, которую сообщил провайдер. Заданное число её заменяет."),
+      box("bl-fields pk-quotas", ...quotas.map(([, title, el]) => field(title, el))),
       box("bl-actions", h("button", {type:"submit", class:"bl-save"}, icon("check"), "Сохранить"),
         button("Отмена", () => { token.value = ""; home(); say(""); }, "")));
     root.replaceChildren(box("bl-content pk", sheet, status));
@@ -146,7 +156,8 @@ export function providerKeys(root) {
       const body = {label: label.value.trim(), tier: tier.value, is_reserve: reserve.checked,
         scopes: [...scopes.querySelectorAll("input:checked")].map(i => i.value),
         daily_cost_cap_usd: num(daily), monthly_cost_cap_usd: num(monthly),
-        account_id: account.value.trim() || null};
+        account_id: account.value.trim() || null,
+        ...Object.fromEntries(quotas.map(([name, , el]) => [name, num(el)]))};
       if (!body.scopes.length) return say("Выберите хотя бы одно назначение.", true);
       if (token.value) body.token = token.value.trim();
       let path = base, payload = {provider: provider.value, ...body};
