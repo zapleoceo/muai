@@ -1,0 +1,3 @@
+# Confirmed Mono archive facts
+
+`import_facts` records verified facts about the account-scoped movement already present in the successful recent Mono synchronization. Its stable native key permits retry, without creating an accounting entry or another representation of the same movement. Manual corrections are not overwritten, and conflicting data are marked for review. Categories, payer, and the other leg of a transfer are not inferred. Keep the opt-in off until the parent finance UI has been safely deployed and a scoped synthetic test verifies repeat imports. See [the finance overview](finance-overview.md).
