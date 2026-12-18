@@ -94,14 +94,19 @@ def sender_note(row: Row) -> str | None:
     return "отправитель — наш бот"
 
 
+_FORWARD = ("forwarded", "forward", "fwd_from", "forward_from", "forwarded_from", "is_forward")
+
+
 async def own_echo(row: Row) -> bool:
     """Входящее — это ровно то сообщение, которое наш бот отправил сам и записал в журнал доставки.
 
-    Нужны оба признака: отправитель — наш бот и совпадение с записью журнала. Другое сообщение
-    того же бота, пересылка и ответ человека без такой записи идут агенту как обычно.
+    Нужны все признаки: отправитель — наш бот, личный чат с этим ботом, не пересылка и запись журнала
+    (номер сообщения либо полный текст отчёта). При любом сомнении (другой чат, пересылка, нет записи)
+    сообщение идёт агенту как обычно.
     """
-    if not own_bot(row):
+    meta = row["meta"] or {}
+    if not own_bot(row) or any(meta.get(k) for k in _FORWARD) or str(meta.get("chat_id")) not in _own_ids():
         return False
-    native = (row["meta"] or {}).get("msg_id")
+    native = meta.get("msg_id")
     return await sent_notice(native if type(native) is int and native > 0 else None,
                              message_body(row.get("content")))

@@ -296,8 +296,8 @@ async def journal(sqlite_db, task="vera-inbox-100", message_id=2686, body=DONE, 
         await db.commit()
 
 
-def echo_event(n, text_, msg_id, **meta):
-    return event(n, HEAD + text_, chat_id=85, chat_type="user", sender_id=85,
+def echo_event(n, text_, msg_id, chat=85, **meta):
+    return event(n, HEAD + text_, chat_id=chat, chat_type="user", sender_id=85,
                  msg_id=msg_id, **meta)
 
 
@@ -355,6 +355,39 @@ async def test_other_bot_message_and_user_reply_still_reach_agent(sqlite_db, mon
 async def test_unsent_journal_row_is_not_an_echo(sqlite_db, monkeypatch):
     await journal(sqlite_db, state="rejected")
     await add(sqlite_db, echo_event(1, DONE, 2686))
+    seen = {}
+    await run_tick(monkeypatch, sqlite_db, {1: {"action": "memory", "reason": "x"}}, seen)
+    assert set(seen) == {1}
+
+
+async def test_echo_arriving_before_receipt_is_matched_by_send_intent(sqlite_db, monkeypatch):
+    # Квитанции (номера сообщения) ещё нет: запись `sending` с текстом появилась до отправки.
+    await journal(sqlite_db, state="sending", message_id=None)
+    await add(sqlite_db, echo_event(1, DONE, 2686))
+    seen = {}
+    got = await run_tick(monkeypatch, sqlite_db, {}, seen)
+    assert not seen and got["1"]["reason"].startswith("Собственное отправленное")
+
+
+async def test_race_without_any_journal_entry_never_drops_the_item(sqlite_db, monkeypatch):
+    await journal(sqlite_db, state="ready", message_id=None)  # отправка ещё не начиналась
+    await add(sqlite_db, echo_event(1, DONE, 2686))
+    seen = {}
+    await run_tick(monkeypatch, sqlite_db, {1: {"action": "memory", "reason": "x"}}, seen)
+    assert set(seen) == {1}
+
+
+async def test_same_native_id_in_another_chat_is_not_an_echo(sqlite_db, monkeypatch):
+    await journal(sqlite_db)
+    await add(sqlite_db, echo_event(1, "Другой текст из другого диалога", 2686, chat=7))
+    seen = {}
+    await run_tick(monkeypatch, sqlite_db, {1: {"action": "memory", "reason": "x"}}, seen)
+    assert set(seen) == {1}
+
+
+async def test_forwarded_copy_of_our_notice_goes_to_agent(sqlite_db, monkeypatch):
+    await journal(sqlite_db)
+    await add(sqlite_db, echo_event(1, DONE, 2686, forwarded=True))
     seen = {}
     await run_tick(monkeypatch, sqlite_db, {1: {"action": "memory", "reason": "x"}}, seen)
     assert set(seen) == {1}
