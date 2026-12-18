@@ -1,9 +1,11 @@
-/** Management uses the console session and the scoped management API: project limits and provider keys. */
+/** Management uses the console session and the scoped management API: projects, provider keys, settings. */
 import { box, h, icon } from "../../studio/ui.js";
 import { projectLimits } from "./project-limits.js";
 import { providerKeys } from "./provider-keys.js";
+import { brokerSettings } from "./broker-settings.js";
 
-const tabs = [["projects", "Проекты и лимиты", projectLimits], ["keys", "Ключи провайдеров", providerKeys]];
+const tabs = [["projects", "Проекты и лимиты", projectLimits], ["keys", "Ключи провайдеров", providerKeys],
+  ["settings", "Настройки", brokerSettings]];
 
 export function brokerAdmin(root, ctx) {
   const pane = box("ba-projects");
@@ -22,6 +24,7 @@ export function brokerAdmin(root, ctx) {
     current = tab[0];
     title.textContent = tab[1];
     switches.forEach((b, k) => b.setAttribute("aria-selected", String(k === current)));
+    switches.get(current).scrollIntoView?.({block:"nearest", inline:"nearest"});
     view = tab[2](pane);
     return view;
   }

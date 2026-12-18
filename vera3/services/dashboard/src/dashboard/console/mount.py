@@ -9,6 +9,7 @@ from dashboard.console import (
     auth_routes,
     broker_keys,
     broker_management,
+    broker_projects,
     cf_routes,
     connectors,
     listener_devices,
@@ -30,7 +31,7 @@ def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     for router in (auth_routes.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router,
-                   broker_keys.router,
+                   broker_keys.router, broker_projects.router,
                    department.router, documents.router, inbox.router, connectors.router,
                    listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router):
         app.include_router(router)

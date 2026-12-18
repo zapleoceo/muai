@@ -1,4 +1,5 @@
 import { api, box, button, h, icon, number } from "../../studio/ui.js";
+import { projectSheet, removeProject, rotateKey } from "./project-settings.js";
 
 const path = "studio/broker/projects";
 const fields = [
@@ -41,7 +42,27 @@ export function projectLimits(root) {
     feedback,
     box("bl-actions", save, refresh));
   const retry = button("Повторить", () => load(), "bl-reload", "refresh");
-  root.replaceChildren(box("bl-content", form, status, retry));
+  // Project actions open their own screen in this tab; `back` returns here and reloads.
+  const act = (title, symbol, task, cls="") => button(title, () => {
+    if (busy || !allowDiscard()) return;
+    Promise.resolve(task()).catch(err => { home(); message(err.message, true); });
+  }, cls, symbol);
+  const create = act("Новый проект", "plus", () => projectSheet(root, null, back));
+  const own = [
+    act("Настройки проекта", "settings", async () => projectSheet(root, await api(path + "/" + active.id), back)),
+    act("Новый ключ", "lock", () => rotateKey(root, active, back)),
+    act("Удалить проект", "close", () => removeProject(root, active, back), "pk-danger"),
+  ];
+  const tools = box("bl-actions pk-head", create, ...own);
+  const view = box("bl-content", tools, form, status, retry);
+  function home() { root.replaceChildren(view); }
+  function back(note = "", id = null) {
+    home();
+    dirty = false;
+    if (id) active = {id};
+    if (note !== "" || id) load(note); else buttons();
+  }
+  home();
   form.hidden = retry.hidden = true;
 
   function allowDiscard() {
@@ -58,6 +79,8 @@ export function projectLimits(root) {
     if (text && !form.hidden) status.scrollIntoView({block:"nearest"});
   }
   function buttons() {
+    own.forEach(b => b.disabled = busy || !active);
+    create.disabled = busy;
     save.disabled = busy || !dirty || conflict;
     refresh.disabled = picker.disabled = busy;
     inputs.forEach(el => el.disabled = busy);
@@ -79,7 +102,7 @@ export function projectLimits(root) {
     inputs.forEach((el, key) => el.value = row[key] ?? "");
     buttons();
   }
-  async function load() {
+  async function load(note = "") {
     if (busy) return;
     busy = true;
     buttons();
@@ -90,7 +113,7 @@ export function projectLimits(root) {
       if (!Array.isArray(projects)) throw Error("Не удалось загрузить проекты.");
       picker.replaceChildren(...projects.map(item => h("option", {value:String(item.id)}, item.name)));
       show(projects.find(item => item.id === active?.id) || projects[0],
-           projects.length ? "" : "Проектов пока нет");
+           projects.length ? note : note || "Проектов пока нет");
       retry.hidden = projects.length > 0;
     } catch (err) {
       retry.hidden = !!active;
@@ -127,6 +150,6 @@ export function projectLimits(root) {
   }
   load();
   return {refresh: ({keepInput}) => {
-    if (!keepInput && !dirty && !busy && !form.contains(document.activeElement)) return load();
+    if (!keepInput && !dirty && !busy && view.isConnected && !form.contains(document.activeElement)) return load();
   }};
 }

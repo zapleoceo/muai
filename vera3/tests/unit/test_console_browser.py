@@ -1802,7 +1802,9 @@ async def test_broker_provider_keys(served, chromium, width):
     await admin.get_by_text("Ключ добавлен", exact=False).wait_for()
     assert posts[0] == ("keys", {"provider": "elevenlabs", "label": "main", "tier": "paid",
                                  "is_reserve": False, "scopes": ["llm:speech"], "daily_cost_cap_usd": 2,
-                                 "monthly_cost_cap_usd": None, "account_id": None, "token": secret})
+                                 "monthly_cost_cap_usd": None, "account_id": None, "manual_req_limit": None,
+                                 "manual_tok_limit": None, "manual_tok_in_limit": None,
+                                 "manual_tok_out_limit": None, "token": secret})
     assert secret not in await page.content()
     await admin.get_by_role("button", name="Проверить").click()
     await admin.get_by_text("Ключ работает", exact=False).wait_for()
@@ -1811,6 +1813,93 @@ async def test_broker_provider_keys(served, chromium, width):
     assert posts[-1] == ("keys/7", {"version": "0" * 64, "is_active": False})
     assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-broker-keys")
+    assert not errors
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_broker_projects_and_settings(served, chromium, width):
+    """Create a project, see its key once, change settings, rotate, delete; read the settings tab."""
+    context = await chromium.new_context(viewport={"width": width, "height": WIDTHS[width]}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    key = "aib_prj_" + "n" * 43
+    detail = {"id": 4, "name": "Nova", "is_active": True, "daily_cost_cap_usd": 0, "monthly_cost_cap_usd": None,
+              "total_request_cap": None, "total_requests_used": 0, "version": "0" * 64, "owner_email": None,
+              "allowed_scopes": ["llm:chat"], "self_signup": False, "created_at": "2026-12-18T00:00:00"}
+    facts = {"version": "9.1", "public_host": "aib.zapleo.com", "global_daily_cap_usd": 20,
+             "usage_retention_days": 120, "project_scopes": ["llm:chat", "llm:embed", "llm:agent"]}
+    projects, posts, errors = [], [], []
+
+    async def intercept(route):
+        url, method = route.request.url, route.request.method
+        path = url.split("/api/studio/broker/", 1)[-1]
+        if not url.startswith(served + "/"):
+            await route.fulfill(status=410)
+        elif path == "settings":
+            await route.fulfill(json=facts)
+        elif "/api/studio/broker/projects" in url:
+            if method == "GET":
+                await route.fulfill(json=projects if path == "projects" else detail)
+                return
+            posts.append((path, route.request.post_data_json))
+            if path == "projects":
+                projects.append(detail)
+                await route.fulfill(json={"project": detail, "key": key})
+            elif path.endswith("/settings"):
+                detail.update(posts[-1][1], version="1" * 64)
+                await route.fulfill(json=detail)
+            elif path.endswith("/rotate-key"):
+                detail.update(version="2" * 64)
+                await route.fulfill(json={"project": detail, "key": key.replace("n", "r")})
+            else:
+                projects.clear()
+                await route.fulfill(json={"deleted": 4})
+        elif "/api/studio/" in url:
+            await studio_api(route)
+        else:
+            await route.continue_()
+
+    await context.route("**/*", intercept)
+    page = await context.new_page()
+    page.set_default_timeout(8500)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(served + "/console/#broker-admin")
+    admin = window(page, "broker").locator("[data-view=broker-admin]")
+    await admin.get_by_text("Проектов пока нет").wait_for()
+    await admin.get_by_role("button", name="Новый проект").click()
+    await admin.get_by_label("Название", exact=True).fill("Nova")
+    await admin.get_by_label("Лимит в день, $").fill("0")
+    await admin.get_by_role("button", name="Сохранить").click()
+    shown = admin.get_by_label("Ключ проекта")
+    await shown.wait_for()
+    assert await shown.input_value() == key
+    assert posts[0] == ("projects", {"name": "Nova", "owner_email": None, "allowed_scopes": ["llm:chat", "llm:embed"],
+                                     "daily_cost_cap_usd": 0, "monthly_cost_cap_usd": None, "total_request_cap": None})
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-project-key")
+    await admin.get_by_role("button", name="Готово").click()
+    await admin.get_by_text("выдан", exact=False).wait_for()
+    assert key not in await page.content()
+    await admin.get_by_role("button", name="Настройки проекта").click()
+    await admin.get_by_label("Почта владельца").fill("owner@example.com")
+    await admin.get_by_role("button", name="Сохранить").click()
+    await admin.get_by_text("Настройки проекта сохранены").wait_for()
+    assert posts[-1] == ("projects/4/settings", {"version": "0" * 64, "owner_email": "owner@example.com"})
+    page.once("dialog", lambda dialog: dialog.accept())
+    await admin.get_by_role("button", name="Новый ключ").click()
+    await admin.get_by_label("Ключ проекта").wait_for()
+    assert posts[-1] == ("projects/4/rotate-key", {"version": "1" * 64})
+    await admin.get_by_role("button", name="Готово").click()
+    await admin.get_by_role("button", name="Удалить проект").click()
+    await admin.get_by_label("Название для подтверждения").fill("Nova")
+    await admin.get_by_role("button", name="Удалить", exact=True).click()
+    await admin.get_by_text("Проект «Nova» удалён").wait_for()
+    assert posts[-1] == ("projects/4/delete", {"version": "2" * 64})
+    await admin.get_by_role("tab", name="Настройки").click()
+    await admin.get_by_text("v9.1").wait_for()
+    assert await admin.locator("a[href='https://aib.zapleo.com/docs']").count() == 1
+    assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    await shot(page, f"{width}-broker-settings")
     assert not errors
     await context.close()
 
