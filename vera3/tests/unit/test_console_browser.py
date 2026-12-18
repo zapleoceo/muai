@@ -383,9 +383,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
-    await page.locator("#launcher .desk-metrics").get_by_text("Онлайн", exact=True).wait_for()
+    assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
-    assert await page.locator("#launcher .desk-metric").count() == 5
+    assert await page.locator("#launcher .desk-metric").count() == 4
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
     assert await summary.get_by_text("Какой порт?").count() == 0
