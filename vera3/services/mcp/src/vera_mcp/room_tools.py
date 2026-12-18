@@ -44,7 +44,7 @@ from vera_mcp.room_common import (  # noqa: F401
     _room,
     check_session,
 )
-from vera_mcp.room_enrollment import onboarding
+from vera_mcp.room_enrollment import onboarding, registration_gate
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
@@ -83,10 +83,10 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    required = await onboarding(client_of(ctx), instance)
-    if status == "request" and required:
-        return required
     me = client_of(ctx)
+    if status == "request" and (refused := await registration_gate(me, instance)):
+        return refused
+    hint = await onboarding(me, instance)
     if not body.strip():
         raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
@@ -122,7 +122,7 @@ async def room_post(
     if not deduped:
         room_push.schedule_push(view)
         await room_wake.bump()
-    return {**required, "ok": True, "deduped": deduped, "message": view}
+    return {**hint, "ok": True, "deduped": deduped, "message": view}
 
 
 async def room_inbox(
@@ -151,7 +151,6 @@ async def room_inbox(
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
     policy = await onboarding(me, instance)
-    policy.pop("ok", None)
     if include_rules or (not instance and not cursor and since_id is None and after_id is None):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,
