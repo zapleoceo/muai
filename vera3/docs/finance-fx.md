@@ -19,3 +19,9 @@
 - `GET /console/api/finance/fx/coverage` → по каждой дате остатков за 12 месяцев курс к USD с источником либо пропуск: `{checked, covered, gaps:[{day,currency}], by_source}`. Даты остатков берутся из `finance_balances`; после F1 — из `fin_balances` (`fx_service.balance_days`).
 
 UAH за прошлые даты — НБУ, а не Монобанк (подтверждение владельца ожидается); источник виден в каждой строке.
+
+## Код
+
+- Модель `FxRateRow` (`vera_shared/db/models_fx.py`); запись/поиск — `fx_repo` (`upsert`, `lookup`, `coverage`).
+- Сборщики `fx_sources`: `nbu`, `monobank`, `usd_vnd`, `bybit`; `fx_service.collect_today` (курс Монобанка на день) и `fx_service.backfill` (пропуски).
+- Ручки `fx_api`: `get_rate` (`/fx`), `get_coverage` (`/fx/coverage`).
