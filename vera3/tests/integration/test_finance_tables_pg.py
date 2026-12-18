@@ -1,0 +1,143 @@
+"""PostgreSQL: миграции 094-095 — перенос Финансов из KV, зеркало записи и удаления, сверка, репозиторий."""
+from __future__ import annotations
+
+import os
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import asyncpg
+import pytest
+from dashboard.console.studio_team import state as st
+from sqlalchemy.engine import make_url
+from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.finance import repo
+from vera_shared.finance.repo import Operation, SyncResult
+
+MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
+
+SCOPE = "a" * 64
+CARD = "/v5/card/transaction/query-asset-records"
+MONO_NAME = "mono · Мои · 1234 · abcdef"
+
+
+def _sql(name: str) -> str:
+    text = (MIGRATIONS / name).read_text(encoding="utf8")
+    return "\n".join(line for line in text.splitlines() if not line.startswith("\\"))
+
+
+def _test_url() -> str:
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires local PostgreSQL test database")
+    assert make_url(url).host in ("localhost", "127.0.0.1")
+    return url
+
+
+def _statement(at: int, day: str, amount: str, balance: str) -> dict:
+    return {"at": at, "day": day, "amount": amount, "balance": balance, "hold": False, "transfer": False}
+
+
+async def _seed() -> None:
+    await st.put("finance_mono", "self", {
+        "person": "p", "encrypted": "enc:secret", "last": 1764547200, "since": 0,
+        "accounts": {"k1": {"account": MONO_NAME, "currency": "UAH", "active": True, "credit": 0}}})
+    await st.put("finance_mono_month", "k1:2026-12", {"items": {
+        "s1": _statement(1764547200, "2026-12-01", "-10.00", "90.00"),
+        "s2": _statement(1764633600, "2026-12-02", "25.50", "115.50")}})
+    await st.put("finance_balances", "UAH", {"rev": 3, "excluded": [], "snapshots": [
+        {"account": MONO_NAME, "day": "2026-12-01", "balance": "90.00", "mono": "k1", "ts": 1,
+         "observed_at": "2026-12-01T10:00:00+07:00", "estimated": False},
+        {"account": "Наличные", "day": "2026-12-01", "balance": "40"},
+        {"account": "Наличные", "day": "2026-12-02", "balance": None}]})
+    await st.put("finance_balances", "USD", {"rev": 1, "snapshots": [
+        {"account": "Bybit", "day": "2026-12-02", "balance": "500.5", "provider": "bybit"}]})
+    await st.put("finance_bybit", SCOPE, {"configured": True, "last_sync": "2026-12-02T04:00:00+00:00",
+                                          "errors": ["purchases"], "refusals": {CARD: 120110001}})
+    await st.put("finance_bybit", SCOPE + "/2026-12", {"at": "x", "items": {"bybit-202612p1": {
+        "id": "bybit-202612p1", "proof": "p1", "kind": "expense", "amount": "12.3", "currency": "usd",
+        "day": "2026-12-02", "preview": "Bybit Card · 02.12.2026 10:30", "title": "Покупка по карте · Bybit"}}})
+    await st.put("finance", "r1", {"rev": 2, "kind": "expense", "day": "2026-12-01", "amount": "7",
+                                   "currency": "USD", "title": "Кофе", "account": "Наличные", "payer": "self",
+                                   "payments": {}, "archived": False})
+
+
+async def _parity_ok() -> None:
+    rows = await repo.parity()
+    assert rows and all(r["kv"] == r["tables"] for r in rows), rows
+
+
+@pytest.mark.asyncio
+async def test_migration_mirror_parity_and_repo(pg_schema_reset):
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS fin_tx_links, fin_transactions, fin_balances, fin_records,"
+                           " fin_sync_state, fin_accounts")
+        await _seed()
+        for _ in range(2):
+            await conn.execute(_sql("094_finance_tables.sql"))
+            await conn.execute(_sql("095_finance_mirror.sql"))
+        await _parity_ok()
+
+        mono = await conn.fetchrow("SELECT * FROM fin_accounts WHERE provider_ref='mono:k1'")
+        assert (mono["owner"], mono["currency"], mono["source"]) == ("self", "UAH", "mono")
+        tx = await conn.fetch("SELECT account_id, amount, currency, op_type FROM fin_transactions "
+                              "WHERE kv_ref='finance_mono_month/k1:2026-12' ORDER BY at")
+        assert [(r["account_id"], r["amount"], r["currency"]) for r in tx] == [
+            (mono["id"], Decimal("-10.00"), "UAH"), (mono["id"], Decimal("25.50"), "UAH")]
+        assert await conn.fetchval("SELECT account_id FROM fin_balances WHERE source='mono'") == mono["id"]
+        card = await conn.fetchrow("SELECT * FROM fin_transactions WHERE external_hash='bybit-card:p1'")
+        assert card["amount"] == Decimal("-12.3") and card["currency"] == "USD"
+        assert card["at"] == datetime(2026, 12, 2, 3, 30, tzinfo=UTC)
+        bybit_id = await repo.bybit_account(SCOPE)
+        assert card["account_id"] == bybit_id
+        assert await conn.fetchval("SELECT account_id FROM fin_balances WHERE source='bybit'") == bybit_id
+        state = await conn.fetchrow("SELECT ret_code, last_ok_at FROM fin_sync_state WHERE endpoint='card'")
+        assert state["ret_code"] == 120110001 and state["last_ok_at"] is None
+        assert "encrypted" not in await conn.fetchval(
+            "SELECT kv::text FROM fin_sync_state WHERE source='mono'")
+        assert await conn.fetchval("SELECT amount FROM fin_balances WHERE day='2026-12-02' AND source='manual'") is None
+
+        await _live_mirror(conn, tx_id=await conn.fetchval("SELECT id FROM fin_transactions WHERE external_hash='mono:s1'"))
+        await _repository(bybit_id)
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+async def _live_mirror(conn: asyncpg.Connection, tx_id: int) -> None:
+    month = await st.find("finance_mono_month", "k1:2026-12")
+    month["items"]["s3"] = _statement(1764720000, "2026-12-03", "-1.00", "114.50")
+    await st.put("finance_mono_month", "k1:2026-12", month)
+    assert await conn.fetchval("SELECT id FROM fin_transactions WHERE external_hash='mono:s1'") == tx_id
+    assert await conn.fetchval("SELECT count(*) FROM fin_transactions WHERE kv_ref LIKE 'finance\\_mono%'") == 3
+    await conn.execute("DELETE FROM console_studio_items WHERE kind='finance' AND id='r1'")
+    assert await conn.fetchval("SELECT count(*) FROM fin_records") == 0
+    # Документ чужой формы не откатывает запись KV.
+    await conn.execute("INSERT INTO console_studio_items(kind, id, body) VALUES ('finance_balances', 'EUR', '[1]')")
+    await _parity_ok()
+    await conn.execute("DELETE FROM fin_transactions WHERE external_hash='mono:s3'")
+    assert any(r["kv"] != r["tables"] for r in await repo.parity())
+    assert await conn.fetchval("SELECT finance_resync()") > 0
+    await _parity_ok()
+
+
+async def _repository(account: int) -> None:
+    op = Operation(external_hash="bybit-deposit:d1", op_type="deposit", at=datetime(2026, 12, 3, tzinfo=UTC),
+                   day=date(2026, 12, 3), amount=Decimal(5), currency="USDT", raw={"coin": "USDT"})
+    assert await repo.upsert_operations(account, [op, op]) == 2
+    assert await repo.upsert_operations(account, []) == 0
+    await repo.record_sync("bybit", SCOPE, "deposit", SyncResult(ok=True, imported=1, cursor_ms=10))
+    await repo.record_sync("bybit", SCOPE, "deposit", SyncResult(ok=False, ret_code=10005, ret_msg="denied",
+                                                                 missing_permission="Assets: Read"))
+    assert await repo.sync_cursor("bybit", SCOPE, "deposit") == 10
+    report = {r["endpoint"]: r for r in await repo.sync_report("bybit")}
+    deposit = report["deposit"]
+    assert (deposit["imported"], deposit["ret_code"], deposit["missing_permission"]) == (1, 10005, "Assets: Read")
+    assert deposit["last_ok_at"] is not None
+    await _parity_ok()

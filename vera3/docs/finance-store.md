@@ -1,0 +1,113 @@
+# Хранилище Финансов (fin_*)
+
+Часть F1 «Офиса с нуля» (T1 §8.1, §8.4, §10). Финансы переезжают из общей
+JSON-таблицы `console_studio_items` (виды `finance`, `finance_balances`,
+`finance_mono`, `finance_mono_month`, `finance_bybit`) в собственные таблицы.
+Экран пока читает KV, как раньше; новые части (график F3, курсы F2,
+FinanceSource F4, понимание транзакций F5) читают таблицы через
+`vera_shared.finance.repo`.
+
+## Таблицы (миграция 094)
+
+- `fin_accounts` — счёт. Определяется так же, как в KV: валюта + имя без
+  учёта регистра (`external_hash = name:<валюта>:<имя>`). `provider_ref` —
+  `mono:<хеш счёта>` или `bybit:<хеш ключа>`; `owner` (`self`/`mother`) у Mono;
+  `chart_selected`, `chart_color` — для графика F3.
+- `fin_balances` — остаток на конец дня `(account_id, day)`; `amount NULL` —
+  остаток дня неизвестен (как `null` в KV); `source` — `manual`, `mono`, `bybit`;
+  `estimated`, `observed_at`.
+- `fin_transactions` — операция со знаком (расход < 0), `op_type`:
+  `statement` (выписка Mono), `card` (карта Bybit), `execution`,
+  `transaction_log`, `deposit`, `withdrawal`, `transfer`, `convert`. `raw` —
+  поля провайдера без адресов и тегов; `status`/`explanation`/`explained_by`/
+  `confidence` заполняет F5. `kv_ref` — документ KV, из которого строка пришла
+  (`NULL` — операция есть только в таблицах).
+- `fin_tx_links` — связь операции с событием Веры (F5, D3).
+- `fin_records` — ручные записи (`finance`), колонки `ledger.Record`, полный
+  документ в `kv`.
+- `fin_sync_state` — по источнику, области и ручке: курсор `cursor_ms`,
+  `last_attempt_at`, `last_ok_at`, код и текст ответа провайдера (`ret_code`,
+  `ret_msg`, без ключей и подписей), `missing_permission`, число
+  импортированных строк. У Mono и карты Bybit — копия документа состояния KV
+  без шифра.
+
+## Двойная запись (миграция 095)
+
+Как у Входящих (091): триггеры `fin_mirror_ins`, `_upd`, `_del` на
+`console_studio_items` копируют документы в той же транзакции, поэтому
+пульт, синхронизация Mono и Bybit в любом процессе пишут в таблицы без
+правок кода. Строки копии помнят документ: новая версия документа обновляет
+строки на месте (id операций и связи не теряются) и удаляет лишние. Сбой
+копии — WARNING в журнал Postgres, запись KV не откатывается.
+
+- `finance_parity()` — сверка: число остатков, число (валюта, день), где
+  число или сумма остатков разошлись, число операций Mono и карты Bybit, число
+  ручных записей. Из Python — `repo.parity()`.
+- `finance_resync()` — переписать копию из KV и убрать строки удалённых
+  документов.
+
+Миграция переносит накопленное и падает, если сверка разошлась. Прогон на
+копии прода 18.12: остатки 266/266, дней с расхождением 0, операции Mono
+461/461, записи 1/1; повторный накат ничего не меняет.
+
+Накат: `scripts/apply_migration.sh infra/migrations/094_finance_tables.sql`,
+затем `095_finance_mirror.sql`. Откат двойной записи (данные не трогаются):
+`DROP TRIGGER IF EXISTS fin_mirror_ins|_upd|_del ON console_studio_items`.
+
+`finance_review`, `finance_undo`, расписания и снимок календаря остаются
+служебными документами KV и не переносятся.
+
+## Bybit: история счёта (T1 §8.4)
+
+`dashboard.console.finance.bybit_ledger` читает только на чтение и пишет в
+`fin_transactions`; разбор строк — `bybit_ops` (`execution`,
+`transaction_log`, `deposit`, `withdrawal`, `transfer`, `convert`).
+
+| Ручка | Окно | Листание |
+|---|---|---|
+| `/v5/execution/list` (spot, linear, inverse, option) | 7 дней | курсор |
+| `/v5/account/transaction-log` (UNIFIED) | 7 дней | курсор |
+| `/v5/asset/deposit/query-record` | 29 дней | курсор |
+| `/v5/asset/withdraw/query-record` (все типы) | 29 дней | курсор |
+| `/v5/asset/transfer/query-inter-transfer-list` | 7 дней | курсор |
+| `/v5/asset/exchange/query-convert-history` | без времени | номер страницы |
+| `/v5/asset/exchange/order-record` | без времени | курсор |
+
+Описание ручек — `Endpoint`. История догружается окнами от
+`FINANCE_BYBIT_BACKFILL_DAYS` (по умолчанию 365) до текущего момента, не больше
+12 окон на ручку за проход; открытое окно перечитывается с перекрытием в час.
+`sync()` проходит все ручки; по каждой в `fin_sync_state` — либо
+импортированные строки и курсор, либо код отказа Bybit, а при 10005 — какое
+право ключа нужно. Проход раз в 15 минут из `bybit_worker.loop` через
+`ledger_tick()`, бюджет 240 с.
+
+Клиент `bybit`: `reader()` открывает подписанный клиент; `query` логирует
+`retCode`/`retMsg` каждой ручки при отказе (без ключа и подписи) и бросает
+`BybitError`, при 10006 (лимит частоты) повторяет с паузой 2 и 4 с. История
+карты (`/v5/card/transaction/query-asset-records`) — POST с параметрами в
+JSON-теле: вариант «параметры в адресе + пустое тело» Bybit отклонял кодом
+120110001 `param_illegal`. Три вида истории карты читаются по очереди, а не
+параллельно: параллельные запросы получали 10006. Коды отказов (`refusals`,
+без текста провайдера) попадают в отчёт `finance_bybit` и через зеркало — в
+`fin_sync_state` (ручка `card`).
+
+## Репозиторий `vera_shared.finance.repo`
+
+- `bybit_account(scope)` — счёт «Bybit» (USD) для ключа.
+- `upsert_operations(account_id, operations)` — идемпотентно записать
+  `Operation` по `external_hash`.
+- `sync_cursor(source, scope, endpoint)`, `record_sync(source, scope, endpoint,
+  SyncResult)` — курсор и результат прохода ручки.
+- `sync_report(source)` — состояние всех ручек источника.
+- `parity()` — сверка KV и таблиц.
+
+## Служба vera3-finance
+
+`python -m dashboard.console.finance.service` — циклы Mono и Bybit вне
+процесса пульта (тот же образ, те же переменные и роль БД). Пульт запускает
+циклы у себя, пока `FINANCE_SYNC=inproc` (по умолчанию); при
+`FINANCE_SYNC=service` — только служба (`runs_in_console()`). Здоровье службы —
+файл-пульс `FINANCE_HEARTBEAT` (по умолчанию `/tmp/finance-alive`), обновляется
+раз в минуту. Подключение ключа в пульте не будит службу: цикл Bybit сам
+перепроверяет расписание не реже раза в 15 минут. Оба процесса одновременно
+безопасны: резервирование заданий идёт под общей блокировкой Студии.
