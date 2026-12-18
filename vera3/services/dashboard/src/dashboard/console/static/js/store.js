@@ -28,7 +28,9 @@ function publish(r, diff, metaChanged) {
 function applyFull(r, data) {
   const { items = [], meta = null, cursor = null } = data;
   const next = new Map(items.map((item) => [r.spec.keyOf(item), item]));
-  const diff = emptyDiff(!r.state.ready);
+  // Новые параметры — новый экран, даже если строки совпали: подписчик перерисует фильтры.
+  const diff = emptyDiff(!r.state.ready || r.shownParams !== r.params);
+  r.shownParams = r.params;
   for (const [key, item] of next) {
     if (!r.state.items.has(key)) diff.added.add(key);
     else if (!same(r.state.items.get(key), item)) diff.changed.add(key);
@@ -60,14 +62,16 @@ function applyDelta(r, data) {
 function full(r) {
   const gen = ++generation;
   r.fullGen = gen;
-  const promise = r.spec.load(r.params, r.state.ready ? r.state.cursor : null).then((data) => {
-    if (gen < r.applied) return true;
+  const asked = r.params;
+  const promise = r.spec.load(asked, r.state.ready ? r.state.cursor : null).then((data) => {
+    // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
+    if (gen < r.applied || asked !== r.params) return true;
     r.applied = gen;
     if (data?.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else applyFull(r, data);
     return true;
   }, (error) => {
-    if (gen < r.applied) return false;
+    if (gen < r.applied || asked !== r.params) return false;
     r.state = { ...r.state, error };
     for (const listener of [...r.listeners]) listener(r.state, emptyDiff(false));
     return false;
@@ -76,18 +80,26 @@ function full(r) {
   return promise;
 }
 
-/** Изменения с курсора; пока идёт одно чтение, следующие сигналы сливаются в одно. */
+/** Изменения с курсора; пока идёт одно чтение, следующие сигналы сливаются в одно.
+ * Ресурс без `changes` (страница целиком) перечитывается с курсором-etag: без изменений
+ * сервер отвечает `{unchanged}` без тела. */
 function delta(r) {
   if (r.deltaRun) {
     r.deltaAgain = true;
     return r.deltaRun;
   }
   const gen = ++generation;
-  r.deltaRun = r.spec.changes(r.state.cursor, r.params).then((data) => {
-    if (gen < r.applied) return true;
+  const asked = r.params;
+  const read = r.spec.changes
+    ? r.spec.changes(r.state.cursor, r.params)
+    : r.spec.load(r.params, r.state.cursor).then((data) => (data?.unchanged ? data : { ...data, whole: true }));
+  r.deltaRun = read.then((data) => {
+    if (gen < r.applied || asked !== r.params) return true;
     if (data.full) return full(r);
     r.applied = gen;
-    applyDelta(r, data);
+    if (data.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
+    else if (data.whole) applyFull(r, data);
+    else applyDelta(r, data);
     return true;
   }, () => false).finally(() => {
     r.deltaRun = null;
@@ -104,7 +116,7 @@ function wake(r) {
     r.stale = true;
     return Promise.resolve(true);
   }
-  if (!r.state.ready || !r.spec.changes || r.state.cursor === null) return full(r);
+  if (!r.state.ready || (r.spec.changes && r.state.cursor === null)) return full(r);
   return delta(r);
 }
 
@@ -119,6 +131,9 @@ export const store = {
   },
 
   get: (key) => resource(key).state,
+
+  /** Параметры, к которым относится текущее состояние ресурса. */
+  params: (key) => resource(key).params,
 
   /** Подписка; первая загружает ресурс, уже загруженный отдаётся сразу. */
   subscribe(key, listener) {

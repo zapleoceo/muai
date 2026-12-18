@@ -1,17 +1,46 @@
-/** Входящие Офиса. Поиск, фильтры и раскрытые строки живут между обновлениями потока. */
+/** Входящие Офиса на ресурсе `inbox` хранилища (docs/console-live-store.md). Поиск, фильтры
+ * и раскрытые строки живут между обновлениями; сигнал потока правит только изменившиеся строки.
+ * Фильтр сразу прячет уже загруженные строки, ответ сервера потом уточняет список. Пока список
+ * прокручен вниз, новые строки сверху не вставляются, а копятся под кнопкой «Новых: N». */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
+import { store } from "../store.js";
 import { icon } from "../../studio/ui.js";
 import { decisions, inboxItem } from "./inbox-item.js";
+
+const ROW = Symbol("row");
+const TASK_GROUPS = ["open","unclaimed","working","waiting","stuck"];
+
+store.define("inbox", {
+  topics: ["inbox", "tasks"],
+  keyOf: (row) => row.id,
+  params: null,
+  async load(params, etag) {
+    const data = await api.inbox({ ...params, since: etag || "" });
+    if (data.unchanged) return { unchanged: true, cursor: data.etag };
+    const { items, etag: next, ...meta } = data;
+    return { items, cursor: next, meta };
+  },
+});
+
+/** Строка видна под мгновенным фильтром: тот же смысл, что у запроса к серверу. */
+function matches(row, decision, q) {
+  if (q && !`${row.title ?? ""} ${row.text ?? ""} ${row.task?.title ?? ""}`.toLocaleLowerCase().includes(q)) return false;
+  if (!decision || decision === "history") return true;
+  if (TASK_GROUPS.includes(decision)) return Boolean(row.task) && (decision === "open" || row.task.group === decision);
+  return row.decision === decision;
+}
 
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
 const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
 
 export function inboxView(root, ctx) {
-  let source = "", decision = "open", sequence = 0, timer, data, quiet;
+  let source = "", decision = "open", timer, data, waiting = false, rendered = null;
+  const fresh = new Set();
   const cursors = [""];
-  const groups = ["open","unclaimed","working","waiting","stuck"];
+  const groups = TASK_GROUPS;
   const isTasks = () => groups.includes(decision);
   const modes = div("modes");
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
@@ -19,6 +48,7 @@ export function inboxView(root, ctx) {
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
+  const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
     decision = "open";
@@ -32,7 +62,7 @@ export function inboxView(root, ctx) {
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   root.replaceChildren(div("screen", header, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, resetAll), filters, columns, list, pager));
+    div("search", icon("search", 17), search, owners, sourceSelect, resetAll), filters, columns, newer, list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -42,20 +72,42 @@ export function inboxView(root, ctx) {
     creating.add(id);
     try {
       const task = await api.inboxTask(id);
-      // Открытие карточки само обновляет окно Офиса. Не перекрываем другой открытый диалог.
+      // Строка получила задачу: перечитать страницу. Не перекрываем другой открытый диалог.
+      const reread = store.refresh("inbox");
       if (root.getClientRects().length) open(task);
-      else await refresh();
+      await reread;
     } finally { creating.delete(id); }
+  }
+
+  const params = () => ({source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
+    before:cursors.at(-1)});
+
+  function load() {
+    clearTimeout(timer);
+    list.setAttribute("aria-busy", "true");
+    return store.setParams("inbox", params()).finally(() => list.removeAttribute("aria-busy"));
   }
 
   function reset(delay = 0) {
     cursors.length = 1;
     clearTimeout(timer);
-    clearTimeout(quiet);
-    sequence++;
     resetAll.hidden = !(source || owners.value || search.value || (decision && !["history","open"].includes(decision)));
-    if (delay) timer = setTimeout(() => refresh(), delay);
-    else refresh();
+    quick();
+    if (delay) timer = setTimeout(load, delay);
+    else load();
+  }
+
+  /** Мгновенно: кнопки фильтра и видимость уже загруженных строк, без ожидания сервера. */
+  function quick() {
+    sourceSelect.hidden = isTasks();
+    owners.hidden = !isTasks();
+    filters.hidden = isTasks() || decision === "history";
+    for (const node of [...totals.children, ...filters.children])
+      node.setAttribute("aria-pressed", String(node.dataset.filter === decision));
+    // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
+    const settled = rendered === JSON.stringify(params());
+    const q = search.value.trim().toLocaleLowerCase();
+    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q);
   }
 
   function selectSource(id) {
@@ -75,7 +127,7 @@ export function inboxView(root, ctx) {
     if (next) cursors.push(next);
     else cursors.pop();
     pager.querySelectorAll("button").forEach(b => b.disabled = true);
-    refresh().then(() => search.scrollIntoView({block:"nearest"}));
+    load().then(() => search.scrollIntoView({block:"nearest"}));
   }
 
   function draw() {
@@ -115,21 +167,59 @@ export function inboxView(root, ctx) {
     drawRows(titles);
   }
 
+  const scroller = () => root.closest(".content");
+  const scrolled = () => (scroller()?.scrollTop ?? 0) > 40;
+
+  /** Новые строки при прокрученном вниз списке ждут под счётчиком: содержимое не прыгает. */
+  function release() {
+    fresh.clear();
+    newer.hidden = true;
+    drawRows(titleMap());
+    scroller()?.scrollTo({top:0});
+  }
+
   function drawRows(titles) {
-    const previous = new Map([...list.querySelectorAll(".inbox-item")].map(el => [el.dataset.id, el]));
-    const rows = data.items.map(row => {
-      const old = previous.get(row.id);
-      const name = titles.get(row.source) || row.source;
-      const key = JSON.stringify([row, name]);
-      if (old?.renderKey === key || (old && creating.has(row.id) && !row.task)) return old;
-      const item = inboxItem(row, name, {open, enqueue});
-      item.open = !!old?.open;
-      item.dataset.key = row.id;
-      item.renderKey = key;
-      return item;
+    const query = JSON.stringify(store.params("inbox"));
+    const first = rendered !== query;
+    rendered = query;
+    if (first) fresh.clear();
+    const known = new Set([...list.children].map(el => el.dataset.key).filter(Boolean));
+    const top = data.items.findIndex(row => known.has(row.id));
+    data.items.forEach((row, i) => {
+      if (!first && !known.has(row.id) && (top === -1 || i < top) && scrolled()) fresh.add(row.id);
     });
-    if (!rows.length) rows.push(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
-    patchChildren(list, rows);
+    for (const id of fresh) if (!data.items.some(row => row.id === id)) fresh.delete(id);
+    newer.hidden = !fresh.size;
+    newer.textContent = "Новых: " + fresh.size;
+    const shown = data.items.filter(row => !fresh.has(row.id));
+    const create = row => {
+      const item = inboxItem(row, titles.get(row.source) || row.source, {open, enqueue});
+      item[ROW] = row;
+      return item;
+    };
+    const stats = reconcile(list, shown, {
+      key: row => row.id,
+      sig: row => JSON.stringify([row, titles.get(row.source) || row.source]),
+      create,
+      update: (node, row) => {
+        if (creating.has(row.id) && !row.task) return node;
+        const next = create(row);
+        next.open = node.open;
+        return next;
+      },
+      // Строку, с которой сейчас работают (фокус, ввод), не заменяем до ухода фокуса.
+      hold: node => busy(node) || node.contains(document.activeElement),
+    });
+    if (stats.held && !waiting) {
+      waiting = true;
+      whenFree(list, () => { waiting = false; if (data) drawRows(titleMap()); });
+    }
+    const empty = list.querySelector(":scope > p.muted");
+    const rows = [];
+    if (!shown.length) rows.push(h("p", {class:"muted"}, resetAll.hidden ? "Входящих пока нет." : data.next ? "В этом периоде совпадений нет. Посмотрите более ранние входящие." : "Нет входящих по выбранным условиям."));
+    if (empty && (!rows.length || empty.textContent !== rows[0].textContent)) empty.remove();
+    if (rows.length && !list.querySelector(":scope > p.muted")) list.append(rows[0]);
+    quick();
     const pages = [];
     if (decision === "unclaimed") {
       const group = "new";
@@ -140,45 +230,39 @@ export function inboxView(root, ctx) {
     patchChildren(pager, pages);
   }
 
-  let renderedQuery;
-  async function refresh({keepInput = false} = {}) {
-    clearTimeout(timer);
-    clearTimeout(quiet);
-    const current = ++sequence;
-    const params = {source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(), before:cursors.at(-1)};
-    const query = JSON.stringify(params);
-    const background = keepInput && query === renderedQuery;
-    if (!background) list.setAttribute("aria-busy", "true");
-    try {
-      const result = await api.inbox(params);
-      if (current !== sequence) return;
-      if (notice.firstChild) notice.replaceChildren();
-      if (background && JSON.stringify(data) === JSON.stringify(result)) return;
-      data = result;
-      renderedQuery = query;
-      const scroller = background ? root.closest(".content") : null;
-      const top = scroller?.scrollTop;
-      draw();
-      // Frame updates must not scroll the window when a row changes its height.
-      if (scroller && scroller.scrollTop !== top) scroller.scrollTop = top;
-    } catch (err) {
-      if (current !== sequence) return;
-      if (background) return false;
-      if (!data) list.replaceChildren();
-      notice.replaceChildren(err.message, button("Повторить", refresh));
-    } finally {
-      if (current === sequence) {
-        list.removeAttribute("aria-busy");
-        quiet = setTimeout(checkInbox, 60000);
-      }
+  function titleMap() {
+    const titles = new Map((data.sources || []).map(s => [s.id, s.title]));
+    titles.set("office", "Офис");
+    return titles;
+  }
+
+  let listening = false;
+  function show(state) {
+    const content = scroller();
+    if (content && !listening) {
+      listening = true;
+      content.addEventListener("scroll", () => { if (fresh.size && !scrolled()) release(); }, {passive:true});
     }
+    if (!state.ready) {
+      if (state.error) {
+        list.replaceChildren();
+        notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
+      }
+      return;
+    }
+    if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
+    else if (notice.firstChild) notice.replaceChildren();
+    data = {...state.meta, items: state.order.map(id => state.items.get(id))};
+    const before = content?.scrollTop;
+    draw();
+    // Правка строки не должна сдвигать окно, если строка поменяла высоту.
+    if (content && before !== undefined && content.scrollTop !== before) content.scrollTop = before;
   }
-  // Поток Офиса сообщает об изменениях задач. Новые письма могут поступать и без задач.
-  function checkInbox() {
-    if (!root.isConnected) return;
-    if (document.hidden || !root.getClientRects().length) quiet = setTimeout(checkInbox, 60000);
-    else refresh({keepInput:true});
-  }
-  refresh();
-  return {refresh};
+
+  load();
+  store.subscribe("inbox", show);
+  return {
+    /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
+    refresh: ({keepInput = false} = {}) => (keepInput ? Promise.resolve(true) : store.refresh("inbox")),
+  };
 }

@@ -25,10 +25,12 @@ function place(parent, node, before) {
 /**
  * @param {Element} parent контейнер: его дети с data-key — записи списка
  * @param {any[]} items записи в нужном порядке
- * @param {{key:(i)=>string, sig:(i)=>string, create:(i)=>Element, update?:(node, i)=>void}} spec
+ * @param {{key:(i)=>string, sig:(i)=>string, create:(i)=>Element,
+ *   update?:(node, i)=>Element|void, hold?:(node)=>boolean}} spec
+ *   update может вернуть новый узел — он встанет на место старого.
  * @returns {{held:boolean, created:number, updated:number, removed:number}}
  */
-export function reconcile(parent, items, { key, sig, create, update = null }) {
+export function reconcile(parent, items, { key, sig, create, update = null, hold = busy }) {
   const stats = { held: false, created: 0, updated: 0, removed: 0 };
   const existing = new Map();
   for (const child of parent.children) if (child.dataset.key !== undefined) existing.set(child.dataset.key, child);
@@ -43,10 +45,14 @@ export function reconcile(parent, items, { key, sig, create, update = null }) {
       node[SIG] = signature;
       stats.created += 1;
     } else if (node[SIG] !== signature) {
-      if (busy(node)) stats.held = true;
+      if (hold(node)) stats.held = true;
       else {
-        if (update) update(node, item);
-        else {
+        const replaced = update ? update(node, item) : null;
+        if (replaced && replaced !== node) {
+          node.replaceWith(replaced);
+          replaced.dataset.key = id;
+          node = replaced;
+        } else if (!update) {
           const next = create(item);
           next.dataset.key = id;
           patchNode(node, next);
@@ -58,7 +64,7 @@ export function reconcile(parent, items, { key, sig, create, update = null }) {
     return node;
   });
   for (const node of existing.values()) {
-    if (busy(node)) stats.held = true;
+    if (hold(node)) stats.held = true;
     else {
       node.remove();
       stats.removed += 1;
