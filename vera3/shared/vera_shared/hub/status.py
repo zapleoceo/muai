@@ -59,15 +59,16 @@ def connector_view(row: HubUpstreamRow) -> dict[str, Any]:
 
 
 def build_status(categories: list[HubCategoryRow], rows: list[HubUpstreamRow]) -> dict[str, Any]:
-    known = {c.id for c in categories}
-    groups: dict[str, list[dict[str, Any]]] = {c.id: [] for c in categories}
-    groups[OTHER["id"]] = []
+    """Коннектор без категории или с удалённой попадает в «other»: в настоящую, если она есть."""
+    out = [{"id": c.id, "title": c.title, "connectors": []} for c in categories]
+    by_id = {group["id"]: group for group in out}
+    fallback = by_id.get(OTHER["id"])
+    if fallback is None:
+        fallback = {**OTHER, "connectors": []}
     for row in rows:
-        key = row.category_id if row.category_id in known else OTHER["id"]
-        groups[key].append(connector_view(row))
-    out = [{"id": c.id, "title": c.title, "connectors": groups[c.id]} for c in categories]
-    if groups[OTHER["id"]]:
-        out.append({**OTHER, "connectors": groups[OTHER["id"]]})
+        by_id.get(row.category_id or "", fallback)["connectors"].append(connector_view(row))
+    if fallback["connectors"] and OTHER["id"] not in by_id:
+        out.append(fallback)
     views = [v for g in out for v in g["connectors"]]
     return {"total": len(views), "ok": sum(v["state"] == "ok" for v in views),
             "categories": out}

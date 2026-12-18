@@ -75,6 +75,26 @@ def test_status_groups_by_category_and_counts_ok():
         "sniffer/catalog", "personal/telegram"}
 
 
+def test_health_never_stores_the_upstream_error_text():
+    from vera_hub.errors import UpstreamError
+    from vera_hub.health import stored_error
+    assert stored_error(UpstreamError("rpc", "key SECRET https://u:p@h/")) \
+        == "rpc: upstream returned an error"
+    assert stored_error(UpstreamError("timeout", "upstream timed out")) == "timeout: upstream timed out"
+
+
+def test_real_other_category_takes_uncategorized_without_a_duplicate():
+    cats = [HubCategoryRow(id="memory", title="Память", sort=10),
+            HubCategoryRow(id="other", title="Прочее", sort=90)]
+    rows = [row(1, "vera", "memory", "http://mcp", category_id="other"),
+            row(2, "sniffer", "catalog", "https://c", category_id=None),
+            row(3, "aib", "video", "https://v", category_id="gone")]
+    status = build_status(cats, rows)
+    assert [c["id"] for c in status["categories"]] == ["memory", "other"]
+    assert status["categories"][1]["title"] == "Прочее"
+    assert len(status["categories"][1]["connectors"]) == 3 and status["total"] == 3
+
+
 def test_catalog_fields_are_validated():
     UpstreamSpec("vera", "memory", url="http://mcp", category_id="memory",
                  direct_for=[" остатки ", ""], cache_ttl_s=0).validate()

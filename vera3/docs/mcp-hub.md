@@ -165,7 +165,10 @@ stateless, JSON-ответы), за которым стоят все серве�
 `ok` — последняя проверка прошла; `down` — не прошла или ещё не было
 (`NOT_CHECKED`). Поле `error` — только вид ошибки и код HTTP (`public_error`): сырой
 `health_error` может нести текст ответа апстрима, а у `auth_kind=url` секрет — сам адрес,
-поэтому наружу он не отдаётся; в ответе нет и `url`.
+поэтому наружу он не отдаётся; в ответе нет и `url`. Текст rpc-ошибки апстрима
+`health_loop` и в базу не пишет (`stored_error`). Коннектор без категории или с
+удалённой попадает в категорию `other`: в настоящую, если владелец её завёл, иначе
+в резервную «Без категории» — без дубля.
 
 Кто видит: `/console/api/hub/status` и `POST /console/api/hub/categories` — под
 `require_console` (сессия пульта выдаётся только после входа владельца, `is_owner_session`
@@ -328,7 +331,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tools_for`) |
-| `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s` |
+| `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
 | `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |

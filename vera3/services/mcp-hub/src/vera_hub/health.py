@@ -22,6 +22,12 @@ def interval_s() -> float:
     return max(15.0, float(os.environ.get("HUB_HEALTH_INTERVAL_S", "60")))
 
 
+def stored_error(exc: UpstreamError) -> str:
+    # Текст rpc-ошибки пишет апстрим: в базу и в админку он не попадает. Остальные тексты — хаба.
+    detail = "upstream returned an error" if exc.kind == "rpc" else str(exc)
+    return f"{exc.kind}: {detail}"
+
+
 async def _check(up: Upstream, catalog: Catalog, write: HealthWriter) -> None:
     if (reason := up.blocker()) is not None:
         await write(up.id, reason, "", None, None)
@@ -30,7 +36,7 @@ async def _check(up: Upstream, catalog: Catalog, write: HealthWriter) -> None:
     try:
         tools = await catalog.refresh(up)
     except UpstreamError as exc:
-        await write(up.id, "down", f"{exc.kind}: {exc}", None, None)
+        await write(up.id, "down", stored_error(exc), None, None)
         return
     await write(up.id, "ok", "", len(tools), int((time.monotonic() - started) * 1000))
 
