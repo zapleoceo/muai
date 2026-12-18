@@ -65,7 +65,8 @@ async def ledger_tick() -> None:
         await bybit_ledger.sync()
 
 
-async def loop(wake: asyncio.Event) -> None:
+async def loop(wake: asyncio.Event, ledger: bool = False) -> None:
+    """ledger=True only in vera3-finance: the new history reads start with the service, not with the console."""
     ledger_at = -float(LEDGER_EVERY)
     while True:
         wake.clear()
@@ -74,7 +75,7 @@ async def loop(wake: asyncio.Event) -> None:
         except Exception as exc:
             log.warning("Bybit refresh: %s", type(exc).__name__)
             delay = RETRY
-        if time.monotonic() - ledger_at >= LEDGER_EVERY:
+        if ledger and time.monotonic() - ledger_at >= LEDGER_EVERY:
             ledger_at = time.monotonic()
             try:
                 await ledger_tick()

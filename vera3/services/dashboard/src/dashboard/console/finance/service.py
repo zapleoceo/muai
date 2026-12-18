@@ -30,7 +30,7 @@ async def main() -> None:
     await init_engine()
     try:
         # Connect in the console cannot wake this process; the Bybit loop rechecks at least every 15 minutes.
-        await asyncio.gather(_heartbeat(), bybit_worker.loop(asyncio.Event()), mono_sync.loop())
+        await asyncio.gather(_heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop())
     finally:
         await close_engine()
 

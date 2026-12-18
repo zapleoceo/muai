@@ -553,7 +553,7 @@ services:
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       INBOX_STORE: "${INBOX_STORE:-kv}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
-      FINANCE_SYNC: "${FINANCE_SYNC:-service}"
+      FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -606,6 +606,8 @@ services:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-finance
+    # Выключена до наката 094/095 и сверки: включение — COMPOSE_PROFILES=finance и FINANCE_SYNC=service.
+    profiles: ["finance"]
     command: ["python", "-m", "dashboard.console.finance.service"]
     depends_on:
       postgres:

@@ -173,12 +173,20 @@ async def test_worker_loop_runs_ledger_and_service_flag(monkeypatch):
     monkeypatch.setattr(bybit_worker, "tick", tick)
     monkeypatch.setattr(bybit_worker, "ledger_tick", ledger_tick)
     wake = asyncio.Event()
-    task = asyncio.create_task(bybit_worker.loop(wake))
+    task = asyncio.create_task(bybit_worker.loop(wake, ledger=True))
     await asyncio.sleep(0.05)
     wake.set()
     await asyncio.sleep(0.05)
     task.cancel()
     assert calls[:3] == ["tick", "ledger", "tick"]
+    # В пульте история Bybit не читается: только прежняя синхронизация карты.
+    calls.clear()
+    task = asyncio.create_task(bybit_worker.loop(wake))
+    await asyncio.sleep(0.05)
+    wake.set()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    assert calls[:2] == ["tick", "tick"] and "ledger" not in calls
     monkeypatch.delenv("FINANCE_SYNC", raising=False)
     assert service.runs_in_console()
     monkeypatch.setenv("FINANCE_SYNC", "service")
@@ -194,7 +202,8 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     async def closed():
         events.append("close")
 
-    async def bybit_loop(wake):
+    async def bybit_loop(wake, ledger):
+        events.append(f"ledger={ledger}")
         await asyncio.sleep(0.01)
         raise RuntimeError("stop")
 
@@ -208,4 +217,4 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     monkeypatch.setattr(service.mono_sync, "loop", mono_loop)
     with pytest.raises(RuntimeError):
         await service.main()
-    assert events == ["init", "close"] and (tmp_path / "alive").exists()
+    assert events == ["init", "ledger=True", "close"] and (tmp_path / "alive").exists()
