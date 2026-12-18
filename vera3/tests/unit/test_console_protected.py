@@ -4,12 +4,13 @@ import pytest
 from dashboard.console import protected
 
 
-@pytest.mark.parametrize("project", ["SIM", "sim", " Veranda ", "Sniffer", "Сим", "веранда"])
+@pytest.mark.parametrize("project", ["SIM", "sim", " Veranda ", "Sniffer", "SnifferBot", "Sniffer-Bot",
+                                     "sniffer_bot", "Сим", "веранда"])
 def test_exact_project_names_are_protected(project):
     assert protected.is_protected_task(project, "T-1")
 
 
-@pytest.mark.parametrize("project", ["Simulator", "SIM-lite", "SnifferBot", "Veranda-docs",
+@pytest.mark.parametrize("project", ["Simulator", "SIM-lite", "Snifferish", "Veranda-docs",
                                      "Vera", "AIbroker", "Office", "", None])
 def test_look_alike_projects_are_not_protected(project):
     assert not protected.is_protected_task(project, "T-1")

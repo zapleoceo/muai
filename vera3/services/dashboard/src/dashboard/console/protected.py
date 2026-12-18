@@ -7,7 +7,7 @@ look-alike such as ``Simulator`` or ``Veranda-docs`` stays editable.
 from __future__ import annotations
 
 PROTECTED_PROJECTS = frozenset({
-    "sim", "sniff", "sniffer", "veranda",
+    "sim", "sniff", "sniffer", "snifferbot", "sniffer-bot", "sniffer_bot", "veranda",
     "сим", "сниф", "снифер", "сниффер", "веранда",
 })
 # Tasks of the Veranda bot carry no project of their own; their ids are ``vb-<n>``.
