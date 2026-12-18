@@ -35,6 +35,27 @@ class Executor(BaseModel):
     machine: str | None = None
 
 
+class LimitView(BaseModel):
+    """Окно лимита по самоотчёту сессии (get_usage); не измерение Офиса."""
+    window: str
+    percent_used: float | None = None
+    resets_at: datetime | None = None
+    measured_at: datetime | None = None
+
+
+class PassportView(BaseModel):
+    """Паспорт v3: всё заявлено сессией. account_label — email аккаунта провайдера."""
+    account_label: str | None = None
+    account_provider: str | None = None
+    plan: str | None = None
+    declared_model: str | None = None
+    model_effort: str | None = None
+    hardware: dict[str, str] = {}
+    limits: list[LimitView] | None = None
+    limits_source: str | None = None
+    limits_measured_at: datetime | None = None
+
+
 class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
@@ -51,6 +72,7 @@ class RegisteredExecutor(BaseModel):
     claimed_projects: list[str]
     verified_projects: list[str]
     quota_report: str | None
+    passport: PassportView = PassportView()
 
 
 class SlaDay(BaseModel):

@@ -15,16 +15,27 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept
-from vera_shared.office.registry import enrollment, probing
+from vera_shared.office.registry import enrollment, passport, probing
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
+from vera_mcp.office_passport_types import (
+    AccountClaim,
+    Hardware,
+    LimitsSource,
+    LimitWindow,
+    ModelClaim,
+    WorkItem,
+    limits_of,
+    profile_of,
+)
 from vera_mcp.room_common import Project
 from vera_mcp.room_enrollment import onboarding, rules_reminder
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
 Short = Annotated[str, Field(min_length=1, max_length=64)]
+Plan = Annotated[str, Field(max_length=64)]
 ENV = "OFFICE_EXECUTOR_TOOLS"
 
 
@@ -49,11 +60,15 @@ async def office_hello(
     account: Short | None = None,
     projects_available: Annotated[list[Project], Field(max_length=32)] | None = None,
     max_parallel: Annotated[int, Field(ge=1, le=16)] = 1,
-    registration_version: Literal[1, 2] = 1,
+    registration_version: Literal[1, 2, 3] = 1,
+    model: ModelClaim | None = None, plan: Plan | None = None,
+    provider_account: AccountClaim | None = None, hardware: Hardware | None = None,
 ) -> dict[str, Any]:
-    """Регистрация исполнителя. Новые клиенты передают registration_version=2 и account, совпадающий с именем подключения Офиса. Для старых клиентов сохранена версия 1. Готовность даёт проба, доступ к проекту проверяется отдельно. Register as an Office executor."""
+    """Регистрация исполнителя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
+    profile = (profile_of(model, plan, provider_account, hardware)
+               if registration_version >= 3 else None)
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
-                                  max_parallel, registration_version)
+                                  max_parallel, registration_version, profile)
     result = await enrollment.office_hello(_principal(ctx), instance, claim)
     return {"ok": True, **result, "rules": office_rules.snapshot()}
 
@@ -88,6 +103,21 @@ async def office_state(
     return {"ok": True, "status": status_now}
 
 
+async def office_report(
+    ctx: Context, instance: Handle,
+    limits: Annotated[list[LimitWindow], Field(max_length=16)] | None = None,
+    limits_source: LimitsSource = "unknown",
+    work: Annotated[list[WorkItem], Field(max_length=32)] | None = None,
+    model: ModelClaim | None = None, plan: Plan | None = None,
+    provider_account: AccountClaim | None = None, hardware: Hardware | None = None,
+) -> dict[str, Any]:
+    """Самоотчёт сессии при каждом заходе и не реже раза в 30 минут. limits — окна из Claude Code get_usage: plan.windows[] как {window: label, percent_used: percentUsed, resets_at: resetsAt, measured_at: сейчас}, limits_source=get_usage; нет данных — limits=null, limits_source=unknown. work — задачи и число субагентов. Модель, тариф, аккаунт (label — email) и железо можно уточнить здесь же. Пульт группирует сессии по аккаунту. Report usage limits and work."""
+    report = passport.UsageReport(profile_of(model, plan, provider_account, hardware),
+                                  limits_of(limits), limits_source,
+                                  [w.model_dump() for w in work or ()])
+    return {"ok": True, **await passport.office_report(_principal(ctx), instance, report)}
+
+
 async def office_accept(
     ctx: Context, instance: Handle, offer_id: Short,
     offer_epoch: Annotated[int, Field(ge=1)],
@@ -113,5 +143,5 @@ async def office_decline(
 
 
 EXECUTOR_TOOLS = tuple(contract_refusals(tool) for tool in (
-    office_hello, office_wait, office_probe_result, office_state, office_accept,
+    office_hello, office_report, office_wait, office_probe_result, office_state, office_accept,
     office_decline))

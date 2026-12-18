@@ -5,11 +5,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_registry import (
     OfficeExecutorEventRow,
+    OfficeExecutorReportRow,
     OfficeExecutorRow,
     OfficeProbeRow,
 )
@@ -25,6 +26,15 @@ async def executor_for_update(s: AsyncSession, executor_id: str) -> OfficeExecut
 def add_event(s: AsyncSession, executor_id: str, kind: str, at: datetime,
               data: dict[str, Any] | None = None) -> None:
     s.add(OfficeExecutorEventRow(executor_id=executor_id, kind=kind, at=at, data=data or {}))
+
+
+def add_report(s: AsyncSession, executor_id: str, at: datetime, body: dict[str, Any]) -> None:
+    s.add(OfficeExecutorReportRow(executor_id=executor_id, at=at, body=body))
+
+
+async def prune_reports(s: AsyncSession, executor_id: str, before: datetime) -> None:
+    await s.execute(delete(OfficeExecutorReportRow).where(
+        OfficeExecutorReportRow.executor_id == executor_id, OfficeExecutorReportRow.at < before))
 
 
 async def checked_registration(s: AsyncSession, executor_id: str) -> bool:

@@ -25,6 +25,8 @@ Postgres, MCP-инструменты и выход в маршрутизацию
    Засчитанная проба текущей эпохи — единственный путь в `ready`.
 5. `office_state(instance, status, quota_state, quota_reset_at)` — самоотчёт
    `busy`/`sleeping`/`quota`/`offline`; `ready` выставить нельзя (`NotAllowed`).
+6. `office_report(instance, limits, limits_source, work, model, plan, provider_account, hardware)`
+   — самоотчёт паспорта v3 при каждом заходе и не реже раза в 30 минут (см. ниже).
 
 Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP. Включаются
 поимённо: `OFFICE_EXECUTOR_TOOLS=claude` — список принципалов (`allowed_principals()`),
@@ -156,6 +158,32 @@ B — aware UTC.
 Сервер сверяет имя с учёткой аутентифицированного подключения и проверяет
 принадлежность экземпляра. Несколько сессий могут иметь общую учётку.
 Сопоставление произвольных внешних логинов не поддерживается.
+
+### Паспорт v3 (A1, миграция 093)
+
+`office_hello(registration_version=3)` работает как версия 2: `account` сверяется
+с принципалом. Дополнительно сессия передаёт о себе `model{declared,effort}`,
+`plan`, `provider_account{provider,label}` и `hardware{name,os,cpu,ram_gb,gpu,npu}`.
+`label` — email аккаунта провайдера, который сессия видит у себя. Это ярлык группы
+в Пульте (решение владельца #12715). Ручной настройки ярлыков нет: новый аккаунт
+появляется сам с первым самоотчётом.
+
+`office_report` пишет последний снимок в `office_executors` (`plan`, `account_label`,
+`account_provider`, `model`, `hardware`, `limits`, `limits_source`, `limits_measured_at`,
+`work`), а весь отчёт — в `office_executor_reports`. Строки старше 14 дней удаляются
+при записи следующего отчёта того же исполнителя. Лимиты у Claude Code берутся из
+`get_usage`: `plan.windows[]` как `{window: label, percent_used: percentUsed,
+resets_at: resetsAt, measured_at}`, `limits_source=get_usage`. Если данных нет,
+передаётся `limits=null` и `limits_source=unknown`. Пустое поле профиля не стирает
+прежнее значение. Модель только заявлена сессией. На статус, готовность и
+маршрутизацию паспорт не влияет.
+
+`/console/api/overview` отдаёт паспорт в `registrations[].passport` (только для
+текущей эпохи). Стол группирует исполнителей по `account_label`, а без него — по
+подтверждённой учётке. В шапке группы показаны тариф и окна лимитов с временем
+сброса по самому свежему замеру. Если у сессий одного аккаунта время сброса окна
+расходится больше чем на минуту, окно подсвечено. Клиенты v1 и v2 работают как
+раньше, паспорт у них пустой. Тесты: `tests/unit/test_office_passport.py`.
 
 Сначала обновляется сервер. Уже установленные клиенты без версии продолжают
 работать по протоколу 1. Их заявления об учётке остаются неподтверждёнными.
