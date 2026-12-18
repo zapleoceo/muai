@@ -1,13 +1,19 @@
 # Курсы валют (`fx_rates`, миграция 096)
 
-Часть F2 «Офис с нуля»: только текущие курсы, истории нет (решение владельца). Таблица `fx_rates(day, base, quote, rate, source, fetched_at)`: «1 base = rate quote», день — сегодняшний, строка подписана источником и временем обновления.
+Часть F2 «Офис с нуля»: только текущие курсы, истории нет (решение владельца). Таблица `fx_rates(base, quote, source, rate, quoted_at, fetched_at)` хранит последний курс «1 base = rate quote» от источника. `quoted_at` — время котировки по данным источника, `fetched_at` — когда мы её забрали; это разные вещи.
 
-| Источник (`source`) | Что даёт |
-|---|---|
-| `monobank` | USD/UAH, EUR/UAH, середина покупки и продажи |
-| `currency-api` | USD/VND, рыночный курс (fawazahmed0/currency-api) |
-| `bybit` | `<монета>/USDT`, последняя цена спота; монеты — `VERA_FX_CRYPTO` |
+| Источник (`source`) | Что даёт | Время котировки |
+|---|---|---|
+| `monobank` | USD/UAH, EUR/UAH, середина покупки и продажи | поле `date` банка |
+| `currency-api` | USD/VND и USD/USDT, рыночные (fawazahmed0/currency-api) | дата файла источника |
+| `bybit` | `<монета>/USDT`, последняя цена спота; монеты — `VERA_FX_CRYPTO` | `time` ответа биржи |
 
-Воркер `fx_worker` (в lifespan дашборда) раз в час вызывает `fx_service.collect`; сбой источника не мешает остальным, повтор через 10 минут. Запись в `fx_repo.upsert` обновляет курс и время за день.
+Воркер `fx_worker` (в lifespan дашборда) раз в час вызывает `fx_service.collect`; сбой источника не мешает остальным (прежний курс остаётся, но по возрасту котировки получает пометку), повтор через 10 минут.
 
-`GET /console/api/finance/fx?base=USD&quote=UAH` (`fx_api.get_rate`) → `{rate, source, fetched_at, gap, reason, notes?}`. Прямой, обратный курс либо через USD; USDT приравнен к USD с пометкой `USDT=USD`. Нет курса — `gap: true`, подстановок нет. Модель — `FxRateRow`; сборщики — `fx_sources.monobank`, `usd_vnd`, `bybit`.
+`GET /console/api/finance/fx?base=USD&quote=UAH` (`fx_api.get_rate`) → `{rate, source, quoted_at, stale, approximate, gap, reason, notes?}`:
+- `stale: true` и `reason: «не обновился: котировка от …»`, если котировка старше порога источника (Монобанк 6 ч, Bybit 3 ч, currency-api 36 ч) — вчерашний курс не выдаётся за сегодняшний. Граница суток не используется, поэтому часовой пояс не влияет.
+- Курс прямой, обратный или через цепочку до трёх шагов; из двух источников побеждает свежий, затем приоритет (Монобанк, Bybit, currency-api). Крипто в USD идёт через реальный курс USD/USDT.
+- `approximate: true` и `notes` — только если реального курса USDT нет и взято 1:1; интерфейс обязан показать «приблизительно».
+- Нет курса — `gap: true`, подстановок нет.
+
+Код: модель `FxRateRow`, `fx_repo` (`upsert`, `lookup`), сборщики `fx_sources.monobank`, `usd_vnd`, `bybit`.
