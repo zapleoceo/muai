@@ -1,0 +1,28 @@
+"""Курсоры тем живых обновлений, кроме `tasks` (у неё своё окно в `live.py`).
+
+Новая тема = проба здесь + `pg_notify('console_live', '<тема>')` из триггера или кода.
+Курсор — непрозрачная строка: клиент только сравнивает её и передаёт в `?since=`.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+
+from dashboard.console import live_repo
+
+
+async def _inbox(s: AsyncSession) -> str:
+    return str(await live_repo.last_inbox_event_id(s))
+
+
+PROBES: dict[str, Callable[[AsyncSession], Awaitable[str]]] = {
+    "inbox": _inbox,
+    "prefs": live_repo.prefs_version,
+}
+
+
+async def probe_all() -> dict[str, str]:
+    async with get_session() as s:
+        return {topic: await probe(s) for topic, probe in PROBES.items()}

@@ -82,7 +82,7 @@ async def test_metadata_heartbeat_and_progress_after_heartbeats_emit_change(sqli
         await beat("T-1", token)
     await progress("T-1", token)
     cursor, frame = await live._tick(cursor)
-    assert parse(frame) == ("change", base + 6, {"cursor": base + 6})
+    assert parse(frame) == ("change", base + 6, {"topic": "tasks", "cursor": base + 6})
 
 
 async def test_lease_frame_carries_only_the_cursor_and_is_not_repeated(sqlite_db):
@@ -94,7 +94,7 @@ async def test_lease_frame_carries_only_the_cursor_and_is_not_repeated(sqlite_db
         assert parse(await stream.__anext__()) == ("lease", start + 3, {"cursor": start + 3})
         assert await stream.__anext__() == ": ping\n\n"
         await progress("T-1", token)
-        assert parse(await stream.__anext__()) == ("change", start + 4, {"cursor": start + 4})
+        assert parse(await stream.__anext__()) == ("change", start + 4, {"topic": "tasks", "cursor": start + 4})
 
 
 async def test_reconnect_after_heartbeats_resumes_without_replay_or_loss(sqlite_db, monkeypatch):
@@ -116,7 +116,7 @@ async def test_reconnect_after_heartbeats_resumes_without_replay_or_loss(sqlite_
         change = parse(await stream.__anext__())
         after = await stream.__anext__()
     assert hello[:2] == ("hello", leased)
-    assert change == ("change", await top(), {"cursor": await top()})
+    assert change == ("change", await top(), {"topic": "tasks", "cursor": await top()})
     assert after == ": ping\n\n"
     # без кадра `lease` браузер вернулся бы со стартовым курсором и получил бы resync
     async with aclosing(live.change_stream(start, never, always, poll_s=0)) as stream:
