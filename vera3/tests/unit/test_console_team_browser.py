@@ -99,20 +99,37 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
 
 
 @pytest.mark.asyncio
-async def test_desktop_opens_passport_with_lazy_assets(served, chromium):
-    await messages.post_message(room="main", message_id="online", from_agent="dot",
-                                from_session="Desktop_Acer", body="тест")
+async def test_desktop_groups_registry_and_opens_passport(served, chromium):
+    from datetime import UTC, datetime
+
+    at = datetime.now(UTC).isoformat()
+    common = {"principal": "claude", "status": "ready", "status_source": "probe", "last_seen_at": at,
+              "claimed_projects": [], "verified_projects": [], "configured_model": "claude-sub/test"}
+    records = [
+        {**common, "label": "Acer_Office", "account": "claude", "reference": "acer", "machine": "Acer"},
+        {**common, "label": "PM_Astra_Cloud", "account": "claude", "reference": "cloud", "machine": "Облако",
+         "status": "offline"},
+        {**common, "label": "Без паспорта", "account": None, "reference": "legacy", "status": "instance_only",
+         "quota_report": "low"},
+    ]
     page, problems = await open_console(chromium, served, 375)
     page.set_default_timeout(5500)
-    session = page.locator("#launcher .present").get_by_text("Desktop_Acer")
-    await session.wait_for()
+    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
+        "executors": [], "registrations": records, "generated_at": at, "flow": [], "sla_days": [],
+    }))
+    await page.reload()
+    present = page.get_by_role("region", name="Исполнители по аккаунтам")
+    assert not await page.locator(".desk-metrics").get_by_text("Поток событий", exact=True).count()
+    group = present.locator('[data-key="account:claude"]')
+    await group.locator('[data-key="acer"][data-state="online"]').wait_for()
+    await group.get_by_text("PM_Astra_Cloud").wait_for()
+    await present.locator('[data-key="unverified"]').get_by_text("На исходе (самоотчёт)", exact=False).wait_for()
+    assert await group.get_by_text("Остаток: нет данных", exact=True).count() == 2
     assert not await page.locator('link[href$="/agents.css"]').count()
-    await session.click()
+    await group.get_by_text("Acer_Office").click()
     panel = window(page, "team").locator(".inspector")
-    await panel.get_by_text("Паспорт сессии").wait_for()
-    await panel.locator(".ag-facts").get_by_text("Desktop_Acer", exact=True).wait_for()
+    await panel.get_by_text("Паспорт экземпляра").wait_for()
+    await panel.locator(".ag-facts").get_by_text("Acer", exact=True).wait_for()
     await page.wait_for_function("getComputedStyle(document.querySelector('.ag-facts')).display === 'grid'")
     assert page.url.endswith("#people")
-    await page.keyboard.press("Escape")
-    await window(page, "team").locator('[data-session="Desktop_Acer"]').wait_for()
-    assert problems == []
+    assert not problems

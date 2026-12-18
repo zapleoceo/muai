@@ -70,18 +70,28 @@ function path(row) {
 export function inboxItem(row, source, actions) {
   const status = row.task && taskView(row.task);
   const title = row.title || row.text || row.task?.title || source;
+  const task = row.task;
+  const secondary = status?.tone === "work" ? task.progress : "";
+  const next = status?.next || row.reason || (row.text !== title ? row.text : "");
+  const time = task?.progress_at || row.at;
   const summary = h("summary", {},
-    h("span", {class:"inbox-meta"}, h("b", {}, source), h("span", {}, when(row.at)),
-      row.project && h("span", {}, row.project)),
-    h("strong", {class:"inbox-subject"}, title),
+    h("span", {class:"inbox-main"},
+      h("strong", {class:"inbox-subject", title}, title),
+      h("span", {class:"inbox-meta"}, h("b", {}, source), row.project && h("span", {}, row.project))),
     h("span", {class:"inbox-outcome"},
       status ? h("span", {class:"inbox-stage", "data-tone":status.tone}, status.label)
         : h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
       row.review && h("span", {}, "Нужна сверка"),
-      status && h("span", {class:"inbox-person"}, status.owner || (status.tone==="done" ? "" : "Без исполнителя")),
-      status && status.tone!=="done" && row.task.checkpoint && h("span", {}, "Контроль "+when(row.task.checkpoint))),
-    status?.next && h("span", {class:"inbox-next"}, status.next),
-    icon("next", 16));
+      status && h("span", {class:"inbox-person", title:status.owner},
+        status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
+    h("span", {class:"inbox-next-cell"},
+      h("span", {class:"inbox-next", title:next || undefined}, next || "—"),
+      secondary && secondary !== next && h("span", {class:"inbox-progress", title:secondary}, secondary)),
+    h("span", {class:"inbox-clock"},
+      time && h("time", {dateTime:time, title:(task?.progress_at ? "Обновлено " : "Получено ") + when(time)}, when(time)),
+      task?.checkpoint && status.tone !== "done"
+        && h("time", {dateTime:task.checkpoint, class:"inbox-checkpoint"}, "Контроль " + when(task.checkpoint))),
+    icon("next", 14));
   const error = h("span", {role:"alert", class:"error"});
   const create = h("button", {type:"button", class:"primary", onclick:async () => {
     if (create.disabled) return;

@@ -5,6 +5,7 @@ import { openSpending } from "../../studio/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
+import { when } from "../format.js";
 import { homeView } from "../views/home.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -40,15 +41,53 @@ function entry(event, ctx) {
       icon("next", 15)));
 }
 
+const STATE = {
+  ready:"На связи", busy:"В работе", offline:"Не в сети", instance_only:"Паспорт не завершён",
+  enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
+  sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
+};
+const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
+const online = (r, now) => ["ready","busy"].includes(r.status)
+  && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
+  && (now - stamp(r.last_seen_at)) >= 0;
+
+function executorGroups(entries, generatedAt, openExecutor) {
+  const now = generatedAt ? stamp(generatedAt) : new Date();
+  const groups = new Map();
+  for (const r of entries) {
+    const key = r.account ? "account:" + r.account : "unverified";
+    if (!groups.has(key)) groups.set(key, {account:r.account, members:[]});
+    groups.get(key).members.push(r);
+  }
+  const sorted = [...groups.entries()].sort(([,a],[,b]) =>
+    Number(!a.account) - Number(!b.account) || (a.account || "").localeCompare(b.account || "", "ru"));
+  return sorted.map(([key, {account, members}]) => h("section", {class:"desk-account", "data-key":key},
+    h("h3", {}, account || "Аккаунт не подтверждён"),
+    ...members.sort((a,b) => Number(online(b, now)) - Number(online(a, now))
+      || a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
+      .map(r => {
+        const active = online(r, now);
+        const state = !active && ["ready","busy"].includes(r.status) ? "Давно не было сигнала"
+          : STATE[r.status] || "Нет статуса";
+        return h("button", {type:"button", "data-key":r.reference, "data-state":active ? "online" : r.status,
+          class:"desk-executor", onclick:() => openExecutor(r)},
+        h("strong", {}, r.label),
+        h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
+        h("small", {}, state, r.last_seen_at ? " · " + when(r.last_seen_at) : ""),
+        h("small", {class:"desk-quota"}, "Остаток: нет данных", QUOTA[r.quota_report] && " · " + QUOTA[r.quota_report]));
+      })));
+}
+
 export function widgets(ctx, open) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
   const cost = metric(scope, "broker", () => openSpending(ctx));
   const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
-  const people = metric("В офисе", "team", () => ctx.open("team", "people"));
+  const people = metric("Исполнители", "team", () => ctx.open("team", "people"));
   const health = metric("Здоровье", "links", () => ctx.open("sources"));
-  const link = metric("Связь", "globe");
-  const names = h("div", { class: "present" });
+  const names = h("section", { class:"present", "aria-label":"Исполнители по аккаунтам" });
+  const groups = h("div", {class:"desk-accounts"});
+  names.append(h("h2", {}, "Исполнители по аккаунтам"), groups);
   const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
   const hint = h("small", { role: "status" });
   const queue = h("div", { class: "ov", "data-view": "summary" });
@@ -56,19 +95,7 @@ export function widgets(ctx, open) {
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, names, queue);
   root.append(h("div", { class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, link.node, health.node), feed, side));
-
-  const connection = () => {
-    const state = document.documentElement.dataset.live;
-    if (!navigator.onLine) link.set("Офлайн", "Нет сети", "warn");
-    else if (state === "online") link.set("Онлайн", "Поток событий", "good");
-    else if (state === "polling") link.set("Опрос", "Каждые 10 секунд", "warn");
-    else link.set("Связь…", "Подключение", "warn");
-  };
-  new MutationObserver(connection).observe(document.documentElement, { attributeFilter: ["data-live"] });
-  addEventListener("online", connection);
-  addEventListener("offline", connection);
-  connection();
+    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node), feed, side));
 
   let version = 0;
   let lastStats = 0;
@@ -96,17 +123,12 @@ export function widgets(ctx, open) {
     }).catch(() => { if (current === serviceVersion) health.fail(); });
   }
   function roster(data) {
-    const online = data.executors.filter(e => e.online);
-    const busy = online.filter(e => e.state === "busy").length;
-    people.set(String(online.length), "Заняты " + busy + " · 15 мин");
-    const buttons = online.map(e => {
-      const name = e.session || agentName(e.agent);
-      return h("button", { "data-key": JSON.stringify([e.agent, e.session]),
-        title: name + (e.state === "busy" ? " · в работе" : " · на связи"),
-        onclick: () => ctx.openExecutor(e) }, name);
-    });
-    patchChildren(names, buttons, true);
-    names.hidden = !online.length;
+    const entries = data.registrations || [];
+    const now = data.generated_at ? stamp(data.generated_at) : new Date();
+    const ready = entries.filter(r => r.account && online(r, now)).length;
+    people.set(String(ready), "На связи · из " + entries.length + " регистраций");
+    const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor);
+    patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Нет регистраций")], true);
   }
   async function changed() {
     if (!visible()) return;
@@ -121,7 +143,7 @@ export function widgets(ctx, open) {
   }
   function updateStats(id) {
     overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) { people.fail(); names.hidden = true; } });
+      .catch(() => { if (lastStats === id) { people.fail(); patchChildren(groups, [h("p", {}, "Реестр недоступен")]); } });
     daySla().then(day => {
       if (lastStats !== id) return;
       const pct = day.share_pct;

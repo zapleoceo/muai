@@ -1,53 +1,40 @@
 /* Входящие занимают ширину рабочей области Офиса, включая узкое окно на большом экране. */
 .inbox-screen { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; overflow-wrap:anywhere }
-.inbox-header, .inbox-heading, .inbox-info, .inbox-search, .inbox-pager, .inbox-outcome, .inbox-meta {
-  display:flex; align-items:center; gap:10px; min-width:0 }
-.inbox-header, .inbox-heading, .inbox-info { justify-content:space-between }
-.inbox-screen .error:empty, .inbox-pager:empty, .inbox-source-detail:empty { display:none }
+.inbox-header, .inbox-search, .inbox-pager, .inbox-meta {
+  display:flex; align-items:center; gap:8px; min-width:0 }
+.inbox-header { justify-content:space-between }
+.inbox-screen .error:empty, .inbox-pager:empty { display:none }
 .inbox-screen .error button { margin-left:10px }
-.inbox-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px }
-.ov .inbox-totals button { background:var(--bg); padding:9px; color:var(--muted) }
+.inbox-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px }
 .inbox-totals span { display:flex; align-items:center; gap:8px }
 .inbox-totals strong { color:var(--ink); font-size:19px; font-variant-numeric:tabular-nums }
 .inbox-totals [aria-pressed=true] strong { color:inherit }
-.inbox-heading { margin-bottom:7px; font-size:13px; color:var(--muted) }
-.inbox-heading h2 { color:var(--ink) }
-.inbox-heading span { margin-right:auto }
-.inbox-sources, .inbox-filters { display:flex; gap:7px; overflow-x:auto; scrollbar-width:thin;
+.inbox-filters { display:flex; gap:7px; overflow-x:auto; scrollbar-width:thin;
   overscroll-behavior-inline:contain; scroll-snap-type:x proximity }
-.inbox-sources.expanded { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)) }
-.ov button.inbox-source { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 9px;
-  text-align:left; padding:10px 12px; flex:1 0 205px; background:var(--bg); scroll-snap-align:start }
-.inbox-source strong { text-align:right; color:var(--accent) }
-.inbox-state, .inbox-state + span { font-size:12px; color:var(--muted); font-weight:450 }
-.inbox-state + span { text-align:right }
-.inbox-state::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
-  background:var(--muted); margin-right:5px }
-[data-state=online] .inbox-state::before { background:var(--green) }
-[data-state=offline] .inbox-state::before { background:var(--warning) }
-.inbox-info { margin-top:9px; flex-wrap:wrap; color:var(--muted); font-size:13px }
-.inbox-automation { font-size:13px }
-.inbox-automation summary { list-style:none; display:flex; align-items:center; gap:7px }
-.inbox-automation summary::after { content:""; width:6px; height:6px; border:solid currentColor;
-  border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin:-3px 0 0 3px }
-.inbox-automation[open] summary::after { transform:rotate(225deg); margin-top:3px }
-.ov .inbox-automation p { margin-top:7px }
 .inbox-search { position:relative }
 .inbox-search svg { position:absolute; left:12px; color:var(--muted) }
 .inbox-search input[type=search] { padding-left:36px }
 .inbox-search button { flex:none }
 .ov .inbox-filters button { flex:none; font-weight:500; scroll-snap-align:start; border-radius:18px; padding:7px 12px }
 .inbox-item { border-top:1px solid var(--line) }
-.inbox-item > summary { list-style:none; display:grid; grid-template-columns:minmax(0,1fr) auto;
-  align-items:center; gap:5px 12px; padding:14px 0; cursor:pointer }
-.inbox-item > summary::-webkit-details-marker, .inbox-automation summary::-webkit-details-marker { display:none }
-.inbox-item > summary > svg { grid-area:1 / 2 / 4 / 3; color:var(--muted) }
+.inbox-screen { --inbox-cols: minmax(0,2fr) minmax(0,1.25fr) minmax(0,2fr) minmax(0,1.25fr) 14px; gap:9px }
+.inbox-columns, .inbox-item > summary { display:grid; grid-template-columns:var(--inbox-cols); gap:8px 12px;
+  padding-inline:6px; align-items:center; min-width:0 }
+.inbox-columns { color:var(--muted); font-size:12px; font-weight:600; margin-bottom:-4px }
+.inbox-item > summary { list-style:none; min-height:44px; padding-block:6px; cursor:pointer }
+.inbox-item > summary::-webkit-details-marker { display:none }
+.inbox-item > summary > svg { color:var(--muted) }
 .inbox-item[open] > summary > svg { transform:rotate(90deg) }
 .inbox-item summary:hover .inbox-subject, .inbox-item[open] .inbox-subject { color:var(--accent) }
-.inbox-meta, .inbox-outcome { font-size:13px; flex-wrap:wrap; gap:4px 10px }
-.inbox-meta b { color:var(--ink) }
-.inbox-subject { color:var(--ink); font-size:15px; font-weight:610; display:-webkit-box; overflow:hidden;
+.inbox-main, .inbox-outcome, .inbox-clock, .inbox-next-cell { min-width:0; display:grid; gap:2px; line-height:1.28 }
+.inbox-outcome > :first-child { justify-self:start }
+.inbox-meta, .inbox-outcome, .inbox-clock { color:var(--muted); font-size:12px }
+.inbox-meta { gap:5px; overflow:hidden }
+.inbox-meta b { color:var(--ink); white-space:nowrap }
+.inbox-meta span, .inbox-person, .inbox-progress { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.inbox-subject { color:var(--ink); font-size:13px; font-weight:650; display:-webkit-box; overflow:hidden;
   -webkit-box-orient:vertical; -webkit-line-clamp:2 }
+.inbox-progress, .inbox-checkpoint { color:var(--muted); font-size:11px }
 .inbox-kind { background:var(--pane); color:var(--muted); padding:3px 8px; border-radius:7px; font-weight:550 }
 .inbox-kind[data-decision=action] { background:var(--tint); color:var(--accent) }
 .inbox-kind[data-decision=pending] { color:var(--warning) }
@@ -75,12 +62,9 @@
   .ov .inbox-totals button { padding:6px 3px; font-size:12px }
   .inbox-step { grid-template-columns:minmax(0,1fr); gap:2px }
   .inbox-body { padding:13px }
-  .inbox-source { scroll-margin-left:2px }
 }
 @container(max-width:360px) {
   .ov .inbox-header button { font-size:12px; padding:9px }
-  .inbox-heading { gap:5px; font-size:12px }
-  .inbox-heading h2 { font-size:15px }
   .inbox-header h1 { font-size:19px }
 }
 
@@ -99,15 +83,12 @@
 .inbox-search input,.inbox-search select { min-width:0 }
 .inbox-search select { width:auto; max-width:44% }
 .inbox-search input { flex:1 }
-.inbox-automation { margin:8px 0 0; color:var(--muted) }
 .inbox-stage { border-radius:7px; padding:2px 7px; font-weight:550; color:var(--accent); background:color-mix(in srgb,currentColor 9%,transparent) }
 .inbox-stage[data-tone=stop] { color:var(--danger,#d85850) }
 .inbox-stage[data-tone=wait] { color:var(--warning) }
 .inbox-stage[data-tone=done],.inbox-stage[data-tone=work] { color:var(--green) }
 .inbox-person { font-weight:550; color:var(--ink) }
 .inbox-next { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--muted); font-size:13px; line-height:1.4 }
-.inbox-item > summary > svg { grid-area:1 / 2 / span 4 / 3 }
-.inbox-item > summary > span { grid-column:1 }
 @container(max-width:560px) {
   .inbox-totals { gap:4px }
   .inbox-search:has(select:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto }
@@ -117,13 +98,20 @@
   .ov .inbox-modes button { font-size:13px }
 }
 
-@container(min-width:740px) {
-  .inbox-item > summary { grid-template-columns:minmax(0,1fr) minmax(200px,30%) auto; gap:4px 18px; padding:12px 0 }
-  .inbox-item > summary > .inbox-outcome { grid-area:1 / 2 / 4 / 3; align-content:center; align-items:start; flex-direction:column }
-  .inbox-item > summary > svg { grid-area:1 / 3 / 4 / 4 }
-  .inbox-item > summary > .inbox-next { grid-row:3 }
+@container(max-width:680px) {
+  .inbox-columns { display:none }
+  .inbox-item > summary { grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) 14px; gap:3px 8px }
+  .inbox-main { grid-area:1 / 1 }
+  .inbox-outcome { grid-area:1 / 2 }
+  .inbox-next-cell { grid-area:2 / 1 }
+  .inbox-clock { grid-area:2 / 2 }
+  .inbox-item > summary > svg { grid-area:1 / 3 / span 2 / 4 }
+  .inbox-next { font-size:12px }
+  .inbox-search:has(select:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto }
+  .inbox-search:has(select:not([hidden])) input { grid-column:1/-1 }
+  .inbox-search:has(select:not([hidden])) svg { top:11px }
+  .inbox-search select { grid-row:2; max-width:100% }
 }
-
 .inbox-message { display:grid; gap:12px; width:100%; min-width:0; overflow-wrap:anywhere }
 .inbox-message:empty, .inbox-file-status:empty { display:none }
 .inbox-message > .inbox-text { max-height:none }

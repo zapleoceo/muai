@@ -57,7 +57,8 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#inbox")
     inbox_view = browser.view(page, "inbox")
-    await inbox_view.get_by_text("До события", exact=True).wait_for()
+    await inbox_view.get_by_role("button", name="Лента", exact=True).click()
+    await inbox_view.locator(".inbox-subject", has_text="До события").wait_for()
     await page.evaluate("emit('hello', 1)")
     search = inbox_view.get_by_role("searchbox")
     await search.fill("письмо")
@@ -68,10 +69,12 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     before = await content.evaluate("el => el.scrollTop")
     assert before > 0
     title = "После события"
-    await search.press("End")
+    await search.evaluate("el => el.focus({preventScroll:true})")
+    assert await content.evaluate("el => el.scrollTop") == before
     await page.evaluate("emit('change', 2)")
-    await inbox_view.get_by_text("После события", exact=True).wait_for()
+    await inbox_view.locator(".inbox-subject", has_text="После события").wait_for()
     assert await search.input_value() == "письмо"
+    assert await search.evaluate("el => el === document.activeElement")
     assert await inbox_view.locator('[data-filter="action"]').get_attribute("aria-pressed") == "true"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
     assert not problems
@@ -225,7 +228,7 @@ async def test_select_and_untouched_fields_take_new_server_values(served, chromi
 
 
 async def test_finance_background_error_keeps_last_data(served, chromium):
-    context, page, problems = await new_page(chromium, served, 1280)
+    context, page, _problems = await new_page(chromium, served, 1280)
     await page.clock.install()
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#finance")
