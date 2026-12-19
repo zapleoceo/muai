@@ -103,3 +103,46 @@ async def test_pg_fallback_reads_pg_then_falls_back(monkeypatch, stores, caplog)
         assert await fr.rows("finance") == KV
         assert await fr.find("finance", "a") == KV[0]
     assert "secret detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_pg_fallback_empty_tables_fall_back_to_kv(monkeypatch, stores):
+    _, pg = stores
+    pg["rows"] = []
+
+    async def none(_):
+        return None
+
+    monkeypatch.setattr(fr.repo, "record", none)
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    assert await fr.rows("finance") == KV
+    assert await fr.find("finance", "a") == KV[0]
+
+
+@pytest.mark.asyncio
+async def test_route_with_pg_fallback_reads_pg_and_survives_failure(sqlite_db, monkeypatch):
+    from console_kit import client, console_app
+    from dashboard.console.studio_team import state as state_
+
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    url = "/console/api/finance?month=2026-01"
+
+    async def failing():
+        raise RuntimeError("no fin_records")
+
+    async with client(console_app()) as c:
+        body = {"kind": "expense", "amount": "1.00", "title": "KV", "day": "2026-01-03", "account": "Банк",
+                "currency": "USD", "rev": 0, "payer": "self", "account_owner": "self"}
+        assert (await c.post("/console/api/finance/6f1c2b1e-0000-4000-8000-000000000001", json=body)).status_code == 200
+        before = await c.get(url)  # таблиц в SQLite нет: настоящий сбой, ответ из KV
+        assert before.status_code == 200 and "KV" in before.text
+        doc = {**await state_.find("finance", "6f1c2b1e-0000-4000-8000-000000000001"), "title": "PG"}
+
+        async def pg_records():
+            return [doc]
+
+        monkeypatch.setattr(fr.repo, "records", pg_records)
+        assert "PG" in (await c.get(url)).text
+        monkeypatch.setattr(fr.repo, "records", failing)  # сбой таблиц: тот же ответ из KV
+        after = await c.get(url)
+        assert after.status_code == 200 and after.json() == before.json()

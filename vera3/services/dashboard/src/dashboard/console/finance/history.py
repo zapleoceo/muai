@@ -114,12 +114,12 @@ async def _card_candidates(month: str, existing: dict) -> dict:
     return items
 
 
-async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
+async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dict]:
     start, end = ledger.period(month)
     if not _enabled():
         return [], {}
     month = start.strftime("%Y-%m")
-    book = await fr.rows(ledger.STORE)
+    book = await rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
     confirmed = {r["proof"] for r in existing.values() if r.get("proof")}
     known = sources.known_signatures(book)
@@ -169,7 +169,7 @@ async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
 
 async def history_preview(month: str) -> dict:
     state = await _state()
-    rows, _ = await _month(month, state)
+    rows, _ = await _month(month, state, fr.rows)
     bank = await mono_api.mono_month(month)
     archive = []
     for profile in bank["profiles"]:

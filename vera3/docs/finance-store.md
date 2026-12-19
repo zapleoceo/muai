@@ -133,8 +133,8 @@ JSON-теле: вариант «параметры в адресе + пусто�
 
 Адаптер `dashboard.console.studio_team.finance_read` стоит рядом с `studio_team.state` и
 используется только для чтения вида `finance` (ручные записи) на страницах: список и итоги
-(`api`), календарь (`calendar_api`), обзор (`overview`), остатки (`balances.read`, записи
-движений) и разбор (`history`). Запись и чтение перед записью (`edit`, `find` внутри `atomic`)
+(`api`), календарь (`calendar_api`), обзор (`overview`), остатки (`balances.read` для показа) и
+предпросмотр разбора (`history_preview`). Запись и чтение перед записью (`edit`, `find` внутри `atomic`)
 остаются на KV; хранилища `finance_mono`, `finance_mono_month`, `finance_bybit` тоже на KV.
 
 | Значение | Что делает |
@@ -143,13 +143,12 @@ JSON-теле: вариант «параметры в адресе + пусто�
 | `shadow` | читает KV и таблицы, отдаёт KV, в журнал `dashboard.finance_read` пишет число расхождений (`kv=N pg=N differ=D`, без сумм и секретов) |
 | `pg_fallback` | читает `fin_records`, при любой ошибке отдаёт KV (в журнал — только тип ошибки) |
 
+В `pg_fallback` пустой ответ таблиц при непустом KV тоже уходит в KV (с записью в журнал).
 `repo.records()` / `repo.record(id)` отдают документ `fin_records.kv` как он лежит в KV, в том же
 порядке (`at` по убыванию, затем id).
 
 Остатки (`finance_balances`) на таблицы НЕ переключены: в `fin_balances` нет полей документа
-(`rev`, `excluded`, `colors`, `hidden`) и `ts`/`profile` точек Mono. `repo.balance_points()`
-собирает точки по сохранённым полям (`account`, `day`, `balance`, `mono`, `provider`,
-`estimated`, `observed_at`; `balance` без хвостовых нулей) для сверки и будущего перехода, но страницы
+(`rev`, `excluded`, `colors`, `hidden`) и `ts`/`profile` точек Mono. Страницы
 читают остатки из KV при любом значении флага.
 
 Включение: `FINANCE_READ=shadow` в `.env`, перезапуск пульта (`docker compose up -d dashboard`),

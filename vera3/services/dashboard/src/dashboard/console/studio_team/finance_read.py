@@ -43,7 +43,13 @@ async def rows(kind: str) -> list[dict]:
         return await st.rows(kind)
     if chosen == "pg_fallback":
         try:
-            return await repo.records()
+            found = await repo.records()
+            if found:
+                return found
+            kv = await st.rows(kind)
+            if kv:
+                log.warning("finance_read fallback to kv store=%s reason=pg_empty kv=%d", kind, len(kv))
+            return kv
         except Exception as error:
             log.warning("finance_read fallback to kv store=%s error=%s", kind, type(error).__name__)
             return await st.rows(kind)
@@ -62,7 +68,10 @@ async def find(kind: str, key: str) -> dict | None:
         return await st.find(kind, key)
     if chosen == "pg_fallback":
         try:
-            return await repo.record(key)
+            found = await repo.record(key)
+            if found is not None:
+                return found
+            return await st.find(kind, key)
         except Exception as error:
             log.warning("finance_read fallback to kv store=%s error=%s", kind, type(error).__name__)
             return await st.find(kind, key)
