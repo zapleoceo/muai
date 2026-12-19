@@ -109,9 +109,7 @@ source=`monitor` or `vera_memory`.
   `entity_merge(dry_run=false)` только записывают предложение
   (`journal.proposals.propose`): строка `mcp_audit` с `target_kind='proposal'`,
   `status='proposed'`, предпросмотр цели в `after.preview`. Миграция не нужна.
-  Применяет владелец на `/approvals` (`approvals_page`, разметка
-  `approvals_body`, `proposal_html`, `memory_html`; POST
-  `/api/approvals/decide` - `decide`, тело `Decision`): `approve` атомарно
+  Применяет владелец в пульте («Вера» → «Согласования», `console/vera/approvals.py`; старая страница `/approvals` удалена в R3): `approve` атомарно
   переводит `proposed → applying` (двойной клик не применит правку дважды),
   применяет её тем же путём, что раньше, и пишет обычную запись журнала от
   имени предложившего клиента - её откатывают `undo`/`entity_unmerge` и
