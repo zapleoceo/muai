@@ -12,7 +12,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import DateTime, text
+from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
 from vera_shared.inbox.contracts import InboxCandidate
@@ -21,6 +21,14 @@ from vera_shared.timeutil import utc_naive_now
 WINDOW = timedelta(days=2)
 POSTINGS = ("statement", "card", "deposit", "withdrawal")
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
+# Личный контур — как в Финансах (overview: owner == "self" учитывается, остальное нет). Явный список, не «всё кроме»:
+# Mono — только счета с owner=self; Bybit — единственный ключ владельца, у его счёта владелец не хранится (NULL), но
+# допустим и self. Любой другой или неизвестный владелец Mono, а также ручные счета не проходят.
+PERSONAL = (
+    "((a.source = 'mono' AND a.owner = 'self')"
+    " OR (a.source = 'bybit' AND a.kind = 'exchange' AND (a.owner IS NULL OR a.owner = 'self')))"
+)
+KINDS = ", ".join(f"'{k}'" for k in POSTINGS)
 
 
 def enabled() -> bool:
@@ -41,12 +49,10 @@ class FinanceSource:
 
     async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]:
         since = utc_naive_now() - WINDOW
-        kinds = ", ".join(f"'{k}'" for k in POSTINGS)
         stmt = text(
-            "SELECT t.id, t.at, t.amount, t.currency, t.description, a.source, a.name"
-            " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-            f" WHERE t.id > :after AND t.op_type IN ({kinds}) AND a.source IN ('mono', 'bybit')"
-            " AND coalesce(a.owner, 'self') <> 'mother' AND t.at >= :since ORDER BY t.id LIMIT :limit"
+            "SELECT t.id, t.at, a.source FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+            f" WHERE t.id > :after AND t.op_type IN ({KINDS}) AND {PERSONAL}"
+            " AND t.at >= :since ORDER BY t.id LIMIT :limit"
         ).columns(at=DateTime(timezone=True))
         async with get_session() as s:
             # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.
@@ -58,11 +64,9 @@ class FinanceSource:
                 source_ref=str(r.id),
                 cursor=r.id,
                 source=r.source,
-                account=r.name,
                 received_at=utc_naive_now(),
                 occurred_at=_naive(r.at),
                 kind="transaction",
-                summary=summary(r.source, Decimal(str(r.amount)), r.currency, r.description),
                 tx_id=r.id,
             )
             for r in rows
@@ -71,3 +75,18 @@ class FinanceSource:
 
 def _naive(at: datetime) -> datetime:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+async def visible(tx_ids: list[int]) -> dict[int, dict]:
+    """Операции, которые и сейчас в личном контуре. Сумма, описание и счёт читаются из Финансов при показе:
+    во Входящих хранится только ссылка, поэтому смена владельца счёта или отзыв доступа убирает строку."""
+    if not tx_ids:
+        return {}
+    stmt = text(
+        "SELECT t.id, t.amount, t.currency, t.description, a.source, a.name FROM fin_transactions t"
+        f" JOIN fin_accounts a ON a.id = t.account_id WHERE t.id IN :ids AND t.op_type IN ({KINDS}) AND {PERSONAL}"
+    ).bindparams(bindparam("ids", expanding=True))
+    async with get_session() as s:
+        rows = (await s.execute(stmt, {"ids": tx_ids})).all()
+    return {r.id: {"account": r.name, "text": summary(r.source, Decimal(str(r.amount)), r.currency, r.description)}
+            for r in rows}

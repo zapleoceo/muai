@@ -96,11 +96,11 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 
 ## FinanceSource (F4)
 `vera_shared.inbox.finance_source.FinanceSource` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
-`deposit`, `withdrawal`) личных счетов Mono и Bybit за последние двое суток; счета матери (`owner=mother`), журналы
+`deposit`, `withdrawal`) личного контура (Mono с owner=self, ключ Bybit; иной или неизвестный владелец не проходит) за последние двое суток; счета матери (`owner=mother`), журналы
 биржи и ручные счета не идут. `finance_intake.run_once` кладёт их в `inbox_items` (`source_kind=transaction`,
-`source_ref`=`fin_transactions.id`, `tx_id`, `summary`) через `admit`: повтор ничего не создаёт и не перетирает решение
+`source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`: повтор ничего не создаёт и не перетирает решение
 диспетчера; финансовые таблицы не пишутся. Воркер `console/inbox/finance_worker.py` раз в минуту, только при
-`FINANCE_INBOX=on` (по умолчанию `off`). Лента показывает строки `tx:<id>` с действием «Транзакция» (переход в Финансы).
+`FINANCE_INBOX=on` (по умолчанию `off`). Текст строки читается из Финансов при показе (`finance_source.visible`): если счёт сменил владельца или доступ отозван, строка пропадает. Лента показывает строки `tx:<id>` с действием «Транзакция» (переход в Финансы).
 Откат: `FINANCE_INBOX=off` и `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт
 только число принятых операций. Тесты: `tests/unit/test_inbox_finance.py`.
 

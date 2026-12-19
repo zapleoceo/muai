@@ -15,7 +15,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 
 DDL = (
-    "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, owner TEXT)",
+    "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, owner TEXT, kind TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
     " amount NUMERIC, currency TEXT, description TEXT)",
 )
@@ -26,8 +26,9 @@ async def _seed(db, rows):
     async with db() as s:
         for ddl in DDL:
             await s.execute(text(ddl))
-        await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Моя карта','self'),(2,'mono','Карта мамы','mother'),"
-                             "(3,'bybit','Bybit',NULL),(4,'manual','Наличные','self')"))
+        await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Моя карта','self','card'),(2,'mono','Карта мамы','mother','card'),"
+                             "(3,'bybit','Bybit',NULL,'exchange'),(4,'manual','Наличные','self','manual'),"
+                             "(5,'mono','Карта без владельца',NULL,'card'),(6,'mono','Чужая карта','other','card')"))
         for n, account, op, age, amount in rows:
             await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:op,:at,:amount,'UAH','Кофе')"),
                             {"n": n, "a": account, "op": op, "at": utc_naive_now() - age, "amount": amount})
@@ -43,15 +44,16 @@ async def _counts(db):
 HOUR = timedelta(hours=1)
 ROWS = [(1, 1, "statement", HOUR, "-120.50"), (2, 2, "statement", HOUR, "-999"), (3, 3, "card", HOUR, "-5"),
         (4, 3, "execution", HOUR, "-7"), (5, 4, "statement", HOUR, "-1"), (6, 1, "statement", timedelta(days=30), "-8"),
-        (7, 3, "deposit", HOUR, "100")]
+        (7, 3, "deposit", HOUR, "100"),
+        (8, 5, "statement", HOUR, "-2"), (9, 6, "statement", HOUR, "-3")]
 
 
 async def test_only_personal_money_postings(sqlite_db):
     await _seed(sqlite_db, ROWS)
     found = await FinanceSource().pull(0)
-    assert [c.source_ref for c in found] == ["1", "3", "7"]  # не мать, не журнал биржи, не ручной счёт, не история
+    assert [c.source_ref for c in found] == ["1", "3", "7"]  # не мать, не NULL и не другой владелец Mono, не журнал биржи, не ручной счёт, не история
     assert {(c.source, c.kind, c.tx_id) for c in found} == {("mono", "transaction", 1), ("bybit", "transaction", 3), ("bybit", "transaction", 7)}
-    assert found[0].summary == "Mono · −120.5 UAH · Кофе"
+    assert all(c.summary is None and c.account is None for c in found)  # в inbox_items только ссылка
 
 
 async def test_idempotent_never_twice_and_finance_untouched(sqlite_db):
@@ -119,3 +121,32 @@ async def test_flag_validation_and_off_tick(sqlite_db, monkeypatch):
 def test_summary_sign():
     from decimal import Decimal
     assert summary("bybit", Decimal("100.00"), "USD", None) == "Bybit · +100 USD"
+
+
+async def test_unknown_and_other_owner_never_admitted(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    refs = {c.source_ref for c in await FinanceSource().pull(0)}
+    assert not refs & {"2", "8", "9"}  # mother, NULL, other
+
+
+async def test_row_disappears_when_owner_or_access_changes(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_INBOX", "on")
+    await _seed(sqlite_db, ROWS)
+    await finance_intake.run_once()
+    assert len(await finance_rows.rows("", "", "")) == 3
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_accounts SET owner='mother' WHERE id=1"))  # Mono сменил владельца
+        await s.execute(text("UPDATE fin_accounts SET kind='manual' WHERE id=3"))  # Bybit больше не биржевой личный ключ
+        await s.commit()
+    assert await finance_rows.rows("", "", "") == []
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_accounts SET owner='self' WHERE id=1"))
+        await s.commit()
+    assert [r["mark"]["tx_id"] for r in await finance_rows.rows("", "", "")] == [1]  # вернулся в контур — виден снова
+
+
+async def test_inbox_keeps_only_reference(sqlite_db):
+    await _seed(sqlite_db, [(1, 1, "statement", HOUR, "-" + SECRET_AMOUNT)])
+    await finance_intake.run_once()
+    item = await inbox_repo.get("transaction", "1")
+    assert (item.summary, item.account, item.tx_id) == (None, None, 1)
