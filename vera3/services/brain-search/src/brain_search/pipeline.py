@@ -11,6 +11,7 @@ import logging
 import re
 from datetime import datetime
 
+from vera_shared.llm.broker_client import last_embed_model
 from vera_shared.llm.client import LLMCallFailed, embed
 
 from brain_search.context.cache import VECTOR_TTL_S, TtlCache, context_cache_on
@@ -67,7 +68,8 @@ async def embed_query(question: str) -> list[float] | None:
     """Вектор запроса. Отказ брокера не фатален — остаётся FTS. С CONTEXT_CACHE — кеш на сутки."""
     focus, _scope = split_quoted_query(question)
     cached = context_cache_on()
-    if cached and (vec := _vectors.get(focus)) is not None:
+    # ключ — модель и текст: смена модели у Брокера не отдаёт вектор чужого пространства
+    if cached and (vec := _vectors.get((last_embed_model(), focus))) is not None:
         return vec
     try:
         vecs = await asyncio.wait_for(embed([focus]), timeout=EMBED_TIMEOUT_S)
@@ -75,7 +77,7 @@ async def embed_query(question: str) -> list[float] | None:
         log.warning("Embed failed: %s — fallback only FTS", e)
         return None
     if cached and vecs:
-        _vectors.put(focus, vecs[0])
+        _vectors.put((last_embed_model(), focus), vecs[0])
     return vecs[0] if vecs else None
 
 

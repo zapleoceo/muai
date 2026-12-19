@@ -180,3 +180,57 @@ def test_ttl_cache_expires_and_evicts():
     assert cache.get("a") is None and cache.get("b") == 2
     now[0] = 10.0
     assert cache.get("b") is None
+
+
+async def test_compute_gets_only_the_remaining_budget(sqlite_db, monkeypatch):
+    import asyncio
+    monkeypatch.setenv("CONTEXT_CACHE", "on")
+    await add(event(3, 0))
+    seen: list[int] = []
+    real_key = cached._event_key
+
+    async def slow_key(q):
+        await asyncio.sleep(0.2)
+        return await real_key(q)
+
+    async def spy(q):
+        seen.append(q.budget_ms)
+        return ec.EventContext(event_id=3, source="whatsapp", thread=[], author=None,
+                               related=[], open_tasks=[], degraded=False)
+    monkeypatch.setattr(cached, "_event_key", slow_key)
+    monkeypatch.setattr(cached, "event_context", spy)
+    await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=1500))
+    assert 100 <= seen[0] <= 1310
+    await cached.cached_event_context(EventContextQuery(event_id=4, budget_ms=100))
+    assert seen[1] == cached.MIN_BUDGET_MS
+
+
+async def test_query_vector_cache_is_keyed_by_embedding_model(monkeypatch):
+    monkeypatch.setenv("CONTEXT_CACHE", "on")
+    model = ["voyage-3"]
+    monkeypatch.setattr(pipeline, "last_embed_model", lambda: model[0])
+    embed = AsyncMock(side_effect=lambda texts: [[1.0]])
+    monkeypatch.setattr(pipeline, "embed", embed)
+    await pipeline.embed_query("кто должен")
+    await pipeline.embed_query("кто должен")
+    model[0] = "voyage-4"
+    await pipeline.embed_query("кто должен")
+    assert embed.await_count == 2
+
+
+async def test_embed_remembers_model_of_last_answer(monkeypatch):
+    from vera_shared.llm import broker_client as bc
+
+    async def fake_post(_c, _path, _params, _payload):
+        return {"model": "voyage-3", "embeddings": [[0.1]]}
+
+    async def fake_client():
+        return None
+
+    async def no_log(*_a):
+        return None
+    monkeypatch.setattr(bc, "_post", fake_post)
+    monkeypatch.setattr(bc, "_client", fake_client)
+    monkeypatch.setattr(bc, "_log_usage", no_log)
+    assert await bc.embed_via_broker("x") == [[0.1]]
+    assert bc.last_embed_model() == "voyage-3"

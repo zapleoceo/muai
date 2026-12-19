@@ -61,6 +61,8 @@ def broker_enabled() -> bool:
     return bool(BROKER_URL and BROKER_PROJECT_KEY)
 
 
+_embed_model = ""
+
 # Shared httpx client — TLS handshake reuse for performance
 _http: httpx.AsyncClient | None = None
 _http_lock = asyncio.Lock()
@@ -275,5 +277,12 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
     }
+    global _embed_model
+    _embed_model = str(data.get("model") or "")
     await _log_usage(meta, "embed", None, "embedding")
     return data.get("embeddings", [])
+
+
+def last_embed_model() -> str:
+    """Модель последнего ответа /v1/embed в этом процессе ("" — ещё не было)."""
+    return _embed_model
