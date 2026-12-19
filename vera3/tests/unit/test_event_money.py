@@ -1,10 +1,15 @@
 """Денежные факты событий (V2): извлечение, текст вложений, запись, разбор вложений Gmail."""
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from decimal import Decimal
 
 import pytest
+
+os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
+os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-secret")
+
 from ingestor_gmail.attachments import apply_blocks, attachment_parts
 from sqlalchemy import func, select
 from vera_shared.attachment_text import attachment_block, attachment_text, is_readable
