@@ -81,11 +81,10 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     await context.close()
 
 
-@pytest.mark.xfail(reason="Тест не исполнялся в CI и разошёлся с экраном после #266/#290 (найден при включении маски *_browser.py, карточка office-redesign-f3-balance-chart); разобрать отдельно", strict=False)
 async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromium):
     context, page, problems = await new_page(chromium, served, 1280)
     await page.clock.install()
-    name = "Атлас"
+    name = "Агент Атлас"
 
     async def api(route):
         path = urlsplit(route.request.url).path.split("/api/studio/", 1)[1]
@@ -107,9 +106,9 @@ async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromi
     before = await content.evaluate("el => el.scrollTop")
     assert before > 0
     await page.evaluate("document.activeElement.blur()")
-    name = "Атлас обновлён"
+    name = "Агент Атлас обновлён"
     await page.clock.run_for(16000)
-    await pane.get_by_text("Атлас обновлён").first.wait_for()
+    await pane.get_by_text("Агент Атлас обновлён").first.wait_for()
     assert await pane.get_by_role("searchbox", name="Поиск агентов").input_value() == "агент"
     assert await pane.get_by_label("Команда или отдел").input_value() == "studio"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
@@ -117,7 +116,6 @@ async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromi
     await context.close()
 
 
-@pytest.mark.xfail(reason="Тест не исполнялся в CI и разошёлся с экраном после #266/#290 (найден при включении маски *_browser.py, карточка office-redesign-f3-balance-chart); разобрать отдельно", strict=False)
 async def test_preserve_helper_restores_user_state_after_rerender(served, chromium):
     context, page, problems = await new_page(chromium, served, 1280)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
@@ -125,7 +123,12 @@ async def test_preserve_helper_restores_user_state_after_rerender(served, chromi
     await page.evaluate("""() => {
       const root = document.createElement('div');
       root.id = 'probe';
-      root.innerHTML = `<div id=list style="height:60px;overflow:auto"><div style="height:400px">x</div></div>
+      // CSP пульта запрещает style="…" в разметке: стили зонда задаются через adoptedStyleSheets.
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(`#probe { position: fixed; top: 0; left: 0; z-index: 99999; background: #fff }
+        #probe #list { height: 60px; overflow: auto } #probe #list div { height: 400px }`);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      root.innerHTML = `<div id=list><div>x</div></div>
         <textarea id=note></textarea><input id=free><details><summary>Ещё</summary>текст</details>
         <select id=pick><option value=a>A</option><option value=b>B</option></select>`;
       document.body.append(root);
@@ -229,14 +232,13 @@ async def test_select_and_untouched_fields_take_new_server_values(served, chromi
     await context.close()
 
 
-@pytest.mark.xfail(reason="Тест не исполнялся в CI и разошёлся с экраном после #266/#290 (найден при включении маски *_browser.py, карточка office-redesign-f3-balance-chart); разобрать отдельно", strict=False)
 async def test_finance_background_error_keeps_last_data(served, chromium):
     context, page, _problems = await new_page(chromium, served, 1280)
     await page.clock.install()
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#finance")
     pane = browser.window(page, "finance").locator(".fin-page")
-    await pane.get_by_text("Обзор", exact=True).wait_for()
+    await pane.get_by_role("button", name="История", exact=True).wait_for()
     await page.evaluate("emit('hello', 1)")
     heading = pane.get_by_role("heading", name="Финансы")
     await heading.wait_for()
@@ -250,6 +252,6 @@ async def test_finance_background_error_keeps_last_data(served, chromium):
     await page.clock.run_for(1000)
     await pane.locator(".fin-warning", has_text="Сбой фонового чтения").wait_for()
     await heading.wait_for()
-    assert await pane.get_by_text("Обзор", exact=True).count()
+    assert await pane.get_by_role("button", name="История", exact=True).count()
     assert not await pane.get_by_text("Загружаем финансы…").count()
     await context.close()
