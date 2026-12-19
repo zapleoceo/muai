@@ -26,6 +26,7 @@ from dashboard.console.headers import PrivateNoStore
 from dashboard.console.inbox import api as inbox
 from dashboard.console.pages import STATIC_DIR
 from dashboard.console.studio_team import api as studio_team
+from dashboard.console.vera.routes import ROUTERS as vera_routers
 
 
 def mount_console(app: FastAPI) -> None:
@@ -34,6 +35,6 @@ def mount_console(app: FastAPI) -> None:
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router,
                    department.router, documents.router, inbox.router, connectors.router,
                    listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
-                   prefs.router, hub_api.router):
+                   prefs.router, hub_api.router, *vera_routers):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")
