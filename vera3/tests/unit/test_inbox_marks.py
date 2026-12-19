@@ -1,3 +1,6 @@
+import importlib.util
+
+import pytest
 from dashboard.console.inbox import marks
 
 
@@ -21,3 +24,14 @@ def test_can_expect_needs_ready_open_security_alert():
     assert not marks.can_expect({**alert, "status": "closed"}, True)
     assert not marks.can_expect({"reaction": "spam", "status": "decided"}, True)
     assert not marks.can_expect(None, True)
+
+
+@pytest.mark.asyncio
+async def test_expected_unavailable_when_d2_module_is_absent(sqlite_db, monkeypatch):
+    """Без модуля D2 (откат #293) способность определяется на лету: кнопки нет, даже если таблица существует."""
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a, **k: None if name == "vera_shared.inbox.owner_actions" else real(name, *a, **k))
+    monkeypatch.setattr(marks, "_ready", (0.0, False))
+    assert await marks.expected_ready() is False
+    assert marks.can_expect({"reaction": "security_alert", "status": "decided"}, await marks.expected_ready()) is False
