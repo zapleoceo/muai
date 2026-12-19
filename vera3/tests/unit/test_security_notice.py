@@ -35,7 +35,24 @@ def test_trusted_mail_is_parsed():
     assert security.notice(mail(sender="a@mail.bybit.com", subject="New device sign-in")).action == "login_new_device"
 
 
+async def test_flag_off_authenticated_notice_stays_alert(sqlite_db, monkeypatch):
+    async def no_existing(ids):
+        return {}
+    monkeypatch.setattr(rapid.repo, "existing", no_existing)
+    await oa.record(system="bybit", account="main@mail.com", action="api_settings_changed",
+                    params={"ip": "203.0.113.7"}, source="duet")
+    for value in (None, "", "0", "off"):
+        if value is None:
+            monkeypatch.delenv("OWNER_ACTIONS_AUTO_EXPECTED", raising=False)
+        else:
+            monkeypatch.setenv("OWNER_ACTIONS_AUTO_EXPECTED", value)
+        res = await rapid._reaction(mail(), 6.0)  # подтверждён и есть совпадающее действие
+        assert (res["reaction"], res["owner_action_id"]) == ("security_alert", None)
+        assert "выключено" in res["reason"]
+
+
 async def test_live_decision_mismatch_and_match(sqlite_db, monkeypatch):
+    monkeypatch.setenv("OWNER_ACTIONS_AUTO_EXPECTED", "1")
     async def no_existing(ids):
         return {}
     monkeypatch.setattr(rapid.repo, "existing", no_existing)

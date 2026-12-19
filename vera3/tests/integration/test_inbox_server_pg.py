@@ -559,6 +559,7 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         monkeypatch.setattr(dispatch, "decide", model)
         await owner_actions.record(system="bybit", account="fixture", action="api_settings_changed",
                                    source="duet")
+        monkeypatch.setenv("OWNER_ACTIONS_AUTO_EXPECTED", "1")
         base = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
         meta = {**base, "auth_from": "bybit.com"}  # подтверждено провайдером при приёме
         expected = (await _event("sec-ok", source="gmail", metadata_=meta))[0]["event_id"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
+import os
 import re
 from dataclasses import dataclass
 
@@ -30,6 +31,11 @@ SUBJECTS = (
 )
 _FROM = re.compile(r"[\w.+-]+@([\w.-]+)")
 _IP = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def auto_expected() -> bool:
+    """Авто-закрытие по журналу. По умолчанию выключено: без него каждое уведомление ждёт владельца."""
+    return os.getenv("OWNER_ACTIONS_AUTO_EXPECTED", "").strip().lower() in ("1", "true", "on", "yes")
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,9 @@ def notice(row: Row) -> Notice | None:
 
 async def reconcile(row: Row, found: Notice) -> dict:
     """Результат для receipt: expected при совпадении с журналом, иначе security_alert."""
+    if not auto_expected():
+        return {"route": "memory", "reaction": "security_alert", "owner_action_id": None,
+                "reason": "авто-закрытие выключено (OWNER_ACTIONS_AUTO_EXPECTED): проверить вручную"}
     if not found.authenticated:
         return {"route": "memory", "reaction": "security_alert", "owner_action_id": None,
                 "reason": "отправитель не подтверждён почтовым провайдером (DMARC/DKIM): проверить вручную"}
