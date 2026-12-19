@@ -50,6 +50,13 @@ async def put_rules(body: dict) -> dict:
     return {"text": text.strip()}
 
 
+@router.post("/rules/revert", dependencies=[Depends(actions.require_same_origin)])
+async def revert_rules() -> dict:
+    from dashboard.console.inbox.dispatch import owner_rules, revert_owner_rules
+    await revert_owner_rules()
+    return {"text": await owner_rules()}
+
+
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])
 async def create(event_id: int) -> dict:
     from dashboard.console.inbox.dispatch import enqueue

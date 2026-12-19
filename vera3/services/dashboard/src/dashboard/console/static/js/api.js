@@ -51,6 +51,7 @@ export const api = {
   inboxExpected: (itemId, body) => post("api/inbox/items/" + enc(itemId) + "/expected", body),
   inboxRules: () => request("api/inbox/rules"),
   saveInboxRules: text => put("api/inbox/rules", {text}),
+  revertInboxRules: () => post("api/inbox/rules/revert", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);

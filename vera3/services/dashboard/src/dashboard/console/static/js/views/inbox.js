@@ -70,13 +70,19 @@ export function inboxView(root, ctx) {
     catch (err) { rulesNote.textContent = err.message; }
     finally { rulesSave.disabled = false; }
   }, {class:"primary"});
+  const rulesRevert = button("Вернуть прежние", async () => {
+    rulesRevert.disabled = true;
+    try { rulesText.value = (await api.revertInboxRules()).text; rulesNote.textContent = "Возвращено"; }
+    catch (err) { rulesNote.textContent = err.message; }
+    finally { rulesRevert.disabled = false; }
+  });
   const rules = h("details", {class:"inbox-rules", ontoggle:async () => {
     if (!rules.open || rulesText.dataset.loaded) return;
     try { rulesText.value = (await api.inboxRules()).text; rulesText.dataset.loaded = "1"; }
     catch (err) { rulesNote.textContent = err.message; }
   }}, h("summary", {}, "Правила диспетчера"),
     h("p", {class:"muted"}, "Что вы хотите видеть и что считать шумом: диспетчер читает это при каждом решении."),
-    rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesNote));
+    rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesRevert, rulesNote));
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});

@@ -61,8 +61,23 @@ async def owner_rules() -> str:
 
 
 async def set_owner_rules(text: str) -> Row:
+    """Последняя запись побеждает; прежнее значение хранится одно, повтор того же текста ничего не меняет."""
     async with st.atomic():
-        return await st.put("inbox", "rules", {"text": text.strip()})
+        row, fresh = await st.find("inbox", "rules"), text.strip()
+        current = await owner_rules()
+        if row and fresh == current:
+            return row
+        return await st.put("inbox", "rules", {"text": fresh, "previous": current})
+
+
+async def revert_owner_rules() -> Row:
+    """Меняет местами действующие и прежние правила; второй вызов возвращает всё обратно."""
+    async with st.atomic():
+        row = await st.find("inbox", "rules")
+        previous = row.get("previous") if row else None
+        if not isinstance(previous, str):
+            raise HTTPException(409, "Прежних правил нет")
+        return await st.put("inbox", "rules", {"text": previous, "previous": await owner_rules()})
 
 
 async def decide(rows: list[Row], job: int | str | None = None, *,

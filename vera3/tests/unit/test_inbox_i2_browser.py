@@ -29,12 +29,15 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
-    calls, saved, expected = [], [], []
+    calls, saved, expected, reverted = [], [], [], []
 
     async def inbox(route):
         request = route.request
         path = urlsplit(request.url).path
-        if path.endswith("/rules"):
+        if path.endswith("/rules/revert"):
+            reverted.append(True)
+            await route.fulfill(json={"text": "Рассылки в шум"})
+        elif path.endswith("/rules"):
             if request.method == "PUT":
                 saved.append(request.post_data_json["text"])
             await route.fulfill(json={"text": "Рассылки в шум"})
@@ -103,6 +106,9 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await view.get_by_role("button", name="Сохранить правила").click()
     await view.get_by_text("Сохранено").wait_for()
     assert saved == ["Рассылки в шум; банк важно"]
+    await view.get_by_role("button", name="Вернуть прежние").click()
+    await view.get_by_text("Возвращено").wait_for()
+    assert reverted == [True]
     assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert not problems
     await context.close()
@@ -142,4 +148,42 @@ async def test_i2_expected_unavailable_without_d2(served, chromium):
     assert await draft.input_value() == "черновик"
     assert await view.get_by_role("button", name="Ждёт меня").get_attribute("aria-pressed") == "true"
     assert calls[-1].get("waiting") == ["1"]
+    await context.close()
+
+
+async def test_i2_refresh_keeps_filter_focus_and_scroll(served, chromium):
+    """Живое обновление не сбрасывает фильтр «Ждёт меня», фокус в поиске и прокрутку длинной ленты."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    rows = [row(str(n), "needs_owner", True) for n in range(1, 41)]
+
+    async def inbox(route):
+        await route.fulfill(json={"sources": [], "next": None, "items": rows, "owners": {},
+                                  "counts": {"pending": 0, "action": 40, "memory": 0, "noise": 0, "work": 0,
+                                             "open": 0, "unclaimed": 0, "stuck": 0},
+                                  "sla": SLA, "automation": {"enabled": True, "detail": ""}})
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.set_default_timeout(7000)
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    await view.get_by_role("button", name="Лента", exact=True).click()
+    await view.get_by_role("button", name="Ждёт меня").click()
+    await view.locator('[data-id="40"]').wait_for()
+    search = view.get_by_role("searchbox")
+    await search.fill("письмо")
+    content = page.locator(".win[data-win='office'] .content")
+    await content.evaluate("el => { el.scrollTop = 400; }")
+    before = await content.evaluate("el => el.scrollTop")
+    assert before > 0
+    await search.evaluate("el => el.focus({preventScroll:true})")
+    async with page.expect_response(re.compile(r"/api/inbox")):
+        await page.get_by_role("button", name="Обновить раздел").click()
+    assert await search.input_value() == "письмо"
+    assert await search.evaluate("el => el === document.activeElement")
+    assert await view.get_by_role("button", name="Ждёт меня").get_attribute("aria-pressed") == "true"
+    assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
     await context.close()
