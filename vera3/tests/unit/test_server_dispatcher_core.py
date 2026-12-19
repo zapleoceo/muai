@@ -132,6 +132,7 @@ def test_sla_measured_from_receipt():
     assert sla_state(100, "breach_queue") == "breach_queue"
 
 
+@pytest.mark.asyncio
 async def test_sla_counts_delay_before_pickup():
     clock = Clock(T0 + timedelta(seconds=9))
     queue = FakeQueue(ok_result())
@@ -143,6 +144,7 @@ async def test_sla_counts_delay_before_pickup():
     assert late.sla_state == "breach_model" and late.decided_by == "rule:model_unavailable"
 
 
+@pytest.mark.asyncio
 async def test_decision_through_queue_records_steps():
     clock = Clock(T0 + timedelta(milliseconds=200))
     context = FakeContext(clock, cost_ms=400)
@@ -157,6 +159,7 @@ async def test_decision_through_queue_records_steps():
     assert all(SECRET_TEXT not in json.dumps(s) for s in d.steps)
 
 
+@pytest.mark.asyncio
 async def test_rule_decision_skips_model():
     queue = FakeQueue(ok_result())
     d = await decide(item(source_kind="transaction", source_ref="tx-1"), ports(queue, Clock(T0)),
@@ -168,6 +171,7 @@ async def test_rule_decision_skips_model():
 @pytest.mark.parametrize(("outcome", "breach"), [
     ("refused_policy", "breach_queue"), ("refused_budget", "breach_queue"),
     ("queue_absent", "breach_queue"), ("timeout", "breach_model"), ("error", "breach_model")])
+@pytest.mark.asyncio
 async def test_failed_queue_falls_back_to_rule(outcome, breach):
     queue = FakeQueue(QueueResult(outcome, 50, error_kind="x"))
     d = await decide(item(), ports(queue, Clock(T0)), idem_prefix="shadow")
@@ -175,6 +179,7 @@ async def test_failed_queue_falls_back_to_rule(outcome, breach):
     assert len(queue.calls) == 1
 
 
+@pytest.mark.asyncio
 async def test_bad_model_json_is_breach_model():
     d = await decide(item(), ports(FakeQueue(ok_result("oops")), Clock(T0)), idem_prefix="s")
     assert d.sla_state == "breach_model" and d.steps[-2]["detail"] == "bad_json:not json"
@@ -199,6 +204,7 @@ def _broker(responses: list[httpx.Response], seen: list[httpx.Request]) -> httpx
 @pytest.mark.parametrize(("status", "body", "outcome"), [
     (403, {"error": "model_not_allowed"}, "refused_policy"),
     (429, {"error": "request_cap_exhausted", "message": "lifetime allowance"}, "refused_budget")])
+@pytest.mark.asyncio
 async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body, outcome):
     seen: list[httpx.Request] = []
     async with _broker([httpx.Response(status, json=body)], seen) as http:
@@ -210,6 +216,7 @@ async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body,
     assert seen[0].headers["Idempotency-Key"] == "shadow-1"
 
 
+@pytest.mark.asyncio
 async def test_budget_refusal_from_job_is_final():
     seen: list[httpx.Request] = []
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
@@ -220,6 +227,7 @@ async def test_budget_refusal_from_job_is_final():
     assert [r.method for r in seen] == ["POST", "GET"]
 
 
+@pytest.mark.asyncio
 async def test_queue_client_done_after_poll():
     seen: list[httpx.Request] = []
     route = {"queue": "agent.server-dispatcher", "version": 1, "steps": [{"model": "m"}]}
@@ -230,6 +238,7 @@ async def test_queue_client_done_after_poll():
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
 
 
+@pytest.mark.asyncio
 async def test_context_client_deadline_and_errors():
     seen: list[httpx.Request] = []
     responses = [httpx.Response(200, json={"thread": [], "degraded": True}), httpx.Response(500)]
@@ -242,6 +251,7 @@ async def test_context_client_deadline_and_errors():
     assert seen[0].headers["X-Internal-Secret"] == "s3cret"
 
 
+@pytest.mark.asyncio
 async def test_no_secrets_or_contents_in_logs(caplog):
     caplog.set_level(logging.DEBUG)
     responses = [httpx.Response(500, text=SECRET_TEXT),
@@ -256,6 +266,7 @@ async def test_no_secrets_or_contents_in_logs(caplog):
         assert needle not in repr(result)
 
 
+@pytest.mark.asyncio
 async def test_owner_rules_change_without_redeploy(sqlite_db, monkeypatch):
     monkeypatch.delenv("INBOX_OWNER_RULES", raising=False)
     assert (await load_owner_rules()).text == DEFAULT_RULES
