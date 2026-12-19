@@ -1,0 +1,30 @@
+.bq-wrap { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--ink); container-type: inline-size; }
+.bq-bar { display: flex; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.bq-bar > svg { flex: none; color: var(--green); }
+.bq-bar h2 { margin: 0; font-size: 16px; flex: 1; }
+.bq-status { padding: 0 15px; min-height: 1.4em; font-size: 13px; }
+.bq-error { color: var(--red, #c0392b); }
+.bq-body { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; flex: 1; min-height: 0; gap: 12px; padding: 0 15px 15px; }
+.bq-list, .bq-detail { overflow: auto; min-width: 0; }
+.bq-row { display: grid; width: 100%; text-align: left; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; cursor: pointer; }
+.bq-row.bq-on { border-color: var(--green); }
+.bq-head { display: flex; align-items: center; gap: 10px; }
+.bq-head h3 { margin: 0; flex: 1; }
+.bq-stats { display: grid; gap: 2px; margin: 8px 0; }
+.bq-version { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; display: grid; gap: 4px; }
+.bq-vhead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.bq-badge { font-size: 12px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); }
+.bq-active { border-color: var(--green); color: var(--green); }
+.bq-problems small { display: block; color: var(--red, #c0392b); }
+.bq-check-result { display: grid; gap: 2px; }
+.bq-actions { display: flex; gap: 8px; }
+.bq-edit { display: grid; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.bq-edit h4 { margin: 0; }
+.bq-edit label { display: grid; gap: 2px; font-size: 13px; }
+.bq-edit-top { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.bq-edit-step { display: grid; grid-template-columns: 1.4em 1fr 1fr 7em 6em auto; gap: 6px; align-items: center; }
+.bq-check-label { display: flex !important; align-items: center; gap: 6px; }
+@container (max-width: 640px) {
+  .bq-body { grid-template-columns: 1fr; }
+  .bq-edit-step { grid-template-columns: 1.4em 1fr 1fr; }
+}
