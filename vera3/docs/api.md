@@ -182,7 +182,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | `/tokens` | GET | owner cookie | Now redirects to AIbroker — see `llm-broker.md` |
 | `/entities/merge-email-dupes`, `/entities/merge-collisions` | POST | owner cookie + same-origin | Массовые слияния убраны (`entities_bulk_merge_retired`): отвечают редиректом на очередь, пары email/@username объединяются там по одной |
 
-Старые страницы Веры и Офиса (`/`, `/events`, `/graph`, `/approvals`, `/tasks`, `/sources`, `/settings`, `/hub`, `/office/hourly`, `/search-ui`, `/_progress` и их подадреса) удалены (R3): GET на них отвечает 303 в пульт, список — `console/legacy_pages.py`, `docs/office-panel.md`. `/journal` в этом списке пока тоже перенаправляется на Рабочий стол.
+Старые страницы Веры и Офиса (`/`, `/events`, `/graph`, `/approvals`, `/tasks`, `/sources`, `/settings`, `/hub`, `/office/hourly`, `/search-ui`, `/_progress` и их подадреса) удалены (R3): GET на них отвечает 303 в пульт, список — `console/legacy_pages.py`, `docs/office-panel.md`. `/journal` в этом списке нет: экрана журнала в пульте пока нет, страница отдаётся как прежде.
 
 ### Readable event text (`dashboard/event_text.py`)
 

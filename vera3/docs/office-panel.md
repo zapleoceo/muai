@@ -173,6 +173,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
+| `POST …/{id}/recover`, `POST …/{id}/start` | `RecoverBody`, `StartBody` | `recover`, `start` (`recovery.recover` / `recovery.start`, как у удалённых `/tasks/.../recover` и `/start`) |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
@@ -645,7 +646,7 @@ data: {"topic":"tasks","cursor":43}
 
 | Старая закладка | Раздел пульта |
 | --- | --- |
-| `/`, `/journal`, `/office/hourly`, `/ui/chat/*` | Рабочий стол |
+| `/`, `/office/hourly`, `/ui/chat/*` | Рабочий стол |
 | `/tasks`, `/tasks/{room}/{id}`, `/office/hourly/detail/…` | Задачи или нужная карточка |
 | `/events`, `/events/{id}` | «Вера» → «События» или окно события |
 | `/graph` | «Вера» → «Люди» |
@@ -662,7 +663,7 @@ data: {"topic":"tasks","cursor":43}
 подключения и отключения источников, в том числе вход по коду Telegram и Instagram
 (ждёт часть L1), откат правок журнала (`/api/journal/undo`) и пакетные кнопки
 дублей. Меню таких страниц ведёт в пульт. Журнал правок пока не перенесён:
-закладка `/journal` уходит на Рабочий стол.
+`/journal` не перенаправляется и отдаёт прежнюю страницу до появления экрана в пульте.
 В Брокере для общего отчёта остаётся отдельная сессия AIbroker.
 Ссылка на вход ведёт на `/login`. JSON отчёта читается с `/dashboard/usage`.
 «Назначения» открывают создание профиля Vera Studio. Исполнители Офиса доступны

@@ -44,10 +44,7 @@ above need rotation.
 Every state-changing dashboard POST checks the owner session AND
 `csrf.same_origin_or_403` (`Sec-Fetch-Site: same-origin` or `Origin` equal to
 `Host`) before any side effect; `SameSite=Lax` alone is not relied on. Gated
-since 2026-11-12 in addition to graph/merge/tasks/sources routes:
-`/control/settings`, `/control/backfill`, `/control/backfill-rate`, `/search-ui`,
-`/api/telegram/start`, `/api/telegram/verify`, `/api/instagram/start`,
-`/api/instagram/verify`, `/api/slack/start`, `/graph/recluster`.
+since 2026-11-12 in addition to graph/merge/tasks/sources routes (the pages behind `/control/*`, `/search-ui`, `/graph/recluster` and `/api/slack/start`-style forms moved into the console or were removed in R3; console writes use `require_same_origin`): `/api/telegram/start`, `/api/telegram/verify`, `/api/instagram/start`, `/api/instagram/verify`, `/api/slack/start`.
 `/room/oauth/consent` keeps its own stricter check (`Origin` must equal the
 public origin exactly). Tests: `tests/unit/test_dashboard_csrf_gates.py`.
 

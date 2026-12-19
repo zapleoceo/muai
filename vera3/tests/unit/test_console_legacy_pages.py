@@ -16,7 +16,7 @@ STATIC = DASHBOARD / "console" / "static"
 REDIRECTS = [
     ("/", "summary"), ("/tasks", "tasks"), ("/events", "vera-events"), ("/sources", "connectors"),
     ("/hub", "hub"), ("/approvals", "vera-approvals"), ("/settings", "processing"),
-    ("/journal", "summary"), ("/graph", "vera-people"), ("/entities/duplicates", "vera-dupes"),
+    ("/graph", "vera-people"), ("/entities/duplicates", "vera-dupes"),
     ("/search-ui", "vera-search"), ("/_progress", "vera-progress"),
     ("/events/123", "event:123"), ("/events/9223372036854775808", "vera-events"),
     ("/sources/gmail", "connectors"), ("/sources/gmail/panel", "connectors"),
@@ -46,16 +46,36 @@ def test_approvals_goes_to_the_vera_section():
     assert SECTIONS["/approvals"] == "vera-approvals"
 
 
-def test_every_redirect_targets_an_existing_console_section():
-    """Раздел из закладки обязан существовать в пульте: ключ есть в `apps.js`."""
+def _console_sections() -> set[str]:
     apps = (STATIC / "js" / "apps.js").read_text(encoding="utf-8")
-    keys = set(re.findall(r'\["([a-z-]+)",\s*"', apps)) | set(re.findall(r'^\s{2}([a-z]+): \{', apps, re.MULTILINE))
-    keys |= {"summary", "home"}
-    pending = not (DASHBOARD / "console" / "vera").is_dir()  # разделы «Вера» приходят с R2
+    keys = set(re.findall(r'\["([a-z-]+)",\s*"', apps)) | set(re.findall(r'^\s{2}([a-z]+): \{', apps, re.M))
+    return keys | {"summary", "home"}
+
+
+def test_every_sections_value_is_a_real_console_section():
+    """Каждое значение `SECTIONS` (включая разделы «Вера» из R2) есть в `apps.js`."""
+    keys = _console_sections()
+    assert all(target in keys for target in SECTIONS.values()), {
+        path: target for path, target in SECTIONS.items() if target not in keys}
+    assert {"vera-events", "vera-people", "vera-dupes", "vera-approvals", "vera-search",
+            "vera-progress"} <= set(SECTIONS.values())
+
+
+def test_every_redirect_in_the_table_targets_an_existing_section():
+    keys = _console_sections()
     for path, target in REDIRECTS:
-        if target.startswith(("event:", "task:")) or (pending and target.startswith("vera-")):
-            continue
-        assert target in keys, f"{path} -> {target}: такого раздела нет в apps.js"
+        if not target.startswith(("event:", "task:")):
+            assert target in keys, f"{path} -> {target}: такого раздела нет в apps.js"
+
+
+@pytest.mark.asyncio
+async def test_journal_is_not_redirected_until_it_moves():
+    """Экрана журнала в пульте нет: закладка не уходит в никуда, отдаётся прежняя страница."""
+    assert "/journal" not in SECTIONS
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="https://testserver") as client:
+        response = await client.get("/journal")
+    assert response.status_code == 303 and response.headers["location"] == "/login"
 
 
 @pytest.mark.asyncio
@@ -85,7 +105,7 @@ def test_preserved_routes_still_exist():
                  "/api/instagram/verify", "/api/gmail/oauth/callback", "/sources/{key}/connect",
                  "/api/sources/{key}/disconnect", "/voice/commands/{command_id}",
                  "/room/oauth/consent", "/office/agents", "/office/guards", "/office/files",
-                 "/api/journal/undo", "/ui/vera.css", "/ui/vera.js"):
+                 "/journal", "/api/journal/undo", "/ui/vera.css", "/ui/vera.js"):
         assert path in paths, path
 
 
