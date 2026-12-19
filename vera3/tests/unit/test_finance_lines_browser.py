@@ -300,6 +300,9 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
         note = view.get_by_role("status").filter(has_text="нет дня, на который известны остатки")
         await note.wait_for()
         assert "EUR: остатка нет" in await note.inner_text()
+        warning = view.get_by_role("status").filter(has_text="Нет остатка на сегодня")
+        assert "EUR «Евро-карта» — остатка нет" in await warning.inner_text()
+        assert "Старый остаток не считается сегодняшним" in await warning.inner_text()
         assert await view.locator(".fin-lines-chart").count() == 0
         assert not errors
     finally:

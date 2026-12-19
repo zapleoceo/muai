@@ -249,6 +249,10 @@ function usdPanel(report, days) {
       (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")+
       " Нули не подставляются."));
   }
+  if (usd.missing?.length && usd.totals.at(-1) == null) box.append(h("div", {class:"fin-warning", role:"status"},
+    "Нет остатка на сегодня: "+usd.missing.map(m => m.currency+" «"+m.account+"» — "+
+      (m.last_known ? "последний подтверждённый остаток от "+day(m.last_known) : "остатка нет")).join("; ")+
+    ". Старый остаток не считается сегодняшним."));
   box.append(h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
     ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
   if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},

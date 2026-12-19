@@ -74,3 +74,16 @@ def test_since_names_first_known_day_per_currency():
         {"day": "2026-01-01", "account": "Карта", "balance": None}]}], "2026-01")
     out = balances_usd.combine(nothing, {"USD": rate("USD", "1"), "EUR": rate("EUR", "1.1")})
     assert out["totals"] == [None, None] and out["since"]["EUR"] is None and out["gaps"] == []
+
+
+def test_missing_lists_included_accounts_without_todays_balance():
+    rows = [row("USD", "100"), row("EUR", "50", "Евро")]
+    cfg = [{"id": "EUR", "snapshots": [{"day": "2026-01-02", "account": "Новый", "balance": None}]}]
+    rates = {"USD": rate("USD", "1"), "EUR": rate("EUR", "1.1")}
+    # Подтверждённый отчёт не продлевает остаток после последней точки (Jan 2 — сегодня).
+    out = balances_usd.combine(balances.timeline(rows, cfg, "2026-01", confirmed=True), rates)
+    found = {(m["currency"], m["account"].casefold()): m["last_known"] for m in out["missing"]}
+    assert found == {("USD", "карта"): "2026-01-01", ("EUR", "евро"): "2026-01-01", ("EUR", "новый"): None}
+    cfg[0]["excluded"] = ["новый", "евро"]
+    out = balances_usd.combine(balances.timeline(rows, cfg, "2026-01", confirmed=True), rates)
+    assert [m["account"] for m in out["missing"]] == ["Карта"]
