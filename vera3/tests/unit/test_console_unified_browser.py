@@ -30,3 +30,14 @@ async def test_five_apps_open_from_the_merged_static_tree(served, chromium, widt
     assert not [url for url in seen if "static/studio" in url]
     assert bad == []
     assert problems == []
+
+
+async def test_tab_opened_before_the_move_still_loads_old_module_addresses(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    await page.locator("#dock [data-id='office']").wait_for()
+    exports = await page.evaluate(
+        "async () => Object.keys(await import('/console/static/studio/ui.js')).includes('h')")
+    assert exports
+    assert await page.evaluate(
+        "async () => typeof (await import('/console/static/studio/broker.js')).brokerView") == "function"
+    assert problems == []
