@@ -83,8 +83,8 @@ async def _shadow_row(conn: asyncpg.Connection, item_id: int, table: str = "disp
     await conn.execute(
         f"INSERT INTO {table} (item_id, source_kind, source_ref, received_at, decided_at,"
         " decision_ms, sla_state, reaction, decided_by)"
-        " VALUES ($1, 'event', $1::text, now(), now(), 10, 'in_time', 'no_action', 'rule:x')",
-        item_id)
+        " VALUES ($1, 'event', $2, now(), now(), 10, 'in_time', 'no_action', 'rule:x')",
+        item_id, str(item_id))
 
 
 async def test_migration_105_is_idempotent_and_checks_sla_state(pg_db):
