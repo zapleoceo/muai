@@ -97,6 +97,62 @@
 дашборда. Базовые адреса: `console_base_url` (`CONSOLE_BASE_URL`),
 `dashboard_base_url` (`DASHBOARD_BASE_URL`).
 
+### Вход прямо на my.zapleo.com (`CONSOLE_LOGIN_HOSTS`)
+
+Код: `console/direct_login.py` (`login_hosts`, `is_direct_host`, `widget_page`, ручки
+`console_tg_login`, `console_dashboard_login`; на дашборде `dashboard_sso`, `dashboard_code_ok`). Пока
+`CONSOLE_LOGIN_HOSTS` пуст, работает вход через дашборд (выше). Со значением `my.zapleo.com`:
+
+- `/login` на этом хосте (`/console/login`) отдаёт страницу с виджетом бота
+  (`TELEGRAM_BOT_USERNAME`) без `data-request-access` (для входа хватает подписи). У страницы свой CSP
+  (скрипт `telegram.org`, фрейм `oauth.telegram.org`). Попытка входа привязана к браузеру, как
+  в старом потоке: в cookie `TG_NONCE_COOKIE` лежит nonce, в `data-auth-url` его хеш
+  `state` (`/auth/tg?state=…`).
+- `/auth/tg` (`/console/auth/tg`) требует cookie и совпавший `state`, потом проверяет hash
+  Telegram (`verify_telegram_auth`), что id владельца, и хост запроса из списка; ставит host-only
+  cookie пульта и стирает nonce. На другом хосте 404, без попытки 403.
+- Сессия дашборда (`/sources/…/connect`, OAuth, Gmail, Instagram) больше не зависит от
+  виджета на dima.veranda.my: `console_dashboard_login` (`/dashboard-login?next=…`, нужна
+  сессия пульта) выдаёт подписанный код на минуту, `dashboard_sso` (`dima.veranda.my/dashboard-sso`)
+  гасит его один раз (`sso_repo.redeem`) и ставит cookie дашборда. Допустимы только `next` из
+  `/` и `/sources/<ключ>/connect` (`safe_next`). Кнопка «Подключить» каталога (`dashboard_login_url`) и
+  `/login` дашборда ведут через мост, пока флаг включён.
+- `dima.veranda.my/console-sso` и `/console/login` на старом хосте только перенаправляют на
+  `my.zapleo.com/login`.
+
+Расход Брокера в пульте тоже не держится на виджете: `broker_usage`
+(`GET /console/api/studio/broker/usage`) ходит в Брокер сервер-сервер с `X-Console-Key`
+(`BROKER_MANAGEMENT_KEY`) на `/management/usage`; `owner-usage.js` берёт отчёт у неё, а старый путь
+с cookie `aib.zapleo.com` остаётся запасным, пока Брокер не отдаёт этот маршрут. Нужна правка в
+AIbroker (маршрут `/management/usage` со скоупом `usage:read`); до неё запасной путь работает,
+пока у владельца есть сессия Брокера, а после `/setdomain` для aib.zapleo.com виджет Брокера, если он
+на том же боте, не войдёт.
+
+Админка Веранды от домена бота не зависит (проверка 18.12, только чтение). На сервере
+Веранды (`veranda`) по `/var/www` и `/etc/nginx` нет ни `telegram-widget`, ни
+`telegram-login`, ни `Dimondra`, ни `setdomain`; в `D:\Projects\Veranda Cafe` и
+`Veranda site 2` тоже. На сервере Веры домен бота использует только `/login` дашборда
+(`render.py`); `studio-sso` и `studio-telegram` в nginx (`vera-studio-sso.conf`) идут на
+отдельный сервис 8018 (docs/vera-studio.md).
+
+Виджет работает на одном домене бота, поэтому переключение двухшаговое:
+
+1. Выкатить код с пустым `CONSOLE_LOGIN_HOSTS` (поведение прежнее, `dima.veranda.my`). Мост
+   `/dashboard-login` уже работает и его можно проверить заранее: в пульте войти, открыть
+   `my.zapleo.com/dashboard-login?next=/sources/gmail/connect`, получить сессию дашборда.
+2. Договориться о минуте с Duet. В эту минуту: Duet в BotFather `/setdomain` для
+   `@Dimondra_Ai_Bot` → `my.zapleo.com` (ответ `Success! Domain updated.`).
+3. Сразу после: на сервере `CONSOLE_LOGIN_HOSTS=my.zapleo.com` в `.env` дашборда и
+   `docker compose up -d dashboard`.
+4. Проверить вход на `https://my.zapleo.com/login`, выход, повторный вход, затем
+   «Подключить» у любого коннектора (форма открывается без входа через dima.veranda.my).
+5. Откат: `CONSOLE_LOGIN_HOSTS=` и `/setdomain dima.veranda.my`.
+
+Окно между шагами 2 и 3 (виджет на новом домене, флаг ещё нет) — вход в пульт недоступен;
+держать его в пределах минуты. Тесты: `tests/unit/test_console_auth.py` и сквозной
+`tests/unit/test_console_login_e2e.py` (Chromium, прокладка с правилом nginx
+`proxy_pass …/console/`, подмена скрипта виджета, CSP, успех, чужая подпись, чужой id, откат).
+
 Все приватные ответы (`/console…`, `/console-sso`, `/api/tg_login`, включая отказы) идут с
 `Cache-Control: no-store` и `Referrer-Policy: no-referrer` — `PrivateNoStore`, `is_private`.
 Статика идёт с `no-cache`: после деплоя браузер перепроверяет файлы, а не держит старый JS.
