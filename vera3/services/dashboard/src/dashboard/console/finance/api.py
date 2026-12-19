@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     bybit_setup,
     bybit_sync,
     calendar_api,
+    feed_api,
     fx_api,
     history,
     ledger,
@@ -26,6 +27,7 @@ router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.
 router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
 router.include_router(fx_api.router)
+router.include_router(feed_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
 Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 

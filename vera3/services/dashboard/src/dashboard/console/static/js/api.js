@@ -39,6 +39,7 @@ export const api = {
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
     return request("api/inbox?" + query);
   },
+  inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
@@ -68,6 +69,7 @@ export const api = {
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
+  agents: () => request("api/agents"),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
   cloudflare: () => request("api/sites/cloudflare"),

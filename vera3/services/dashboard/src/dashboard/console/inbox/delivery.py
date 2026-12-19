@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_events import record_event
@@ -26,7 +27,7 @@ from dashboard.console.inbox.policy import Row
 
 ACK = timedelta(seconds=120)
 CHECK = timedelta(seconds=3)
-PRINCIPALS = {name: "dot" for name in selection.PROFILES | {selection.PM, "Acer_Dispatcher"}}
+PRINCIPALS = {name: "dot" for name in selection.PROFILES | {selection.PM} | DISPATCHERS}
 PRINCIPALS.update({"DOT": "codex", "dot": "dot", "PM_Astra_Cloud": "pm_astra_cloud"})
 
 

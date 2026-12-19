@@ -63,7 +63,7 @@ async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
 
 async def test_topic_probes_follow_prefs(sqlite_db):
     before = await live_topics.probe_all()
-    assert set(before) == {"inbox", "prefs", "hub"}
+    assert set(before) == {"inbox", "inbox_feed", "prefs", "hub"}
     async with client(console_app()) as c:
         await c.put("/console/api/prefs/area", json={"value": "work"})
     assert (await live_topics.probe_all())["prefs"] != before["prefs"]
