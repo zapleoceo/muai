@@ -300,6 +300,41 @@ stateless, JSON-ответы), за которым стоят все серве�
   тот же `request_id` с другим текстом — `409 request_id_reused` (`RequestIdReused`).
   Повтор находится до `usage.reserve` (`same_request` сверяет получателя и текст): квоту не тратит и в Telegram не ходит.
 
+## Google (Gmail) в хабе
+
+Токены Gmail уже у Веры и расшифровываются только в `ingestor-gmail` (`gmail_accounts`, область
+`gmail.readonly`). Поэтому чтение идёт там же, а апстрим `personal/google` — обычный HTTP:
+`http://mcp:8000/mcp/google-hub` (внутренний хост `mcp`, значит заголовок `X-Vera-Hub-Agent`
+уходит), bearer — сервисный токен `hub`. Снаружи путь закрыт в nginx
+(`location = /mcp/google-hub` → 404). Новых OAuth-областей нет. Контейнер `mcp` не получает ни
+`TOKEN_SECRET`, ни клиентских секретов Google.
+
+- Вход (`BearerAuthMiddleware._google_hub`): как у Telegram. `initialize` и `tools/list` идут без
+  агента, вызов без `claude-duet` или `dot` отклоняет `google_hub_tools._call`; названный агент
+  проверяется `hub.google.hub_agent_may` (выключатель — `connector_on`) на каждом запросе: строка
+  `personal/google` включена и указывает на `/mcp/google-hub` (это и есть выключатель), агент
+  включён, его `allow` покрывает `personal/google`. Кэша нет. Остальные агенты — 403, токен
+  комнаты и OAuth-грант — 401.
+- Инструменты (`register_google_hub_tools`, отдельный сервер): ровно три, все `readOnlyHint` —
+  `gmail_accounts`, `gmail_search`, `gmail_read`. Они только пересылают вызов.
+- Внутренний путь `ingestor-gmail` `POST /hub/{operation}` (`ingestor_gmail.hub_http`, поднимается
+  рядом с поллером на :8000, наружу не публикуется): `X-Internal-Secret` (`INTERNAL_SECRET`) и агент
+  хаба из `HUB_AGENTS`; права из тех же таблиц читаются заново на каждой операции, поэтому
+  выключение строки или снятие `allow` действует со следующего вызова, и на открытой сессии.
+  Операции `accounts`, `search`, `read`; к Gmail только GET и обмен refresh-токена через
+  `google_client` (в тестах его подменяет мок). В `mcp_audit` пишется лишь агент и операция
+  (`target_kind=google_hub`), без запроса и текста.
+- Ошибки — коды причины (`google_declined`, `google_unavailable`, `google_http_<n>`), без тела
+  ответа Google, токенов и текста писем. Письмо отдаётся как данные: заголовки From/To/Cc/Subject/
+  Date, текст до 8000 знаков.
+- Календаря нет: у сохранённых токенов нет области Calendar, а новых областей этот шаг не
+  запрашивает. Для календаря нужно решение Димы о повторном согласии с `calendar.readonly`.
+- Отправки и записи нет вовсе (ни `send`, ни черновиков, ни меток): письмо наружу пойдёт только
+  отдельным шагом через согласование владельцем, как отправка Telegram.
+- Включение после выката: в `/hub` у `personal/google` задать URL `http://mcp:8000/mcp/google-hub`,
+  секретом — сервисный токен `hub`, включить и добавить `personal/google` в `allow` Duet и DOT.
+  По умолчанию строка выключена, поэтому ничего не работает.
+
 ## Админка `/hub`
 
 Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
@@ -324,7 +359,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
-| Personal | `personal/google` | выключен | решение Димы: собственный OAuth-клиент Google на сервере |
+| Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
