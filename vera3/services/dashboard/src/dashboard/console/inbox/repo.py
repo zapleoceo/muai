@@ -203,6 +203,19 @@ async def outstanding(keys: set[str] | None = None) -> dict[str, str]:
                 if area_of(r, rules) == "personal"}
 
 
+async def card_facts(keys: set[str]) -> dict[str, Row]:
+    """Открытые личные карточки: заголовок и последний записанный факт."""
+    if not keys:
+        return {}
+    async with get_session() as s:
+        items = await s.scalars(select(Task).where(
+            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked")), Task.task_id.in_(keys)))
+        rules = load_rules()
+        return {r.task_id: {"title": redact_view(r.title or "")[:115],
+                            "last": redact_view(r.last_progress_text or "")[:150]}
+                for r in items if area_of(r, rules) == "personal"}
+
+
 async def earlier(when: datetime) -> bool:
     async with get_session() as s:
         return (await s.scalar(select(E.id).where(E.occurred_at < when)

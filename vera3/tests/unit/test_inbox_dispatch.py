@@ -55,7 +55,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
         asked = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], "route": {2: "noise", 6: "memory"}.get(r["id"], "tech")}
+        return json.dumps({"items": [{"id": r["id"], "action": {2: "noise", 6: "memory"}.get(r["id"], "new_task"), "route": "tech"}
                                       for r in asked]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
@@ -111,12 +111,14 @@ async def test_invalid_and_grouping(sqlite_db, monkeypatch):
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     assert await worker.tick() == 60
-    assert not await st.rows(repo.RECEIPT)
+    assert {r["decision"] for r in await st.rows(repo.RECEIPT)} == {"pending"}
 
-    async def choose(rows, job):
-        return {r["id"]: {"route": "reply", "same": 1} for r in rows}
+    async def same_case(**kw):
+        ids = [r["id"] for r in json.loads(kw["messages"][1]["content"])["inputs"]]
+        return json.dumps({"items": [{"id": n, "action": "fact_to_card", "card": 1, "reason": "то же дело"} if n == 2
+                                     else {"id": n, "action": "new_task", "route": "reply"} for n in ids]}), {}
 
-    monkeypatch.setattr(dispatch, "decide", choose)
+    monkeypatch.setattr(dispatch, "chat_async", same_case)
     await dispatch.process(sorted(await repo.events(), key=lambda r: r["id"]))
     assert (await dispatch.enqueue(1)) == (await dispatch.enqueue(2))
     assert (await dispatch.enqueue(1)) != (await dispatch.enqueue(3))
@@ -144,10 +146,12 @@ async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
 
     async def ask(**kw):
         payload = json.loads(kw["messages"][1]["content"])
-        assert payload["previous"][0]["id"] == 1
+        hints = {row["id"]: row.get("candidates") for row in payload["inputs"]}
+        assert hints[2][0]["card"] == original["task_id"] and hints[2][0]["why"] == "тот же диалог"
+        assert not hints[5]
         assert any(m["owner"] for row in payload["inputs"] for m in row["context"])
-        return json.dumps({"items": [{"id": n, "route": "reply", "same": 1, "brief": "Уточнить срок сдачи"}
-                                      for n in (2, 5)]}), {}
+        return json.dumps({"items": [{"id": 2, "action": "fact_to_card", "card": 1, "reason": "уточнение срока"},
+                                     {"id": 5, "action": "new_task", "route": "reply", "brief": "Уточнить срок сдачи"}]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await worker.configure(True)
