@@ -38,6 +38,7 @@ class Notice:
     account: str
     action: str
     params: dict[str, str]
+    authenticated: bool = False  # провайдер подтвердил домен отправителя (meta.auth_from)
 
 
 def notice(row: Row) -> Notice | None:
@@ -57,11 +58,16 @@ def notice(row: Row) -> Notice | None:
     if found := _IP.search(row.get("content") or ""):
         with contextlib.suppress(ValueError):
             params["ip"] = str(ipaddress.ip_address(found.group(0)))
-    return Notice(system, str(row["account"]).strip().lower(), action, params)
+    # Заявленный From подделывается: закрывать уведомление можно только при подтверждении провайдера.
+    authenticated = str(meta.get("auth_from") or "").lower() == domain
+    return Notice(system, str(row["account"]).strip().lower(), action, params, authenticated)
 
 
 async def reconcile(row: Row, found: Notice) -> dict:
     """Результат для receipt: expected при совпадении с журналом, иначе security_alert."""
+    if not found.authenticated:
+        return {"route": "memory", "reaction": "security_alert", "owner_action_id": None,
+                "reason": "отправитель не подтверждён почтовым провайдером (DMARC/DKIM): проверить вручную"}
     at = row.get("received_at") or row["at"]
     verdict = await owner_actions.classify(system=found.system, account=found.account,
                                            action=found.action, params=found.params, at=at)

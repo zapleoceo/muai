@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from datetime import UTC
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any
@@ -125,6 +126,35 @@ def bulk_markers(headers: dict[str, str], labels: object) -> list[str]:
     return found
 
 
+_AUTH_VERDICT = re.compile(r"\b(dmarc|dkim)=pass\b([^;]*)", re.IGNORECASE)
+_AUTH_DOMAIN = re.compile(r"header\.(?:from|d|i)=@?([\w.-]+)", re.IGNORECASE)
+_FROM_DOMAIN = re.compile(r"@([\w.-]+)")
+
+
+def authenticated_domain(raw_headers: list[dict], from_: str) -> str | None:
+    """Домен отправителя, который почтовый провайдер подтвердил (DMARC или выровненный DKIM).
+
+    Берётся только самый верхний Authentication-Results от серверов Google: нижние
+    дописывает отправитель. Если подтверждения нет, возвращает None.
+    """
+    top = next((h.get("value", "") for h in raw_headers
+                if h.get("name", "").lower() == "authentication-results"), "")
+    serv = top.split(";", 1)[0].strip().lower()
+    sender = _FROM_DOMAIN.search(from_ or "")
+    if not sender or not (serv == "mx.google.com" or serv.endswith(".google.com")):
+        return None
+    domain = sender.group(1).lower()
+    for kind, rest in _AUTH_VERDICT.findall(top):
+        signed = _AUTH_DOMAIN.search(rest)
+        if not signed:
+            continue
+        got = signed.group(1).lower()
+        # DMARC уже проверил выравнивание с From; DKIM — совпадение домена подписи с From.
+        if got == domain or (kind.lower() == "dkim" and domain.endswith("." + got)):
+            return domain
+    return None
+
+
 def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
     headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
     from_ = headers.get("from", "")
@@ -171,6 +201,8 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "subject": subject,
             "from": from_,
             "to": to_,
+            **({"auth_from": auth} if (auth := authenticated_domain(
+                msg.get("payload", {}).get("headers", []), from_)) else {}),
             **thread_fields(msg),
             **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),
         },

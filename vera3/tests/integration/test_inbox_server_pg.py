@@ -559,11 +559,22 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         monkeypatch.setattr(dispatch, "decide", model)
         await owner_actions.record(system="bybit", account="fixture", action="api_settings_changed",
                                    source="duet")
-        meta = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        base = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        meta = {**base, "auth_from": "bybit.com"}  # подтверждено провайдером при приёме
         expected = (await _event("sec-ok", source="gmail", metadata_=meta))[0]["event_id"]
         other = {**meta, "subject": "New login from a new device"}
         alert = (await _event("sec-bad", source="gmail", metadata_=other))[0]["event_id"]
-        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.INPUT)
+        # Тот же заявленный From и то же записанное действие, но провайдер отправителя не подтвердил.
+        forged = (await _event("sec-forged", source="gmail", metadata_=base))[0]["event_id"]
+        for _ in range(3):
+            assert await server.run_one(jobs.INPUT)
+        forged_receipt = await st.find(repo.RECEIPT, str(forged))
+        assert forged_receipt["reaction"] == "security_alert" and not forged_receipt.get("owner_action_id")
+        assert "не подтверждён" in forged_receipt["reason"]
+        mirror = await inbox_repo.get("event", str(forged))
+        assert (mirror.kind, mirror.reaction) == ("security", "security_alert")
+        assert await conn.fetchval("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
+                                   str(forged)) is None
 
         ok_receipt = await st.find(repo.RECEIPT, str(expected))
         bad_receipt = await st.find(repo.RECEIPT, str(alert))
@@ -580,7 +591,8 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         row = await conn.fetchrow("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
                                   str(expected))
         assert row["owner_action_id"] == ok_receipt["owner_action_id"]
-        assert [i.source_ref for i in shown.values() if i.reaction == "security_alert"] == [str(alert)]
+        assert sorted(i.source_ref for i in shown.values() if i.reaction == "security_alert") == sorted(
+            [str(alert), str(forged)])
 
         # «Это ожидаемо» закрывает именно этот элемент; повторная запись документа его не откатывает.
         made = await owner_actions.mark_expected(
