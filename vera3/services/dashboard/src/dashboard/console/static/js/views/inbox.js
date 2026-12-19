@@ -249,7 +249,7 @@ export function inboxView(root, ctx) {
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, rowName(row, titles), {open, enqueue, expected:api.inboxExpected});
+      const item = inboxItem(row, rowName(row, titles), {open, enqueue});
       item[ROW] = row;
       return item;
     };

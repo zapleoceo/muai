@@ -167,7 +167,6 @@ async def _enrich(items: list, lookup: dict) -> None:
         m["key"] = linked.get(int(m["id"]), m["key"])
     indexed, context, tasks = await repo.details(ids, [m["key"] for m in messages])
     found = await marks.marks(ids)
-    ready = await marks.expected_ready()
     for m, ident in zip(messages, ids, strict=True):
         key = m.pop("key")
         m["id"] = str(ident)
@@ -175,7 +174,6 @@ async def _enrich(items: list, lookup: dict) -> None:
         mark = found.get(ident)
         m["mark"] = mark
         m["waits"] = marks.waits_for_owner(mark)
-        m["can_expect"] = marks.can_expect(mark, ready)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
         m["task"] = lookup.get(key) or tasks.get(key)
         if m["decision"] == "work" or (m["task"] and m["task"]["state"] == "cancelled" and m["decision"] != "action"):

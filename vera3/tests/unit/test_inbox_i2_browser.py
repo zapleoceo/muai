@@ -18,18 +18,18 @@ SLA = {"target_ms": 15000, "decided": 20, "late": 2, "in_time_share": 0.9, "medi
 def row(ident, reaction, waits, **extra):
     return {"id": ident, "source": "gmail", "at": AT, "title": f"Письмо {ident}", "text": "Текст", "decision": "action",
             "reason": "Ждут ответа", "importance": 0, "project": None, "topics": [], "context": [], "memory": "",
-            "task": None, "can_create": False, "waits": waits, "can_expect": extra.get("can_expect", False),
+            "task": None, "can_create": False, "waits": waits,
             "mark": {"reaction": reaction, "status": "decided", "decision_ms": 3400, "sla_state": "in_time", **extra}}
 
 
-ROWS = [row("1", "security_alert", True, item_id=11, system="bybit", account="main", can_expect=True), row("2", "spam", False), row("3", "to_finance", False, tx_id=7)]
+ROWS = [row("1", "security_alert", True, item_id=11, system="bybit", account="main"), row("2", "spam", False), row("3", "to_finance", False, tx_id=7)]
 
 
 async def test_i2_filters_sla_rules_and_actions(served, chromium):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
-    calls, saved, expected, reverted = [], [], [], []
+    calls, saved, reverted = [], [], []
 
     async def inbox(route):
         request = route.request
@@ -41,9 +41,6 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
             if request.method == "PUT":
                 saved.append(request.post_data_json["text"])
             await route.fulfill(json={"text": "Рассылки в шум"})
-        elif path.endswith("/expected"):
-            expected.append([path, request.post_data_json])
-            await route.fulfill(json={"owner_action_id": 5})
         else:
             query = parse_qs(urlsplit(request.url).query)
             calls.append(query)
@@ -88,15 +85,9 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     draft = view.locator('[data-id="1"] textarea[aria-label="Черновик"]')
     await draft.fill("Спасибо, отвечу завтра")
     assert await draft.input_value() == "Спасибо, отвечу завтра"
-    # Доступность действия: у спама и у ленты без D2 кнопки «Это ожидаемо» нет.
+    # «Это ожидаемо» живёт только в D2: экран Входящих её не рисует ни у тревоги безопасности, ни у спама.
     await view.locator('[data-id="2"] summary').click()
-    assert await view.locator('[data-id="2"] [data-action=expected]').is_hidden()
-    await view.locator('[data-id="1"] [data-action=expected]').click()
-    await view.get_by_label("Какое действие ожидалось").fill("смена пароля")
-    await view.locator('[data-id="1"] [data-action=expected]').click()
-    await view.get_by_text("Отмечено как ожидаемое").wait_for()
-    assert expected == [["/console/api/inbox/items/11/expected",
-                         {"system": "bybit", "account": "main", "action": "смена пароля"}]]
+    assert await view.locator("[data-action=expected]").count() == 0
 
     await view.get_by_text("Правила диспетчера", exact=True).click()
     box = view.get_by_label("Правила диспетчера")
@@ -114,8 +105,8 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await context.close()
 
 
-async def test_i2_expected_unavailable_without_d2(served, chromium):
-    """D2 не принят: кнопки нет даже у уведомления безопасности; фильтр и черновик живут между обновлениями."""
+async def test_i2_draws_no_expected_button(served, chromium):
+    """Кнопки «Это ожидаемо» в I2 нет даже у тревоги безопасности; фильтр и черновик живут между обновлениями."""
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
@@ -124,7 +115,7 @@ async def test_i2_expected_unavailable_without_d2(served, chromium):
     async def inbox(route):
         query = parse_qs(urlsplit(route.request.url).query)
         calls.append(query)
-        items = [{**ROWS[0], "can_expect": False}]
+        items = [ROWS[0]]
         await route.fulfill(json={"sources": [], "next": None, "items": items, "owners": {},
                                   "counts": {"pending": 0, "action": 1, "memory": 0, "noise": 0, "work": 0,
                                              "open": 0, "unclaimed": 0, "stuck": 0},
@@ -139,7 +130,7 @@ async def test_i2_expected_unavailable_without_d2(served, chromium):
     await view.get_by_role("button", name="Лента", exact=True).click()
     await view.get_by_role("button", name="Ждёт меня").click()
     await view.locator('[data-id="1"] summary').click()
-    assert await view.locator('[data-id="1"] [data-action=expected]').is_hidden()
+    assert await view.locator("[data-action=expected]").count() == 0
     await view.locator('[data-id="1"] [data-action=reply]').click()
     draft = view.locator('[data-id="1"] textarea[aria-label="Черновик"]')
     await draft.fill("черновик")

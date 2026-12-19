@@ -110,7 +110,7 @@ export function inboxItem(row, source, actions) {
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
-  const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row, null, actions, error) : null;
+  const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
     row.source!=="office" && message, path(row),
     /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
@@ -123,27 +123,14 @@ export function inboxItem(row, source, actions) {
 }
 
 /** «Ответить»/«Написать» открывают черновик (отправляет владелец вне экрана), «Транзакция» ведёт в Финансы,
- * «Это ожидаемо» закрывает входящее и записывает действие владельца задним числом. */
-function ownerActions(row, _unused, actions, error) {
+ */
+function ownerActions(row) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
-  const done = row.mark?.reaction === "expected";
-  const what = h("input", {type:"text", maxLength:255, hidden:true, placeholder:"Что вы сделали (например, смена пароля)",
-    "aria-label":"Какое действие ожидалось"});
-  const expected = h("button", {type:"button", "data-action":"expected", disabled:done, hidden:!row.can_expect && !done, onclick:async () => {
-    if (what.hidden) { what.hidden = false; what.focus(); return; }
-    if (!what.value.trim()) return;
-    expected.disabled = true;
-    try {
-      await actions.expected(row.mark.item_id, {system:row.mark.system, account:row.mark.account, action:what.value.trim()});
-      row.mark = {...row.mark, reaction:"expected", status:"closed"};
-      expected.textContent = "Отмечено как ожидаемое"; what.hidden = true;
-    } catch (err) { error.textContent = err.message; expected.disabled = false; }
-  }}, done ? "Отмечено как ожидаемое" : "Это ожидаемо");
   return h("div", {class:"inbox-actions"},
     h("button", {type:"button", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
     h("button", {type:"button", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
     row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
-    expected, what, draft, copy);
+    draft, copy);
 }
