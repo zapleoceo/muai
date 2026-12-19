@@ -155,3 +155,52 @@ async def test_review_decisions_and_rollback_touch_only_own_rows():
     assert "owner" not in str(s.sql[0])
     await r.review_list(s)
     await r.unmatched_receipts(s)
+
+
+@pytest.mark.asyncio
+async def test_auto_link_lost_to_concurrent_run_becomes_review_suggestion(monkeypatch):
+    """Параллельный прогон успел раньше (0 строк на автосвязи) — пара остаётся предложением."""
+    monkeypatch.setenv("D3_RECEIPTS", "on")
+
+    class Racing(_Session):
+        async def execute(self, stmt, params=None):
+            if "NOT EXISTS" in str(stmt) and "INSERT" in str(stmt):
+                self.sql.append(str(stmt))
+                self.writes.append(("INSERT_AUTO", params))
+                return _Res(rowcount=0)
+            return await super().execute(stmt, params)
+
+    s = Racing(*_db_rows())
+    rep = await r.run(s, apply=True)
+    assert rep.taken == 1
+    kinds = {(p["tx"], p["kind"]) for k, p in s.writes if k == "INSERT"}
+    assert (1, "receipt_candidate") in kinds and (1, "receipt") not in kinds
+
+
+@pytest.mark.asyncio
+async def test_owner_confirm_lost_race_returns_false_and_rolls_back():
+    from sqlalchemy.exc import IntegrityError
+
+    class Losing(_Session):
+        rolled = 0
+
+        async def execute(self, stmt, params=None):
+            if str(stmt).startswith("UPDATE"):
+                raise IntegrityError("x", {}, Exception("duplicate"))
+            return await super().execute(stmt, params)
+
+        async def rollback(self):
+            self.rolled += 1
+
+    s = Losing([], [])
+    assert await r.decide_review(s, 2, 20, accept=True) is False and s.rolled == 1
+
+
+def test_migration_110_adds_only_a_partial_unique_index():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "infra/migrations"
+    up = (root / "110_fin_tx_links_one_receipt.sql").read_text(encoding="utf-8")
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS ux_fin_tx_links_one_receipt" in up and "WHERE kind = 'receipt'" in up
+    assert "DROP" not in up.replace("DROP INDEX", "")
+    down = (root / "rollback/110_fin_tx_links_one_receipt.down.sql").read_text(encoding="utf-8")
+    assert "DROP INDEX IF EXISTS ux_fin_tx_links_one_receipt" in down and "DROP TABLE" not in down

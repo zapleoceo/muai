@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.events.visibility import not_hidden_sql
@@ -130,6 +131,7 @@ class Report:
     auto: int = 0
     review: int = 0
     written: int = 0
+    taken: int = 0     # чек уже связан с другой операцией: автосвязь заменена предложением
 
 
 _TX_PAGE = text(
@@ -149,13 +151,14 @@ _CANDS = text(
 _PUT = text(
     "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by) "
     "VALUES (:tx, :ev, :kind, :conf, :by) ON CONFLICT (tx_id, event_id) DO NOTHING")
-#: Автосвязь одним оператором: чек, уже связанный с любой операцией как `receipt`, не берётся.
+#: Автосвязь одним оператором: чек, уже связанный с любой операцией как `receipt`, не берётся;
+#: гонку двух прогонов решает уникальный индекс (110): проигравший получает 0 строк.
 _PUT_AUTO = text(
     "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by) "
     "SELECT CAST(:tx AS BIGINT), CAST(:ev AS BIGINT), 'receipt', CAST(:conf AS REAL), "
     "CAST(:by AS VARCHAR) WHERE NOT EXISTS ("
     "SELECT 1 FROM fin_tx_links WHERE event_id = :ev AND kind = 'receipt') "
-    "ON CONFLICT (tx_id, event_id) DO NOTHING")
+    "ON CONFLICT DO NOTHING")  # без цели: ловит и пару, и ux_fin_tx_links_one_receipt (миграция 110)
 _CLAIMED = text("SELECT DISTINCT event_id FROM fin_tx_links WHERE kind = 'receipt'")
 _DROP_REVIEW = text("DELETE FROM fin_tx_links WHERE tx_id = :tx AND decided_by = :by")
 
@@ -191,7 +194,14 @@ async def run(s: AsyncSession, apply: bool, months: int = 12, window_days: int =
                     await s.execute(_DROP_REVIEW, {"tx": tx_id, "by": REVIEW})
                     res = await s.execute(_PUT_AUTO, {"tx": tx_id, "ev": d.auto[0].event_id,
                                                       "conf": d.auto[1], "by": AUTO})
-                    report.written += res.rowcount or 0
+                    if res.rowcount:
+                        report.written += 1
+                    else:  # чек уже занят другим прогоном или подтверждением — только предложение
+                        report.taken += 1
+                        res = await s.execute(_PUT, {"tx": tx_id, "ev": d.auto[0].event_id,
+                                                     "kind": KIND_CANDIDATE, "conf": d.auto[1],
+                                                     "by": REVIEW})
+                        report.written += res.rowcount or 0
             elif d.review:
                 report.with_candidates += 1
                 report.review += len(d.review)
@@ -235,10 +245,14 @@ async def decide_review(s: AsyncSession, tx_id: int, event_id: int, accept: bool
     """Решение владельца по предложенной паре. Принять — связь `receipt` от `owner`, остальные
     предложения по операции снимаются; отклонить — пара помнится как `receipt_rejected`."""
     kind, by = (KIND_RECEIPT, OWNER) if accept else (KIND_REJECTED, OWNER_REJECTED)
-    res = await s.execute(text(
-        "UPDATE fin_tx_links SET kind = :kind, decided_by = :by WHERE tx_id = :tx AND event_id = :ev "
-        "AND decided_by = :review"), {"kind": kind, "by": by, "tx": tx_id, "ev": event_id,
-                                      "review": REVIEW})
+    try:
+        res = await s.execute(text(
+            "UPDATE fin_tx_links SET kind = :kind, decided_by = :by WHERE tx_id = :tx "
+            "AND event_id = :ev AND decided_by = :review"),
+            {"kind": kind, "by": by, "tx": tx_id, "ev": event_id, "review": REVIEW})
+    except IntegrityError:  # чек уже связан с другой операцией (ux_fin_tx_links_one_receipt)
+        await s.rollback()
+        return False
     if res.rowcount and accept:
         await s.execute(_DROP_REVIEW, {"tx": tx_id, "by": REVIEW})
     await s.commit()
