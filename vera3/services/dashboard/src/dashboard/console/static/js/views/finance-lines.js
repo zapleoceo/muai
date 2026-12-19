@@ -7,6 +7,8 @@ import { h } from "../dom.js";
 const SLOTS = 8;
 const W = 1000, H = 200, PAD = 10;
 const hidden = new Set();
+// Day the user picked, per currency (ISO): survives refreshes and filter redraws.
+const picked = new Map();
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
 const compact = new Intl.NumberFormat("ru-RU", {notation:"compact", maximumFractionDigits:1});
 const day = iso => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",
@@ -72,8 +74,12 @@ function chart(code, days, group) {
     }));
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
-  let current = days.length - 1;
-  for (let d = n-1; d >= 0; d--) if (series.some(s => valueAt(s, d))) { current = d; break; }
+  let current = days.indexOf(picked.get(code));
+  if (current < 0) {
+    // No pick yet, or the picked day left the range: latest day with any value.
+    current = days.length - 1;
+    for (let d = n-1; d >= 0; d--) if (series.some(s => valueAt(s, d))) { current = d; break; }
+  }
 
   function draw() {
     const shown = series.filter(s => !hidden.has(id(s)));
@@ -159,13 +165,15 @@ function chart(code, days, group) {
     const r = plot.getBoundingClientRect();
     return r.width ? Math.round((n-1)*(e.clientX-r.left)/r.width) : current;
   };
-  plot.onpointerdown = e => plot.move(at(e), true);
-  plot.onpointermove = e => { if (e.pointerType === "mouse" || e.buttons) plot.move(at(e), true); };
+  // Hover only previews; a click, tap, drag or key press is the user's pick.
+  const pick = d => { plot.move(d, true); picked.set(code, days[current]); };
+  plot.onpointerdown = e => pick(at(e));
+  plot.onpointermove = e => { if (e.buttons) pick(at(e)); else if (e.pointerType === "mouse") plot.move(at(e), true); };
   plot.onpointerleave = e => { if (e.pointerType === "mouse") tip.hidden = true; };
   plot.onblur = () => { tip.hidden = true; };
   plot.onkeydown = e => {
     const target = {Home:0, End:n-1, ArrowLeft:current-1, ArrowRight:current+1, ArrowDown:current-1, ArrowUp:current+1}[e.key];
-    if (target != null) { e.preventDefault(); plot.move(target, true); }
+    if (target != null) { e.preventDefault(); pick(target); }
     if (e.key === "Escape") tip.hidden = true;
   };
   tip.hidden = true;

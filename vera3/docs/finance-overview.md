@@ -34,8 +34,11 @@ it reads stored balances only and writes or syncs nothing.
 The browser view (`finance-lines.js`) draws SVG lines on a shared date axis with a
 tap/hover crosshair: the tooltip lists the date and every visible line's value. The
 legend doubles as labels (colour + shape per account, current value) and toggles lines;
-the y-scale follows the visible lines. The categorical palette was checked with the
-dataviz validator against the console panes in light and dark mode.
+the y-scale follows the visible lines.
+A day picked by click, tap, drag or keys is kept per currency (ISO date) across data
+refreshes and history filter redraws; if it leaves the range, the chart falls back to the
+latest day with a value. The total is per currency, not an FX-converted sum of all accounts.
+The categorical palette was checked with the dataviz validator against the console panes in light and dark mode.
 
 ## Conditions before automatic posting
 

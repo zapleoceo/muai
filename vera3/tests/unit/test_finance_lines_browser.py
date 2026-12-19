@@ -86,3 +86,44 @@ async def test_balance_lines_per_account(served, chromium, width):
         assert not errors
     finally:
         await page.context.close()
+
+
+async def redrawn(view, act) -> None:
+    """Runs act and waits until the chart element has been rebuilt."""
+    await view.locator(".fin-lines-chart").first.evaluate("el => el.dataset.probe = '1'")
+    await act()
+    await view.locator(".fin-lines-chart:not([data-probe])").first.wait_for()
+
+
+@pytest.mark.asyncio
+async def test_balance_lines_keep_picked_day(served, chromium):
+    await seed()
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await usd.get_by_role("button", name="Карта A").click()
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await plot.press("End")
+        latest = await head.inner_text()
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        assert await head.inner_text() == picked != latest
+
+        async def same() -> None:
+            assert await head.inner_text() == picked
+            assert await usd.get_by_role("button", name="Карта A").get_attribute("aria-pressed") == "false"
+            assert await usd.locator('.fin-lines-path[data-slot="0"]').count() == 0
+
+        await redrawn(view, lambda: view.get_by_label("Направление", exact=True).select_option("expense"))
+        await same()
+        await redrawn(view, lambda: view.get_by_role("button", name="Обновить финансы").click())
+        await same()
+        assert not errors
+    finally:
+        await page.context.close()
