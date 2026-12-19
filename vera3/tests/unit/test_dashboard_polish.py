@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import os
 import re
-from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
