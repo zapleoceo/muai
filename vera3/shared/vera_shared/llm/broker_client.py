@@ -30,7 +30,7 @@ from vera_shared.llm.broker_errors import (
     _short,
 )
 from vera_shared.llm.broker_jobs import poll_job
-from vera_shared.llm.queue_route import QUEUE_ABSENT_STATUSES, mark_absent, queue_usable
+from vera_shared.llm.queue_route import is_queue_absent, mark_absent, queue_usable
 
 __all__ = [
     "BrokerCallFailed",
@@ -231,11 +231,11 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
         try:
             return await _post(c, "/v1/jobs", {"queue": queue}, payload)
         except BrokerCallFailed as e:
-            if e.status not in QUEUE_ABSENT_STATUSES:
+            if not is_queue_absent(e.status, str(e)):
                 raise
             mark_absent(queue)
-            log.info("queue %s absent on broker (%s) — falling back to %s", queue, e.status,
-                     capability)
+            log.info("queue %s absent on broker (HTTP %s) — falling back to %s", queue,
+                     e.status, capability)
     return await _post(c, "/v1/jobs", {"capability": capability}, payload)
 
 

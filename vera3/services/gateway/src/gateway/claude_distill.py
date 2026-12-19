@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.llm.fold import FoldSpec, fold
-from vera_shared.llm.queue_route import SESSION_MERGE_QUEUE, SESSION_PARSER_QUEUE
+from vera_shared.llm.queue_route import SESSION_PARSER_QUEUE
 
 FIELDS = ("summary", "topics", "outline", "decisions",
           "changes", "problems", "open_ends", "numbers")
@@ -81,7 +81,6 @@ SPEC = FoldSpec(
     # одну выжимку идёт через `chat:smart`.
     part_capability="structured",
     part_queue=SESSION_PARSER_QUEUE,
-    merge_queue=SESSION_MERGE_QUEUE,
 )
 
 EMPTY = SPEC.empty

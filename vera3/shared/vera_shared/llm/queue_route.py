@@ -1,9 +1,9 @@
 """Очереди маршрутов Брокера для агентов Веры: имена и откат на capability.
 
-Агент зовёт Брокер по `queue=`; пока очереди там нет (404) или Брокер её
-не принимает (503, ROUTE_QUEUES выключен), вызов идёт по capability, как
-раньше. Отсутствие очереди запоминается на минуту, чтобы не стучаться
-лишним запросом на каждый вызов.
+Включается только `AGENT_QUEUES=on`; без неё все вызовы идут по capability.
+Агент зовёт Брокер по `queue=`; если Брокер прямо отвечает «очереди нет»
+или «очереди выключены», вызов идёт по capability, как раньше. Любой другой
+отказ откатом не считается. Отсутствие очереди запоминается на минуту.
 """
 from __future__ import annotations
 
@@ -13,16 +13,25 @@ import time
 TRIAGE_QUEUE = "agent.triage"
 MEDIA_VISION_QUEUE = "agent.media-vision"
 SESSION_PARSER_QUEUE = "agent.session-parser"
-# Сборка выжимки идёт на системной очереди chat:smart — её цепочка встроена в Брокер.
-SESSION_MERGE_QUEUE = "chat-smart"
+# Системные очереди Брокера повторяют цепочки этих capability (встроены в Брокер).
+SYSTEM_QUEUES = {"chat:fast": "chat-fast", "chat:smart": "chat-smart"}
 
-QUEUE_ABSENT_STATUSES = frozenset({404, 503})
+# Только эти тексты отказа Брокера (routes/proxy.py) значат «очереди нет / выключены».
+QUEUE_ABSENT_PHRASES = ("unknown route queue", "route queues are switched off")
 _ABSENT_TTL_S = 60.0
 _absent_until: dict[str, float] = {}
 
 
 def queues_enabled() -> bool:
-    return os.environ.get("AGENT_QUEUES", "on").strip().lower() != "off"
+    return os.environ.get("AGENT_QUEUES", "off").strip().lower() == "on"
+
+
+def system_queue_for(capability: str) -> str | None:
+    return SYSTEM_QUEUES.get(capability)
+
+
+def is_queue_absent(status: int | None, message: str) -> bool:
+    return status in (404, 503) and any(p in message for p in QUEUE_ABSENT_PHRASES)
 
 
 def queue_usable(queue: str) -> bool:

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, chat_async
+from vera_shared.llm.queue_route import system_queue_for
 from vera_shared.llm.routing import Capability
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,11 @@ class FoldSpec:
     merge_capability: Capability = "chat:smart"
     #: Очереди Брокера для тех же двух фаз; None — только capability.
     part_queue: str | None = None
-    merge_queue: str | None = None
+
+    @property
+    def merge_queue(self) -> str | None:
+        """Системная очередь той же capability, что и merge_capability."""
+        return system_queue_for(self.merge_capability) if self.part_queue else None
 
     def __post_init__(self) -> None:
         if not self.fields or self.fields[0] != "summary":
