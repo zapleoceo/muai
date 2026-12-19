@@ -20,6 +20,7 @@ from dashboard.console.finance import (
     overview,
     sources,
 )
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
@@ -33,7 +34,7 @@ Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{
 
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
-    return ledger.dashboard(await st.rows(ledger.STORE), month)
+    return ledger.dashboard(await fr.rows(ledger.STORE), month)
 
 
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
