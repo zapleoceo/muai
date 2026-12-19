@@ -18,9 +18,9 @@ from vera_shared.timeutil import utc_naive_now
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 
 
-def _sql(name: str) -> str:
+def _sql(name: str, folder: str = "infra/migrations") -> str:
     # psql-команды (\set) asyncpg не понимает; остальное — тот же файл, что катится на прод.
-    text = (MIGRATIONS / name).read_text(encoding="utf8")
+    text = (MIGRATIONS.parents[1] / folder / name).read_text(encoding="utf8")
     return "\n".join(line for line in text.splitlines() if not line.startswith("\\"))
 
 
@@ -151,3 +151,81 @@ async def _concurrent_attempts(item_id: int) -> None:
         for k in range(6)))
     assert sorted(numbers) == [1, 2, 3, 4, 5, 6]
     assert [a["n"] for a in await inbox_attempts.attempts(item_id)] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.asyncio
+async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
+    """092: любой порядок выката; откат возвращает функцию 091 и убирает таблицу."""
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    marked = '{"decision": "memory", "reaction": "memory", "security": {"system": "bybit", "action": "login_new_device"}}'
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
+        await conn.execute(_sql("090_inbox_items.sql"))
+        await conn.execute(_sql("091_inbox_items_mirror.sql"))
+        derive = "SELECT pg_get_functiondef('inbox_items_derive(bigint)'::regprocedure)"
+        before = await conn.fetchval(derive)
+
+        async def put(key, body):
+            await conn.execute(
+                "INSERT INTO console_studio_items (kind, id, body) VALUES ('inbox_receipt', $1, $2::jsonb) "
+                "ON CONFLICT (kind, id) DO UPDATE SET body = EXCLUDED.body", key, body)
+
+        async def state(key):
+            row = await conn.fetchrow("SELECT kind, reaction, owner_action_id FROM inbox_items WHERE source_ref=$1", key)
+            return None if row is None else (row["kind"], row["reaction"], row["owner_action_id"])
+
+        e1, e2 = await _events(2)
+        # До 092 (код выкатили раньше миграции): помеченный документ даёт обычные колонки, ничего не ломается.
+        await put(str(e1), marked)
+        assert await state(str(e1)) == ("message", "no_action", None)
+
+        await conn.execute(_sql("092_owner_actions.sql"))
+        await conn.execute(_sql("092_owner_actions.sql"))
+        # Письма, помеченные до накатки, пересчитаны самой миграцией (без повторной записи документа).
+        assert await state(str(e1)) == ("security", "security_alert", None)
+        await put(str(e2), marked)
+        assert await state(str(e2)) == ("security", "security_alert", None)
+        await put("plain", '{"decision": "memory", "reaction": "memory"}')
+
+        # Решение владельца переживает повторную запись документа.
+        action = await conn.fetchval(
+            "INSERT INTO owner_actions (system, account, action, source) VALUES ('bybit','a','login_new_device','owner_retro') RETURNING id")
+        await conn.execute("UPDATE inbox_items SET reaction='expected', decided_by='owner:owner', owner_action_id=$1 "
+                           "WHERE source_ref=$2", action, str(e1))
+        await put(str(e1), marked.replace("login_new_device", "again"))
+        assert await state(str(e1)) == ("security", "expected", action)
+
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
+        assert await conn.fetchval(derive) == before
+        assert await conn.fetchval("SELECT to_regclass('public.owner_actions')") is None
+        # Журнал не потерян: запись владельца лежит в сохранённой таблице.
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved WHERE id=$1", action) == 1
+        await put(str(e2), marked.replace("login_new_device", "x"))
+        assert await state(str(e2)) == ("message", "no_action", None)
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))      # повтор отката безопасен
+        await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
+        await conn.execute("INSERT INTO owner_actions (system, account, action, source) "
+                           "VALUES ('okx','a','login_new_device','duet')")
+        # Нумерация продолжается за сохранённым журналом: новый id больше старых, откат не упирается в дубль.
+        fresh = await conn.fetchval("SELECT id FROM owner_actions WHERE system='okx'")
+        assert fresh > action
+        # Пересекающийся id (записанный вручную) не ломает откат и не затирает сохранённую запись.
+        await conn.execute("INSERT INTO owner_actions (id, system, account, action, source) "
+                           "VALUES ($1, 'binance', 'z', 'login_new_device', 'dot')", action)
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
+        # Живая строка с занятым id не потеряна: она в сохранённой таблице под новым id.
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 3
+        assert await conn.fetchval("SELECT system FROM owner_actions_092_saved WHERE id=$1", action) == "bybit"
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved WHERE system='binance'") == 1
+        await conn.execute(_sql("092_owner_actions.sql"))           # и снова накат: индекс и счётчик на месте
+        assert await conn.fetchval("SELECT count(*) FROM pg_indexes WHERE tablename='owner_actions' "
+                                   "AND indexname='ix_owner_actions_match'") == 1
+    finally:
+        await conn.close()
+        await close_engine()
