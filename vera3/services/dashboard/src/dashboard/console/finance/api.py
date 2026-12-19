@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
+    balances_usd,
     bybit_setup,
     bybit_sync,
     calendar_api,
@@ -43,6 +44,16 @@ async def get_overview(before_day: str = Query("", pattern=r"^(?:[0-9]{4}-[0-9]{
 @router.get("/balances")
 async def get_balances(month: Month = "") -> dict:
     return await balances.read(month)
+
+
+@router.get("/balances/usd")
+async def get_balances_usd(month: Month = "") -> dict:
+    return await balances_usd.read(month)
+
+
+@router.post("/balances/color", dependencies=[Depends(actions.require_same_origin)])
+async def color_account(change: balances.Color) -> dict:
+    return await balances.save(change)
 
 
 @router.post("/balances/selection", dependencies=[Depends(actions.require_same_origin)])

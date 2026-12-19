@@ -554,7 +554,7 @@ export function financeView(root,ctx) {
       div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
       div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
       tab==="legacy"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
-        data.balances=resp;code=newCode;draw();
+        data.balances=resp;data.usd=null;code=newCode;draw();
       }}),
       tab==="review"&&monoPanel({finance,month,today:data.today,refresh}),
       tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),

@@ -29,6 +29,12 @@ class Selection(Change):
     excluded: list[Account]
 
 
+class Color(Change):
+    """Цвет счёта на графике; хранится на сервере, поэтому одинаков в любом браузере. null — вернуть цвет по умолчанию."""
+    account: Account
+    color: str | None = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+
+
 class Snapshot(Change):
     account: Account
     day: date
@@ -149,7 +155,12 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
     for cur in sorted(docs.keys() | groups.keys()):
         config = docs.get(cur, {})
         excluded = set(config.get("excluded", []))
-        accounts = [a.series(days, key in excluded, confirmed) for key, a in sorted(groups[cur].items())]
+        colors = config.get("colors", {})
+        accounts = []
+        for key, a in sorted(groups[cur].items()):
+            item = a.series(days, key in excluded, confirmed)
+            item["color"] = colors.get(key)
+            accounts.append(item)
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
                            "totals": [_total(accounts, i) for i in range(len(days))]}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
@@ -160,13 +171,24 @@ async def read(month: str) -> dict:
     return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
 
 
-async def save(change: Selection | Snapshot) -> dict:
+async def save(change: Selection | Snapshot | Color) -> dict:
     async with st.atomic():
         state = await st.find(STORE, change.currency) or {}
         if state.get("rev", 0) != change.rev:
             raise HTTPException(409, "Остатки изменились. Обновите страницу")
         start, end = ledger.period(change.month)
-        if isinstance(change, Snapshot):
+        if isinstance(change, Color):
+            group = (await read(change.month))["currencies"].get(change.currency, {})
+            key = change.account.casefold()
+            if key not in {a["account"].casefold() for a in group.get("accounts", [])}:
+                raise HTTPException(409, "Список счетов изменился. Обновите страницу")
+            colors = dict(state.get("colors", {}))
+            if change.color:
+                colors[key] = change.color.lower()
+            else:
+                colors.pop(key, None)
+            state["colors"] = colors
+        elif isinstance(change, Snapshot):
             if not start <= change.day < end or change.day > ledger.today():
                 raise HTTPException(422, "Укажите прошедший или текущий день выбранного месяца")
             name = redact_view(change.account)

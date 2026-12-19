@@ -6,6 +6,9 @@ const amount = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:8});
 const short = new Intl.NumberFormat("ru-RU",{notation:"compact",maximumFractionDigits:1});
 const date = iso => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
 const selected = new WeakMap();
+let mode = "currency";
+const rate = new Intl.NumberFormat("ru-RU",{maximumSignificantDigits:6});
+const colorOf = (a,i) => a.color || palette[i%palette.length];
 const box = (cls,...children) => h("div",{class:"fin-centres-"+cls},...children);
 const note = text => h("small",{},text);
 function svg(tag,props) {
@@ -14,7 +17,7 @@ function svg(tag,props) {
   return el;
 }
 
-function plot(days,accounts,totals,initial,show) {
+export function plot(days,accounts,totals,initial,show) {
   // One column per day. Never interpolate before the first known closing balance.
   const n=days.length, width=1000, height=180;
   const pos=days.map(()=>0),neg=pos.slice();
@@ -29,7 +32,8 @@ function plot(days,accounts,totals,initial,show) {
       bands.push([d,i,start,stack[d]]);
     });
   });
-  const high=pos.reduce((a,b)=>Math.max(a,b),0),low=neg.reduce((a,b)=>Math.min(a,b),0);
+  const known=totals.filter(v=>v!=null).map(Number);
+  const high=Math.max(0,...pos,...known),low=Math.min(0,...neg,...known);
   const y=v=>8+(height-16)*(high-v)/(high-low||1);
   const x=d=>width*(d+.5)/n;
   const graph=svg("svg",{viewBox:"0 0 1000 180",preserveAspectRatio:"none","aria-hidden":"true"});
@@ -40,7 +44,7 @@ function plot(days,accounts,totals,initial,show) {
   for(const [d,i,a,b] of bands){
     if (d%stride && d!==n-1) continue;
     graph.append(svg("rect",{x:d*width/n,width:Math.max(.6,stride*width/n-.2),y:y(Math.max(a,b)),height:Math.abs(y(a)-y(b)),
-      fill:palette[i%palette.length],opacity:accounts[i].estimated?.[d] ? .35 : .8}));
+      fill:colorOf(accounts[i],i),opacity:accounts[i].estimated?.[d] ? .35 : .8}));
   }
   graph.append(svg("line",{x1:0,x2:width,y1:y(0),y2:y(0),stroke:"var(--line-strong)"}));
   let path="";
@@ -111,7 +115,14 @@ export function balanceChart({data,code,finance,onChange}){
   const previous=selected.get(data);
   let day=previous>=0?previous:Math.max(0,days.length-1);
   const error=h("div",{class:"fin-warning",role:"alert"});
-  root.append(box("top",title,stamp),total);
+  const switcher=h("div",{class:"fin-centres-mode",role:"group","aria-label":"Вид графика"});
+  for(const [id,label] of [["currency","По валютам"],["usd","Общий вид, USD"]]){
+    const b=h("button",{type:"button","aria-pressed":String(mode===id)},label);
+    b.onclick=()=>{mode=id;onChange(data.balances,code);};
+    switcher.append(b);
+  }
+  root.append(box("top",title,stamp),switcher,total);
+  if(mode==="usd")return usdView(root,{data,finance,month,days,total,stamp,title});
   async function save(path,body){
     const controls=root.querySelectorAll("input,button");
     root.setAttribute("aria-busy","true");
@@ -136,9 +147,9 @@ export function balanceChart({data,code,finance,onChange}){
     const check=h("input",{type:"checkbox",checked:!a.excluded,"aria-label":"Включить "+a.account});
     const value=h("strong",{});
     outputs.push(value);
-    const mark=svg("svg",{width:10,height:10,"aria-hidden":"true"});
-    mark.append(svg("circle",{cx:5,cy:5,r:5,fill:palette[i%palette.length]}));
-    const line=h("label",{class:"fin-centres-row"},check,mark,h("span",{},a.account),value);
+    const pick=h("input",{type:"color",value:colorOf(a,i),"aria-label":"Цвет счёта "+a.account,class:"fin-centres-color"});
+    pick.onchange=async()=>{if(!await save("color",{currency:code,rev,account:a.account,color:pick.value}))pick.value=colorOf(a,i);};
+    const line=h("label",{class:"fin-centres-row"},check,pick,h("span",{},a.account),value);
     rows.append(line);
     names.append(h("option",{value:a.account}));
     check.onchange=async()=>{
@@ -201,5 +212,33 @@ export function balanceChart({data,code,finance,onChange}){
     await save("snapshot",{currency:cur,rev:currencies[cur]?.rev||0,account:account.value.trim(),day:iso.value,balance});
   };
   root.append(editor,error);
+  return root;
+}
+
+const iso16=v=>v?v.slice(0,10).split("-").reverse().join(".")+" "+v.slice(11,16)+" UTC":"";
+
+/** Combined view: selected accounts of all currencies in USD at today's rate; a missing rate leaves a gap. */
+function usdView(root,{data,finance,month,days,total,stamp}){
+  const body=h("div",{});
+  root.append(body);
+  const view=data.usd&&data.usd.month===month?Promise.resolve(data.usd):finance("/balances/usd?month="+month).then(r=>(data.usd={...r,month}));
+  view.then(r=>{
+    if(!root.isConnected)return;
+    const prev=selected.get(data);
+    let day=prev>=0&&prev<days.length?prev:days.length-1;
+    const show=d=>{
+      selected.set(data,d);
+      stamp.textContent=date(days[d]);
+      total.textContent=(r.totals[d]==null?"—":amount.format(r.totals[d]))+" USD";
+      return stamp.textContent+" · "+total.textContent;
+    };
+    if(r.totals.some(v=>v!=null))body.append(plot(days,[],r.totals,day,show));else show(day);
+    const lines=Object.entries(r.rates).map(([c,v])=>v.gap?c+": "+v.reason:
+      c+" → USD "+rate.format(v.rate)+" · "+v.source+" · "+iso16(v.quoted_at)+(v.stale?" · не обновился":"")+(v.approximate?" · приблизительно":""));
+    body.append(note("Счета выбираются и красятся на вкладке «По валютам». Все дни пересчитаны по сегодняшнему курсу, истории курсов нет."),
+      ...lines.map(t=>h("div",{class:"fin-centres-rate"},note(t))));
+    if(r.gaps.length)body.append(h("div",{class:"fin-warning",role:"alert"},"Нет курса: "+r.gaps.map(g=>g.currency).join(", ")+". Линия разорвана, суммы не подставлены."));
+    else if(!r.totals.some(v=>v!=null))body.append(note("Выберите счета для расчёта."));
+  }).catch(err=>body.append(h("div",{class:"fin-warning",role:"alert"},err.message)));
   return root;
 }
