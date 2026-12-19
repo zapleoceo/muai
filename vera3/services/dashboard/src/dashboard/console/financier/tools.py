@@ -1,8 +1,9 @@
 """Инструменты Финансиста (T1 §17.3): обычные функции службы, модель вызывает их по описанию.
 
 Модели отданы чтение и предложения; записывающих денежные факты инструментов нет. Ответы уходят в
-запрос Брокеру, поэтому: события — только связанные с текущей операцией (`Ctx.tx_id`) и только из
-личного контура, иначе `not_linked` без данных; поля — минимальные (`minimal`), без текста переписки.
+запрос Брокеру, поэтому: события — только чеки, уже связанные с текущей операцией (`Ctx.tx_id`, связь
+D3 или владельца), иначе `not_linked` без данных; кандидаты по сумме модели не отдаются; поля —
+минимальные (`minimal`), без текста переписки.
 Контур проверяется в момент записи предложения.
 """
 from __future__ import annotations
@@ -71,14 +72,11 @@ async def _current(c: Ctx) -> dict[str, Any]:
 
 
 async def receipts(c: Ctx) -> list[dict[str, Any]]:
-    """Чеки текущей операции: уже связанные и кандидаты (видимые, не занятые другой операцией)."""
+    """Чеки, уже связанные с текущей операцией (D3 или владелец). Кандидаты по сумме сюда не входят:
+    совпадение суммы и времени не доказывает, что событие относится к этой операции."""
     tx = await _current(c)
     linked = await deps.linked_receipts(tx["id"])
-    near = await deps.money_near(Decimal(str(tx["amount"])), tx.get("currency"), tx["at"], tx_id=tx["id"])
-    out = {e["event_id"]: event_fields(e, True) for e in ([] if isinstance(linked, Unavailable) else linked)}
-    for e in [] if isinstance(near, Unavailable) else near:
-        out.setdefault(e["event_id"], event_fields(e, False))
-    return list(out.values())
+    return [] if isinstance(linked, Unavailable) else [event_fields(e, True) for e in linked]
 
 
 async def _event(c: Ctx, a: dict[str, Any]) -> Any:
@@ -128,15 +126,6 @@ async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
                                      confidence=float(a.get("confidence") or 0.5))
 
 
-async def _suggest_link(c: Ctx, a: dict[str, Any]) -> Any:
-    event = await _event(c, a)
-    if event["linked"]:
-        return {"skipped": "чек уже связан с этой операцией"}
-    return await suggestions.suggest("event_link", f"{c.tx_id}:{event['event_id']}", {"why": str(a.get("why") or "")[:500]},
-                                     tx_id=c.tx_id, target_id=event["event_id"],
-                                     confidence=float(a.get("confidence") or 0.5))
-
-
 async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
     if isinstance(await deps_plan.rule_explanation(tx), dict):
@@ -167,9 +156,9 @@ TOOLS: tuple[Tool, ...] = (
     Tool("balances.get", "последние остатки по счетам", {}, lambda c, a: deps_ledger.balances(c.refs)),
     Tool("fx.rate", "курс base→quote", {"base": "код", "quote": "код"},
          lambda c, a: deps_ledger.fx_rate(a["base"], a["quote"])),
-    Tool("vera.receipts", "чеки текущей операции: связанные и кандидаты (сумма, валюта, дата, источник)", {},
+    Tool("vera.receipts", "чеки, уже связанные с текущей операцией (сумма, валюта, дата, источник)", {},
          lambda c, a: receipts(c)),
-    Tool("vera.event", "одно событие-чек текущей операции; не связанное — not_linked", {"event_id": "число"},
+    Tool("vera.event", "один связанный чек текущей операции; иначе not_linked", {"event_id": "число"},
          _event),
     Tool("obligation.find", "обязательства «Я должен» и «Мне должны»", {"query": "подстрока названия"}, _ob_find),
     Tool("plan.open", "открытые платежи плана ±45 дней", {}, _plan_open),
@@ -177,8 +166,6 @@ TOOLS: tuple[Tool, ...] = (
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
     Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
          {"item_id": "число", **_WHY}, _suggest_plan),
-    Tool("suggest.link_event", "предложить владельцу: событие — чек текущей операции", {"event_id": "число", **_WHY},
-         _suggest_link),
     Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "строка",
                                                                            "confidence": "0..1"},
          _suggest_explanation),
