@@ -63,7 +63,8 @@ def attachment_text(name: str, mime: str, data: bytes) -> str | None:
         raw = _decode(data)
     else:
         return None
-    text = "\n".join(line.strip() for line in (raw or "").splitlines() if line.strip())
+    # Postgres не принимает NUL в тексте (PDF и бинарные «текстовые» файлы его содержат).
+    text = "\n".join(line.strip() for line in (raw or "").replace("\x00", "").splitlines() if line.strip())
     return text[:MAX_CHARS] or None
 
 
