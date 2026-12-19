@@ -1,6 +1,7 @@
 """PostgreSQL: миграции 094-095 — перенос Финансов из KV, зеркало записи и удаления, сверка, репозиторий."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -343,5 +344,32 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
         assert await fr.find("finance", "r9") is None
     finally:
         await conn.execute("ALTER TABLE console_studio_items ENABLE TRIGGER USER")
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_fresh_read_is_one_snapshot_under_concurrent_edit(pg_schema_reset, monkeypatch):
+    import asyncio
+
+    conn = await _migrated(pg_schema_reset)
+    other = await asyncpg.connect(_test_url().replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        before = await st.rows("finance")
+        # Тот же оператор, но чтение таблицы затягивается: правка из другого соединения успевает закоммититься.
+        slow = repo._FRESH_READ.replace("FROM fin_records r", "FROM fin_records r, (SELECT pg_sleep(1.5)) p")
+        monkeypatch.setattr(repo, "_FRESH_READ", slow)
+        reading = asyncio.create_task(repo.records_if_fresh())
+        await asyncio.sleep(0.5)
+        edited = {**before[0], "rev": before[0]["rev"] + 1, "title": "Правка во время чтения"}
+        await other.execute(
+            "UPDATE console_studio_items SET body = $1::jsonb WHERE kind = 'finance' AND id = $2",
+            json.dumps(edited), edited["id"])
+        result = await reading
+        assert result is None or result == before  # согласованное состояние: старое целиком или KV
+        monkeypatch.undo()
+        assert await repo.records_if_fresh() == await st.rows("finance")
+    finally:
+        await other.close()
         await conn.close()
         await close_engine()

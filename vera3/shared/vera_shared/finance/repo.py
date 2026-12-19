@@ -111,22 +111,26 @@ def _doc(value: Any) -> dict[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
 
 
-_STALE = (
-    "SELECT count(*) FROM (SELECT id, body::jsonb AS body FROM console_studio_items WHERE kind = 'finance') k"
-    " FULL JOIN fin_records r ON r.id = k.id"
-    " WHERE k.id IS NULL OR r.id IS NULL OR k.body IS DISTINCT FROM r.kv"
+# Один оператор — один снимок: сверка с KV и чтение таблицы не могут увидеть разные состояния.
+_FRESH_READ = (
+    "WITH k AS (SELECT id, body::jsonb AS body FROM console_studio_items WHERE kind = 'finance'),"
+    " stale AS (SELECT count(*) AS n FROM k FULL JOIN fin_records r ON r.id = k.id"
+    "           WHERE k.id IS NULL OR r.id IS NULL OR k.body IS DISTINCT FROM r.kv)"
+    " SELECT (SELECT n FROM stale) AS stale,"
+    " coalesce(jsonb_agg(r.kv ORDER BY r.kv->>'at' DESC, r.id DESC), '[]'::jsonb) AS docs FROM fin_records r"
 )
 
 
 async def records_if_fresh() -> list[dict[str, Any]] | None:
-    """Ручные записи из таблиц, если зеркало совпадает с KV (те же id и документы) в этой же транзакции;
-    иначе None — читать KV. Документ `fin_records.kv` лежит как в KV; порядок как у KV
-    (`body->>'at'` по убыванию, затем id)."""
+    """Ручные записи из таблиц, если зеркало совпадает с KV (те же id и документы); иначе None — читать KV.
+    Сверка и чтение — один SQL-оператор (общий снимок). Документ `fin_records.kv` лежит как в KV; порядок
+    как у KV (`body->>'at'` по убыванию, затем id)."""
     async with get_session() as s:
-        if await s.scalar(text(_STALE)):
-            return None
-        rows = await s.execute(text("SELECT kv FROM fin_records ORDER BY kv->>'at' DESC, id DESC"))
-        return [_doc(r.kv) for r in rows]
+        row = (await s.execute(text(_FRESH_READ))).one()
+    if row.stale:
+        return None
+    docs = json.loads(row.docs) if isinstance(row.docs, str) else row.docs
+    return [dict(d) for d in docs]
 
 
 async def record_if_fresh(record_id: str) -> tuple[bool, dict[str, Any] | None]:
