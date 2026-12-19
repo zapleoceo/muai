@@ -66,7 +66,7 @@ async def test_hello_then_change_after_a_task_changes(sqlite_db):
         assert hello.startswith(f"retry: {live.RETRY_MS}\n")
         kind, start, data = parse(hello)
         assert kind == "hello" and data["cursor"] == start and start > 0
-        assert set(data["topics"]) == {"tasks", "inbox", "prefs", "hub"}
+        assert set(data["topics"]) == {"tasks", "inbox", "inbox_feed", "prefs", "hub"}
         await questions.ask(room="main", task_id="T-1", agent="claude",
                             fencing_token=token, question="Какой домен?")
         kind, cursor, data = parse(await stream.__anext__())
