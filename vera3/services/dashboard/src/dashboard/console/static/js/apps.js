@@ -1,7 +1,7 @@
 /** Реестр приложений Vera OS: кнопка в доке, окно и его разделы в боковой панели.
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
- * рисуются заново модулями Vera Studio (`static/studio/`). Ключ раздела уникален на всё
+ * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
 // изменения и переходы адресуются тому же экземпляру представления.
@@ -54,12 +54,12 @@ const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
-  const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
+  const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
   return mod.teamView(...args);
 };
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
-const brokerView = async (...args) => (await import("../studio/broker.js")).brokerView(...args);
-const veraView = async (...args) => (await import("../studio/vera.js")).veraView(...args);
+const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
+const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
 
 export const APPS = {
   office: {

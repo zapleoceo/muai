@@ -1,6 +1,6 @@
 /** Офис сообщает о сессиях и захватах. Профили Studio настраиваются отдельно. */
-import { actorName, statusOf } from "../js/ui.js";
-import { box, button, empty, h, icon, input, span, sub } from "./ui.js";
+import { actorName, statusOf } from "../ui.js";
+import { box, button, empty, h, icon, input, span, sub } from "../kit.js";
 
 function search(ctx, key, placeholder, paint) {
   const field = input(placeholder, { type: "search", "aria-label": placeholder, value: ctx[key] || "" });

@@ -1,7 +1,7 @@
 /** Vera OS: стол с доком, верхняя панель, адрес в #hash, карточка задачи, живые обновления, выход. */
-import { studioContext } from "../studio/context.js";
-import { newTask } from "../studio/office.js";
-import { modal } from "../studio/ui.js";
+import { studioContext } from "./views/context.js";
+import { newTask } from "./views/office.js";
+import { modal } from "./kit.js";
 import { APPS, parseRoute } from "./apps.js";
 import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";

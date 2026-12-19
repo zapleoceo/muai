@@ -1,7 +1,7 @@
 /** Отчёт берёт сервер пульта ключом управления (`api/studio/broker/usage`): виджет Брокера после
  * смены домена бота не войдёт. Пока Брокер не отдаёт `/management/usage`, остаётся прежний путь:
  * cookie Брокера остаётся на его хосте, мы её не проксируем и отчёт не храним. */
-import {h, sub, box, number} from "./ui.js";
+import {h, sub, box, number} from "../kit.js";
 
 const url = "https://aib.zapleo.com/dashboard/usage";
 const source = {jobs:"jobs", jobs_done:"jobs", subscription_runs:"subscriptions",

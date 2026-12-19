@@ -46,7 +46,7 @@ export function icon(name,size=18){
 }
 export const button=(text,fn,cls="",symbol="")=>h("button",{type:"button",class:cls,onclick:fn},symbol&&icon(symbol),text);
 export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":label,title:label,class:"tool",onclick:fn},icon(symbol,17));
-export const mark=()=>h("img",{src:"static/studio/mark.svg",alt:""});
+export const mark=()=>h("img",{src:"static/img/mark.svg",alt:""});
 export const empty=msg=>box("empty",msg);
 export const number=n=>n==null?"—":new Intl.NumberFormat("ru").format(n);
 export { usd };

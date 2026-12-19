@@ -1,8 +1,8 @@
 /** Витрина активности. Окна не задают TTL готовности, доступа или аренды. */
 import { ARCHIVE_DAYS, UNKNOWN_FAMILY, archived, details, groupAccounts, utc } from "./agent-data.js";
-import { agentName } from "../js/ui.js";
-import { passport, placement, quotaReport, registrationPassport } from "../js/views/executors.js";
-import { box, button, empty, face, h, icon, span, stamp, sub } from "./ui.js";
+import { agentName } from "../ui.js";
+import { passport, placement, quotaReport, registrationPassport } from "./executors.js";
+import { box, button, empty, face, h, icon, span, stamp, sub } from "../kit.js";
 
 const PULSE_SEC = 30, LOST_MIN = 2, OFF_MIN = 5;
 

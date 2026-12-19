@@ -1,13 +1,13 @@
 /** Профили связаны руководителями, сессии — подключениями. Имена никогда не служат ключом объединения. */
-import { overviewData } from "../js/store.js";
-import { executorLabels } from "../js/ui.js";
-import { registrationNode, sessionNode, weekChart } from "../js/views/executors.js";
+import { overviewData } from "../store.js";
+import { executorLabels } from "../ui.js";
+import { registrationNode, sessionNode, weekChart } from "./executors.js";
 import { activity } from "./activity.js";
 import { ARCHIVE_DAYS, archived, utc } from "./agent-data.js";
 import { memoryLink } from "./roles.js";
 import { editAgent } from "./agents.js";
 import { editFlow } from "./flows.js";
-import { box, button, empty, face, h, icon, input, select, span, sub } from "./ui.js";
+import { box, button, empty, face, h, icon, input, select, span, sub } from "../kit.js";
 
 function profileNode(ctx, agent) {
   const id = agent.agent_def_id;

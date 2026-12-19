@@ -302,7 +302,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | Журнал правил (`settings.js`, `guardLogView`, ключ `events`) | Последние срабатывания «сработал бы» со ссылкой на задачу; действия и исполнитель — словами (`ACTIONS`, `ACTORS`, например «вернуть карточку в пул»), технические ключи — в подсказке строки |
 | Настройки (`cloudflare.js`, `cloudflareView`, ключ `cloudflare`) | Подключение Cloudflare для «Сайтов» |
 
-Пульт — **Vera OS**: интерфейс перенесён из Vera Studio (`static/studio/`: `desk.css`, `apps.css`,
+Пульт — **Vera OS**: интерфейс перенесён из Vera Studio (`static/js/views/`, стили в `static/css/`: `desk.css`, `apps.css`,
 `workspace.css`, обои `dusk.webp`, знак `mark.svg`). Сверху — панель (`js/shell/bar.js`): меню
 «Vera OS» (приложения и «Выйти»), «Окна», «Создать» (новая задача, новый агент), точка живых
 обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K: приложения, разделы, задачи, агенты), смена
