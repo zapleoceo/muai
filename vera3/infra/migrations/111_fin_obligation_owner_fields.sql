@@ -1,4 +1,4 @@
--- 110: правки владельца на самом обязательстве (F7, второй PR; требование DOT перед боевым переносом).
+-- 111: правки владельца на самом обязательстве (F7, второй PR; требование DOT перед боевым переносом).
 --
 -- owner_fields — какие поля обязательства владелец поправил и когда:
 --   {"title": {"at": "…"}, "remaining_amount": {"at": "…", "value": "…", "paid": "…"}, …}
@@ -8,8 +8,8 @@
 -- после правки (оплачено сейчас − paid). Откат партии такие обязательства не удаляет.
 --
 -- Только добавляет колонку со значением по умолчанию '{}': существующие строки не меняются.
--- Идемпотентна. Накат: scripts/apply_migration.sh infra/migrations/110_fin_obligation_owner_fields.sql
--- Откат: infra/migrations/rollback/110_fin_obligation_owner_fields.down.sql (без потерь).
+-- Идемпотентна. Накат: scripts/apply_migration.sh infra/migrations/111_fin_obligation_owner_fields.sql
+-- Откат: infra/migrations/rollback/111_fin_obligation_owner_fields.down.sql (без потерь).
 
 \set ON_ERROR_STOP on
 BEGIN;

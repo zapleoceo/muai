@@ -19,7 +19,7 @@ from vera_shared.finance.obligations import MANUAL_SELF, ObligationDraft
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 TODAY = date(2026, 12, 19)
 REFS = {"mono:k1"}
-OWNER_MIGRATION = "110_fin_obligation_owner_fields.sql"
+OWNER_MIGRATION = "111_fin_obligation_owner_fields.sql"
 F7_TABLES = ("fin_parties", "fin_obligations", "fin_obligation_sources", "fin_plan_items")
 CATALOG = """
 SELECT string_agg(x, '|' ORDER BY x) FROM (

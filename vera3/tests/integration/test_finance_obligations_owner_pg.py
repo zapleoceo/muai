@@ -1,4 +1,4 @@
-"""PostgreSQL: правки владельца на обязательстве (миграция 110), их сохранность и API экрана F7."""
+"""PostgreSQL: правки владельца на обязательстве (миграция 111), их сохранность и API экрана F7."""
 from __future__ import annotations
 
 import os
@@ -24,7 +24,7 @@ from vera_shared.finance import obligations, plan_repo
 from vera_shared.finance import obligations_import as importer
 from vera_shared.finance.obligations_owner import edit_obligation
 
-DOWN = "rollback/110_fin_obligation_owner_fields.down.sql"
+DOWN = "rollback/111_fin_obligation_owner_fields.down.sql"
 OBLIGATION = ("SELECT title, terms, remaining_amount, schedule::text, ARRAY(SELECT jsonb_object_keys(owner_fields)"
               " ORDER BY 1) FROM fin_obligations WHERE id = $1")
 
@@ -41,7 +41,7 @@ async def _plan(conn: asyncpg.Connection, ident: int) -> list[tuple]:
 
 
 @pytest.mark.asyncio
-async def test_migration_110_idempotent_and_rollback_lossless(pg_schema_reset, monkeypatch):
+async def test_migration_111_idempotent_and_rollback_lossless(pg_schema_reset, monkeypatch):
     conn, _ = await _fresh(pg_schema_reset)
     try:
         with_column = await conn.fetchval(CATALOG)
@@ -54,10 +54,10 @@ async def test_migration_110_idempotent_and_rollback_lossless(pg_schema_reset, m
         marks = await conn.fetchval("SELECT owner_fields::text FROM fin_obligations WHERE id = $1", ids["ledger:p1"])
         await conn.execute(_sql(DOWN))
         assert await conn.fetchval(CATALOG) != with_column
-        assert await conn.fetchval("SELECT owner_fields::text FROM rollback_110.fin_obligation_owner_fields") == marks
+        assert await conn.fetchval("SELECT owner_fields::text FROM rollback_111.fin_obligation_owner_fields") == marks
         await conn.execute(_sql(OWNER_MIGRATION))
         await conn.execute("UPDATE fin_obligations o SET owner_fields = r.owner_fields"
-                           " FROM rollback_110.fin_obligation_owner_fields r WHERE r.id = o.id")
+                           " FROM rollback_111.fin_obligation_owner_fields r WHERE r.id = o.id")
         assert await conn.fetchval("SELECT owner_fields::text FROM fin_obligations WHERE id = $1",
                                    ids["ledger:p1"]) == marks
         with pytest.raises(asyncpg.RaiseError):
