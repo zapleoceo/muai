@@ -1,0 +1,120 @@
+"""F5, шаг 2: объяснения в своей таблице за флагом; личный контур, идемпотентность, откат, fin_* не пишется."""
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import text
+from vera_shared.finance import explain_repo
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+DDL = (
+    "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, provider_ref TEXT)",
+    "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
+    " amount NUMERIC, currency TEXT, counterparty_raw TEXT, description TEXT)",
+    "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT NOT NULL, explanation TEXT,"
+    " explained_by TEXT NOT NULL, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+    "CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, explanation TEXT NOT NULL,"
+    " direction TEXT, currency TEXT, archived BOOLEAN NOT NULL DEFAULT 0)",
+)
+REFS = {"mono:k1", "bybit:S"}
+PAIR = frozenset({frozenset({1, 2})})  # подтверждённый перевод 1 ↔ 2
+
+
+async def _seed(db, rows):
+    async with db() as s:
+        for ddl in DDL:
+            await s.execute(text(ddl))
+        await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Моя','mono:k1'),(2,'bybit','Bybit','bybit:S'),"
+                             "(3,'mono','Чужая','mono:k2')"))
+        for n, account, kind, minutes, amount, cp in rows:
+            await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:k,:at,:m,'USD',:cp,NULL)"),
+                            {"n": n, "a": account, "k": kind, "at": utc_naive_now() - timedelta(minutes=minutes),
+                             "m": amount, "cp": cp})
+        await s.commit()
+
+
+async def _count(db, table):
+    async with db() as s:
+        return await s.scalar(text(f"SELECT count(*) FROM {table}"))
+
+
+ROWS = [(1, 1, "statement", 60, "-100", None), (2, 2, "deposit", 30, "100", None),  # свой перевод
+        (3, 3, "statement", 30, "100", None),  # чужой счёт: контур не пускает, и парой не служит
+        (4, 1, "statement", 10, "-7", "SILPO"), (5, 1, "statement", 5, "-9", "unknown shop"),
+        (6, 1, "execution", 5, "-1", "SILPO")]  # журнал биржи не проводка
+
+
+async def test_rules_pass_explains_only_personal_postings(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    await explain_repo.add_rule("silpo", "Продукты", direction="out")
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 3
+    assert (await explain_repo.explanation_of(1))["rule"] == "own_transfer"
+    assert (await explain_repo.explanation_of(2))["linked_tx_id"] == 1
+    assert (await explain_repo.explanation_of(4))["explained_by"] == "owner"
+    assert [await explain_repo.explanation_of(n) for n in (3, 5, 6)] == [None, None, None]  # не угадываем и не выходим за контур
+
+
+async def test_own_transfer_needs_both_sides_in_scope(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    assert await explain_repo.run_rules({"mono:k1"}, confirmed=PAIR) == 0  # вторая половина (Bybit) вне контура
+    assert await explain_repo.run_rules(set()) == 0  # нет контура — нет объяснений
+
+
+async def test_unconfirmed_matching_pair_is_not_explained(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    assert await explain_repo.run_rules(REFS) == 0  # сумма и время совпали, но перевод не подтверждён
+    assert [await explain_repo.explanation_of(n) for n in (1, 2)] == [None, None]
+
+
+async def test_repeat_is_idempotent_and_first_explanation_stays(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 2
+    before = await _count(sqlite_db, "fin_explanations")
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 0
+    await explain_repo.add_rule("silpo", "Другое", direction="out")
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 1  # новое правило берёт только ещё не объяснённую
+    assert (await explain_repo.explanation_of(1))["rule"] == "own_transfer"
+    assert await _count(sqlite_db, "fin_explanations") == before + 1
+
+
+async def test_fin_transactions_untouched_and_rollback_exact(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    rule = await explain_repo.add_rule("silpo", "Продукты")
+    await explain_repo.run_rules(REFS, confirmed=PAIR)
+    txs = await _count(sqlite_db, "fin_transactions")
+    assert await explain_repo.rollback() == 3
+    assert await _count(sqlite_db, "fin_explanations") == 0
+    assert await _count(sqlite_db, "fin_transactions") == txs and [r.id for r in await explain_repo.rules()] == [rule]
+
+
+async def test_flag_default_off_and_validated(monkeypatch):
+    monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)
+    assert explain_repo.enabled() is False
+    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    assert explain_repo.enabled() is True
+    monkeypatch.setenv("FINANCE_EXPLAIN", "yes")
+    with pytest.raises(ValueError, match="FINANCE_EXPLAIN"):
+        explain_repo.enabled()
+
+
+async def test_archived_rule_is_ignored(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    rule = await explain_repo.add_rule("silpo", "Продукты")
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_explain_rules SET archived = 1 WHERE id = :i"), {"i": rule})
+        await s.commit()
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 2  # только подтверждённый перевод
+
+
+async def test_shown_explanation_disappears_on_source_revocation(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    await explain_repo.add_rule("silpo", "Продукты")
+    await explain_repo.run_rules(REFS, confirmed=PAIR)
+    shown = await explain_repo.visible_explanations([1, 2, 4], REFS)
+    assert set(shown) == {1, 2, 4} and shown[1]["linked_tx_id"] == 2
+    gone = await explain_repo.visible_explanations([1, 2, 4], {"mono:k1"})  # ключ Bybit снят
+    assert set(gone) == {1, 4} and gone[1]["linked_tx_id"] is None  # вторая половина вне контура не раскрывается
+    assert await explain_repo.visible_explanations([1, 2, 4], set()) == {}  # нет контура — ничего
+    assert await explain_repo.explanation_of(2) is not None  # в таблице осталась и вернётся вместе со счётом
+    assert set(await explain_repo.visible_explanations([1, 2, 4], REFS)) == {1, 2, 4}
