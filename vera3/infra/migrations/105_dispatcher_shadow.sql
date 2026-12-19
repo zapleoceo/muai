@@ -38,5 +38,6 @@ VALUES ('105_dispatcher_shadow', 'dispatcher_shadow (D1, тень)')
 ON CONFLICT (version) DO NOTHING;
 COMMIT;
 
--- Rollback: DISPATCHER_MODE=off (или убрать профиль dispatcher) — таблица перестаёт пополняться.
--- Данные тени нужны для замера SLA; DROP — только решением владельца, после бэкапа.
+-- Остановка без отката схемы: DISPATCHER_MODE=off (или убрать профиль dispatcher).
+-- Откат схемы: infra/rollback/105_dispatcher_shadow_down.sql — таблица уходит в
+-- dispatcher_shadow_105_saved, строка 105 в schema_migrations удаляется, повторный накат чистый.

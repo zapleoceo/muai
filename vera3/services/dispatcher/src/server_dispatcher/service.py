@@ -16,7 +16,7 @@ from server_dispatcher.context_client import ContextClient
 from server_dispatcher.decide import Ports
 from server_dispatcher.mode import ENV, dispatcher_mode
 from server_dispatcher.owner_rules import load_owner_rules
-from server_dispatcher.queue_client import DEFAULT_QUEUE, QueueClient
+from server_dispatcher.queue_client import DEFAULT_QUEUE, QueueClient, broker_http
 
 log = logging.getLogger("server_dispatcher")
 
@@ -26,7 +26,9 @@ HEARTBEAT_EVERY_S = 60
 # честно входит в замер SLA, он считается от received_at.
 POLL_S = 1.0
 REPORT_EVERY = timedelta(minutes=10)
-REQUIRED = ("BROKER_URL", "BROKER_PROJECT_KEY", "SEARCH_URL", "INTERNAL_SECRET")
+# Отдельный проект Брокера с собственным дневным лимитом: тень тратит деньги и не должна есть
+# бюджет проекта Веры, на котором работает действующий диспетчер пульта.
+REQUIRED = ("BROKER_URL", "DISPATCHER_BROKER_KEY", "SEARCH_URL", "INTERNAL_SECRET")
 
 
 def missing_config() -> list[str]:
@@ -34,10 +36,11 @@ def missing_config() -> list[str]:
     return [name for name in REQUIRED if not os.environ.get(name)]
 
 
-def build_ports(http: httpx.AsyncClient) -> Ports:
+def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
+    """`broker` — клиент из `broker_http` (ключ в заголовке); `search` — без ключа Брокера."""
     return Ports(
-        context=ContextClient(http, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
-        queue=QueueClient(http, os.environ["BROKER_URL"], os.environ["BROKER_PROJECT_KEY"],
+        context=ContextClient(search, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
+        queue=QueueClient(broker, os.environ["BROKER_URL"],
                           os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE),
         owner_rules=load_owner_rules,
     )
@@ -56,10 +59,12 @@ async def _report(ports: Ports) -> None:
 
 
 async def run_shadow(ports: Ports, stop: asyncio.Event) -> None:
+    """Пульс отмечается только после удачного прохода: зависшая или падающая тень видна по healthcheck."""
     cursor, reported = 0, ports.clock()
     while not stop.is_set():
         try:
             cursor = await shadow.pass_once(ports, cursor)
+            await asyncio.to_thread(HEARTBEAT.touch)
             if ports.clock() - reported >= REPORT_EVERY:
                 reported = ports.clock()
                 await _report(ports)
@@ -81,9 +86,9 @@ async def main() -> None:
         return
     await init_engine()
     try:
-        async with httpx.AsyncClient() as http:
+        async with httpx.AsyncClient() as search, broker_http(os.environ["DISPATCHER_BROKER_KEY"]) as broker:
             log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
-            await asyncio.gather(_heartbeat(), run_shadow(build_ports(http), asyncio.Event()))
+            await run_shadow(build_ports(search, broker), asyncio.Event())
     finally:
         await close_engine()
 

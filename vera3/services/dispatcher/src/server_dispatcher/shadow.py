@@ -10,6 +10,8 @@ from vera_shared.inbox.contracts import InboxItem
 
 from server_dispatcher import shadow_store
 from server_dispatcher.decide import Decision, Ports, decide
+from server_dispatcher.rules import FALLBACK
+from server_dispatcher.trace import Trace, sla_state
 
 log = logging.getLogger(__name__)
 
@@ -27,23 +29,43 @@ def _line(item: InboxItem, d: Decision) -> str:
             f"by={d.decided_by} ms={d.decision_ms} sla={d.sla_state} attempts={outcomes}")
 
 
-async def _one(item: InboxItem, ports: Ports, gate: asyncio.Semaphore) -> None:
-    async with gate:
-        decision = await decide(item, ports, idem_prefix=IDEM_PREFIX)
-    if await shadow_store.record(item, decision):
+def failed_decision(item: InboxItem, ports: Ports, error: Exception) -> Decision:
+    """Решение не получилось: строка тени всё равно пишется, чтобы входящее не выпало из замера."""
+    received = item.received_at or item.occurred_at or ports.clock()
+    trace = Trace(received_at=received, clock=ports.clock)
+    trace.add("error", "fail", type(error).__name__)
+    ms = trace.elapsed_ms()
+    return Decision(item_id=item.id, reaction=FALLBACK.reaction, decided_by="rule:error",
+                    decision_ms=ms, sla_state=sla_state(ms, "breach_model"), received_at=received,
+                    decided_at=ports.clock(), steps=trace.steps)
+
+
+async def _one(item: InboxItem, ports: Ports, gate: asyncio.Semaphore) -> bool:
+    """True — у входящего есть строка тени (новая или прежняя); False — записать не удалось."""
+    try:
+        async with gate:
+            decision = await decide(item, ports, idem_prefix=IDEM_PREFIX)
+    except Exception as e:  # noqa: BLE001 — сбой одного входящего не должен ронять проход
+        log.warning("shadow item=%s decision failed: %s", item.id, type(e).__name__)
+        decision = failed_decision(item, ports, e)
+    try:
+        written = await shadow_store.record(item, decision)
+    except Exception as e:  # noqa: BLE001 — текст ошибки БД несёт параметры строки
+        log.warning("shadow item=%s record failed: %s", item.id, type(e).__name__)
+        return False
+    if written:
         log.info(_line(item, decision))
+    return True
 
 
 async def pass_once(ports: Ports, cursor: int) -> int:
-    """Один проход; возвращает новый курсор (наибольший просмотренный id)."""
+    """Один проход; новый курсор не уходит дальше первого входящего, которое не записалось."""
     items = await inbox_repo.after(cursor, since=ports.clock() - WINDOW, limit=BATCH)
     if not items:
         return cursor
     done = await shadow_store.seen([i.id for i in items])
+    todo = [i for i in items if i.id not in done]
     gate = asyncio.Semaphore(PARALLEL)
-    results = await asyncio.gather(*(_one(i, ports, gate) for i in items if i.id not in done),
-                                   return_exceptions=True)
-    for err in results:
-        if isinstance(err, Exception):
-            log.warning("shadow decision failed: %s", type(err).__name__)
-    return max(i.id for i in items)
+    results = await asyncio.gather(*(_one(i, ports, gate) for i in todo))
+    failed = [i.id for i, ok in zip(todo, results, strict=True) if not ok]
+    return min(failed) - 1 if failed else max(i.id for i in items)
