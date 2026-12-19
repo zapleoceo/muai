@@ -51,7 +51,7 @@ async def _call(method: str, path: str, json: Any = None, params: dict | None = 
     try:
         async with broker_management._client() as client:
             reply = await client.request(method, "/management" + path, json=json, params=params,
-                                         timeout=httpx.Timeout(120 if path.endswith("/check") else 15, connect=3))
+                                         timeout=httpx.Timeout(15, connect=3))
     except httpx.HTTPError:
         raise HTTPException(503, _UNAVAILABLE) from None
     if reply.status_code == 422:

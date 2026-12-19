@@ -100,12 +100,12 @@ export function brokerQueues(root) {
   }
   function checkResult(result) {
     if (result.problems.length) return box("bq-problems", ...result.problems.map(p => h("small", {}, p)));
-    return box("bq-check-result", h("strong", {}, result.ok ? "Проверка пройдена" : "Есть шаги с ошибкой"),
-      ...result.steps.map(s => h("small", { class: s.ok === false ? "bq-error" : "" },
-        `${s.step}. ${s.provider}${s.model ? "/" + s.model : ""} — ${s.outcome}${s.ms != null ? ", " + s.ms + " мс" : ""}${s.detail ? " (" + s.detail + ")" : ""}`)));
+    return box("bq-check-result", h("strong", {}, "Правила соблюдены, запросы к поставщикам не отправлялись"),
+      ...result.steps.map(s => h("small", {},
+        `${s.step}. ${s.provider}${s.model ? "/" + s.model : ""}, лимит ${Math.round(s.timeout_ms / 1000)} с`)));
   }
   const url = (q, v, action) => `${base}/${enc(q.name)}/versions/${v.version}/${action}`;
-  const check = (q, v) => run("Проверяем шаги по одному…", async () => {
+  const check = (q, v) => run("Проверяем правила…", async () => {
     checks[q.name + ":" + v.version] = await api(url(q, v, "check"), {});
     renderDetail();
     say("");
