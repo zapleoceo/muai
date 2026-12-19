@@ -25,15 +25,25 @@ def stores(monkeypatch):
         calls["pg"] += 1
         return pg["rows"]
 
+    async def pg_fresh():
+        calls["pg"] += 1
+        return None if pg.get("stale") else pg["rows"]
+
     async def pg_find(key):
         calls["pg"] += 1
         return pg["rows"][0]
 
+    async def pg_find_fresh(key):
+        calls["pg"] += 1
+        return (not pg.get("stale")), pg["rows"][0] if pg["rows"] else None
+
     pg = {"rows": [dict(r) for r in KV]}
     monkeypatch.setattr(fr.st, "rows", kv_rows)
     monkeypatch.setattr(fr.st, "find", kv_find)
-    monkeypatch.setattr(fr.repo, "records", pg_rows)
-    monkeypatch.setattr(fr.repo, "record", pg_find)
+    monkeypatch.setattr(fr.repo, "records_all", pg_rows)
+    monkeypatch.setattr(fr.repo, "record_all", pg_find)
+    monkeypatch.setattr(fr.repo, "records_if_fresh", pg_fresh)
+    monkeypatch.setattr(fr.repo, "record_if_fresh", pg_find_fresh)
     return calls, pg
 
 
@@ -80,7 +90,7 @@ async def test_shadow_survives_pg_error(monkeypatch, stores):
     async def boom():
         raise RuntimeError("secret detail")
 
-    monkeypatch.setattr(fr.repo, "records", boom)
+    monkeypatch.setattr(fr.repo, "records_all", boom)
     monkeypatch.setenv("FINANCE_READ", "shadow")
     assert await fr.rows("finance") == KV
 
@@ -97,8 +107,8 @@ async def test_pg_fallback_reads_pg_then_falls_back(monkeypatch, stores, caplog)
     async def boom(*_):
         raise RuntimeError("secret detail")
 
-    monkeypatch.setattr(fr.repo, "records", boom)
-    monkeypatch.setattr(fr.repo, "record", boom)
+    monkeypatch.setattr(fr.repo, "records_if_fresh", boom)
+    monkeypatch.setattr(fr.repo, "record_if_fresh", boom)
     with caplog.at_level(logging.WARNING, logger="dashboard.finance_read"):
         assert await fr.rows("finance") == KV
         assert await fr.find("finance", "a") == KV[0]
@@ -106,14 +116,10 @@ async def test_pg_fallback_reads_pg_then_falls_back(monkeypatch, stores, caplog)
 
 
 @pytest.mark.asyncio
-async def test_pg_fallback_empty_tables_fall_back_to_kv(monkeypatch, stores):
+async def test_pg_fallback_stale_mirror_reads_kv(monkeypatch, stores):
     _, pg = stores
-    pg["rows"] = []
-
-    async def none(_):
-        return None
-
-    monkeypatch.setattr(fr.repo, "record", none)
+    pg["rows"] = [{"id": "lagging"}]
+    pg["stale"] = True
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
     assert await fr.rows("finance") == KV
     assert await fr.find("finance", "a") == KV[0]
@@ -141,8 +147,8 @@ async def test_route_with_pg_fallback_reads_pg_and_survives_failure(sqlite_db, m
         async def pg_records():
             return [doc]
 
-        monkeypatch.setattr(fr.repo, "records", pg_records)
+        monkeypatch.setattr(fr.repo, "records_if_fresh", pg_records)
         assert "PG" in (await c.get(url)).text
-        monkeypatch.setattr(fr.repo, "records", failing)  # сбой таблиц: тот же ответ из KV
+        monkeypatch.setattr(fr.repo, "records_if_fresh", failing)  # сбой таблиц: тот же ответ из KV
         after = await c.get(url)
         assert after.status_code == 200 and after.json() == before.json()

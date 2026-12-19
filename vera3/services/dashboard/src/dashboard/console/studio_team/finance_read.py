@@ -43,19 +43,16 @@ async def rows(kind: str) -> list[dict]:
         return await st.rows(kind)
     if chosen == "pg_fallback":
         try:
-            found = await repo.records()
-            if found:
+            found = await repo.records_if_fresh()
+            if found is not None:
                 return found
-            kv = await st.rows(kind)
-            if kv:
-                log.warning("finance_read fallback to kv store=%s reason=pg_empty kv=%d", kind, len(kv))
-            return kv
+            log.warning("finance_read fallback to kv store=%s reason=mirror_stale", kind)
         except Exception as error:
             log.warning("finance_read fallback to kv store=%s error=%s", kind, type(error).__name__)
-            return await st.rows(kind)
+        return await st.rows(kind)
     kv = await st.rows(kind)
     try:
-        pg = await repo.records()
+        pg = await repo.records_all()
         log.info("finance_read shadow store=%s kv=%d pg=%d differ=%d", kind, len(kv), len(pg), _differences(kv, pg))
     except Exception as error:
         log.warning("finance_read shadow store=%s pg_error=%s", kind, type(error).__name__)
@@ -68,16 +65,16 @@ async def find(kind: str, key: str) -> dict | None:
         return await st.find(kind, key)
     if chosen == "pg_fallback":
         try:
-            found = await repo.record(key)
-            if found is not None:
+            fresh, found = await repo.record_if_fresh(key)
+            if fresh:
                 return found
-            return await st.find(kind, key)
+            log.warning("finance_read fallback to kv store=%s reason=mirror_stale", kind)
         except Exception as error:
             log.warning("finance_read fallback to kv store=%s error=%s", kind, type(error).__name__)
-            return await st.find(kind, key)
+        return await st.find(kind, key)
     kv = await st.find(kind, key)
     try:
-        pg = await repo.record(key)
+        pg = await repo.record_all(key)
         log.info("finance_read shadow store=%s key_differs=%d", kind, int(_canon(kv) != _canon(pg)))
     except Exception as error:
         log.warning("finance_read shadow store=%s pg_error=%s", kind, type(error).__name__)
