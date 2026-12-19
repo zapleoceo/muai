@@ -270,6 +270,7 @@ jobs:
           - brain-search
           - brain-triage
           - dashboard
+          - dispatcher
           - gateway
           - mcp
           - mcp-hub
