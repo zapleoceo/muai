@@ -19,7 +19,7 @@ from vera_shared.db.models_sources import (
 )
 from vera_shared.events.visibility import HIDDEN_STATUS
 
-from dashboard.console import listener_devices, session, whatsapp, zalo
+from dashboard.console import direct_login, listener_devices, session, whatsapp, zalo
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_service import gmail_oauth_configured
@@ -87,9 +87,12 @@ async def _catalog_row(source) -> dict:
     except Exception:
         state = {"state": "unknown", "active": 0, "usable": 0}
     can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
+    # при входе только на my.zapleo.com сессию дашборда для формы подключения выдаёт мост пульта
+    connect = (direct_login.dashboard_login_url(f"/sources/{key}/connect") if direct_login.login_hosts()
+               else f"{session.dashboard_base_url()}/sources/{key}/connect")
     return {
         "key": key, "title": source.title, **state,
-        "connect": f"{session.dashboard_base_url()}/sources/{key}/connect" if can_start else None,
+        "connect": connect if can_start else None,
         "disconnect": can_disconnect(key) and state["active"] > 0,
     }
 

@@ -198,3 +198,136 @@ async def test_logout_needs_same_origin(sqlite_db):
         assert foreign.status_code == 403
         out = await c.post("/console/logout")
     assert out.status_code == 200 and 'vera3_console=""' in out.headers["set-cookie"]
+
+
+async def test_direct_login_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("CONSOLE_LOGIN_HOSTS", raising=False)
+    async with browser(console_app(), **{}) as b:
+        resp = await b.get("/console/login", headers={"host": "my.zapleo.com"})
+        assert resp.headers["location"].startswith("https://dima.veranda.my/console-sso?")
+        assert (await b.get("/console/auth/tg?id=1", headers={"host": "my.zapleo.com"})).status_code == 404
+
+
+async def widget_attempt(b: httpx.AsyncClient, host: str = "my.zapleo.com") -> str:
+    """Открывает страницу виджета и возвращает state из её data-auth-url."""
+    page = await b.get("/console/login", headers={"host": host})
+    assert page.status_code == 200 and "data-request-access" not in page.text
+    return page.text.split("/auth/tg?state=")[1].split('"')[0]
+
+
+async def test_direct_login_serves_widget_and_opens_session_only_on_listed_host(monkeypatch):
+    from dashboard.console import direct_login
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID)
+    host = {"host": "my.zapleo.com"}
+    async with browser(console_app()) as b:
+        state = await widget_attempt(b)
+        page = await b.get("/console/login", headers=host)
+        assert 'data-auth-url="https://my.zapleo.com/auth/tg?state=' in page.text
+        assert "oauth.telegram.org" in page.headers["content-security-policy"]
+        state = await widget_attempt(b)
+        other = await b.get(f"/console/auth/tg?id=1&state={state}", headers={"host": "evil.example"})
+        assert other.status_code == 404 and session.CONSOLE_COOKIE not in b.cookies
+        ok = await b.get(f"/console/auth/tg?id=1&state={state}", headers={"host": "my.zapleo.com:8443"})
+        assert ok.status_code == 303 and ok.headers["location"] == "/"
+        assert session.session_times(ok.cookies[session.CONSOLE_COOKIE]) is not None
+        assert direct_login.TG_NONCE_COOKIE not in b.cookies
+
+
+async def test_direct_login_binds_callback_to_this_browser_attempt(monkeypatch):
+    from dashboard.console import direct_login
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID)
+    host = {"host": "my.zapleo.com"}
+    app = console_app()
+    async with browser(app) as victim:
+        state = await widget_attempt(victim)
+    async with browser(app) as other:
+        assert (await other.get(f"/console/auth/tg?id=1&state={state}", headers=host)).status_code == 403
+        await widget_attempt(other)
+        assert (await other.get(f"/console/auth/tg?id=1&state={state}", headers=host)).status_code == 403
+        assert (await other.get("/console/auth/tg?id=1", headers=host)).status_code == 403
+        assert (await other.get("/console/auth/tg?id=1&state=zz", headers=host)).status_code == 403
+
+
+async def test_direct_login_rejects_bad_signature_and_foreign_user(monkeypatch):
+    from dashboard.console import direct_login
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    host = {"host": "my.zapleo.com"}
+    async with browser(console_app()) as b:
+        state = await widget_attempt(b)
+        monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: None)
+        assert (await b.get(f"/console/auth/tg?id=1&state={state}", headers=host)).status_code == 403
+        monkeypatch.setattr(direct_login, "verify_telegram_auth", lambda data: direct_login.OWNER_ID + 1)
+        denied = await b.get(f"/console/auth/tg?id=2&state={state}", headers=host)
+    assert denied.status_code == 403 and session.CONSOLE_COOKIE not in denied.headers.get("set-cookie", "")
+
+
+async def test_old_domain_only_points_to_console_when_direct_login_on(monkeypatch):
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    async with browser(dashboard_app) as b:
+        resp = await b.get(f"/console-sso?state={'a' * 64}")
+        login = await b.get("/login")
+    assert resp.headers["location"] == "https://my.zapleo.com/login"
+    assert session.SSO_STATE_COOKIE not in resp.headers.get("set-cookie", "")
+    assert login.headers["location"] == "https://my.zapleo.com/dashboard-login?next=/"
+
+
+async def test_dashboard_session_comes_from_console_bridge_once(sqlite_db, monkeypatch):
+    """/sources/.../connect и OAuth держатся на сессии дашборда: после /setdomain её даёт мост."""
+    monkeypatch.setenv("CONSOLE_LOGIN_HOSTS", "my.zapleo.com")
+    async with browser(console_app()) as anonymous:
+        assert (await anonymous.get("/console/dashboard-login")).headers["location"] == "/"
+    async with browser(console_app(), **{session.CONSOLE_COOKIE: console_token()}) as owner:
+        hop = await owner.get("/console/dashboard-login?next=/sources/gmail/connect")
+        bad = await owner.get("/console/dashboard-login?next=//evil.example")
+    target = urlsplit(hop.headers["location"])
+    assert f"{target.scheme}://{target.netloc}" == "https://dima.veranda.my" and target.path == "/dashboard-sso"
+    assert query(hop.headers["location"], "next") == "/sources/gmail/connect"
+    assert query(bad.headers["location"], "next") == "/"
+    code = query(hop.headers["location"], "code")
+    async with browser(dashboard_app) as b:
+        done = await b.get(f"/dashboard-sso?code={code}&next=/sources/gmail/connect")
+        assert done.headers["location"] == "/sources/gmail/connect"
+        assert COOKIE_NAME in b.cookies
+        assert (await b.get(f"/dashboard-sso?code={code}")).status_code == 403
+        assert (await b.get("/dashboard-sso?code=junk")).status_code == 403
+        forged = sign(f"sso:{session.OWNER_ID}:{'a' * 64}:{int(time.time())}")
+        assert (await b.get(f"/dashboard-sso?code={forged}")).status_code == 403
+    async with browser(dashboard_app) as fresh:
+        page = await fresh.get("/sources/telegram/connect")
+    assert "dashboard-login?next=/sources/telegram/connect" in page.text
+
+
+async def test_broker_usage_is_fetched_server_side_with_management_key(sqlite_db, monkeypatch):
+    """Расход в пульте берёт сервер ключом управления, а не cookie Брокера в браузере."""
+    import dashboard.console.broker_management as bm
+    key = "ab" * 32
+    monkeypatch.setenv("BROKER_MANAGEMENT_KEY", key)
+    monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com")
+    seen: list[httpx.Request] = []
+    report = {"scope": "owner", "currency": "USD", "total": {}}
+
+    def broker(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=report) if "bad" not in str(request.url) else httpx.Response(404)
+
+    original = bm._client
+
+    def mocked() -> httpx.AsyncClient:
+        configured = original()  # проверка ключа и адреса настоящая
+        return httpx.AsyncClient(base_url=str(configured.base_url), headers=configured.headers,
+                                 transport=httpx.MockTransport(broker))
+
+    monkeypatch.setattr(bm, "_client", mocked)
+    async with client(console_app()) as c:
+        ok = await c.get("/console/api/studio/broker/usage?from=2026-12-01&to=2026-12-08")
+        assert ok.status_code == 200 and ok.json() == report, ok.text
+        assert "no-store" in ok.headers["cache-control"]
+        assert seen[0].url.path == "/management/usage" and seen[0].url.params["from"] == "2026-12-01"
+        assert seen[0].headers["x-console-key"] == key and "cookie" not in seen[0].headers
+        report["scope"] = "project"
+        assert (await c.get("/console/api/studio/broker/usage")).status_code == 503
+        assert (await c.get("/console/api/studio/broker/usage?from=junk")).status_code == 422
+    async with client(console_app(), signed_in=False) as anon:
+        assert (await anon.get("/console/api/studio/broker/usage")).status_code == 401

@@ -113,7 +113,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
 
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
-                    reaction: str = "", waiting: bool = False) -> tuple[list, str | None]:
+                    wa: str | None = None, reaction: str = "", waiting: bool = False) -> tuple[list, str | None]:
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
@@ -122,7 +122,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     out = []
     start = (bound[0] if bound else utc_naive_now()) - timedelta(days=7)
     for _ in range(4):
-        page = await repo.events(since=None if history else start, before=bound, sources=streams, term=q, limit=175, pending_only=decision == 'pending')
+        page = await repo.events(since=None if history else start, before=bound, sources=streams, term=q, limit=175,
+                                 pending_only=decision == "pending", wa=wa)
         found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
             bound = (row["at"], row["id"])
@@ -139,6 +140,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             title, body = preview(row)
             topics = (row["triage"] or {}).get("topics") or []
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
+                        **({"account_label": display(str((row["meta"] or {}).get("whatsapp_label") or "Основной")[:40])}
+                           if row["source"] == "whatsapp" else {}),
                         "title": display(title), "text": display(body), "decision": label, "importance": row["importance"],
                         "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
@@ -183,8 +186,8 @@ async def _enrich(items: list, lookup: dict) -> None:
                            and m["decision"] not in ("work", "pending"))
 
 
-async def inbox(source: str, decision: str, q: str, before: str, owner: str = "", reaction: str = "",
-                waiting: bool = False) -> Row:
+async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
+                wa: str | None = None, reaction: str = "", waiting: bool = False) -> Row:
     now = utc_naive_now()
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
@@ -198,7 +201,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     office, lookup = await _office(now, counts, last)
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
-    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, reaction, waiting)
+    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, wa, reaction, waiting)
     if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
         for m in office:
             task = m["task"]

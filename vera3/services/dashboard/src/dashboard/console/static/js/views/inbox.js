@@ -55,6 +55,7 @@ export function inboxView(root, ctx) {
   const modes = div("modes");
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
   const sourceSelect = h("select", {"aria-label":"Источник входящих", onchange:() => selectSource(sourceSelect.value)});
+  const whatsapp = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
   const reactionSelect = h("select", {"aria-label":"Реакция диспетчера", onchange:() => { reaction = reactionSelect.value; reset(); },
@@ -92,7 +93,7 @@ export function inboxView(root, ctx) {
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   root.replaceChildren(div("screen", header, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, reactionSelect, mine, resetAll), rules, filters, columns, div("newer-slot", newer), list, pager));
+    div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, reactionSelect, mine, resetAll), rules, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -110,7 +111,7 @@ export function inboxView(root, ctx) {
   }
 
   const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
-    before:cursors.at(-1)});
+    before:cursors.at(-1), ...(source === "whatsapp" && whatsapp.value ? {wa:whatsapp.value} : {})});
 
   function load() {
     clearTimeout(timer);
@@ -119,6 +120,7 @@ export function inboxView(root, ctx) {
   }
 
   function reset(delay = 0) {
+    if (source !== "whatsapp") whatsapp.value = "";
     cursors.length = 1;
     clearTimeout(timer);
     resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || (decision && !["history","open"].includes(decision)));
@@ -133,6 +135,7 @@ export function inboxView(root, ctx) {
     mine.setAttribute("aria-pressed", String(mineOnly));
     owners.hidden = !isTasks();
     filters.hidden = isTasks() || decision === "history";
+    if (source !== "whatsapp") whatsapp.hidden = true;
     for (const node of [...totals.children, ...filters.children])
       node.setAttribute("aria-pressed", String(node.dataset.filter === decision));
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
@@ -192,6 +195,18 @@ export function inboxView(root, ctx) {
       if (sourceSelect.value !== source) sourceSelect.value = source;
     }
     owners.hidden = !isTasks();
+    const accounts = data.sources.find(s => s.id === "whatsapp")?.accounts || [];
+    const active = whatsapp.value;
+    const accountOptions = active && !accounts.some(a => a.id === active)
+      ? [...accounts, {id:active, name:whatsapp.selectedOptions[0].textContent}] : accounts;
+    const key = JSON.stringify(accountOptions);
+    if (whatsapp.dataset.options !== key) {
+      whatsapp.replaceChildren(h("option", {value:""}, "Все аккаунты WhatsApp"),
+        ...accountOptions.map(a => h("option", {value:a.id}, a.name)));
+      whatsapp.value = active;
+      whatsapp.dataset.options = key;
+    }
+    whatsapp.hidden = source !== "whatsapp" || !accountOptions.length;
     filters.hidden = mode !== "";
     search.placeholder = isTasks() ? "Найти задачу" : "Поиск по входящим";
     patchChildren(filters, Object.entries(decisions).map(([id, label]) =>
@@ -211,6 +226,8 @@ export function inboxView(root, ctx) {
     scroller()?.scrollTo({top:0});
   }
 
+  const rowName = (row, titles) => (titles.get(row.source) || row.source) + (row.account_label ? " · " + row.account_label : "");
+
   function drawRows(titles) {
     const query = JSON.stringify(store.params("inbox"));
     const first = rendered !== query;
@@ -226,13 +243,13 @@ export function inboxView(root, ctx) {
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, titles.get(row.source) || row.source, {open, enqueue, expected:api.inboxExpected});
+      const item = inboxItem(row, rowName(row, titles), {open, enqueue, expected:api.inboxExpected});
       item[ROW] = row;
       return item;
     };
     const stats = reconcile(list, shown, {
       key: row => row.id,
-      sig: row => JSON.stringify([row, titles.get(row.source) || row.source]),
+      sig: row => JSON.stringify([row, rowName(row, titles)]),
       create,
       update: (node, row) => {
         if (creating.has(row.id) && !row.task) return node;

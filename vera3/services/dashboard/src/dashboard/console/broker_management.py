@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from dashboard.console import session
@@ -15,6 +16,8 @@ from dashboard.console.actions import require_same_origin
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
 _ORIGIN = "https://aib.zapleo.com"
 _PATH = "/management/projects"
+_USAGE_PATH = "/management/usage"
+_USAGE_MAX_BYTES = 2_000_000
 _UNAVAILABLE = "Управление лимитами пока недоступно. Попробуйте позже."
 _VERSION = r"^[0-9a-f]{64}$"
 
@@ -60,6 +63,30 @@ async def broker_projects() -> list[_Project]:
             return TypeAdapter(list[_Project]).validate_json(reply.content)
     except (ValidationError, httpx.HTTPError):
         raise HTTPException(503, _UNAVAILABLE) from None
+
+
+@router.get("/usage")
+async def broker_usage(response: Response, from_: Annotated[date | None, Query(alias="from")] = None,
+                       to: date | None = None) -> dict[str, Any]:
+    """Расход всех проектов: пульт сам идёт в Брокер ключом управления.
+
+    Сессия владельца на aib.zapleo.com держится на виджете Telegram того же бота: после смены
+    домена бота браузер её не получит. Отчёт не хранится; ключ остаётся на сервере."""
+    response.headers["Cache-Control"] = "private, no-store"
+    params = {k: v.isoformat() for k, v in (("from", from_), ("to", to)) if v}
+    try:
+        async with _client() as client:
+            reply = await client.get(_USAGE_PATH, params=params)
+            if reply.status_code == 422:
+                raise HTTPException(422, "Неверный период.")
+            if reply.status_code != 200 or len(reply.content) > _USAGE_MAX_BYTES:
+                raise HTTPException(503, _UNAVAILABLE)
+            report = reply.json()
+    except (ValueError, httpx.HTTPError):
+        raise HTTPException(503, _UNAVAILABLE) from None
+    if not isinstance(report, dict) or report.get("scope") != "owner":
+        raise HTTPException(503, _UNAVAILABLE)
+    return report
 
 
 @router.post("/projects/{project_id}/limits", dependencies=[Depends(require_same_origin)])

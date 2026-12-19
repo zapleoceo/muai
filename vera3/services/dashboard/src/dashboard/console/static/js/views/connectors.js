@@ -6,7 +6,7 @@ import { icon } from "../../studio/ui.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
-import { whatsappForm } from "./connectorWhatsApp.js";
+import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
 const descriptions = {
@@ -79,6 +79,10 @@ function entry(s, view) {
     panel.append(...zaloDetails(s, view));
     return panel;
   }
+  if (s.key === "whatsapp" && s.accounts?.length) {
+    panel.append(...whatsappAccounts(s, view, states));
+    return panel;
+  }
   const [type, purpose, guide] = descriptions[s.key];
   panel.append(deviceInfo(s),
     s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
@@ -149,7 +153,7 @@ export function connectorsView(root, ctx) {
       } else root.querySelector(".connector-form input, .connector-form button")?.focus();
     },
     saved(id, text) {
-      view.key = id === "zalo" ? id : "listener-" + id;
+      view.key = ["zalo", "whatsapp"].includes(id) ? id : "listener-" + id;
       view.pending = null;
       view.editing = null;
       view.busy = false;

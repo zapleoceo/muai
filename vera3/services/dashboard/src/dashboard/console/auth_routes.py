@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.auth import COOKIE_NAME, is_owner_session
-from dashboard.console import session, sso_repo
+from dashboard.console import direct_login, session, sso_repo
 from dashboard.console.pages import SECURITY_HEADERS, callback_page
 from dashboard.csrf import same_origin_or_403
 
@@ -24,6 +24,9 @@ async def console_sso(state: str,
                       ) -> Response:
     if not session.is_state(state):
         return JSONResponse({"error": "bad state"}, status_code=400)
+    if direct_login.login_hosts():
+        # вход пульта переехал на свой домен: старый адрес только отправляет туда
+        return RedirectResponse(f"{session.console_base_url()}/login", status_code=303)
     if not is_owner_session(owner_cookie):
         resp = RedirectResponse("/login", status_code=303)
         resp.set_cookie(session.SSO_STATE_COOKIE, state, max_age=session.NONCE_TTL_S,
@@ -37,7 +40,9 @@ async def console_sso(state: str,
 
 
 @router.get("/console/login")
-async def console_login() -> RedirectResponse:
+async def console_login(request: Request) -> Response:
+    if direct_login.is_direct_host(request):
+        return direct_login.widget_page()
     nonce = secrets.token_urlsafe(24)
     resp = RedirectResponse(
         f"{session.dashboard_base_url()}/console-sso?state={session.state_of(nonce)}",

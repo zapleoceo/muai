@@ -11,19 +11,24 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from dashboard.console import session
 from dashboard.console.cf_routes import require_console_origin
 
 router = APIRouter(prefix="/console/api/connectors/whatsapp", dependencies=[
     Depends(session.require_console), Depends(require_console_origin)])
-_STATES = {"new", "connected", "connecting", "pairing", "error", "disconnected", "busy"}
+_STATES = {"new", "connected", "connecting", "pairing", "error", "disconnected", "busy",
+           "duplicate", "name_taken"}
+SLOT = r"^(primary|[a-f0-9]{16})$"
 
 
 class Pair(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: StrictBool = False
+    id: str | None = Field(None, pattern=SLOT)
+    name: str | None = Field(None, min_length=1, max_length=40, pattern=r"^[\p{L}\p{M}\p{N} ._-]+$")
+    revision: str | None = Field(None, pattern=r"^[a-f0-9]{24}$")
 
 
 def enabled() -> bool:
@@ -65,24 +70,48 @@ def _summary(data: dict) -> dict:
     return result
 
 
+def _account(data: dict) -> dict:
+    slot, name = data.get("id"), data.get("name")
+    if not isinstance(slot, str) or not re.fullmatch(SLOT, slot) or not isinstance(name, str) or not 1 <= len(name) <= 40:
+        raise ValueError
+    result = {**_summary(data), "id": slot, "name": name}
+    revision = data.get("revision")
+    if result["linked"] and isinstance(revision, str) and re.fullmatch("[a-f0-9]{24}", revision):
+        result["revision"] = revision
+    return result
+
+
 async def summary() -> dict:
     try:
-        return _summary(await call("status"))
+        data = await call("status")
+        result = _summary(data)
+        if data.get("accounts"):
+            result["accounts"] = [_account(row) for row in data["accounts"] if isinstance(row, dict)]
+        return result
     except (HTTPException, TypeError, ValueError):
         return {"state": "unknown", "server": True}
 
 
 @router.post("/{action}")
-async def pair(action: Literal["start", "poll", "cancel"], body: Pair, request: Request, response: Response) -> dict:
+async def pair(action: Literal["start", "poll", "cancel", "revoke"], body: Pair, request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if action == "start" and not body.confirmed:
-        raise HTTPException(400, "Подтвердите подключение")
+    if action in {"start", "revoke"} and not body.confirmed:
+        raise HTTPException(400, "Подтвердите действие")
+    if action == "revoke" and not (body.id and body.revision):
+        raise HTTPException(400, "Выберите подключённый аккаунт")
+    if body.name is not None and (action != "start" or body.id in {None, "primary"} or not body.name.strip()):
+        raise HTTPException(400, "Дайте новому аккаунту имя")
     sid = hashlib.sha256(("wa-v1:" + request.state.console_sid).encode()).hexdigest()
-    data = await call(action, session=sid)
+    data = await call("disconnect" if action == "revoke" else action, session=sid,
+                      **body.model_dump(exclude={"confirmed"}, exclude_none=True))
     try:
         result = _summary(data)
-        if action != "cancel" and not result["linked"] and result["state"] in {"pairing", "connecting"}:
+        if action == "revoke":
+            if result["linked"] or result["state"] != "new":
+                raise ValueError
+            result["check_phone"] = data.get("check_phone") is not False
+        if action in {"start", "poll"} and not result["linked"] and result["state"] in {"pairing", "connecting"}:
             result["remaining"] = min(120, max(0, int(data.get("remaining", 0))))
             image = data.get("image")
             if image and result["remaining"] and result["state"] == "pairing":
@@ -98,6 +127,21 @@ async def pair(action: Literal["start", "poll", "cancel"], body: Pair, request: 
         raise HTTPException(503, "Повторите подключение") from None
 
 
+REVOKED = "Аккаунт отключён, вложения недоступны"
+
+
+class Revoked(Exception):
+    """The account that owned the file was disconnected: its media keys are gone."""
+
+
+async def active(slot: str) -> bool:
+    """False only when the receiver reports this account as not linked. Unknown means keep trying."""
+    accounts = (await summary()).get("accounts")
+    if not accounts:
+        return True
+    return any(a["id"] == slot and a["linked"] for a in accounts)
+
+
 async def download(ident: str, account: str, limit: int) -> bytes:
     if not re.fullmatch(r"wa:[a-f0-9]{64}", ident or "") or not re.fullmatch(r"wa:[a-f0-9]{24}", account or ""):
         raise ValueError
@@ -110,6 +154,8 @@ async def download(ident: str, account: str, limit: int) -> bytes:
                                 trust_env=False) as client, client.stream(
         "POST", "http://receiver/media", json=payload,
     ) as response:
+        if response.status_code == 410:
+            raise Revoked
         response.raise_for_status()
         if response.headers.get("content-type") != "application/octet-stream":
             raise ValueError
