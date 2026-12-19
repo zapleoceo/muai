@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
-import { invalidate, overviewData, snapshot, taskData } from "../store.js";
+import { invalidate, overviewData, snapshot, stuckData, taskData } from "../store.js";
 import { agentName, actorName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
@@ -36,18 +36,28 @@ function ask({ card, q }, reload) {
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
-function board(groups, closed, open, area) {
+const NOT_STUCK = ["owner", "until", "card", "paused", "blocked", "handoff"];
+
+/** Всё, что не вошло в «Застряли», названо своим именем: «ждут срока 2 · ждут другую карточку 1». */
+function waitingNote({ groups }) {
+  const named = groups.filter((g) => NOT_STUCK.includes(g.key) && g.count);
+  return named.length ? named.map((g) => `${g.label} ${g.count}`).join(" · ") : null;
+}
+
+function board(groups, closed, open, area, stuck) {
   const lanes = [
     ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"], ["stuck", "Застряли"], ["done", "За 24 ч"],
   ];
   function lane([group, title]) {
     const cards = groups[group];
     const total = group === "done" ? closed : cards.length;
+    const waiting = group === "stuck" && stuck ? waitingNote(stuck) : null;
     const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
     const go = () => { saveArea(loadArea()); open("tasks", { group }); };
     return h("section", { class: "lane", "data-key": group, "data-lane": group },
       h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
         h("span", {}, title), h("b", {}, String(total))),
+      waiting && h("small", { class: "lane-note", title: "Эти карточки не застряли: у каждой есть причина ждать" }, waiting),
       ...cards.slice(0, 2).map(item => {
         const owner = item.holder ? actorName(item.holder) : item.responsible;
         return h("button", { class: "ticket", type: "button", title: item.title,
@@ -100,14 +110,17 @@ function only(groups, area) {
 
 export function homeView(root, ctx) {
   return liveView(root, async () => {
-    const [data, overview] = await Promise.all([snapshot(), overviewData().catch(() => null)]);
+    const [data, overview, stuck] = await Promise.all([
+      snapshot(), overviewData().catch(() => null), stuckData().catch(() => null)]);
     const area = loadArea();
     const groups = only(data.groups, area);
-    return { ...data, overview, area, groups, asks: await questions(groups.me) };
-  }, ({ groups, overview, asks, area, doneDay }, reload) => {
+    // «Застряли» считает сервер по честному правилу (1 ч, без ждущих); без ответа — прежняя колонка
+    if (stuck) groups.stuck = stuck.items.filter((i) => inArea(i, area));
+    return { ...data, overview, area, groups, stuck, asks: await questions(groups.me) };
+  }, ({ groups, overview, asks, area, doneDay, stuck }, reload) => {
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
-      board(groups, closed, ctx.open, area),
+      board(groups, closed, ctx.open, area, stuck),
       h("section", { class: "desk-actions" },
         headline(asks, groups),
         asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,

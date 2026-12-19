@@ -28,6 +28,7 @@ from dashboard.console.queue_view import queue_view, task_card
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
+from dashboard.console.stuck_view import StuckView, stuck_view
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
@@ -101,6 +102,11 @@ async def get_sites(
 @api.get("/overview", response_model=Overview)
 async def get_overview() -> Overview:
     return await overview()
+
+
+@api.get("/stuck", response_model=StuckView)
+async def get_stuck() -> StuckView:
+    return await stuck_view()
 
 
 @api.get("/stream", response_class=StreamingResponse)
