@@ -312,3 +312,4 @@ IT STEP отделяет прежний policy.work ещё до модели: т
 отменить карточку с пульта или в Telegram-боте (статус `cancelled`, причина в истории); чтобы такие сообщения
 дальше не доходили до агента, добавить этот чат в проект IT STEP. Поведение закреплено тестом
 `test_owner_rule_is_context_not_a_filter`.
+Синтетические контрольные случаи очереди: разговор смены без поручения карточкой не становится (`test_shift_small_talk_in_staff_chat_makes_no_card`), повтор того же кассового фото дописывается в карточку первого и не заводит второй (`test_same_cash_photo_twice_makes_one_card_and_one_fact`, `test_same_cash_photo_twice_in_one_batch_makes_one_card`).

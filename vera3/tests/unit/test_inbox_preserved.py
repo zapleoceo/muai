@@ -4,6 +4,7 @@
 остальное решает агент по контексту и правилам владельца.
 """
 import json
+from datetime import timedelta
 
 import pytest
 from console_kit import client, console_app
@@ -13,8 +14,9 @@ from sqlalchemy import select
 from test_inbox_agent import agent, card_from, event
 from test_inbox_dispatch import add
 from test_inbox_dispatch import event as plain
-from vera_shared.db.models import EventRow
+from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -175,3 +177,70 @@ async def test_rules_write_is_behind_console_auth_and_same_origin(sqlite_db):
 def _sinos(row):
     row.content_text = "Релиз SinOS переносим на пятницу"
     return row
+
+
+# Синтетические аналоги очереди 19.12 (замечание DOT #13157). Настоящие рабочие сообщения и записи кассы не используются.
+SHIFT = "Кто сегодня закрывает? Я до восьми, потом Аня. Кофемашину уже помыли 👍"
+KASSA = "Касса за смену, фото отчёта"
+
+
+def _staff(n, text, chat=22, **meta):
+    return event(n, text, chat_id=chat, chat_type="chat", is_group=True, sender_id=500 + n, **meta)
+
+
+async def test_shift_small_talk_in_staff_chat_makes_no_card(sqlite_db, monkeypatch):
+    """Обычный разговор смены не становится карточкой. В отмеченном рабочем чате его отсекает прежний policy.work
+    до модели; в неотмеченном чате агент видит групповой контекст и отвечает noise. Входящее остаётся видимым."""
+    await worker.configure(True)
+    await add(sqlite_db, ProjectMembershipRow(project="itstep", kind="chat", key="22", source="test"),
+              _staff(1, SHIFT), _staff(2, SHIFT, chat=33))
+    seen = []
+    monkeypatch.setattr(dispatch, "chat_async", recording(seen, lambda r: {"action": "noise", "reason": "болтовня смены"}))
+    await worker.tick()
+    assert seen == [{2}]
+    assert await cards(sqlite_db) == set()
+    assert (await st.find(repo.RECEIPT, "2"))["decision"] == "noise"
+    assert {i["id"]: i["decision"] for i in (await feed.inbox("", "", "", ""))["items"]} == {"1": "work", "2": "noise"}
+    async with sqlite_db() as s:
+        assert not list(await s.scalars(select(RoomMessageRow)))
+
+
+async def test_same_cash_photo_twice_makes_one_card_and_one_fact(sqlite_db, monkeypatch):
+    """Одно и то же кассовое фото пришло дважды. Второе получает карточку первого как кандидата того же диалога и
+    дописывается в неё фактом: второй карточки нет, повторный разбор не дублирует факт. Платёжных записей
+    маршрут входящих не создаёт вовсе: его следы — только карточка и комментарий-ссылка, без сумм и текста."""
+    await worker.configure(True)
+    photo = {"media_kind": "photo", "file_unique_id": "AQADsynthetic01"}
+    at = utc_naive_now()
+    await add(sqlite_db, _staff(1, KASSA, chat=44, msg_id=1, at=at, **photo))
+    plan = {1: {"action": "new_task", "route": "finance", "brief": "Сверить кассу смены", "reason": "отчёт кассы"}}
+    seen = {}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan.get(r["id"]) or {
+        "action": "fact_to_card", "card": r["candidates"][0]["card"], "reason": "повтор того же фото"}, seen))
+    await worker.tick()
+    await add(sqlite_db, _staff(2, KASSA, chat=44, msg_id=2, at=at + timedelta(seconds=40), **photo))
+    await worker.tick()
+    assert [c["card"] for c in seen[2]["candidates"]] == ["vera-inbox-1"]
+    assert (await st.find(repo.RECEIPT, "2"))["task_id"] == "vera-inbox-1"
+    await dispatch.process(await repo.events(ident=2))
+    assert await cards(sqlite_db) == {"vera-inbox-1"}
+    async with sqlite_db() as s:
+        assert (await s.scalars(select(RoomTaskRow))).one().status == "open"
+        facts = list(await s.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))
+    assert [f.body.rsplit(":", 1)[-1] for f in facts] == ["2"]
+
+
+async def test_same_cash_photo_twice_in_one_batch_makes_one_card(sqlite_db, monkeypatch):
+    """Оба повтора в одном пакете: второе ссылается на более раннее входящее того же диалога и привязывается к его
+    карточке. Ссылка на входящее из другого чата не стала бы привязкой (test_batch_reference_only_within_the_same_dialog)."""
+    await worker.configure(True)
+    photo = {"media_kind": "photo", "file_unique_id": "AQADsynthetic02"}
+    at = utc_naive_now()
+    await add(sqlite_db, _staff(1, KASSA, chat=44, msg_id=1, at=at, **photo),
+              _staff(2, KASSA, chat=44, msg_id=2, at=at + timedelta(seconds=30), **photo))
+    plan = {1: {"action": "new_task", "route": "finance", "brief": "Сверить кассу смены"},
+            2: {"action": "fact_to_card", "card": 1, "reason": "повтор того же фото"}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    assert await cards(sqlite_db) == {"vera-inbox-1"}
+    assert {n: (await st.find(repo.RECEIPT, str(n)))["task_id"] for n in (1, 2)} == {1: "vera-inbox-1", 2: "vera-inbox-1"}
