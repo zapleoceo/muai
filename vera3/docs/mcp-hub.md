@@ -269,13 +269,13 @@ stateless, JSON-ответы), за которым стоят все серве�
 
 - Вход (`BearerAuthMiddleware._google_hub`): как у Telegram. `initialize` и `tools/list` идут без
   агента, вызов без `claude-duet` или `dot` отклоняет `google_hub_tools._authorize`; названный агент
-  проверяется `hub.google.hub_agent_may` на каждом запросе (строка `personal/google` включена и
+  проверяется `hub.google.hub_agent_may` (выключатель — `connector_on`) на каждом запросе (строка `personal/google` включена и
   указывает на `/mcp/google-hub` — это и есть выключатель; агент включён; его `allow` покрывает
   `personal/google`). Кэша нет. Остальные агенты — 403, токен комнаты и OAuth-грант — 401.
 - Инструменты (`register_google_hub_tools`, отдельный сервер): ровно три, все `readOnlyHint` —
   `gmail_accounts`, `gmail_search`, `gmail_read`. Только GET к Gmail и обмен refresh-токена.
   Каждый вызов заново читает выключатель внутри инструмента (отзыв действует и на открытой сессии),
-  пишет в `mcp_audit` только агента и инструмент (`target_kind=google_hub`, без запроса и текста).
+  ходит в Google через `google_client` (в тестах его подменяет мок) и пишет в `mcp_audit` только агента и инструмент (`target_kind=google_hub`, без запроса и текста).
 - Ошибки обобщённые: `Google operation declined (HTTP n)` / `Google unavailable`, без тела ответа
   Google, токенов и текста писем. Письмо отдаётся как данные: заголовки From/To/Cc/Subject/Date,
   текст до 8000 знаков.
