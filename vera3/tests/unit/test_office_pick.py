@@ -148,3 +148,19 @@ async def test_directory_reads_registry_with_proven_access_only(sqlite_db, monke
 
 def test_pick_router_wiring_builds():
     assert isinstance(pick_router(), PickRouter)
+
+
+def test_pick_never_offers_outside_proven_access():
+    """Перебор сочетаний: в ranked только исполнители с доказанным доступом к проекту задачи."""
+    import itertools
+    projects = (frozenset(), frozenset({"vera"}), frozenset({"sim"}), frozenset({"vera", "sim"}))
+    tiers, runtimes = ("opus", "unranked"), ("claude-code", "aibroker-codex")
+    pool = [cand(f"e{i}", projects=p, tier=t, runtime=r, active_leases=i % 2)
+            for i, (p, t, r) in enumerate(itertools.product(projects, tiers, runtimes))]
+    for size in (1, 2, 3):
+        for group in itertools.combinations(pool, size):
+            for project in ("vera", "sim", "other"):
+                for rule in (RULE, None):
+                    ranked = pick(project, group, rule, now=NOW).ranked
+                    allowed = {c.executor_id for c in group if project in c.projects}
+                    assert set(ranked) <= allowed

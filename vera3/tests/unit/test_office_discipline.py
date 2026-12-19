@@ -198,3 +198,38 @@ async def test_one_failing_card_does_not_stop_the_rest(sqlite_db, monkeypatch):
     await discipline.discipline_pass(Router(), utc_naive_now() + 31 * MIN)
     assert await discipline.discipline_pass(Broken(), later) == []
     assert len(await discipline.discipline_pass(Router(), later)) == 2
+
+
+async def _snapshot(task_ids: list[str]) -> tuple:
+    from vera_shared.db.models_room import RoomTaskEventRow
+    async with get_session() as s:
+        rows = (await s.execute(select(RoomTaskRow).where(
+            RoomTaskRow.task_id.in_(task_ids)).order_by(RoomTaskRow.task_id))).scalars()
+        tasks_state = [(r.status, r.lease_holder, r.lease_until, r.fencing_token, r.updated_at,
+                        r.pending_handoff_to, r.holder_instance) for r in rows]
+        events = len((await s.execute(select(RoomTaskEventRow.id))).all())
+        messages = len((await s.execute(select(RoomMessageRow.id))).all())
+    return tasks_state, events, messages
+
+
+@pytest.mark.asyncio
+async def test_shadow_full_ladders_change_no_task_lease_handoff_or_message(sqlite_db, monkeypatch):
+    """Тень проходит обе лестницы до передачи и не трогает ни задач, ни аренд, ни журнала
+    карточек, ни Комнаты: пишет только office_discipline_log."""
+    monkeypatch.setenv("OFFICE_DISCIPLINE", "shadow")
+    await tasks.claim(room="main", task_id="S1", agent="claude", lease_seconds=14400)
+    blocked = await tasks.claim(room="main", task_id="S2", agent="claude", lease_seconds=14400)
+    await task_progress.set_state(room="main", task_id="S2", agent="claude",
+                                  fencing_token=blocked["fencing_token"], state="blocked",
+                                  reason="нет доступа")
+    await open_task(room="main", task_id="S3", agent="claude", title="t", paths=None,
+                    project="Vera", auto_pickup=True, next_action="сделать", responsible="claude")
+    ids = ["S1", "S2", "S3"]
+    before = await _snapshot(ids)
+    now = utc_naive_now()
+    for minutes in range(0, 120, 5):
+        await discipline.discipline_pass(Router(), now + minutes * MIN)
+    assert await _snapshot(ids) == before
+    steps = {t: [s for _, s, _, _ in await _log(t)] for t in ids}
+    assert steps == {"S1": ["remind", "release"], "S2": ["nudge", "escalate", "handoff"],
+                     "S3": ["nudge", "escalate", "handoff"]}

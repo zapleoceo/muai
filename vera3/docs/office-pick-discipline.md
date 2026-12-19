@@ -92,6 +92,18 @@ holder, target, data`; уникальность `(room, task_id, rule, step, anc
 
 Откат — `OFFICE_DISCIPLINE=off` или прежний код; таблица остаётся.
 
+## До включения боевого режима
+
+Тень доказана тестами: проход дисциплины в `shadow` не меняет `room_tasks`, аренды,
+передачи, журнал карточек и сообщения Комнаты (`test_shadow_full_ladders_change_no_task_lease_handoff_or_message`),
+теневой проход выбора пишет только `office_dispatch_shadow` (`test_shadow_with_pick_router_writes_only_the_shadow_table`),
+а `pick` никогда не предлагает исполнителя без доказанного доступа (`test_pick_never_offers_outside_proven_access`).
+
+Для `OFFICE_DISCIPLINE=on` и боевых оферов на `pick` (замечание DOT, room #13214) отдельным
+шагом нужны: тесты переходов при недавнем прогрессе и при действующей аренде (снятие только
+по правилу, без гонки с прогрессом держателя) и своя сверка `office_accept` с `pick` (сейчас
+accept проверяет через `route()`).
+
 ## Неделя тени: что смотреть
 
 - `office_dispatch_shadow` за неделю: доля `picked` против `no_access` / `none_free`;
