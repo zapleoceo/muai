@@ -1,0 +1,104 @@
+"""Объяснения операций (миграция 106) и проход правил по личному контуру. fin_transactions не пишется."""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from sqlalchemy import DateTime, bindparam, text
+
+from vera_shared.db.engine import get_session
+from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain
+from vera_shared.finance.scope import POSTING_KINDS
+
+LOOKBACK_LIMIT = 500
+
+
+def enabled() -> bool:
+    value = os.getenv("FINANCE_EXPLAIN", "off").strip().lower() or "off"
+    if value not in ("off", "on"):
+        raise ValueError(f"FINANCE_EXPLAIN={value!r}: ожидается off или on")
+    return value == "on"
+
+
+def _aware(at: datetime) -> datetime:
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _tx(r) -> Tx:
+    return Tx(r.id, r.account_id, _aware(r.at), Decimal(str(r.amount)), r.currency, r.counterparty_raw, r.description)
+
+
+async def rules() -> list[OwnerRule]:
+    async with get_session() as s:
+        rows = (await s.execute(text(
+            "SELECT id, pattern, explanation, direction, currency FROM fin_explain_rules WHERE NOT archived"))).all()
+    return [OwnerRule(r.id, r.pattern, r.explanation, r.direction, r.currency) for r in rows]
+
+
+async def add_rule(pattern: str, explanation: str, direction: str | None = None, currency: str | None = None) -> int:
+    async with get_session() as s:
+        ident = await s.scalar(text(
+            "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency)"
+            " VALUES (:p, :e, :d, :c) RETURNING id"), {"p": pattern.strip(), "e": explanation, "d": direction, "c": currency})
+        await s.commit()
+    return ident
+
+
+async def explanation_of(tx_id: int) -> dict | None:
+    async with get_session() as s:
+        row = (await s.execute(text(
+            "SELECT status, explanation, explained_by, rule, confidence, linked_tx_id FROM fin_explanations WHERE tx_id = :t"),
+            {"t": tx_id})).first()
+    return dict(row._mapping) if row else None
+
+
+async def _save(tx_id: int, found: Explained) -> bool:
+    """Первое объяснение остаётся: повтор прохода ничего не меняет. True — запись создана."""
+    async with get_session() as s:
+        result = await s.execute(text(
+            "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id)"
+            " VALUES (:t, 'explained', :e, :by, :r, :c, :l) ON CONFLICT (tx_id) DO NOTHING"),
+            {"t": tx_id, "e": found.explanation, "by": found.explained_by, "r": found.rule, "c": found.confidence,
+             "l": found.linked_tx_id})
+        await s.commit()
+    return bool(result.rowcount)
+
+
+async def run_rules(refs: set[str], limit: int = 100) -> int:
+    """Правила по ещё не объяснённым проводкам личного контура. Возвращает число новых объяснений.
+
+    Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
+    """
+    if not refs:
+        return 0
+    kinds = ", ".join(f"'{k}'" for k in POSTING_KINDS)
+    cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description"
+    base = (f"FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+            f" WHERE a.provider_ref IN :refs AND t.op_type IN ({kinds})")
+    async with get_session() as s:
+        columns = {"at": DateTime(timezone=True)}
+        todo = (await s.execute(
+            text(f"SELECT {cols} {base} AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)"
+                 " ORDER BY t.at DESC LIMIT :limit").columns(**columns).bindparams(bindparam("refs", expanding=True)),
+            {"refs": sorted(refs), "limit": limit})).all()
+        pool = (await s.execute(
+            text(f"SELECT {cols} {base} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
+            .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(refs), "cap": LOOKBACK_LIMIT})).all()
+    others = [_tx(r) for r in pool]
+    owner_rules = await rules()
+    created = 0
+    for row in todo:
+        found = explain(_tx(row), others, owner_rules)
+        if found and await _save(row.id, found):
+            created += 1
+    return created
+
+
+async def rollback() -> int:
+    """Откат F5: убирает только объяснения; правила владельца и fin_* остаются."""
+    async with get_session() as s:
+        result = await s.execute(text("DELETE FROM fin_explanations"))
+        await s.commit()
+    return result.rowcount or 0

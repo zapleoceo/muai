@@ -17,3 +17,16 @@
   угадываем, дальше `/context/transaction` и очередь `agent.finance-explainer` (следующие шаги).
 Типы: `Tx` (операция), `OwnerRule`, `Explained` (объяснение, кем, уверенность, правило, связанная операция).
 Тесты: `tests/unit/test_finance_explain_rules.py`.
+
+## Шаг 2. Таблица объяснений (миграция 106, флаг `FINANCE_EXPLAIN`)
+Миграция `106_fin_explanations.sql` (добавляющая; откат — `rollback/106_fin_explanations.down.sql`) создаёт `fin_explanations`
+(объяснение операции: статус, кем, правило, уверенность, связанная операция) и `fin_explain_rules` (правила владельца).
+`fin_transactions` не пишется. Репозиторий — `vera_shared.finance.explain_repo`:
+- `run_rules(refs, limit)` — правила по ещё не объяснённым проводкам личного контура (`refs` — только
+  `finance.scope.confirmed_refs`; переводу нужны обе стороны в контуре); первое объяснение остаётся, повтор ничего не меняет;
+  нет правила — строки нет, операцию берут следующие шаги.
+- `add_rule` и `rules` — правила владельца (ответ на разбор «неизвестной»); `explanation_of` — чтение одной записи.
+- `rollback()` — удаляет только объяснения; правила и `fin_*` остаются.
+- `enabled()` — флаг `FINANCE_EXPLAIN=off|on`, по умолчанию `off`; ничего само не запускается — проход подключит служба
+  Финансиста. `finance.scope.POSTING_KINDS` — виды проводок (общие с Входящими).
+Тесты: `tests/unit/test_finance_explain_repo.py`, `tests/integration/test_finance_explanations_pg.py`.

@@ -1,0 +1,52 @@
+"""PostgreSQL: миграция 106 (таблицы объяснений) идемпотентна, откат убирает только их и не трогает fin_*."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import asyncpg
+import pytest
+from sqlalchemy.engine import make_url
+from vera_shared.db.engine import close_engine, init_engine
+
+MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
+
+
+def _sql(path: Path) -> str:
+    return "\n".join(line for line in path.read_text(encoding="utf8").splitlines() if not line.startswith("\\"))
+
+
+@pytest.mark.asyncio
+async def test_migration_twice_check_constraints_and_exact_rollback(pg_schema_reset):
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires local PostgreSQL test database")
+    assert make_url(url).host in ("localhost", "127.0.0.1")
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP VIEW IF EXISTS fin_postings")
+        await conn.execute("DROP TABLE IF EXISTS fin_explanations, fin_explain_rules, fin_tx_links, fin_transactions,"
+                           " fin_balances, fin_records, fin_sync_state, fin_accounts")
+        await conn.execute(_sql(MIGRATIONS / "094_finance_tables.sql"))
+        account = await conn.fetchval("INSERT INTO fin_accounts (source, external_hash, name) VALUES ('mono','a','A') RETURNING id")
+        tx = await conn.fetchval("INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount)"
+                                 " VALUES ($1,'h','statement', now(), current_date, -5) RETURNING id", account)
+        for _ in range(2):
+            await conn.execute(_sql(MIGRATIONS / "106_fin_explanations.sql"))
+        await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'explained','rule')", tx)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'bogus','rule')", tx + 1)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation) VALUES ('  ', 'x')")
+        await conn.execute("DELETE FROM fin_transactions WHERE id = $1", tx)  # каскад: объяснение уходит с операцией
+        assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
+        await conn.execute(_sql(MIGRATIONS / "rollback/106_fin_explanations.down.sql"))
+        assert await conn.fetchval("SELECT to_regclass('fin_explanations')") is None
+        assert await conn.fetchval("SELECT to_regclass('fin_transactions')") is not None
+    finally:
+        await conn.close()
+        await close_engine()
