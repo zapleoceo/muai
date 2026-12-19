@@ -1,8 +1,9 @@
 """Инструменты Финансиста (T1 §17.3): обычные функции службы, модель вызывает их по описанию.
 
-Модели отданы инструменты чтения и предложений. Записывающих денежные факты (оплата платежа плана,
-связь с чеком, объяснение, обязательство) в этой поставке нет: всё это — предложения владельцу.
-Личный контур проверяется в момент записи предложения, а не только при отборе.
+Модели отданы чтение и предложения; записывающих денежные факты инструментов нет. Ответы уходят в
+запрос Брокеру, поэтому: события — только связанные с текущей операцией (`Ctx.tx_id`) и только из
+личного контура, иначе `not_linked` без данных; поля — минимальные (`minimal`), без текста переписки.
+Контур проверяется в момент записи предложения.
 """
 from __future__ import annotations
 
@@ -13,15 +14,15 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from dashboard.console.financier import (
-    deps,
-    deps_io,
-    deps_ledger,
-    deps_plan,
-    suggestions,
-)
+from dashboard.console.financier import deps, deps_ledger, deps_plan, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast_compute
+from dashboard.console.financier.minimal import (
+    event_fields,
+    obligation_fields,
+    plan_fields,
+    tx_fields,
+)
 
 PLAN_HORIZON = timedelta(days=45)
 
@@ -30,6 +31,7 @@ PLAN_HORIZON = timedelta(days=45)
 class Ctx:
     refs: set[str]
     today: date
+    tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
 
 
 Handler = Callable[[Ctx, dict[str, Any]], Awaitable[Any]]
@@ -44,7 +46,11 @@ class Tool:
 
 
 class OutOfScope(Exception):
-    """Операция, платёж или событие вне личного контура или не кандидат для этой операции."""
+    """Операция или платёж вне личного контура."""
+
+
+class NotLinked(Exception):
+    """Событие не связано с текущей операцией (или текущей операции нет): данных не отдаём."""
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -58,37 +64,62 @@ async def _own_tx(c: Ctx, tx_id: Any) -> dict[str, Any]:
     return found[0]
 
 
+async def _current(c: Ctx) -> dict[str, Any]:
+    if c.tx_id is None:
+        raise NotLinked
+    return await _own_tx(c, c.tx_id)
+
+
+async def receipts(c: Ctx) -> list[dict[str, Any]]:
+    """Чеки текущей операции: уже связанные и кандидаты (видимые, не занятые другой операцией)."""
+    tx = await _current(c)
+    linked = await deps.linked_receipts(tx["id"])
+    near = await deps.money_near(Decimal(str(tx["amount"])), tx.get("currency"), tx["at"], tx_id=tx["id"])
+    out = {e["event_id"]: event_fields(e, True) for e in ([] if isinstance(linked, Unavailable) else linked)}
+    for e in [] if isinstance(near, Unavailable) else near:
+        out.setdefault(e["event_id"], event_fields(e, False))
+    return list(out.values())
+
+
+async def _event(c: Ctx, a: dict[str, Any]) -> Any:
+    found = next((e for e in await receipts(c) if e["event_id"] == int(a["event_id"])), None)
+    if found is None:
+        raise NotLinked
+    return found
+
+
 async def _tx_search(c: Ctx, a: dict[str, Any]) -> Any:
     since = c.today - timedelta(days=int(a.get("days") or 30))
-    return await deps_ledger.transactions(
+    found = await deps_ledger.transactions(
         c.refs, since=datetime.combine(since, datetime.min.time()), amount=_dec(a.get("amount")),
         currency=a.get("currency"), counterparty=a.get("counterparty"), limit=int(a.get("limit") or 20))
+    return found if isinstance(found, Unavailable) else [tx_fields(t) for t in found]
 
 
 async def _tx_get(c: Ctx, a: dict[str, Any]) -> Any:
-    return await _own_tx(c, a["tx_id"])
-
-
-async def _money_near(c: Ctx, a: dict[str, Any]) -> Any:
-    tx = await _own_tx(c, a["tx_id"])
-    return await deps.money_near(Decimal(str(tx["amount"])), tx.get("currency"), tx["at"], tx_id=tx["id"])
+    return tx_fields(await _own_tx(c, a.get("tx_id", c.tx_id)))
 
 
 async def _ob_find(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_plan.obligations(c.refs)
-    needle = str(a.get("query") or "").lower()
-    if isinstance(found, Unavailable) or not needle:
+    if isinstance(found, Unavailable):
         return found
-    return [o for o in found if needle in f"{o.get('title')} {o.get('terms')}".lower()]
+    needle = str(a.get("query") or "").lower()
+    return [obligation_fields(o) for o in found if not needle or needle in str(o.get("title") or "").lower()]
 
 
-async def _plan_open(c: Ctx, a: dict[str, Any]) -> Any:
+async def _plan_feed(c: Ctx) -> list[dict[str, Any]] | Unavailable:
     return await deps_plan.open_plan(c.refs, c.today - PLAN_HORIZON, c.today + PLAN_HORIZON)
 
 
+async def _plan_open(c: Ctx, a: dict[str, Any]) -> Any:
+    feed = await _plan_feed(c)
+    return feed if isinstance(feed, Unavailable) else [plan_fields(i) for i in feed]
+
+
 async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
-    tx = await _own_tx(c, a["tx_id"])
-    feed = await _plan_open(c, a)
+    tx = await _current(c)
+    feed = await _plan_feed(c)
     item = None if isinstance(feed, Unavailable) else next((i for i in feed if i["id"] == int(a["item_id"])), None)
     if item is None:
         raise OutOfScope
@@ -98,16 +129,16 @@ async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
 
 
 async def _suggest_link(c: Ctx, a: dict[str, Any]) -> Any:
-    candidates = await _money_near(c, a)
-    event_id = int(a["event_id"])
-    if isinstance(candidates, Unavailable) or event_id not in {e["event_id"] for e in candidates}:
-        raise OutOfScope  # скрытое, занятое D3, отклонённое владельцем или с другой суммой
-    return await suggestions.suggest("event_link", f"{a['tx_id']}:{event_id}", {"why": str(a.get("why") or "")[:500]},
-                                     tx_id=int(a["tx_id"]), target_id=event_id, confidence=float(a.get("confidence") or 0.5))
+    event = await _event(c, a)
+    if event["linked"]:
+        return {"skipped": "чек уже связан с этой операцией"}
+    return await suggestions.suggest("event_link", f"{c.tx_id}:{event['event_id']}", {"why": str(a.get("why") or "")[:500]},
+                                     tx_id=c.tx_id, target_id=event["event_id"],
+                                     confidence=float(a.get("confidence") or 0.5))
 
 
 async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
-    tx = await _own_tx(c, a["tx_id"])
+    tx = await _current(c)
     if isinstance(await deps_plan.rule_explanation(tx), dict):
         return {"skipped": "уже объяснена правилом владельца или F5"}
     return await suggestions.suggest("explanation", str(tx["id"]), {"explanation": str(a["explanation"])[:2000]},
@@ -115,55 +146,47 @@ async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
 
 
 async def _suggest_obligation(c: Ctx, a: dict[str, Any]) -> Any:
-    fields = ("direction", "kind", "title", "currency", "total_amount", "terms", "schedule", "event_id", "excerpt")
+    fields = ("direction", "kind", "title", "currency", "total_amount", "terms", "schedule")
     return await suggestions.suggest("obligation", str(a["origin_ref"]), {k: a[k] for k in fields if k in a},
-                                     confidence=float(a.get("confidence") or 0.5))
+                                     tx_id=c.tx_id, confidence=float(a.get("confidence") or 0.5))
 
 
 async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
-    tx = await _own_tx(c, a["tx_id"])
+    tx = await _current(c)
     return await suggestions.suggest("question", str(tx["id"]), {"question": str(a["question"])[:1000]},
                                      tx_id=tx["id"])
 
 
-async def _unavailable(dep: str) -> Unavailable:
-    return Unavailable(dep)
-
-
 _WHY = {"why": "почему", "confidence": "0..1"}
 TOOLS: tuple[Tool, ...] = (
+    Tool("tx.get", "операция по id (по умолчанию текущая): сумма, валюта, дата, счёт, контрагент",
+         {"tx_id": "число"}, _tx_get),
     Tool("tx.search", "операции личного контура по сумме, валюте, контрагенту за N дней",
          {"amount": "число", "currency": "код", "counterparty": "подстрока", "days": "число", "limit": "число"},
          _tx_search),
-    Tool("tx.get", "одна операция по id", {"tx_id": "число"}, _tx_get),
     Tool("balances.get", "последние остатки по счетам", {}, lambda c, a: deps_ledger.balances(c.refs)),
     Tool("fx.rate", "курс base→quote", {"base": "код", "quote": "код"},
          lambda c, a: deps_ledger.fx_rate(a["base"], a["quote"])),
-    Tool("vera.money_near", "чеки-кандидаты к операции: та же сумма рядом по времени (V2)", {"tx_id": "число"},
-         _money_near),
-    Tool("vera.context_transaction", "переписка и чеки к операции (V1)",
-         {"amount": "число", "currency": "код", "at": "ISO-время", "direction": "in|out"},
-         lambda c, a: deps_io.vera_post("/context/transaction", {k: a[k] for k in ("amount", "currency", "at",
-                                                                                   "direction") if a.get(k)})),
-    Tool("vera.context_event", "контекст события: переписка до него, автор (V1)", {"event_id": "число"},
-         lambda c, a: deps_io.vera_post("/context/event", {"event_id": int(a["event_id"]), "before": 8})),
-    Tool("vera.entity", "кто это, связи, последние контакты", {"name": "строка"}, lambda c, a: _unavailable("H1")),
-    Tool("obligation.find", "обязательства «Я должен» и «Мне должны»", {"query": "подстрока"}, _ob_find),
+    Tool("vera.receipts", "чеки текущей операции: связанные и кандидаты (сумма, валюта, дата, источник)", {},
+         lambda c, a: receipts(c)),
+    Tool("vera.event", "одно событие-чек текущей операции; не связанное — not_linked", {"event_id": "число"},
+         _event),
+    Tool("obligation.find", "обязательства «Я должен» и «Мне должны»", {"query": "подстрока названия"}, _ob_find),
     Tool("plan.open", "открытые платежи плана ±45 дней", {}, _plan_open),
     Tool("forecast.compute", "прогноз по плану на 30/90 дней", {"days": "30|90"},
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
-    Tool("suggest.plan_paid", "предложить владельцу: операция закрывает платёж плана",
-         {"tx_id": "число", "item_id": "число", **_WHY}, _suggest_plan),
-    Tool("suggest.link_event", "предложить владельцу: событие — чек этой операции",
-         {"tx_id": "число", "event_id": "число", **_WHY}, _suggest_link),
-    Tool("suggest.explanation", "предложить объяснение операции", {"tx_id": "число", "explanation": "строка",
-                                                                   "confidence": "0..1"}, _suggest_explanation),
-    Tool("suggest.obligation", "предложить новое обязательство из договорённости в переписке",
+    Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
+         {"item_id": "число", **_WHY}, _suggest_plan),
+    Tool("suggest.link_event", "предложить владельцу: событие — чек текущей операции", {"event_id": "число", **_WHY},
+         _suggest_link),
+    Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "строка",
+                                                                           "confidence": "0..1"},
+         _suggest_explanation),
+    Tool("suggest.obligation", "предложить новое обязательство",
          {"origin_ref": "ключ против дублей", "direction": "i_owe|owed_to_me",
           "kind": "debt|subscription|salary|project|bill|compensation|other", "title": "строка", "currency": "код",
-          "total_amount": "число", "terms": "словами", "schedule": "правило повторения", "event_id": "число",
-          "excerpt": "выдержка-основание"}, _suggest_obligation),
-    Tool("owner.ask", "вопрос владельцу, когда данных не хватает", {"tx_id": "число", "question": "строка"},
+          "total_amount": "число", "terms": "словами", "schedule": "правило повторения"}, _suggest_obligation),
+    Tool("owner.ask", "вопрос владельцу о текущей операции, когда данных не хватает", {"question": "строка"},
          _owner_ask),
 )
 BY_NAME = {t.name: t for t in TOOLS}
@@ -185,5 +208,7 @@ async def call(name: str, args: dict[str, Any], ctx: Ctx) -> Any:
         return {"error": "UnknownTool"}
     try:
         return plain(await tool.handler(ctx, args))
+    except NotLinked:
+        return {"error": "not_linked"}
     except (KeyError, ValueError, TypeError, OutOfScope) as e:
         return {"error": type(e).__name__}

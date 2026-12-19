@@ -51,7 +51,6 @@ async def dependencies() -> dict[str, bool]:
         "F5": deps.module("vera_shared.finance.explain_rules") is not None,
         "D3": deps.module("vera_shared.finance.receipts") is not None,
         "H2": deps.prompt_runtime() is not None,
-        "V1": deps_io.vera_configured(),
         "F8": await deps.has_table("financier_runs"),
     }
 

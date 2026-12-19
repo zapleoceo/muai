@@ -1,9 +1,8 @@
-"""F8: модели отданы только чтение и предложения; контур проверяется при записи; ошибка — только тип."""
+"""F8: модели — только чтение и предложения; события — только текущей операции; поля — минимальные."""
 from decimal import Decimal
 
 import pytest
 from dashboard.console.financier import forecast, suggestions, tools
-from dashboard.console.financier.deps import NOT_YET
 from financier_support import (
     F5_DDL,
     PLAN_DDL,
@@ -22,14 +21,15 @@ from financier_support import (
 
 pytestmark = pytest.mark.asyncio
 CTX = tools.Ctx(REFS, TODAY)
+CUR = tools.Ctx(REFS, TODAY, tx_id=1)
 
 
-async def test_catalog_has_no_money_writes():
+async def test_catalog_has_no_money_writes_and_no_raw_context():
     names = {t["name"] for t in tools.catalog()}
-    assert {"tx.search", "tx.get", "balances.get", "fx.rate", "vera.context_transaction", "vera.context_event",
-            "vera.entity", "obligation.find", "forecast.compute", "owner.ask", "suggest.plan_paid",
-            "suggest.link_event", "suggest.explanation", "suggest.obligation"} <= names
-    assert not names & {"plan.mark_paid", "tx.link_event", "tx.explain", "obligation.upsert", "inbox.close"}
+    assert {"tx.get", "tx.search", "balances.get", "fx.rate", "vera.receipts", "vera.event", "obligation.find",
+            "plan.open", "forecast.compute", "owner.ask", "suggest.plan_paid", "suggest.link_event",
+            "suggest.explanation", "suggest.obligation"} == names
+    assert not names & {"plan.mark_paid", "tx.link_event", "tx.explain", "vera.context_event", "vera.search"}
 
 
 async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
@@ -39,35 +39,39 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     install(monkeypatch, FakeF7(feed=[PLAN_ITEM, {**PLAN_ITEM, "id": 32, "direction": "i_owe", "amount": Decimal("20")},
                                       {**PLAN_ITEM, "id": 33, "amount": None}]),
             fake_f5([Rule(3, "netflix", "Подписка")]))
-    monkeypatch.delenv("INTERNAL_SECRET", raising=False)
-    assert [t["id"] for t in await tools.call("tx.search", {"counterparty": "sim", "days": 3}, CTX)] == [1]
-    assert (await tools.call("tx.get", {"tx_id": 2}, CTX))["id"] == 2
+    found = await tools.call("tx.search", {"counterparty": "sim", "days": 3}, CTX)
+    assert [t["id"] for t in found] == [1] and "description" not in found[0]
+    assert (await tools.call("tx.get", {}, CUR))["counterparty"] == "SIM client"
     assert await tools.call("tx.get", {"tx_id": 3}, CTX) == {"error": "OutOfScope"}  # чужой счёт
     assert len(await tools.call("balances.get", {}, CTX)) == 1
-    assert [e["event_id"] for e in await tools.call("vera.money_near", {"tx_id": 1}, CTX)] == [77]
-    assert [o["id"] for o in await tools.call("obligation.find", {"query": "500 в месяц"}, CTX)] == [9]
-    assert await tools.call("obligation.find", {"query": "нет такого"}, CTX) == []
+    assert await tools.call("vera.receipts", {}, CTX) == {"error": "not_linked"}  # нет текущей операции
+    receipts = await tools.call("vera.receipts", {}, CUR)
+    assert [(e["event_id"], e["linked"]) for e in receipts] == [(77, False)] and "excerpt" not in receipts[0]
+    assert (await tools.call("vera.event", {"event_id": 77}, CUR))["origin"] == "media"
+    for other in (78, 79, 12345):  # скрытое, чужой суммы, неизвестное — без данных
+        assert await tools.call("vera.event", {"event_id": other}, CUR) == {"error": "not_linked"}
+    assert [o["id"] for o in await tools.call("obligation.find", {"query": "sim"}, CTX)] == [9]
+    assert "terms" not in (await tools.call("obligation.find", {}, CTX))[0]
     assert len(await tools.call("plan.open", {}, CTX)) == 3
-    assert await tools.call("suggest.plan_paid", {"tx_id": 1, "item_id": 31, "why": "SIM"}, CTX) is True
-    assert await tools.call("suggest.plan_paid", {"tx_id": 3, "item_id": 31}, CTX) == {"error": "OutOfScope"}
-    assert await tools.call("suggest.plan_paid", {"tx_id": 1, "item_id": 99}, CTX) == {"error": "OutOfScope"}
-    assert await tools.call("suggest.link_event", {"tx_id": 1, "event_id": 77}, CTX) is True
-    assert await tools.call("suggest.link_event", {"tx_id": 1, "event_id": 78}, CTX) == {"error": "OutOfScope"}  # скрыто
-    assert await tools.call("suggest.explanation", {"tx_id": 1, "explanation": "SIM"}, CTX) is True
-    assert "skipped" in await tools.call("suggest.explanation", {"tx_id": 2, "explanation": "иное"}, CTX)  # правило
-    ob = {"origin_ref": "sim:project", "direction": "owed_to_me", "kind": "project", "title": "SIM", "event_id": 77}
-    assert await tools.call("suggest.obligation", ob, CTX) is True
-    assert await tools.call("owner.ask", {"tx_id": 2, "question": "что это?"}, CTX) is True
+    assert await tools.call("suggest.plan_paid", {"item_id": 31, "why": "SIM"}, CUR) is True
+    assert await tools.call("suggest.plan_paid", {"item_id": 31}, CTX) == {"error": "not_linked"}
+    assert await tools.call("suggest.plan_paid", {"item_id": 99}, CUR) == {"error": "OutOfScope"}
+    assert await tools.call("suggest.link_event", {"event_id": 77}, CUR) is True
+    assert await tools.call("suggest.link_event", {"event_id": 78}, CUR) == {"error": "not_linked"}  # скрыто
+    assert await tools.call("suggest.explanation", {"explanation": "SIM"}, CUR) is True
+    netflix = tools.Ctx(REFS, TODAY, tx_id=2)
+    assert "skipped" in await tools.call("suggest.explanation", {"explanation": "иное"}, netflix)  # правило
+    ob = {"origin_ref": "sim:project", "direction": "owed_to_me", "kind": "project", "title": "SIM"}
+    assert await tools.call("suggest.obligation", ob, CUR) is True
+    assert await tools.call("owner.ask", {"question": "что это?"}, netflix) is True
     assert await suggestions.count() == 5
-    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
+    assert (await tools.call("vera.event", {"event_id": 77}, CUR))["linked"] is True
+    assert "skipped" in await tools.call("suggest.link_event", {"event_id": 77}, CUR)
     outlook = await tools.call("forecast.compute", {"days": 30}, CTX)
     assert outlook["by_currency"]["USD"]["net"] == "480" and outlook["net_usd"] == "480"
     assert (await tools.call("fx.rate", {"base": "EUR", "quote": "USD"}, CTX))["rate"] is None
-    for name in ("vera.context_transaction", "vera.context_event", "vera.entity"):
-        answer = await tools.call(name, {"event_id": 1, "amount": 1}, CTX)
-        assert answer["available"] is False
-    assert (await tools.call("vera.entity", {}, CTX))["reason"] == NOT_YET
-    assert await tools.call("tx.get", {}, CTX) == {"error": "KeyError"}
+    assert await tools.call("vera.event", {}, CUR) == {"error": "KeyError"}
     assert await tools.call("no.such", {}, CTX) == {"error": "UnknownTool"}
 
 

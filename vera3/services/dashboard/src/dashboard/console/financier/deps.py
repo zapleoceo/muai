@@ -88,6 +88,18 @@ async def money_near(amount: Decimal, currency: str | None, at: datetime, tx_id:
              "hi": at + timedelta(days=days), "limit": limit, "tx": tx_id or 0}))
 
 
+async def linked_receipts(tx_id: int) -> list[dict[str, Any]] | Unavailable:
+    """Чеки, уже связанные с этой операцией (`fin_tx_links.kind = 'receipt'`), только видимые события."""
+    if not await has_table("event_money") or not await has_table("fin_tx_links"):
+        return Unavailable("V2")
+    async with get_session() as s:
+        return rows(await s.execute(text(
+            "SELECT m.event_id, m.amount, m.currency, m.occurred_at, m.origin FROM fin_tx_links l"
+            " JOIN event_money m ON m.event_id = l.event_id JOIN events e ON e.id = l.event_id"
+            f" WHERE l.tx_id = :tx AND l.kind = 'receipt' AND {not_hidden_sql('e')} ORDER BY m.event_id"),
+            {"tx": tx_id}))
+
+
 # --- H2: широкий промпт (agent_runtime) -------------------------------------------------------
 
 def prompt_runtime() -> ModuleType | None:

@@ -2,11 +2,13 @@
 
 Порядок: объяснение по коду F5 (правило владельца первым) → кандидат платежа плана (сумма и окно —
 это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
-модель, если операция осталась неизвестной. Всё найденное — предложения в `financier_suggestions`.
+модель, если операция осталась неизвестной (видит только минимальные поля текущей операции и её
+чеков, без текста переписки). Всё найденное — предложения в `financier_suggestions`.
 Тот же вход разбирается один раз: модель снова зовётся, только если появился новый кандидат.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -14,6 +16,7 @@ from typing import Any
 from dashboard.console.financier import agent, deps, deps_plan, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.matching import plan_item_for
+from dashboard.console.financier.minimal import event_fields, plan_fields, tx_fields
 from dashboard.console.financier.tools import Ctx, plain
 
 PLAN_HORIZON = timedelta(days=45)
@@ -72,9 +75,9 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
         return out
     out["suggested"] = await _suggest(tx, item, events, out["explained"])
     if not out["explained"] and ask is not None:
-        event = {"task": "explain_transaction", "transaction": plain(tx),
-                 "candidate_plan_item": plain(item), "candidate_event_ids": [e["event_id"] for e in events]}
-        result = await agent.run(event, ctx, ask)
+        event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(events)),
+                 "candidate_plan_item": plan_fields(item), "candidate_receipts": [event_fields(e, False) for e in events]}
+        result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"]), ask)
         out["agent"], out["model"] = result.outcome, result.model
         out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
     await suggestions.remember(subject, full, "done")

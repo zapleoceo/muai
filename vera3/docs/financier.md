@@ -31,12 +31,11 @@
 | Часть | Что берём | Адаптеры |
 |---|---|---|
 | F1 (094) | проводки личного контура, остатки, курс | `deps_ledger.transactions`, `balances`, `fx_rate` |
-| V2 (098) + D3 (#328) | чеки-кандидаты из `event_money` | `deps.money_near`: только видимые события (`not_hidden_sql`), без чека, уже связанного с другой операцией (`fin_tx_links.kind='receipt'`, D3 или владелец), и без пары, отклонённой владельцем (`receipt_rejected`) |
+| V2 (098) + D3 (#328) | чеки-кандидаты из `event_money` и уже связанные чеки (`deps.linked_receipts`) | `deps.money_near`: только видимые события (`not_hidden_sql`), без чека, уже связанного с другой операцией (`fin_tx_links.kind='receipt'`, D3 или владелец), и без пары, отклонённой владельцем (`receipt_rejected`) |
 | F7 (101, #311) | обязательства и план платежей | `deps_plan.obligations`, `open_plan`, `rebuild_plan` (просрочку отмечает сам F7) |
 | F5 шаг 1 (#312) | правила объяснений `explain_rules.explain` | `deps_plan.rule_explanation`: правило владельца первым, затем подтверждённый перевод |
 | F5 шаг 2 (#322, 106) | правила владельца `fin_explain_rules`, готовые объяснения `fin_explanations` | `deps_plan.owner_rules`; без шага 2 — правил нет, объяснение по правилу не находится |
 | H2 (104, feat/h2-*) | широкий промпт `agent_runtime.prompt` | `deps.prompt_runtime`; без H2 `agent.build_messages` держит тот же порядок блоков |
-| V1 | `/context/transaction`, `/context/event` brain-search | `deps_io.vera_post`, `vera_configured` (нужен `INTERNAL_SECRET`) |
 | D1 | финансовые входящие `reaction=to_finance` | `deps_io.finance_inbox` (по курсору id), `inbox_count`; `inbox_items` — копия KV, Финансист её не пишет |
 
 Общие помощники: `deps.has_table`, `module`, `naive`, `rows`. Личный контур — `refs` из
@@ -55,17 +54,35 @@
 модель зовётся снова, только если появился новый кандидат. Сбой — попытка записана; после
 `MAX_ATTEMPTS` курсор идёт дальше, одна операция не держит голову очереди.
 
+## Что уходит Брокеру
+
+Событие разбора и ответы инструментов сериализуются в запрос модели, поэтому модель видит только
+минимальные структурированные поля (`minimal.py`): у операции — `tx_fields` (сумма, валюта, дата, счёт,
+метка контрагента банка, есть ли чек), у чека — `event_fields` (id события, сумма, валюта, дата, источник,
+связан ли), у платежа плана — `plan_fields`, у обязательства — `obligation_fields`. Текста переписки,
+выдержек чеков, описания операции и условий обязательства словами в запросе нет. Контекст Веры
+(`/context/*`, поиск) модели не отдаётся.
+
+События — только связанные с текущей операцией разбора (`Ctx.tx_id`) и из личного контура: уже
+связанные чеки и кандидаты `money_near`. Запрос любого другого события — `{"error": "not_linked"}` без
+данных (`NotLinked`). Тест `tests/unit/test_financier_broker_payload.py` перехватывает исходящий запрос к
+Брокеру на синтетике с закладками в тексте и проверяет, что ни одна закладка в него не попала.
+
+**Решение владельца до `FINANCIER=on`:** разрешённый поставщик и модель (сейчас Брокер выбирает по
+capability: днём `chat:fast`, ночью `chat:smart`; очереди `agent.financier` / `.deep` — после `ROUTE_QUEUES`)
+и потолок расходов на Финансиста в сутки. Пока решения нет, флаг остаётся выключенным.
+
 ## Инструменты модели
 
 `tools.TOOLS` — `Tool` с именем, описанием и параметрами; `tools.catalog` отдаёт их модели,
 `tools.call(name, args, Ctx)` выполняет (`tools.plain` — ответ в JSON; ошибка — только тип исключения).
-Чтение: `tx.search`, `tx.get`, `balances.get`, `fx.rate`, `vera.money_near`, `vera.context_transaction`,
-`vera.context_event`, `vera.entity` (пока недоступен — H1), `obligation.find`, `plan.open`, `forecast.compute`
-(`forecast.compute` — приход, расход и сальдо по валютам плюс итог в USD).
-Предложения: `suggest.plan_paid`, `suggest.link_event`, `suggest.explanation`, `suggest.obligation`,
-`owner.ask`. Контур проверяется в момент записи предложения (`OutOfScope`): операция — из `refs`, платёж —
-из открытого плана, событие — из кандидатов `money_near` этой операции. Объяснение не предлагается, если
-операцию уже объясняет правило владельца или F5.
+Чтение: `tx.get`, `tx.search`, `balances.get`, `fx.rate`, `vera.receipts` (`tools.receipts` — чеки текущей
+операции), `vera.event` (одно событие-чек текущей операции), `obligation.find`, `plan.open`,
+`forecast.compute` (`forecast.compute` — приход, расход и сальдо по валютам плюс итог в USD).
+Предложения — всегда о текущей операции: `suggest.plan_paid`, `suggest.link_event`, `suggest.explanation`,
+`owner.ask`; и `suggest.obligation`. Контур проверяется в момент записи предложения (`OutOfScope`):
+операция — из `refs`, платёж — из открытого плана, событие — из чеков текущей операции. Объяснение не
+предлагается, если операцию уже объясняет правило владельца или F5.
 
 Цикл модели — `agent.run`: ответ JSON `{"tool", "args"}` или `{"done"}`, не больше `MAX_STEPS` шагов;
 результат — `AgentResult`.
@@ -98,5 +115,6 @@
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
 
 Тесты: `tests/unit/test_financier_matching.py`, `test_financier_deps.py`, `test_financier_suggestions.py`,
-`test_financier_tools.py`, `test_financier_passes.py`, `test_financier_card.py`; PostgreSQL —
+`test_financier_tools.py`, `test_financier_passes.py`, `test_financier_card.py`,
+`test_financier_broker_payload.py`; PostgreSQL —
 `tests/integration/test_financier_runs_migration_pg.py`.

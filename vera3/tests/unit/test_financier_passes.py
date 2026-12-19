@@ -120,9 +120,9 @@ async def test_runs_without_journal_are_unavailable(sqlite_db):
 async def test_model_once_per_input_and_only_suggestion_tools(sqlite_db, monkeypatch):
     await _sim(sqlite_db, monkeypatch)
     replies = itertools.cycle([
-        {"tool": "tx.get", "args": {"tx_id": 2}},
+        {"tool": "tx.get", "args": {}},
         {"tool": "plan.mark_paid", "args": {"item_id": 31, "tx_id": 2}},
-        {"tool": "suggest.explanation", "args": {"tx_id": 2, "explanation": "Подписка Netflix", "confidence": 0.9}},
+        {"tool": "suggest.explanation", "args": {"explanation": "Подписка Netflix", "confidence": 0.9}},
         {"done": {"summary": "предложено", "sources": ["tx.get"]}},
     ])
     seen = []

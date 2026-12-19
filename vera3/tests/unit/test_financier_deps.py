@@ -2,7 +2,6 @@
 from datetime import timedelta
 from decimal import Decimal
 
-import httpx
 import pytest
 from dashboard.console.financier import deps, deps_io, deps_ledger, deps_plan
 from dashboard.console.financier.deps import NOT_YET, Unavailable
@@ -26,7 +25,6 @@ pytestmark = pytest.mark.asyncio
 
 
 async def test_everything_unavailable_without_tables_and_modules(sqlite_db, monkeypatch):
-    monkeypatch.delenv("INTERNAL_SECRET", raising=False)
     await drop(sqlite_db, "fin_transactions", "fin_balances", "fx_rates", "event_money", "fin_plan_items")
     install(monkeypatch)
     assert await deps_ledger.transactions(REFS) == Unavailable("F1")
@@ -37,7 +35,7 @@ async def test_everything_unavailable_without_tables_and_modules(sqlite_db, monk
         assert await call == Unavailable("F7")
     assert await deps_plan.rule_explanation({"id": 1}) == Unavailable("F5")
     assert Unavailable("F7").as_dict() == {"available": False, "dep": "F7", "reason": NOT_YET}
-    assert await deps_io.vera_post("/context/event", {}) == Unavailable("V1", "INTERNAL_SECRET не задан")
+    assert await deps.linked_receipts(1) == Unavailable("V2")
     assert deps.module("vera_shared.no_such_module") is None
 
 
@@ -65,6 +63,9 @@ async def test_money_near_skips_hidden_claimed_and_rejected_receipts(sqlite_db):
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (5, 79, 'receipt_rejected', NULL, 'owner:rejected')")
     assert await deps.money_near(Decimal("20"), "USD", NOW, tx_id=5) == []  # владелец отклонил эту пару
     assert len(await deps.money_near(Decimal("20"), "USD", NOW, tx_id=2)) == 1
+    assert [e["event_id"] for e in await deps.linked_receipts(5)] == [77]  # 79 — отказ, не связь
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (5, 78, 'receipt', 1, 'owner')")
+    assert [e["event_id"] for e in await deps.linked_receipts(5)] == [77]  # скрытое событие не отдаётся
 
 
 async def test_plan_through_f7_and_explanation_through_f5(sqlite_db, monkeypatch):
@@ -91,25 +92,3 @@ async def test_inbox_reads_by_cursor(sqlite_db):
     assert [i["id"] for i in await deps_io.finance_inbox()] == [1, 3]
     assert [i["id"] for i in await deps_io.finance_inbox(after_id=1)] == [3]
     assert await deps_io.inbox_count() == 2
-
-
-async def test_vera_post(monkeypatch):
-    monkeypatch.setenv("INTERNAL_SECRET", "test-secret")
-    seen = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["secret"] = request.headers["X-Internal-Secret"]
-        return httpx.Response(200, json={"candidates": []}) if request.url.path == "/ok" else httpx.Response(500)
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    assert deps_io.vera_configured()
-    assert await deps_io.vera_post("/ok", {}) == {"candidates": []}
-    assert seen["secret"] == "test-secret"
-    assert await deps_io.vera_post("/bad", {}) == Unavailable("V1", "HTTP 500")
-
-    def broken(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down")
-
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(broken), **kw))
-    assert await deps_io.vera_post("/ok", {}) == Unavailable("V1", "ConnectError")
