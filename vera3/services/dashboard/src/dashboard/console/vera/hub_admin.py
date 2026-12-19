@@ -1,0 +1,162 @@
+"""Хаб MCP: запись апстримов и агентов. Токен показывается один раз, секреты апстрима не читаются."""
+from __future__ import annotations
+
+from typing import Annotated, Any
+from urllib.parse import urlsplit, urlunsplit
+
+from fastapi import HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.hub.names import PROJECTS, HubNameError
+from vera_shared.hub.repo_agents import (
+    create_agent,
+    list_agents,
+    rotate_agent,
+    update_agent,
+)
+from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
+from vera_shared.hub.secrets import HubKeyMissing
+
+from dashboard.console.vera.gate import WRITE, section_router
+from dashboard.hub_forms import grants_from_form, upstream_from_form
+
+router = section_router()
+_Id = Annotated[int, Field(ge=1, le=2**63 - 1)]
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+class UpstreamBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: _Id | None = None
+    project: str = Field(max_length=16)
+    slug: str = Field(max_length=16)
+    title: str = Field(default="", max_length=128)
+    transport: str = Field(default="http", max_length=8)
+    url: str = Field(default="", max_length=2000)
+    command: str | None = Field(default=None, max_length=2000)
+    auth_kind: str = Field(default="none", max_length=8)
+    auth_header: str | None = Field(default=None, max_length=64)
+    enabled: bool = True
+    hint: str | None = Field(default=None, max_length=2000)
+    timeout_s: int = Field(default=30, ge=1, le=120)
+    max_concurrency: int = Field(default=4, ge=1, le=16)
+    secret: str = ""
+    clear_secret: bool = False
+
+
+class AgentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: _Id | None = None
+    name: str = Field(default="", max_length=32)
+    allow: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=200)
+    enabled: bool = True
+    note: str | None = Field(default=None, max_length=500)
+
+
+class RotateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: _Id
+
+
+def _public_url(url: str) -> str:
+    """Адрес без логина, пароля и параметров запроса: в ответ и на экран они не попадают."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", "")) if host else ""
+
+
+BAD_FIELDS = "Проверьте поля: имя, права и параметры сервера заданы неверно"
+NOT_FOUND = "Запись не найдена"
+KEEP = ("command", "auth_header", "hint")
+
+
+def _fields(body: UpstreamBody, stored: Any | None) -> dict[str, Any]:
+    """Поля, которых экран не показывает (команда, заголовок, подсказка), при правке остаются прежними."""
+    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled"})
+    old = {"command": "\n".join(stored.command or []) if stored else "",
+           "auth_header": stored.auth_header if stored else "", "hint": stored.hint if stored else ""}
+    for key in KEEP:
+        if data[key] is None:
+            data[key] = old[key]
+    return {**data, "enabled": "on" if body.enabled else ""}
+
+
+async def _stored(upstream_id: int | None) -> Any | None:
+    if upstream_id is None:
+        return None
+    found = next((u for u in await list_upstreams() if u.id == upstream_id), None)
+    if found is None:
+        raise LookupError(f"upstream {upstream_id} not found")
+    return found
+
+
+def _keep_stored(spec: Any, stored: Any) -> None:
+    """Правка не затирает то, чего нет на экране: каталог хаба и адрес с параметрами."""
+    spec.category_id, spec.summary = stored.category_id, stored.summary
+    spec.direct_for, spec.cache_ttl_s = list(stored.direct_for or []), stored.cache_ttl_s
+    if spec.url == _public_url(stored.url):
+        spec.url = stored.url
+
+
+@router.get("/hub/admin")
+async def vera_hub_admin() -> dict[str, Any]:
+    """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
+    в ответе лишь признак «задано»; у апстрима признак секрета, у агента начало токена."""
+    return {"projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
+            "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
+                           "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
+                           "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
+                           "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
+                           "enabled": u.enabled, "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
+                          for u in await list_upstreams()],
+            "agents": [{"id": a.id, "name": a.name, "token_prefix": a.token_prefix, "allow": list(a.allow or []),
+                        "enabled": a.enabled, "has_note": bool(a.note)} for a in await list_agents()]}
+
+
+@router.post("/hub/upstream", dependencies=WRITE)
+async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
+    if len(body.secret) > 2000:
+        raise HTTPException(422, "Секрет слишком длинный")
+    try:
+        stored = await _stored(body.id)
+        spec = upstream_from_form(_fields(body, stored))
+        if stored is not None:
+            _keep_stored(spec, stored)
+        await save_upstream(spec, body.id, secret=body.secret.strip() or None,
+                            clear_secret=body.clear_secret)
+    except HubKeyMissing as error:
+        raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
+    except LookupError as error:
+        raise HTTPException(404, NOT_FOUND) from error
+    except HubNameError as error:
+        raise HTTPException(422, BAD_FIELDS) from error
+    return {"ok": True}
+
+
+@router.post("/hub/agent", dependencies=WRITE)
+async def vera_hub_agent(body: AgentBody, response: Response) -> dict[str, Any]:
+    response.headers.update(NO_STORE)
+    grants = grants_from_form(body.allow)
+    if "*" in grants:
+        raise HTTPException(422, "Право на все серверы здесь не выдаётся: укажите проект или проект/сервер")
+    try:
+        if body.id is None:
+            return {"ok": True, "token": await create_agent(body.name.strip(), grants, body.note or "")}
+        agent = next((a for a in await list_agents() if a.id == body.id), None)
+        if agent is None:
+            raise LookupError(f"agent {body.id} not found")
+        await update_agent(body.id, grants, body.enabled, agent.note if body.note is None else body.note)
+    except LookupError as error:
+        raise HTTPException(404, NOT_FOUND) from error
+    except HubNameError as error:
+        raise HTTPException(422, BAD_FIELDS) from error
+    return {"ok": True}
+
+
+@router.post("/hub/agent/rotate", dependencies=WRITE)
+async def vera_hub_rotate(body: RotateBody, response: Response) -> dict[str, Any]:
+    response.headers.update(NO_STORE)
+    try:
+        return {"ok": True, "token": await rotate_agent(body.id)}
+    except LookupError as error:
+        raise HTTPException(404, "Агент не найден") from error
