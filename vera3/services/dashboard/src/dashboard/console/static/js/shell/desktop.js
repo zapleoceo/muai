@@ -3,7 +3,7 @@ import { api, h, icon, usd } from "../../studio/ui.js";
 import { spending } from "../../studio/owner-usage.js";
 import { openSpending } from "../../studio/broker-usage.js";
 import { patchChildren } from "../patch.js";
-import { daySla, overviewData } from "../store.js";
+import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { when } from "../format.js";
 import { homeView } from "../views/home.js";
@@ -47,6 +47,7 @@ const STATE = {
   enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
   sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
 };
+const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
 const online = (r, now) => ["ready","busy"].includes(r.status)
   && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
@@ -86,7 +87,8 @@ export function widgets(ctx, open) {
   const cost = metric(scope, "broker", () => openSpending(ctx));
   const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
   const people = metric("Исполнители", "team", () => ctx.open("team", "people"));
-  const health = metric("Здоровье", "links", () => ctx.open("sources"));
+  const health = metric("Коннекторы", "links", () => showDown());
+  const downList = h("ul", { class: "bare desk-down", "aria-label": "Неработающие коннекторы", hidden: true });
   const names = h("section", { class:"present", "aria-label":"Исполнители по аккаунтам" });
   const groups = h("div", {class:"desk-accounts"});
   names.append(h("h2", {}, "Исполнители по аккаунтам"), groups);
@@ -97,13 +99,24 @@ export function widgets(ctx, open) {
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, names, queue);
   root.append(h("div", { class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node), feed, side));
+    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node, downList), feed, side));
 
   let version = 0;
   let lastStats = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
+  let down = [];
+  function downRows() {
+    // Тексты ошибок приходят уже без адресов и ответов провайдера (hub/status.public_error).
+    patchChildren(downList, down.map(c => h("li", { "data-key": c.id }, h("b", {}, c.title), " · ",
+      STATE_WORD[c.state] || c.state, c.error ? " — " + c.error : "")), true);
+  }
+  function showDown() {
+    downList.hidden = !downList.hidden || !down.length;
+    health.node.setAttribute("aria-expanded", String(!downList.hidden));
+    if (!downList.hidden) downRows();
+  }
   function services() {
     const current = ++serviceVersion;
     spending(ctx).then(([area, today, month]) => {
@@ -112,17 +125,17 @@ export function widgets(ctx, open) {
       if (![today, month].some(Number.isFinite)) return cost.fail();
       cost.set(usd(today), "Сегодня UTC · " + usd(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
-    ctx.load("studio/runtime").then(({ sources, paused }) => {
+    hubData().then(status => {
       if (current !== serviceVersion) return;
-      const bad = sources.filter(s => !s.connected || s.broken);
-      const ok = sources.length - bad.length;
-      health.set(sources.length ? ok + " из " + sources.length : "—",
-        paused ? "Сбор на паузе" : bad.length ? "Не работают: " + bad.map(s => s.title).join(", ")
-          : "Все источники Веры работают",
-        paused || bad.length ? "warn" : "", sources.length ? 100 * ok / sources.length : null);
-      health.node.title = bad.map(s => s.title + " — " + (s.broken ? "сбой" : "не подключён")
-        + (s.how ? ": " + s.how : "")).join("\n");
-    }).catch(() => { if (current === serviceVersion) health.fail(); });
+      down = status.categories.flatMap(group => group.connectors).filter(c => c.state !== "ok");
+      health.set(status.total ? status.ok + " из " + status.total : "—",
+        !status.total ? "Коннекторов нет" : down.length ? "Не работают: " + down.map(c => c.title).join(", ")
+          : "Все коннекторы работают",
+        down.length ? "warn" : "", status.total ? 100 * status.ok / status.total : null);
+      health.node.title = down.length ? "Нажмите, чтобы увидеть список" : "";
+      if (!down.length) downList.hidden = true;
+      else if (!downList.hidden) downRows();
+    }).catch(() => { if (current === serviceVersion) { down = []; health.fail(); } });
   }
   function roster(data) {
     const entries = data.registrations || [];

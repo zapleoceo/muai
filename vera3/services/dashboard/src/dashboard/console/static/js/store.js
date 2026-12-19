@@ -255,6 +255,8 @@ function read(key, load) {
 export const invalidate = () => reads.clear();
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
+export const stuckData = () => read("stuck", api.stuck);
+export const hubData = () => read("hub", api.hubStatus);
 export const daySla = () => read("sla", () => api.sla(1));
 
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
