@@ -72,7 +72,7 @@ async def mark_expected(item_id: int, body: dict) -> dict:
     try:
         made = await owner_actions.mark_expected(item_id, **_action_fields(body), recorded_by="owner")
     except LookupError:
-        raise HTTPException(404, "Нет такого входящего")
+        raise HTTPException(404, "Нет такого входящего") from None
     return {"owner_action_id": made.id}
 
 
