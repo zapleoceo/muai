@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain
 from vera_shared.finance.scope import POSTING_KINDS
 
 LOOKBACK_LIMIT = 500
+RefsProvider = Callable[[], Awaitable[set[str]]]
 
 
 def enabled() -> bool:
@@ -82,27 +84,40 @@ async def visible_explanations(tx_ids: list[int], refs: set[str]) -> dict[int, d
                       "linked_tx_id": r.linked_tx_id if r.linked_tx_id in inside else None} for r in rows}
 
 
-async def _save(tx_id: int, found: Explained) -> bool:
-    """Первое объяснение остаётся: повтор прохода ничего не меняет. True — запись создана."""
+async def _save(tx_id: int, found: Explained, refs: set[str]) -> bool:
+    """Первое объяснение остаётся: повтор прохода ничего не меняет. True — запись создана.
+
+    Контур проверяется в самой вставке (INSERT … SELECT): если счёт операции или связанной операции уже вне
+    `refs`, запись не создаётся — отзыв между чтением и записью новое объяснение не оставляет.
+    """
+    if not refs:
+        return False
+    stmt = text(
+        "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id)"
+        " SELECT t.id, 'explained', :e, :by, :r, :c, :l FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+        " WHERE t.id = :t AND a.provider_ref IN :refs"
+        " AND (CAST(:l AS BIGINT) IS NULL OR EXISTS (SELECT 1 FROM fin_transactions lt JOIN fin_accounts la"
+        " ON la.id = lt.account_id WHERE lt.id = :l AND la.provider_ref IN :refs))"
+        " ON CONFLICT (tx_id) DO NOTHING"
+    ).bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
-        result = await s.execute(text(
-            "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id)"
-            " VALUES (:t, 'explained', :e, :by, :r, :c, :l) ON CONFLICT (tx_id) DO NOTHING"),
-            {"t": tx_id, "e": found.explanation, "by": found.explained_by, "r": found.rule, "c": found.confidence,
-             "l": found.linked_tx_id})
+        result = await s.execute(stmt, {"t": tx_id, "e": found.explanation, "by": found.explained_by, "r": found.rule,
+                                        "c": found.confidence, "l": found.linked_tx_id, "refs": sorted(refs)})
         await s.commit()
     return bool(result.rowcount)
 
 
-async def run_rules(refs: set[str], limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset()) -> int:
+async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset()) -> int:
     """Правила по ещё не объяснённым проводкам личного контура. Возвращает число новых объяснений.
 
-    `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
+    `refs` — функция, отдающая текущий контур (`dashboard…finance.scope.confirmed_refs`): читается в начале и
+    заново перед каждой записью. `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
     объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
-    if not refs:
+    start = await refs()
+    if not start:
         return 0
     kinds = ", ".join(f"'{k}'" for k in POSTING_KINDS)
     cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description"
@@ -113,16 +128,16 @@ async def run_rules(refs: set[str], limit: int = 100, confirmed: frozenset[froze
         todo = (await s.execute(
             text(f"SELECT {cols} {base} AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id)"
                  " ORDER BY t.at DESC LIMIT :limit").columns(**columns).bindparams(bindparam("refs", expanding=True)),
-            {"refs": sorted(refs), "limit": limit})).all()
+            {"refs": sorted(start), "limit": limit})).all()
         pool = (await s.execute(
             text(f"SELECT {cols} {base} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
-            .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(refs), "cap": LOOKBACK_LIMIT})).all()
+            .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(start), "cap": LOOKBACK_LIMIT})).all()
     others = [_tx(r) for r in pool]
     owner_rules = await rules()
     created = 0
     for row in todo:
         found = explain(_tx(row), others, owner_rules, confirmed)
-        if found and await _save(row.id, found):
+        if found and await _save(row.id, found, await refs()):  # контур перечитывается перед каждой записью
             created += 1
     return created
 
