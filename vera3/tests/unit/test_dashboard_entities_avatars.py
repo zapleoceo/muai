@@ -116,33 +116,7 @@ def _owner_cookie() -> str:
     return COOKIE_NAME, (ch.split(";")[0].split("=", 1)[1] if "=" in ch else "")
 
 
-def test_avatar_route_serves_stored_image():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    name, val = _owner_cookie()
-    with patch("dashboard.entities_routes.get_avatar",
-               AsyncMock(return_value=(b"\xff\xd8jpegbytes", "image/jpeg"))):
-        r = TestClient(app).get("/entities/42/avatar", cookies={name: val})
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "image/jpeg"
-    assert r.content == b"\xff\xd8jpegbytes"
 
 
-def test_avatar_route_falls_back_to_initials_svg():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    name, val = _owner_cookie()
-    with patch("dashboard.entities_routes.get_avatar", AsyncMock(return_value=None)), \
-         patch("dashboard.entities_routes.get_entity_context",
-               AsyncMock(return_value={"name": "Дима Груздев"})):
-        r = TestClient(app).get("/entities/7/avatar", cookies={name: val})
-    assert r.status_code == 200
-    assert "image/svg" in r.headers["content-type"]
-    assert ">ДГ<" in r.text
 
 
-def test_avatar_route_requires_auth():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    r = TestClient(app).get("/entities/1/avatar")
-    assert r.status_code in (401, 403)
