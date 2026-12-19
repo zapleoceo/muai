@@ -1667,6 +1667,36 @@ $RUN --apply                  # все ящики; ~18 тыс. писем ≈ 15
 
 Перед дозаполнением накатить миграцию 097 (индексы цепочки и чата WhatsApp).
 
+## Денежные факты и текст вложений (миграция 098, V2, 19.12.2026)
+
+Описание и код — `event-money.md`. Только личные события (`VERA_FINANCE_SOURCES`), LLM
+не вызывается, кроме vision для картинок WhatsApp (через Брокер, пауза 1 с).
+
+Порядок на проде, каждый шаг — после проверки предыдущего:
+
+1. Резервная копия: `pg_dump` в буфер сервера, проверка `pg_restore --list` (бэкап забирает NAS).
+2. Миграция: `scripts/apply_migration.sh infra/migrations/098_event_money.sql`
+   (создаёт таблицу и индекс, данные не трогает). Откат — `DROP TABLE event_money`.
+3. Выкат образов `ingestor-gmail`, `media-worker`, `brain-search`; в `media-worker` нужны
+   `WA_SOCKET`, том `wa_control` и `VERA_FINANCE_SOURCES` (compose уже содержит).
+4. Дозаполнение (одно за раз; второе вернёт «занято», код 2):
+
+```bash
+cd /var/www/vera3/infra
+G="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail python /scripts"
+$G/gmail_attachment_backfill.py --dry-run --limit 20      # счётчики, БД не пишет
+$G/gmail_attachment_backfill.py --apply                   # письма с вложениями за 12 мес
+docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts media-worker \
+  python -m media_worker.wa_media_run --apply             # документы и картинки WhatsApp
+docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail \
+  python /scripts/event_money_backfill.py --apply         # суммы по всему готовому тексту
+```
+
+Повтор безопасен: `attachments_done`/`media_text` и `ON CONFLICT DO NOTHING` не дают удвоить
+текст или строки. Не запускать вместе с `gmail_thread_backfill.py` (общий лок). Проверка:
+`SELECT origin, count(*) FROM event_money GROUP BY 1;` и запрос
+`/context/transaction` по известной сумме.
+
 ## Переразбор старых писем Jira по diff-разметке (`reingest_jira_diff.py`)
 
 Зачем: до 2026-10-09 письма об изменении описания задач Jira сохранялись из `text/plain`, где

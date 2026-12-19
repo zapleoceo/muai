@@ -3,7 +3,7 @@
 Граница — то же правило, что у Финансов пульта (`vera_shared.money.finance_scope`):
 проект personal и точные пары (источник, аккаунт) из `VERA_FINANCE_SOURCES`. Пустой
 список — кандидатов нет, как Финансы при пустом списке выключены.
-Регулярка в базе только отсекает строки без нужного числа (окно дат идёт по индексу
+`event_money` (098) — индекс по сумме; регулярка в базе только отсекает строки без нужного числа (окно дат идёт по индексу
 `ix_events_occurred_at`); сумму и валюту проверяет `tx_match` по тексту.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.money.finance_scope import PERSONAL_PROJECT, finance_scope
@@ -51,16 +52,30 @@ def _pairs_sql(pairs: list[tuple[str, str]]) -> tuple[str, dict[str, Any]]:
 
 async def rows_with_amount(s: AsyncSession, amount: Decimal, start: datetime,
                            end: datetime) -> list[Row]:
+    """Кандидаты: события с этой суммой в `event_money` (индекс) и по тексту (запас).
+
+    `event_money` отдаёт то, что нашли бэкфилл и вложения (в том числе в PDF и чеках),
+    регулярка по тексту добирает суммы без валюты и свежие события до ночного прогона.
+    Таблицы до миграции 098 нет — тогда работает одна регулярка.
+    """
     pairs = sorted(finance_scope())
     if not pairs:
         return []
     scope_sql, params = _pairs_sql(pairs)
-    sql = text(
-        "SELECT id, source, occurred_at, content_text, metadata->>'author_label' AS author "
-        "FROM events WHERE occurred_at >= :start AND occurred_at < :end "
-        f"AND project = :project AND {scope_sql} AND {NOT_HIDDEN_SQL} "
-        "AND content_text ~ :rx ORDER BY occurred_at LIMIT :lim")
+    base = ("SELECT id, source, occurred_at, content_text, metadata->>'author_label' AS author "
+            "FROM events WHERE occurred_at >= :start AND occurred_at < :end "
+            f"AND project = :project AND {scope_sql} AND {NOT_HIDDEN_SQL} ")
     params.update(start=start, end=end, project=PERSONAL_PROJECT, lim=ROW_LIMIT,
-                  rx=f"(^|[^0-9]){integer_pattern(amount)}([^0-9]|$)")
-    res = await s.execute(sql, params)
-    return [Row(*r) for r in res]
+                  rx=f"(^|[^0-9]){integer_pattern(amount)}([^0-9]|$)", amount=amount)
+    by_text = text(base + "AND content_text ~ :rx ORDER BY occurred_at LIMIT :lim")
+    by_money = text(
+        base + "AND id IN (SELECT event_id FROM event_money WHERE amount = :amount "
+        "AND occurred_at >= :start AND occurred_at < :end) ORDER BY occurred_at LIMIT :lim")
+    rows: dict[int, Row] = {}
+    try:
+        async with s.begin_nested():
+            rows.update({r[0]: Row(*r) for r in await s.execute(by_money, params)})
+    except ProgrammingError:  # event_money ещё не создана
+        pass
+    rows.update({r[0]: Row(*r) for r in await s.execute(by_text, params)})
+    return sorted(rows.values(), key=lambda r: r.occurred_at)[:ROW_LIMIT]

@@ -1,0 +1,83 @@
+"""Денежные факты событий (V2): извлечение, текст вложений, запись, разбор вложений Gmail."""
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+from ingestor_gmail.attachments import apply_blocks, attachment_parts
+from sqlalchemy import func, select
+from vera_shared.attachment_text import attachment_block, attachment_text, is_readable
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_money import EventMoneyRow
+from vera_shared.money.fact_store import save_facts
+from vera_shared.money.facts import extract_facts
+
+AT = datetime(2026, 12, 1, 10, 0)
+
+
+def test_facts_amount_currency_and_origin():
+    body = ("Author: A [counterparty]\nFrom: a@x\n---\nОплатил $1,500 за проект.\n"
+            "--- attachment: invoice.pdf ---\nTotal 2 300 грн\n"
+            "--- recognized photo ---\nЧек: 250000₫")
+    got = {(f.amount, f.currency, f.origin) for f in extract_facts(body)}
+    assert got == {(Decimal("1500.00"), "USD", "text"), (Decimal("2300.00"), "UAH", "attachment"),
+                   (Decimal("250000.00"), "VND", "media")}
+
+
+def test_facts_header_ignored_dedup_and_excerpt_masks_card():
+    body = "Subject: $99\n---\nперевод 100 usd, ещё раз 100 USD, карта 4111 1111 1111 1111"
+    facts = extract_facts(body)
+    assert [(f.amount, f.currency) for f in facts] == [(Decimal("100.00"), "USD")]
+    assert extract_facts("") == [] and extract_facts("без сумм") == []
+
+
+def test_attachment_text_formats():
+    assert attachment_text("a.txt", "text/plain", "Итого: 10 USD\n\n".encode()) == "Итого: 10 USD"
+    assert attachment_text("p.html", "text/html", b"<style>x{}</style><b>Pay 5 EUR</b>") == "Pay 5 EUR"
+    assert attachment_text("bad.pdf", "application/pdf", b"not a pdf") is None
+    assert attachment_text("a.zip", "application/zip", b"PK") is None
+    assert attachment_text("big.txt", "text/plain", b"x" * (9 * 1024 * 1024)) is None
+    assert attachment_block("a\nb.txt", "t") == "\n--- attachment: a b.txt ---\nt"
+
+
+def test_is_readable_decides_before_download():
+    assert is_readable("a.PDF", "", 100) and is_readable("x", "text/csv", None)
+    assert not is_readable("a.pdf", "application/pdf", 20 * 1024 * 1024)
+    assert not is_readable("photo.jpg", "image/jpeg", 10)
+
+
+def test_gmail_attachment_parts_and_apply_blocks():
+    payload = {"mimeType": "multipart/mixed", "body": {}, "parts": [
+        {"mimeType": "text/plain", "filename": "", "body": {"data": "eA"}},
+        {"mimeType": "application/pdf", "filename": "inv.pdf", "body": {"attachmentId": "A1", "size": 5}},
+        {"mimeType": "multipart/related", "body": {}, "parts": [
+            {"mimeType": "image/png", "filename": "s.png", "body": {"attachmentId": "A2"}}]}]}
+    parts = attachment_parts(payload)
+    assert [(p.name, p.attachment_id, p.size) for p in parts] == [
+        ("inv.pdf", "A1", 5), ("s.png", "A2", None)]
+    spec = {"content_text": "x", "metadata_": {}}
+    apply_blocks(spec, "\n--- attachment: inv.pdf ---\nT", ["inv.pdf"])
+    assert spec["content_text"].endswith("T") and spec["metadata_"] == {
+        "attachments_done": True, "attachment_names": ["inv.pdf"]}
+
+
+@pytest.mark.asyncio
+async def test_save_facts_is_idempotent(sqlite_db):
+    async with sqlite_db() as s:
+        ev = EventRow(source="gmail", source_event_id="e1", content_text="x", occurred_at=AT)
+        s.add(ev)
+        await s.flush()
+        facts = extract_facts("---\nОплата $10 и 20 EUR")
+        assert await save_facts(s, ev.id, AT, facts) == 2
+        assert await save_facts(s, ev.id, AT, facts) == 0
+        await s.commit()
+        assert (await s.execute(select(func.count()).select_from(EventMoneyRow))).scalar() == 2
+
+
+def test_migration_098_shape():
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[2] / "infra/migrations/098_event_money.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS event_money" in sql
+    assert "CREATE INDEX IF NOT EXISTS ix_event_money_amount_time" in sql
+    assert "uq_event_money" in sql and "ON DELETE CASCADE" in sql
