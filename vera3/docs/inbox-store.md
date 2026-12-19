@@ -93,3 +93,20 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 собирает ключ диалога из `chat_id` / `thread_id` / `meeting_id` /
 `session_id`). `FinanceSource` (F4) и `SystemSource` добавятся отдельными
 реализациями; диспетчер от них не зависит.
+
+## FinanceSource (F4)
+`vera_shared.inbox.finance_source.FinanceSource(refs)` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
+`deposit`, `withdrawal`) за двое суток по счетам личного контура. Контур один с обзором Финансов:
+`vera_shared.finance.scope.confirmed_refs` — Mono из документа `finance_mono/self` и Bybit только для текущего ключа
+(`bybit:<область>`), отбор по `fin_accounts.provider_ref`; `dashboard.console.finance.scope.confirmed_refs` подставляет
+текущий ключ. Нет ключа — нет Bybit. `finance_intake.run_once(source)` кладёт операции в `inbox_items`
+(`source_kind=transaction`, `source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`:
+повтор ничего не создаёт и не перетирает решение диспетчера; финансовые таблицы не пишутся. Воркер
+`console/inbox/finance_worker.py` раз в минуту, только при `FINANCE_INBOX=on` (по умолчанию `off`; на показе неверное
+значение = `off`). Лента показывает строки `tx:<id>` (источник `finance`, плитка «Финансы») с действием «Транзакция»;
+текст читается из Финансов при показе (`finance_source.visible`): снят счёт из контура или ключ — строка пропадает.
+Строки идут в общую страницу вместе с сообщениями, курсор считается по всем. Откат: `FINANCE_INBOX=off` и
+`finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт только число операций.
+Функции репозитория: `inbox.repo.last_cursor` (наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
+Тесты: `tests/unit/test_inbox_finance.py`.
+Функции контура: `finance.scope.mono_docs` (документы `finance_mono` для подсчёта ссылок), `finance.scope.confirmed_refs`.
