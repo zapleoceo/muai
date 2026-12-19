@@ -14,6 +14,10 @@
 
 `console/broker_queues.py` (`router`) — тонкий фасад только для сессии владельца, как `broker_management`: ключ управления остаётся на сервере (`BROKER_MANAGEMENT_KEY`, нужны области `queues:read` и `queues:write`), изменяющие запросы проверяют `Origin`. Обработчики `queues` (список), `queue_stats`, `queue_draft`, `queue_check`, `queue_activate`, `queue_rollback`. Пути под `/console/api/studio/broker/queues`: список, `{name}/stats`, `{name}/versions` (черновик), `{name}/versions/{v}/check`, `…/activate`, `{name}/rollback`. Проверку правил делает Брокер: список нарушений приходит владельцу одной строкой («Очередь не прошла проверку: …»); иные ошибки — обычным текстом без внутренних деталей.
 
+## Права
+
+Фасад пульта умеет только GET и POST и только по путям `/management/queues*` Брокера (тест `test_pult_reaches_only_queue_endpoints`): проекты, лимиты и расходы ему не доступны. Просмотр и проверка идут по `queues:read`, изменения — по `queues:write`; пока `queues:write` не выдана, пульт только смотрит и проверяет.
+
 ## Порядок выката
 
 Сначала AIbroker (код управления), затем добавить `queues:read,queues:write` в `CONSOLE_MANAGEMENT_SCOPES` Брокера, затем пульт. Миграций нет: версии и журнал (`audit_log`, действия `queue.draft|activate|rollback|check`) используют таблицы 039–040 и существующий журнал. Очереди сами работают только при `ROUTE_QUEUES_ENABLED=on` на Брокере.

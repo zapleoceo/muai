@@ -92,3 +92,27 @@ async def test_not_configured(sqlite_db, monkeypatch):
     monkeypatch.setenv("BROKER_URL", "https://aib.zapleo.com")
     async with client(console_app()) as owner:
         assert (await owner.get(BASE)).status_code == 503
+
+
+async def test_pult_reaches_only_queue_endpoints(sqlite_db, broker):
+    """The facade's rights: GET/POST only, and every upstream call stays under /management/queues
+    (never projects, limits, usage, admin) whatever the owner types into a path."""
+    from dashboard.console import broker_queues
+
+    methods = {m for r in broker_queues.router.routes for m in r.methods}
+    assert methods == {"GET", "POST"}
+    async with client(console_app()) as owner:
+        for verb in ("patch", "put", "delete"):
+            assert (await getattr(owner, verb)(BASE + "/agent.t")).status_code in (404, 405)
+        for evil in ("..%2Fprojects", "%2e%2e/projects", "agent.t%2F..%2F..%2Fprojects", "A", "x" * 65):
+            reply = await owner.post(f"{BASE}/{evil}/versions", json=DRAFT)
+            assert reply.status_code in (404, 422), evil
+        await owner.get(BASE)
+        await owner.get(BASE + "/agent.t/stats?hours=6")
+        await owner.post(BASE + "/agent.t/versions", json=DRAFT)
+        await owner.post(BASE + "/agent.t/versions/1/check", json={})
+        await owner.post(BASE + "/agent.t/versions/1/activate", json={})
+        await owner.post(BASE + "/agent.t/rollback", json={})
+    assert broker["seen"], "no upstream call made"
+    assert all(r.url.path.startswith("/management/queues") for r in broker["seen"])
+    assert {r.method for r in broker["seen"]} == {"GET", "POST"}
