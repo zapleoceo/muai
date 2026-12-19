@@ -153,3 +153,28 @@ async def test_mismatch_reaches_owner_feed_match_does_not_alert(sqlite_db):
     assert shown["c2"] == ("security", "security_alert", "decided")
     assert shown["c1"][1] == "expected"
     assert [i.source_ref for i in await inbox_repo.recent() if i.reaction == "security_alert"] == ["c2"]
+
+
+@pytest.mark.parametrize("params", [
+    {"key_label": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7"},  # цельный секрет
+    {"key_suffix": "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"},
+    {"key_suffix": "ab"}, {"key_suffix": "ab 12"}, {"ip": "not-an-ip"}, {"ip": "999.1.1.1"},
+    {"device": "free text with spaces"},
+])
+async def test_value_formats_reject_secret_like_values(sqlite_db, params):
+    with pytest.raises(ValueError):
+        await oa.record(**{**KEY, "params": params}, source="duet")
+    assert await oa.recent() == []
+
+
+async def test_valid_values_are_stored_and_returned(sqlite_db):
+    made = await oa.record(**{**KEY, "params": {"ip": "203.0.113.7", "key_suffix": "ab12"}}, source="dot")
+    assert (await oa.recent())[0].params == made.params == {"ip": "203.0.113.7", "key_suffix": "ab12"}
+
+
+@pytest.mark.parametrize("change", [
+    {"system": "evil"}, {"action": "free text"}, {"account": "a b"}, {"account": ""},
+])
+async def test_identity_is_a_closed_set(sqlite_db, change):
+    with pytest.raises(ValueError):
+        await oa.record(**{**KEY, **change}, source="duet")

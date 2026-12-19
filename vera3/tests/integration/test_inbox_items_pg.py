@@ -162,7 +162,10 @@ async def test_migration_092_owner_actions_idempotent(pg_schema_reset):
     try:
         async with engine.begin() as db:
             await pg_schema_reset(db)
-        await conn.execute("DROP TABLE IF EXISTS owner_actions")
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
+        await conn.execute(_sql("090_inbox_items.sql"))
+        await conn.execute(_sql("091_inbox_items_mirror.sql"))
         await conn.execute(_sql("092_owner_actions.sql"))
         await conn.execute(_sql("092_owner_actions.sql"))
         await conn.execute(

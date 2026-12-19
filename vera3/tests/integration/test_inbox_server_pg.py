@@ -525,3 +525,74 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
         """)
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
+    """Доверенное письмо → живой маршрут → решение → inbox_items → то, что читает экран Входящих."""
+    from vera_shared.inbox import owner_actions
+    from vera_shared.inbox import repo as inbox_repo
+
+    url = _test_url()
+    monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await worker.configure(True)
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql",
+                     "092_owner_actions.sql"):
+            body = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        assert await jobs.activate()
+
+        async def model(*a, **kw):  # до модели доверенное письмо дойти не должно
+            raise AssertionError("security notice must be decided by the journal")
+
+        monkeypatch.setattr(dispatch, "decide", model)
+        await owner_actions.record(system="bybit", account="fixture", action="api_settings_changed",
+                                   source="duet")
+        meta = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        expected = (await _event("sec-ok", source="gmail", metadata_=meta))[0]["event_id"]
+        other = {**meta, "subject": "New login from a new device"}
+        alert = (await _event("sec-bad", source="gmail", metadata_=other))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.INPUT)
+
+        ok_receipt = await st.find(repo.RECEIPT, str(expected))
+        bad_receipt = await st.find(repo.RECEIPT, str(alert))
+        assert (ok_receipt["reaction"], ok_receipt["decision"]) == ("expected", "memory")
+        assert (bad_receipt["reaction"], bad_receipt["decision"]) == ("security_alert", "memory")
+        assert bad_receipt["decision_ms"] < 15000
+
+        shown = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
+        assert (shown[str(alert)].kind, shown[str(alert)].reaction, shown[str(alert)].status) == (
+            "security", "security_alert", "decided")
+        assert shown[str(alert)].decided_by == owner_actions.RULE
+        assert (shown[str(expected)].reaction, shown[str(expected)].decided_by) == (
+            "expected", owner_actions.RULE)
+        row = await conn.fetchrow("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
+                                  str(expected))
+        assert row["owner_action_id"] == ok_receipt["owner_action_id"]
+        assert [i.source_ref for i in shown.values() if i.reaction == "security_alert"] == [str(alert)]
+
+        # «Это ожидаемо» закрывает именно этот элемент; повторная запись документа его не откатывает.
+        made = await owner_actions.mark_expected(
+            shown[str(alert)].id, system="bybit", account="fixture", action="login_new_device",
+            recorded_by="owner")
+        await st.put(repo.RECEIPT, str(alert), {**bad_receipt, "touched": True})
+        after = await inbox_repo.get("event", str(alert))
+        assert (after.reaction, after.decided_by) == ("expected", "owner:owner")
+        assert await conn.fetchval("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
+                                   str(alert)) == made.id
+    finally:
+        await conn.execute("""
+            DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;
+            DROP TRIGGER IF EXISTS inbox_dispatch_task ON room_task_events;
+            DROP FUNCTION IF EXISTS inbox_dispatch_enqueue();
+        """)
+        await conn.close()
+        await close_engine()

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -41,6 +43,7 @@ class OwnerAction:
 class Reconciled:
     reaction: str  # expected | security_alert
     owner_action_id: int | None
+    reason: str = ""
 
     @property
     def show_owner(self) -> bool:
@@ -52,25 +55,45 @@ class NotSecurityAlert(Exception):
     """«Это ожидаемо» применимо только к уведомлению безопасности, которое ещё показано владельцу."""
 
 
-# Параметры действия: узкий перечень коротких значений, чтобы журнал и ответы API не хранили секреты.
-ALLOWED_PARAMS = frozenset({"key_label", "key_suffix", "ip", "device", "scope", "setting", "permissions"})
+# Допустимые значения: системы и действия — закрытые наборы, params — поля фиксированного формата.
+SYSTEMS = frozenset({"bybit", "binance", "okx", "github", "google"})
+ACTIONS = frozenset({"api_settings_changed", "api_key_created", "login_new_device",
+                     "password_changed", "two_factor_changed", "withdrawal_whitelist_changed"})
+_ACCOUNT = re.compile(r"[\w.@+-]{1,255}")
+_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,24}")  # короче цельного ключа (обычно 32+ символа)
+_SUFFIX = re.compile(r"[A-Za-z0-9]{4,8}")
+_FORMATS = {"key_suffix": _SUFFIX, "key_label": _TOKEN, "device": _TOKEN, "scope": _TOKEN,
+            "setting": _TOKEN, "permissions": _TOKEN}
 MAX_PARAMS = 8
-MAX_VALUE = 64
+
+
+def _ip_ok(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def clean_params(params: dict[str, Any] | None) -> dict[str, Any]:
-    """Только разрешённые ключи со скалярами короткой длины; иначе ValueError."""
+    """Только известные поля и только своего формата (суффикс 4–8 символов, IP, короткий токен)."""
     params = params or {}
     if not isinstance(params, dict) or len(params) > MAX_PARAMS:
         raise ValueError("params: нужен объект до 8 полей")
     for key, value in params.items():
-        if key not in ALLOWED_PARAMS:
-            raise ValueError(f"params: поле {key!r} не разрешено")
-        if isinstance(value, bool) or (isinstance(value, int) and abs(value) < 10**12):
-            continue
-        if not isinstance(value, str) or len(value) > MAX_VALUE:
-            raise ValueError(f"params: значение {key!r} должно быть строкой до {MAX_VALUE} символов")
+        if not isinstance(value, str) or len(value) > 45:
+            raise ValueError(f"params: значение {key!r} не подходит")
+        ok = _ip_ok(value) if key == "ip" else key in _FORMATS and _FORMATS[key].fullmatch(value)
+        if not ok:
+            raise ValueError(f"params: поле {key!r} не разрешено или значение не того формата")
     return dict(params)
+
+
+def clean_identity(system: str, account: str, action: str) -> tuple[str, str, str]:
+    system, account, action = _norm(system), _norm(account), _norm(action)
+    if system not in SYSTEMS or action not in ACTIONS or not _ACCOUNT.fullmatch(account):
+        raise ValueError("система, действие или аккаунт вне допустимого набора")
+    return system, account, action
 
 
 def _norm(value: str) -> str:
@@ -84,9 +107,9 @@ def _action(row: Row) -> OwnerAction:
 
 def _row(system: str, account: str, action: str, params: dict[str, Any] | None, source: str,
          recorded_by: str | None, at: datetime | None, confirmed: bool = True) -> Row:
-    return Row(at=at or utc_naive_now(), system=_norm(system), account=_norm(account),
-               action=_norm(action), params=clean_params(params), source=source,
-               recorded_by=recorded_by, confirmed=confirmed)
+    system, account, action = clean_identity(system, account, action)
+    return Row(at=at or utc_naive_now(), system=system, account=account, action=action,
+               params=clean_params(params), source=source, recorded_by=recorded_by, confirmed=confirmed)
 
 
 async def record(*, system: str, account: str, action: str, params: dict[str, Any] | None = None,
@@ -118,6 +141,16 @@ async def find_match(*, system: str, account: str, action: str, params: dict[str
     return _action(rows[0]) if rows else None
 
 
+async def classify(*, system: str, account: str, action: str, params: dict[str, Any] | None,
+                   at: datetime) -> Reconciled:
+    """Исход сверки без записи в базу Входящих: им пользуются живой маршрут и reconcile."""
+    match = await find_match(system=system, account=account, action=action, params=params, at=at)
+    if match:
+        reason = f"owner_action #{match.id}: {match.system} {match.action} в {match.at:%H:%M:%S}"
+        return Reconciled("expected", match.id, reason)
+    return Reconciled("security_alert", None, f"в журнале нет действия {system} {action} за 30 мин")
+
+
 def _owner_decided(item: Item) -> bool:
     return (item.decided_by or "").startswith("owner:")
 
@@ -132,17 +165,15 @@ async def reconcile(item_id: int, *, system: str, account: str, action: str,
         if _owner_decided(item):  # решение владельца не перетираем
             return Reconciled(item.reaction or "expected", item.owner_action_id)
         at = item.received_at or item.occurred_at or utc_naive_now()
-    match = await find_match(system=system, account=account, action=action, params=params, at=at)
-    reaction = "expected" if match else "security_alert"
-    reason = (f"owner_action #{match.id}: {match.system}/{match.account} {match.action} в {match.at:%H:%M:%S}"
-              if match else f"в журнале нет действия {system}/{account} {action} за 30 мин")
+    verdict = await classify(system=system, account=account, action=action, params=params, at=at)
+    reaction, reason, match_id = verdict.reaction, verdict.reason, verdict.owner_action_id
     async with get_session() as s:
         row = await s.get(Item, item_id, with_for_update=True)
         if _owner_decided(row):
             return Reconciled(row.reaction or "expected", row.owner_action_id)
-        _decide(row, reaction, reason, match.id if match else None, RULE)
+        _decide(row, reaction, reason, match_id, RULE)
         await s.commit()
-    return Reconciled(reaction, match.id if match else None)
+    return verdict
 
 
 async def mark_expected(item_id: int, *, system: str, account: str, action: str,

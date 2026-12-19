@@ -33,12 +33,19 @@ ORM: `OwnerActionRow`.
 - Запись действия и решение — одна транзакция под блокировкой строки. Повтор после `expected`
   возвращает то же действие и ничего не добавляет; решение владельца (`decided_by=owner:…`)
   `reconcile` не перетирает.
-- `params` — только ключи `key_label`, `key_suffix`, `ip`, `device`, `scope`, `setting`,
-  `permissions`; до 8 полей, значения — числа, bool или строки до 64 символов. Иное — ValueError (422);
-  у письма с такими параметрами совпадения нет, оно показывается владельцу.
-- Доставка: несовпадение даёт `Reconciled.show_owner=True` и строку `security`/`security_alert`/`decided`
-  в `inbox_repo.changes()` и `recent()` — её читают лента Входящих и дашборд. Отправка в Telegram — шаг
-  диспетчера D1 по `show_owner`; тест D2 проверяет попадание в ленту.
+- Значения проверяются по формату. `system` — из `SYSTEMS` (bybit, binance, okx, github, google), `action` — из
+  `ACTIONS`, `account` — адрес или токен без пробелов. `params`: `key_suffix` — 4–8 букв и цифр, `ip` — настоящий
+  IP, `key_label`, `device`, `scope`, `setting`, `permissions` — токен до 24 символов без пробелов; до 8 полей. Строка,
+  похожая на цельный ключ, не проходит (ValueError, в ручке 422), в журнал и ответы не попадает. Письмо с такими
+  параметрами с журналом не совпадает и показывается владельцу.
+- Живой маршрут: `rapid._reaction` вызывает `security.notice(row)`. Письмо gmail от известного отправителя
+  (`SENDERS`, тема из `SUBJECTS`) сверяется через `security.reconcile` → `owner_actions.classify` до модели. Аккаунт —
+  ящик, куда пришло письмо: под этим именем действие записывают Дуэт и Dot. В документ решения идут
+  `reaction=expected|security_alert`, `owner_action_id` и причина (`decision=memory`, срок как у обычных правил).
+  Копия `inbox_items` (миграция 092 заменяет `inbox_items_derive`) получает `kind=security`, `reaction`,
+  `owner_action_id`, `decided_by=rule:owner_actions`; решение владельца («Это ожидаемо») повторная запись документа
+  не откатывает. Сквозной тест: `test_security_notice_live_route_to_owner_feed` (письмо → маршрут → `inbox_items` →
+  `recent()` ленты). Telegram-уведомление — шаг D1 по `Reconciled.show_owner`; D2 показывает несовпадение в ленте.
 
 ## Пульт
 
@@ -49,7 +56,8 @@ ORM: `OwnerActionRow`.
 ## Имена в коде
 
 `OwnerAction` — запись журнала; `Reconciled` — исход сверки (`reaction`, `owner_action_id`, `show_owner`);
-`find_match` — поиск совпавшего действия; `clean_params`, `ALLOWED_PARAMS`, `MAX_PARAMS`, `MAX_VALUE` —
-проверка `params`; `NotSecurityAlert` — отказ «Это ожидаемо»; `WINDOW` — окно 30 минут; `RULE` и
+`find_match` и `classify` — поиск совпавшего действия и исход сверки; `clean_params`, `clean_identity`,
+`MAX_PARAMS`, `SYSTEMS`, `ACTIONS` — проверка значений; `Notice`, `notice`, `reconcile` (модуль `security`) —
+разбор письма и решение живого маршрута; `NotSecurityAlert` — отказ «Это ожидаемо»; `WINDOW` — окно 30 минут; `RULE` и
 `RETRO_SOURCE` — метки решения и источника. Ручки пульта: `get_owner_actions`, `post_owner_action`,
 `mark_expected`.
