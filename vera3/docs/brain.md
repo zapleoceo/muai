@@ -601,6 +601,27 @@ processing is paused/paced.
 `window_for` в `vera_shared/events/neighbours.py`; заголовки письма для дозаполнения —
 `fetch_headers` в `ingestor_gmail/gmail_api.py`.
 
+**Кеш результатов (H2, T1 §18.3 п.4).** Флаг `CONTEXT_CACHE` (`context_cache_on`), по
+умолчанию выключен. Без него маршруты считают всё как раньше. С флагом маршруты идут через
+`cached_event_context` и `cached_transaction_context` (`context/cached.py`), а `embed_query`
+(`pipeline.py`) держит вектор запроса сутки (`VECTOR_TTL_S`, ключ — текст запроса).
+
+- **`/context/event`** кешируется на 5 минут (`CONTEXT_TTL_S`). Ключ: событие, `before` и
+  отметка последнего видимого события того же чата (`chat_marker`). Новое или
+  дозагруженное сообщение чата меняет ключ.
+- **`/context/transaction`** кешируется по всем полям запроса, кроме `budget_ms`, и
+  отметке последнего события базы (`latest_event_id`).
+- Ответ с `degraded` и отказ «нет события» не кешируются.
+- Перед выдачей из кеша проверяется, не скрыл ли владелец одно из событий ответа
+  (`any_hidden`). Если скрыл, ответ считается заново.
+- Ключ кеша считается не дольше четверти бюджета ответа. Если не успел, ответ считается
+  без кеша.
+- Хранилище — `TtlCache` в памяти процесса `brain-search`: 512 ответов по событиям, 256 по
+  операциям, 1024 вектора. Сброс — `forget_context_cache`. В базу и логи кеш не пишет.
+- Чего кеш не видит: карточки (`open_tasks`) и роль автора могут отставать до 5 минут.
+  Это заложенная в T1 цена кеша.
+- Тесты: `tests/unit/test_context_cache.py`.
+
 **Созвоны в поиске.** Триаж ставит всем событиям `voice` `nature=conversation_with_me`
 (`brain_triage/postprocess.py`), и поиск их отбрасывал вместе с разговорами с Верой:
 `kind=call` давал 0 результатов. Теперь `retrieval_filters.NOT_A_WORLD_EVENT`,
