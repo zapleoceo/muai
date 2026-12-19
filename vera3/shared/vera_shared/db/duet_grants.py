@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared import telegram_duet as duet
 from vera_shared.db.models_room_oauth import RoomOAuthClient, RoomOAuthGrant
 from vera_shared.db.oauth_grants import grant_alive, grant_hash
-from vera_shared.hub.telegram import connector_generation, family_current, hub_agent_may, hub_family
+from vera_shared.hub.telegram import agent_generation, connector_generation, family_current, hub_family
 
 
 @dataclass(frozen=True)
@@ -52,11 +52,11 @@ async def family_may_send(db: AsyncSession, family_id: str, scope: str = duet.SE
 
 async def hub_grant(db: AsyncSession, agent: str) -> DuetGrant | None:
     """The hub's stand-in for an OAuth grant: live only while the agent keeps its hub rights."""
-    generation = await connector_generation(db)
-    if not duet.pinned_client() or generation is None or not await hub_agent_may(db, agent):
+    generation, mine = await connector_generation(db), await agent_generation(db, agent)
+    if not duet.pinned_client() or generation is None or mine is None:
         return None
     return DuetGrant(duet.pinned_client(), duet.HUB_SCOPES, datetime.max.replace(tzinfo=UTC),
-                     hub_family(agent, generation))
+                     hub_family(agent, generation, mine))
 
 
 def _valid(row: RoomOAuthGrant) -> DuetGrant | None:

@@ -81,6 +81,9 @@ class HubAgentRow(Base):
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Меняется триггером БД (миграция 109) при смене enabled/allow: см. hub/telegram.py.
+    access_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0,
+                                                   server_default="0")
 
 
 class HubCallRow(Base):

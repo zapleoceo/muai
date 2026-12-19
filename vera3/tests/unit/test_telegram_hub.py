@@ -245,6 +245,34 @@ async def test_disable_then_enable_does_not_revive_an_old_send(monkeypatch, sqli
         assert done.status_code == 200 and [s[1] for s in a.telegram.sends] == [TEXT]
 
 
+async def test_regranting_an_agent_does_not_revive_its_old_sends(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        waiting = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                     request_id=REQ))["pending_id"]
+        approved = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                      request_id=REQ + "-b"))["pending_id"]
+        for n, pending_id in enumerate((waiting, approved)):
+            await duet_pending.announced(pending_id, 800 + n)
+        assert await duet_pending.decide(approved, 801, approve=True) == "approved"
+        # revoke the agent and give the rights back; the trigger (migration 109) bumps the
+        # agent's generation on each change of enabled or allow
+        for values in ({"allow": ["vera"]}, {"allow": ["*"]}):
+            async with get_session() as db:
+                await db.execute(update(HubAgentRow).where(HubAgentRow.name == "dot").values(
+                    access_generation=HubAgentRow.access_generation + 1, **values))
+        assert (await call(a, "telegram_chats")).status_code == 200, "the agent is back"
+        assert await duet_pending.decide(waiting, 800, approve=True) == "revoked"
+        refused = await a.private.post("/duet/execute", json={"pending_id": approved},
+                                       headers={"X-Duet-Approval": APPROVAL})
+        assert refused.status_code == 409 and not a.telegram.sends
+        fresh = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT, request_id=REQ))
+        await duet_pending.announced(fresh["pending_id"], 810)
+        assert await duet_pending.decide(fresh["pending_id"], 810, approve=True) == "approved"
+        assert (await a.private.post("/duet/execute", json={"pending_id": fresh["pending_id"]},
+                                     headers={"X-Duet-Approval": APPROVAL})).status_code == 200
+
+
 async def test_status_belongs_to_the_agent_that_prepared(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as a:
         await add_agent("dot")
