@@ -62,7 +62,7 @@ export function store(file, key) {
         for(const [id,value] of Object.entries(bucket || {})) put(type,id,value)
       }
     })},
-    async clear(){db.exec("DELETE FROM vault WHERE kind NOT IN ('creds','media','chat-alias')")},
+    async clear(){db.exec("DELETE FROM vault WHERE kind NOT IN ('creds','media','chat-alias','profile')")},
     async *list(type){yield* entries(type)},
     async *listIds(type){for(const [id] of entries(type)) yield id}
   }
@@ -71,9 +71,15 @@ export function store(file, key) {
   const detail=db.prepare('SELECT value FROM info WHERE id=?')
   const setInfo=db.prepare('INSERT OR REPLACE INTO info VALUES(?,?)')
   return {
-    state:{creds,keys}, save(){put('creds','primary',creds)},
+    state:{creds,keys}, save(){put('creds','primary',this.state.creds)},
+    profile(){return read('profile','slot')},
+    bind(profile){put('profile','slot',profile)},
     reset(){
-      transaction(()=>db.exec('DELETE FROM vault; DELETE FROM info; DELETE FROM queue'))
+      // Revoke media and auth keys, retaining the encrypted backlog, replay IDs and stable chat aliases.
+      transaction(()=>{
+        if (this.profile()) db.exec("DELETE FROM vault WHERE kind NOT IN ('profile','chat-alias'); DELETE FROM info")
+        else db.exec('DELETE FROM vault; DELETE FROM info; DELETE FROM queue')
+      })
       this.state.creds=initAuthCreds()
     },
     alias(id){return read('chat-alias',id)},

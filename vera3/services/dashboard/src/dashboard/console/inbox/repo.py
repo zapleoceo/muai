@@ -46,7 +46,7 @@ async def work_chats() -> set[str]:
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
-                 unified_since: datetime | None = None, detail: bool = False) -> list[Row]:
+                 unified_since: datetime | None = None, detail: bool = False, wa: str | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -57,6 +57,10 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if wa:
+        # Pre-multi-account history belongs to the original slot.
+        slot = func.coalesce(E.metadata_["whatsapp_slot"].as_string(), "primary")
+        stmt = stmt.where(E.source == "whatsapp", slot == wa)
     if since:
         stmt = stmt.where(E.occurred_at >= since)
     if before:

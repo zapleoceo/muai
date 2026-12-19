@@ -9,6 +9,7 @@ import {proto, DisconnectReason} from '@whiskeysockets/baileys'
 import {store} from '../store.mjs'
 import {receiver} from '../events.mjs'
 import {client} from '../client.mjs'
+import {accounts} from '../accounts.mjs'
 import {drain,deliver,media} from '../delivery.mjs'
 
 const now=1800000000000
@@ -155,4 +156,145 @@ test('explicit short-lived QR, bound to initiating login, cancellation and logou
   ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:DisconnectReason.loggedOut}}}})
   assert.equal(wa.status().linked,false)
   assert.equal(wa.status().pending,0)
+})
+
+test('separate slots preserve the original vault, route media and deduplicate across restart and revoke',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-slots-'))
+  const key=randomBytes(32), session='a'.repeat(64), other='b'.repeat(64)
+  const old=store(join(folder,'receiver.sqlite'),key)
+  old.state.creds.me={id:self}
+  old.save()
+  receiver(old).collect([row('prior')],true,now)
+  old.close()
+  let time=now
+  const sockets=[]
+  function make({auth}) {
+    const ev=new EventEmitter()
+    const sock={ev,auth,ended:false,logoutCount:0,end(){this.ended=true},async logout(){this.logoutCount++}}
+    sockets.push(sock)
+    return sock
+  }
+  let hub=accounts(folder,key,make,()=>time)
+  t.after(async()=>{await hub.close();rmSync(folder,{recursive:true,force:true})})
+  const second={session,id:'2'.repeat(16)}, third={session,id:'3'.repeat(16)}
+  const pair=(sock,id)=>{
+    sock.ev.emit('creds.update',{me:{id}})
+    sock.ev.emit('connection.update',{connection:'open'})
+  }
+  const a=sockets[0]
+  assert.equal(a.auth.creds.me.id,self)
+  a.ev.emit('connection.update',{connection:'open'})
+  const primary=hub.status().accounts[0]
+  assert.equal(primary.pending,1)
+  assert.equal(primary.linked,true)
+  assert.equal(sockets.length,1)
+  await assert.rejects(hub.action('start',{session,id:'../other',name:'bad'}))
+  await assert.rejects(hub.action('start',{...second,name:'   '}))
+  await hub.action('start',{...second,name:'Второй'})
+  await hub.action('start',{...second,name:'Второй'})
+  assert.equal((await hub.action('start',{...third,name:'второй'})).state,'name_taken')
+  await hub.action('start',{...third,name:'Третий'})
+  assert.equal(sockets.length,3)
+  const [,b,c]=sockets
+  b.ev.emit('connection.update',{qr:'synthetic-2'})
+  c.ev.emit('connection.update',{qr:'synthetic-3'})
+  assert.notEqual((await hub.action('poll',second)).image.pixels,(await hub.action('poll',third)).image.pixels)
+  assert.equal((await hub.action('cancel',{...second,session:other})).state,'busy')
+  assert.equal((await hub.action('poll',{...second,session:other})).image,undefined)
+  assert.doesNotMatch(JSON.stringify(hub.status()),/pixels|@|synthetic|wa:/)
+  await hub.action('cancel',third)
+  assert.equal(c.ended,true)
+  assert.equal(hub.status().accounts.length,2)
+  assert.equal(b.ended,false)
+  assert.deepEqual(hub.status().accounts[0],primary)
+  await hub.action('start',{...third,name:'Третий'})
+  pair(sockets[3],'101:8@s.whatsapp.net')
+  assert.equal((await hub.action('poll',third)).state,'duplicate')
+  assert.equal(a.ended,false)
+  pair(b,'303:4@s.whatsapp.net')
+  await hub.action('start',{...third,name:'Третий'})
+  pair(sockets[4],'404:2@s.whatsapp.net')
+  const batch={messages:[row('same'),row('same')]}
+  for (const sock of [a,b,sockets[4]]) sock.ev.emit('messaging-history.set',batch)
+  b.ev.emit('messages.upsert',{type:'notify',messages:[row('img',{},{imageMessage:{
+    directPath:'/test',mediaKey:randomBytes(32)}})]})
+  assert.equal(hub.status().pending,5)
+  const before=hub.status().accounts
+  assert.deepEqual(before.map(s=>s.pending),[2,2,1])
+  await hub.close()
+  assert.equal(readFileSync(join(folder,'account-'+second.id+'.sqlite')).includes('Второй'),false)
+  hub=accounts(folder,key,make,()=>time)
+  const [one,two,three]=sockets.slice(5)
+  for (const sock of [one,two,three]) {
+    sock.ev.emit('connection.update',{connection:'open'})
+    sock.ev.emit('messaging-history.set',batch)
+  }
+  assert.deepEqual(hub.status().accounts,before)
+  const messages=[]
+  hub.tick(async event=>{messages.push(event)})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(messages.length,5)
+  assert.equal(new Set(messages.map(e=>e.source_event_id)).size,5)
+  assert.equal(new Set(messages.map(e=>e.account)).size,3)
+  const photo=messages.find(e=>e.metadata.media_kind)
+  assert.equal(photo.metadata.whatsapp_label,'Второй')
+  assert.equal(photo.metadata.whatsapp_slot,second.id)
+  const request={id:photo.source_event_id,account:photo.account,index:0}
+  const download=async()=>[Buffer.from('fixture')]
+  assert.equal((await hub.download(request,download)).toString(),'fixture')
+  await assert.rejects(hub.download({...request,account:messages[0].account},download))
+  await assert.rejects(hub.action('disconnect',{...second,revision:primary.revision}))
+  two.ev.emit('messaging-history.set',{messages:[row('pending')]})
+  const original=hub.status().accounts[0]
+  const revoke={...second,revision:before[1].revision}
+  assert.equal((await hub.action('disconnect',revoke)).check_phone,false)
+  assert.equal(two.logoutCount,1)
+  await two.auth.keys.set({test:{late:'stale'}})
+  assert.equal(one.ended || three.ended,false)
+  assert.equal(hub.status().accounts[1].pending,1)
+  assert.deepEqual(hub.status().accounts[0],original)
+  await assert.rejects(hub.download(request,download))
+  await hub.action('start',second)
+  pair(sockets.at(-1),'303:9@s.whatsapp.net')
+  assert.deepEqual(await sockets.at(-1).auth.keys.get('test',['late']),{})
+  await assert.rejects(hub.action('disconnect',revoke))
+  sockets.at(-1).ev.emit('messaging-history.set',batch)
+  assert.equal(hub.status().accounts[1].pending,1)
+  assert.deepEqual(hub.status().accounts.map(s=>s.delivered),[2,2,1])
+  assert.deepEqual(hub.status().accounts[0],original)
+})
+
+test('a cancelled or replaced QR is dead: late events of the old socket change nothing',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'wa-qr-'))
+  const key=randomBytes(32), session='a'.repeat(64)
+  const sockets=[]
+  const make=({auth})=>{
+    const ev=new EventEmitter()
+    const sock={ev,auth,ended:false,end(){this.ended=true},async logout(){}}
+    sockets.push(sock)
+    return sock
+  }
+  const hub=accounts(folder,key,make)
+  t.after(async()=>{await hub.close();rmSync(folder,{recursive:true,force:true})})
+  const id='4'.repeat(16)
+  await hub.action('start',{session,id,name:'Второй'})
+  const first=sockets.at(-1)
+  first.ev.emit('connection.update',{qr:'old-qr'})
+  const oldImage=(await hub.action('poll',{session,id})).image.pixels
+  await hub.action('cancel',{session,id})
+  assert.equal(first.ended,true)
+  assert.equal(hub.status().accounts.length,1)
+  await hub.action('start',{session,id,name:'Второй'})
+  const second=sockets.at(-1)
+  assert.notEqual(second,first)
+  // The old socket keeps talking: neither its QR nor a late login may reach the new attempt.
+  first.ev.emit('connection.update',{qr:'old-qr'})
+  first.ev.emit('creds.update',{me:{id:'909:1@s.whatsapp.net'}})
+  first.ev.emit('connection.update',{connection:'open'})
+  assert.equal((await hub.action('poll',{session,id})).image,undefined)
+  second.ev.emit('connection.update',{qr:'new-qr'})
+  const next=await hub.action('poll',{session,id})
+  assert.notEqual(next.image.pixels,oldImage)
+  assert.equal(next.linked,false)
+  assert.equal(hub.status().accounts[1].linked,false)
 })

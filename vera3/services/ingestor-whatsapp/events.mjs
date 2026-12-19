@@ -14,6 +14,11 @@ export function jid(value) {
     ? jidNormalizedUser(value) : ''
 }
 
+export function identity(raw) {
+  const self=jid(raw)
+  return self ? 'wa:'+hash(self).slice(0,24) : null
+}
+
 // Keep the first observed chat identity stable across LID/phone replays and restarts.
 export function receiver(db) {
   const titles = new Map()
@@ -65,9 +70,12 @@ export function receiver(db) {
     const sender = mine ? 'Я' : label(row.pushName) || author
     const title = titles.get(chat) || (group || mine ? chat : sender)
     const category = group ? 'group' : 'private'
-    const account = 'wa:'+hash(self).slice(0,24)
+    const account = identity(self)
+    const profile = db.profile()
+    if (profile && account !== profile.account) return
     const id = 'wa:'+hash(JSON.stringify([account,chat,key.id]))
-    const meta = {author_role:role, author_label:sender, direction, from_me:mine,
+    const meta = {...(profile ? {whatsapp_slot:profile.id,whatsapp_label:profile.name} : {}),
+      author_role:role, author_label:sender, direction, from_me:mine,
       sender_id:mine ? self : author, sender_name:sender, chat_id:chat, chat_title:title,
       chat_type:category, chat_kind:category, is_group:group, message_id:key.id,
       history:history || at < Number(db.get('linked_at') || now)-1000, media_kind:kind || null}
