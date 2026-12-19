@@ -128,3 +128,20 @@ JSON-теле: вариант «параметры в адресе + пусто�
 не трогает. Служба в compose под профилем `finance` и по выкатке не стартует:
 включение после наката 094/095 и сверки — `COMPOSE_PROFILES=finance` и
 `FINANCE_SYNC=service` в `.env`, затем `docker compose up -d`.
+
+## Лента транзакций и разбор (F6)
+
+Вкладка «Транзакции» в Финансах, за флагом `FINANCE_FEED=off|on` (по умолчанию `off`; неверное значение
+показывается как `off`). Новых таблиц и миграций нет: лента читает `fin_postings`-типы из `fin_transactions`
+личного контура (`scope.confirmed_refs`, как обзор и Входящие), статус и объяснение — колонки 094.
+
+- `GET /console/api/finance/feed/state` — `{enabled, review, presets}`; вкладка появляется только при `enabled`.
+- `GET /console/api/finance/feed?account=&sign=in|out&status=explained|unknown|pending&before=&limit=` —
+  страница, новые сверху, курсор `before` из `next`. `unknown` — вся очередь разбора (`unknown` и `needs_owner`),
+  `pending` — ещё не разбиралась (`status IS NULL`).
+- `POST /console/api/finance/feed/{id}/classify {explanation, similar}` — «Разобрать» и готовый ответ:
+  `status=explained`, `explained_by=owner`, `confidence=1`. `similar` переносит ответ на другие неразобранные
+  операции того же контрагента и знака. Операция вне контура — 404.
+
+Связь с F5 тонкая: F6 только читает и пишет колонки `status/explanation/explained_by/confidence`. Когда F5 хранит
+правила владельца (`fin_explanations`), «для похожих» можно заменить вызовом `explain_rules.owner_rule`.
