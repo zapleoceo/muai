@@ -76,19 +76,28 @@ async def _fresh(pg_schema_reset) -> tuple[asyncpg.Connection, str]:
     await close_engine()
     engine = await init_engine(url)
     conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
-    await conn.execute("DROP SCHEMA IF EXISTS rollback_101 CASCADE")
-    await conn.execute("DROP TABLE IF EXISTS fin_plan_items, fin_obligation_sources, fin_obligations, fin_parties")
-    async with engine.begin() as db:
-        await pg_schema_reset(db)
-    await conn.execute("DROP VIEW IF EXISTS fin_postings")
-    await conn.execute("DROP TABLE IF EXISTS fin_tx_links, fin_transactions, fin_balances, fin_records,"
-                       " fin_sync_state, fin_accounts")
-    await _seed()
-    await conn.execute(_sql("094_finance_tables.sql"))
-    await conn.execute(_sql("095_finance_mirror.sql"))
-    before = await conn.fetchval(CATALOG)
-    for _ in range(2):
-        await conn.execute(_sql("101_fin_obligations.sql"))
+    # Сбой подготовки не должен оставить соединение в прерванной транзакции с блокировками:
+    # следующий тест тогда ждал бы DROP бесконечно и съедал таймаут job.
+    await conn.execute("SET lock_timeout = '10s'")
+    try:
+        await conn.execute("DROP SCHEMA IF EXISTS rollback_101 CASCADE")
+        await conn.execute("DROP TABLE IF EXISTS fin_plan_items, fin_obligation_sources, fin_obligations,"
+                           " fin_parties")
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP VIEW IF EXISTS fin_postings")
+        await conn.execute("DROP TABLE IF EXISTS fin_tx_links, fin_transactions, fin_balances, fin_records,"
+                           " fin_sync_state, fin_accounts")
+        await _seed()
+        await conn.execute(_sql("094_finance_tables.sql"))
+        await conn.execute(_sql("095_finance_mirror.sql"))
+        before = await conn.fetchval(CATALOG)
+        for _ in range(2):
+            await conn.execute(_sql("101_fin_obligations.sql"))
+    except BaseException:
+        await conn.close()
+        await close_engine()
+        raise
     return conn, before
 
 
@@ -158,7 +167,7 @@ async def test_import_scope_idempotency_parity_and_logs(pg_schema_reset, monkeyp
         assert second["written"] == 0 and all(row["match"] for row in second["parity_tables"])
         assert await conn.fetchval("SELECT (SELECT count(*) FROM fin_obligations) || '/' ||"
                                    " (SELECT count(*) FROM fin_plan_items)") == counts
-        bill = await conn.fetch("SELECT slot, status, generated_by FROM fin_plan_items p JOIN fin_obligations o"
+        bill = await conn.fetch("SELECT p.slot, p.status, p.generated_by FROM fin_plan_items p JOIN fin_obligations o"
                                 " ON o.id = p.obligation_id WHERE o.origin_ref = 'ledger:b1' ORDER BY slot")
         assert [tuple(r) for r in bill][:2] == [("2026-11", "paid", "migration"), ("2026-12", "overdue", "rule")]
         assert await _kv(conn) == kv
