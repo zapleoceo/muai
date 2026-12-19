@@ -63,7 +63,7 @@ def operation_ids(raw: dict | None) -> tuple[str, ...]:
     """Банковские идентификаторы операции из полей провайдера (не хеш и не наша нумерация)."""
     out = []
     for key, value in (raw or {}).items():
-        if key.lower() in _ID_KEYS and isinstance(value, (str, int)) and len(str(value)) >= MIN_ID_LEN:
+        if key.lower() in _ID_KEYS and isinstance(value, str | int) and len(str(value)) >= MIN_ID_LEN:
             out.append(str(value).casefold())
     return tuple(out)
 
