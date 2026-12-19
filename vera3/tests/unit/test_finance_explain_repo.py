@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import delete, text
+from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.finance import explain_repo
 from vera_shared.timeutil import utc_naive_now
 
@@ -35,6 +36,9 @@ async def _seed(db, rows):
             await s.execute(text(ddl))
         await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Моя','mono:k1'),(2,'bybit','Bybit','bybit:S'),"
                              "(3,'mono','Чужая','mono:k2')"))
+        s.add_all([Doc(kind="finance_mono", id="self", body={"accounts": {"k1": {}}}),
+                   Doc(kind="finance_mono", id="mother", body={"accounts": {"k2": {}}}),
+                   Doc(kind="finance_bybit", id="S", body={"last_sync": "2026-12-19T00:00:00"})])
         for n, account, kind, minutes, amount, cp in rows:
             await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:k,:at,:m,'USD',:cp,NULL)"),
                             {"n": n, "a": account, "k": kind, "at": utc_naive_now() - timedelta(minutes=minutes),
@@ -163,3 +167,26 @@ async def test_rollback_takes_only_its_run_and_keeps_owner_edits(sqlite_db):
     assert await explain_repo.rollback("r2") == 0  # повтор ничего не трогает
     with pytest.raises(ValueError, match="run_id"):
         await explain_repo.rollback("")
+
+
+async def test_revoked_in_live_source_after_refs_read_writes_nothing(sqlite_db):
+    """Отзыв «второй сессией» между чтением refs и вставкой: refs устарел, живой контур уже без счёта."""
+    await _seed(sqlite_db, ROWS)
+    await explain_repo.add_rule("silpo", "Продукты")
+    stale = set(REFS)  # refs прочитан до отзыва
+    async with sqlite_db() as s:
+        await s.execute(delete(Doc).where(Doc.kind == "finance_mono", Doc.id == "self"))  # Mono self-документ снят
+        await s.commit()
+    found = explain_repo.Explained("Продукты", "owner", 1.0, "owner_rule:1")
+    assert await explain_repo._save(4, found, stale) is False  # счёт 1 (mono:k1) уже вне контура
+    assert await explain_repo.explanation_of(4) is None
+    assert await _count(sqlite_db, "fin_explanations") == 0
+
+
+async def test_bybit_other_key_is_not_live(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        await s.merge(Doc(kind="finance_bybit", id="NEW", body={"last_sync": "2026-12-20T00:00:00"}))  # ключ сменили
+        await s.commit()
+    found = explain_repo.Explained("x", "rule", 0.9, "r")
+    assert await explain_repo._save(2, found, REFS) is False  # счёт bybit:S больше не текущий ключ

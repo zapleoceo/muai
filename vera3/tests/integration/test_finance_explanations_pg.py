@@ -40,6 +40,18 @@ async def test_migration_twice_check_constraints_and_exact_rollback(pg_schema_re
         await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'explained','rule')", tx)
         with pytest.raises(asyncpg.CheckViolationError):
             await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'bogus','rule')", tx + 1)
+        # живой контур в самой вставке (PostgreSQL-ветка _live): счёт mono:k1 в документе self — пишем; сняли — нет
+        await conn.execute("UPDATE fin_accounts SET provider_ref = 'mono:k1' WHERE id = $1", account)
+        await conn.execute("DELETE FROM fin_explanations")
+        await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")
+        await conn.execute("INSERT INTO console_studio_items (kind, id, body) VALUES ('finance_mono', 'self', '{\"accounts\": {\"k1\": {}}}')")
+        from vera_shared.finance import explain_repo
+        found = explain_repo.Explained("x", "rule", 0.9, "r")
+        assert await explain_repo._save(tx, found, {"mono:k1"}, "run-1") is True
+        await conn.execute("DELETE FROM fin_explanations")
+        await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")  # отозвали после чтения refs
+        assert await explain_repo._save(tx, found, {"mono:k1"}, "run-1") is False
+        await conn.execute("INSERT INTO fin_explanations (tx_id, status, explained_by) VALUES ($1,'explained','rule')", tx)
         with pytest.raises(asyncpg.CheckViolationError):
             await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation) VALUES ('  ', 'x')")
         await conn.execute("DELETE FROM fin_transactions WHERE id = $1", tx)  # каскад: объяснение уходит с операцией
