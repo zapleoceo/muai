@@ -1,9 +1,33 @@
-/** Management uses the console session and the scoped project API. */
+/** Management uses the console session and the scoped management API: project limits and provider keys. */
 import { box, h, icon } from "../../studio/ui.js";
 import { projectLimits } from "./project-limits.js";
+import { providerKeys } from "./provider-keys.js";
 
-export function brokerAdmin(root) {
-  const native = box("ba-projects");
-  root.replaceChildren(box("ba-bar", icon("broker", 19), h("h2", {}, "Проекты и лимиты")), native);
-  return projectLimits(native);
+const tabs = [["projects", "Проекты и лимиты", projectLimits], ["keys", "Ключи провайдеров", providerKeys]];
+
+export function brokerAdmin(root, ctx) {
+  const pane = box("ba-projects");
+  const title = h("h2");
+  const switches = new Map();
+  let current = null, view = null;
+  const bar = box("ba-bar", icon("broker", 19), title, box("ba-tabs", ...tabs.map(([key, text]) => {
+    const b = h("button", {type:"button", role:"tab", onclick: () => open(key)}, text);
+    switches.set(key, b);
+    return b;
+  })));
+  root.replaceChildren(bar, pane);
+  function open(key) {
+    const tab = tabs.find(t => t[0] === key) || tabs[0];
+    if (current === tab[0]) return view;
+    current = tab[0];
+    title.textContent = tab[1];
+    switches.forEach((b, k) => b.setAttribute("aria-selected", String(k === current)));
+    view = tab[2](pane);
+    return view;
+  }
+  open(ctx?.params?.key);
+  return {
+    refresh: opts => view?.refresh?.(opts),
+    aim: params => open(params?.key),
+  };
 }

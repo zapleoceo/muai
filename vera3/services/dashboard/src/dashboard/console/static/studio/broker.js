@@ -213,7 +213,10 @@ function poolCard(ctx,pool) {
       "Статус AIbroker",icon("external",15))),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
     box("tile stack",h("h3",{},"Проекты и лимиты"),
       sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
-      button("Управление в пульте",limits,"plain","settings")));
+      button("Управление в пульте",limits,"plain","settings")),
+    box("tile stack",h("h3",{},"Ключи провайдеров"),
+      sub("Добавить, заменить, выключить или проверить ключ провайдера. Секрет после сохранения не показывается."),
+      button("Ключи провайдеров",()=>ctx.open("broker","broker-admin",{key:"keys"}),"plain","settings")));
 }
 
 export async function brokerView(ctx,current) {
