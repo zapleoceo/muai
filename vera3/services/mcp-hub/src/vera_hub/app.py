@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.hub.oauth import hub_challenge
 from vera_shared.hub.status import hub_status
 
 from vera_hub.auth import AgentAuth
@@ -24,7 +25,7 @@ MCP_PATH = "/hub/mcp"
 STATUS_PATH = "/hub/status"
 MAX_REQUEST = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
-_CHALLENGE = {"WWW-Authenticate": "Bearer", **_NO_STORE}
+_CHALLENGE = {"WWW-Authenticate": hub_challenge(), **_NO_STORE}
 
 
 def _deny(status: int, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
