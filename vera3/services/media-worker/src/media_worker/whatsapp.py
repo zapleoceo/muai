@@ -46,6 +46,10 @@ _FAILED = text(
 _CHECK = text(f"SELECT 1 FROM events WHERE id = :id AND {_ELIGIBLE}")
 
 
+class Changed(Exception):
+    """Событие перестало быть допустимым (скрыто, сменило проект) пока шла работа."""
+
+
 def _accounts() -> list[str]:
     return sorted(a for src, a in finance_scope() if src == "whatsapp")
 
@@ -173,8 +177,18 @@ async def run(apply: bool, months: int = 12, limit: int | None = None, pause: fl
                 report.skipped_download += 1
                 await _save_failed(row, str(e)[:80])
                 continue
+            async def guarded(b64: str, mime: str, _id: int = row["id"]) -> str:
+                # Скачивание могло занять десятки секунд: снова проверяем прямо перед
+                # передачей картинки внешней модели.
+                if not await eligible(_id):
+                    raise Changed
+                return await vision(b64, mime)
+
             try:
-                block = await read_media(row, data, vision)
+                block = await read_media(row, data, guarded)
+            except Changed:
+                report.skipped_changed += 1
+                continue
             except Exception as e:  # noqa: BLE001 — vision временно недоступен: без метки, в след. прогон
                 report.failed += 1
                 log.warning("событие %s: %s", row["id"], e)

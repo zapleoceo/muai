@@ -16,7 +16,7 @@ from vera_shared.db.engine import close_engine, init_engine
 from media_worker.whatsapp import run
 
 
-async def _main(a: argparse.Namespace) -> None:
+async def _main(a: argparse.Namespace) -> None:  # pragma: no cover — склейка CLI
     await init_engine()
     try:
         report = await run(a.apply, a.months, a.limit, a.pause, a.vision)
@@ -25,7 +25,7 @@ async def _main(a: argparse.Namespace) -> None:
         await close_engine()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     mode = p.add_mutually_exclusive_group()

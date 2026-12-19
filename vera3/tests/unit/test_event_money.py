@@ -200,3 +200,163 @@ async def test_whatsapp_documents_only_without_vision_flag(monkeypatch):
     assert seen["kinds"] == ["document"]
     await wa.run(False, images=True)
     assert seen["kinds"] == ["document", "image"]
+
+
+class _Res:
+    rowcount = 1
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _FakeDb:
+    """get_session-замена: запоминает SQL и отдаёт заранее заданные строки."""
+
+    def __init__(self, rows=()):
+        self.rows, self.sql, self.params = list(rows), [], []
+        self.commits = 0
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def execute(self, stmt, params=None):
+        self.sql.append(str(stmt))
+        self.params.append(params)
+        return _Res(self.rows)
+
+    async def commit(self):
+        self.commits += 1
+
+
+def _wa_row(kind="image", event_id=7):
+    return {"id": event_id, "source_event_id": "wa:" + "a" * 64, "account": "wa:" + "b" * 24,
+            "occurred_at": AT, "metadata": {"media_kind": kind, "media_meta": {"name": "c.txt", "mime": "text/plain"}}}
+
+
+async def _run_wa(monkeypatch, wa, *, eligible_seq, fetch, vision, images=True):
+    rows = [[_wa_row()], []]
+    seq = list(eligible_seq)
+
+    async def select(*a, **k):
+        return rows.pop(0)
+
+    async def eligible(event_id):
+        return seq.pop(0)
+
+    saved = []
+
+    async def save(row, block, report):
+        saved.append(block)
+
+    async def save_failed(row, reason):
+        saved.append(("failed", reason))
+
+    monkeypatch.setattr(wa, "_select", select)
+    monkeypatch.setattr(wa, "eligible", eligible)
+    monkeypatch.setattr(wa, "_save", save)
+    monkeypatch.setattr(wa, "_save_failed", save_failed)
+    report = await wa.run(True, images=images, vision=vision, fetch=fetch, pause=0)
+    return report, saved
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_hidden_during_download_provider_not_called(monkeypatch):
+    from media_worker import whatsapp as wa
+    calls = []
+
+    async def fetch(*a):
+        return b"img"
+
+    async def vision(*a):
+        calls.append("provider")
+        return "t"
+
+    # допущено перед скачиванием, скрыто к моменту передачи картинки
+    report, saved = await _run_wa(monkeypatch, wa, eligible_seq=[True, False], fetch=fetch, vision=vision)
+    assert calls == [] and saved == [] and report.skipped_changed == 1
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_image_sent_when_still_eligible_and_results_saved(monkeypatch):
+    from media_worker import whatsapp as wa
+
+    async def fetch(*a):
+        return b"img"
+
+    async def vision(b64, mime):
+        return "Чек 100 USD"
+
+    report, saved = await _run_wa(monkeypatch, wa, eligible_seq=[True, True], fetch=fetch, vision=vision)
+    assert saved == ["\n--- recognized photo ---\nЧек 100 USD"] and report.recognized == 1
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_download_failure_marks_unavailable_and_vision_error_leaves_unmarked(monkeypatch):
+    from media_worker import whatsapp as wa
+
+    async def bad_fetch(*a):
+        raise ValueError("expired")
+
+    async def vision(*a):
+        raise RuntimeError("broker down")
+
+    report, saved = await _run_wa(monkeypatch, wa, eligible_seq=[True], fetch=bad_fetch, vision=vision)
+    assert saved == [("failed", "expired")] and report.skipped_download == 1
+
+    async def fetch(*a):
+        return b"img"
+
+    report, saved = await _run_wa(monkeypatch, wa, eligible_seq=[True, True], fetch=fetch, vision=vision)
+    assert saved == [] and report.failed == 1
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_read_media_document_and_download_guards():
+    from media_worker import whatsapp as wa
+    row = _wa_row("document")
+    block = await wa.read_media(row, "Итого 5 EUR".encode(), None)
+    assert block == "\n--- attachment: c.txt ---\nИтого 5 EUR"
+    assert await wa.read_media({**row, "metadata": {"media_kind": "document", "media_meta": {"name": "x.zip"}}},
+                               b"PK", None) is None
+    with pytest.raises(ValueError):
+        await wa.download("bad", "wa:" + "b" * 24, socket="/x")
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_db_helpers_use_scope_and_commit(monkeypatch):
+    from media_worker import whatsapp as wa
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["whatsapp","wa:' + "b" * 24 + '"]]')
+    db = _FakeDb(rows=[(1,)])
+    monkeypatch.setattr(wa, "get_session", db)
+    assert await wa.eligible(7) is True
+    assert db.params[-1]["accounts"] == ["wa:" + "b" * 24]
+    report = wa.Report(apply=True)
+    db.rows = [("\n--- attachment: a ---\n$5",)]
+    await wa._save(_wa_row(), "\n--- attachment: a ---\n$5", report)
+    assert db.commits == 1 and report.facts_added == 1
+    await wa._save_failed(_wa_row(), "gone")
+    assert db.commits == 2
+    db.rows = [{"id": 1}]
+    assert await wa._select(0, AT, 10, ["document"]) == [{"id": 1}]
+    monkeypatch.delenv("VERA_FINANCE_SOURCES")
+    assert await wa._select(0, AT, 10, ["document"]) == []
+
+
+def test_wa_media_run_module_imports():
+    from media_worker import wa_media_run
+    assert callable(wa_media_run._main)
