@@ -85,13 +85,8 @@ async def test_balance_lines_per_account(served, chromium, width):
         assert await usd.locator('.fin-lines-path[data-slot="2"]').count() == 0
         await usd.get_by_role("button", name="Сбережения").click()
         assert await browser.no_sideways_scroll(page)
-        box = await plot.bounding_box()
-        assert box
-        for _ in range(3):  # график может перерисоваться фоновым чтением между кликом и проверкой
-            await page.mouse.click(box["x"] + box["width"]*.62, box["y"] + box["height"]/2)
-            if await tip.is_visible():
-                break
-            await page.wait_for_timeout(300)
+        await page.wait_for_load_state("networkidle")  # переключение счёта сохраняется и перерисовывает график
+        await usd.locator(".fin-lines-plot").press("ArrowLeft")
         await tip.wait_for()
         await browser.shot(page, f"fin-lines-{width}")
         assert not errors
@@ -119,6 +114,7 @@ async def test_balance_lines_keep_picked_day(served, chromium):
         assert box
         await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
         await usd.get_by_role("button", name="Карта A").click()
+        await page.wait_for_load_state("networkidle")
         head = usd.locator(".fin-lines-head")
         picked = await head.inner_text()
         await plot.press("End")
