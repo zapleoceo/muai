@@ -31,6 +31,7 @@ from dashboard.journal_routes import router as journal_router
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_guards_routes import router as office_guards_router
+from dashboard.office_pending_cancel import router as office_pending_cancel_router
 from dashboard.render import FAVICON_SVG
 from dashboard.room_oauth_routes import router as room_oauth_router
 from dashboard.slack_connect import router as slack_connect_router
@@ -75,7 +76,8 @@ app.add_middleware(RetiredPages)
 for router in (
     auth_router, assets_router, entities_router, gmail_oauth_router, instagram_login_router,
     telegram_login_router, slack_connect_router, source_actions_router,
-    connection_router, journal_router, room_oauth_router, office_files_router, office_guards_router,
+    connection_router, journal_router, room_oauth_router, office_files_router,
+    office_guards_router, office_pending_cancel_router,
     office_agents_router, voice_command_router,
 ):
     app.include_router(router)
