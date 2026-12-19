@@ -3,7 +3,7 @@
 Часть F1 «Офиса с нуля» (T1 §8.1, §8.4, §10). Финансы переезжают из общей
 JSON-таблицы `console_studio_items` (виды `finance`, `finance_balances`,
 `finance_mono`, `finance_mono_month`, `finance_bybit`) в собственные таблицы.
-Экран пока читает KV, как раньше; новые части (график F3, курсы F2,
+Экран по умолчанию читает KV (`FINANCE_READ=kv`, см. «Переключатель чтения»); новые части (график F3, курсы F2,
 FinanceSource F4, понимание транзакций F5) читают таблицы через
 `vera_shared.finance.repo`.
 
@@ -128,3 +128,34 @@ JSON-теле: вариант «параметры в адресе + пусто�
 не трогает. Служба в compose под профилем `finance` и по выкатке не стартует:
 включение после наката 094/095 и сверки — `COMPOSE_PROFILES=finance` и
 `FINANCE_SYNC=service` в `.env`, затем `docker compose up -d`.
+
+## Переключатель чтения `FINANCE_READ` (F1)
+
+Адаптер `dashboard.console.studio_team.finance_read` стоит рядом с `studio_team.state` и
+используется только для чтения вида `finance` (ручные записи) на страницах: список и итоги
+(`api`), календарь (`calendar_api`), обзор (`overview`), остатки (`balances.read` для показа) и
+предпросмотр разбора (`history_preview`). Запись и чтение перед записью (`edit`, `find` внутри `atomic`)
+остаются на KV; хранилища `finance_mono`, `finance_mono_month`, `finance_bybit` тоже на KV.
+
+| Значение | Что делает |
+|---|---|
+| `kv` (по умолчанию) | как раньше, таблицы не читаются |
+| `shadow` | читает KV и таблицы, отдаёт KV, в журнал `dashboard.finance_read` пишет число расхождений (`kv=N pg=N differ=D`, без сумм и секретов) |
+| `pg_fallback` | читает `fin_records`, если зеркало свежее; при отставании или любой ошибке отдаёт KV (в журнал — причина или тип ошибки) |
+
+В `pg_fallback` таблицы читаются, только если в той же транзакции зеркало совпадает с KV (те же id и
+документы, `repo.records_if_fresh()`); при любом расхождении (запись добавлена, изменена или удалена, а копия
+отстала) и при ошибке читается KV, в журнал — `reason=mirror_stale`. Для одной записи сверяется только она
+(`repo.record_if_fresh`). Документ берётся из `fin_records.kv` как он лежит в KV, в том же
+порядке (`at` по убыванию, затем id). Для сверки в `shadow` без проверки свежести — `repo.records_all()` и
+`repo.record_all(id)`.
+
+Остатки (`finance_balances`) на таблицы НЕ переключены: в `fin_balances` нет полей документа
+(`rev`, `excluded`, `colors`, `hidden`) и `ts`/`profile` точек Mono. Страницы
+читают остатки из KV при любом значении флага.
+
+Включение: `FINANCE_READ=shadow` в `.env`, перезапуск пульта (`docker compose up -d dashboard`),
+через сутки в журнале `differ=0` — затем `pg_fallback`.
+
+Откат: `FINANCE_READ=kv` (или убрать переменную) и перезапуск пульта. Данные не меняются, запись
+всё время шла в KV.
