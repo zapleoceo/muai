@@ -128,14 +128,23 @@ function ownerActions(row, _unused, actions, error) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
-  const expected = h("button", {type:"button", "data-action":"expected", disabled:row.mark?.reaction === "expected", onclick:async () => {
+  const alert = row.mark?.reaction === "security_alert";
+  const done = row.mark?.reaction === "expected";
+  const what = h("input", {type:"text", maxLength:255, hidden:true, placeholder:"Что вы сделали (например, смена пароля)",
+    "aria-label":"Какое действие ожидалось"});
+  const expected = h("button", {type:"button", "data-action":"expected", disabled:done, hidden:!alert && !done, onclick:async () => {
+    if (what.hidden) { what.hidden = false; what.focus(); return; }
+    if (!what.value.trim()) return;
     expected.disabled = true;
-    try { row.mark = {...row.mark, ...(await actions.expected(row.id))}; expected.textContent = "Отмечено как ожидаемое"; }
-    catch (err) { error.textContent = err.message; expected.disabled = false; }
-  }}, row.mark?.reaction === "expected" ? "Отмечено как ожидаемое" : "Это ожидаемо");
+    try {
+      await actions.expected(row.mark.item_id, {system:row.mark.system, account:row.mark.account, action:what.value.trim()});
+      row.mark = {...row.mark, reaction:"expected", status:"closed"};
+      expected.textContent = "Отмечено как ожидаемое"; what.hidden = true;
+    } catch (err) { error.textContent = err.message; expected.disabled = false; }
+  }}, done ? "Отмечено как ожидаемое" : "Это ожидаемо");
   return h("div", {class:"inbox-actions"},
     h("button", {type:"button", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
     h("button", {type:"button", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
     row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
-    expected, draft, copy);
+    expected, what, draft, copy);
 }

@@ -22,7 +22,7 @@ def row(ident, reaction, waits, **extra):
             "mark": {"reaction": reaction, "status": "decided", "decision_ms": 3400, "sla_state": "in_time", **extra}}
 
 
-ROWS = [row("1", "needs_owner", True), row("2", "spam", False), row("3", "to_finance", False, tx_id=7)]
+ROWS = [row("1", "security_alert", True, item_id=11, system="bybit", account="main"), row("2", "spam", False), row("3", "to_finance", False, tx_id=7)]
 
 
 async def test_i2_filters_sla_rules_and_actions(served, chromium):
@@ -39,8 +39,8 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
                 saved.append(request.post_data_json["text"])
             await route.fulfill(json={"text": "Рассылки в шум"})
         elif path.endswith("/expected"):
-            expected.append(path)
-            await route.fulfill(json={"reaction": "expected", "status": "closed", "decided_by": "owner", "expected": True})
+            expected.append([path, request.post_data_json])
+            await route.fulfill(json={"owner_action_id": 5})
         else:
             query = parse_qs(urlsplit(request.url).query)
             calls.append(query)
@@ -66,7 +66,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     async with page.expect_response(lambda r: "waiting=1" in r.url):
         await view.get_by_role("button", name="Ждёт меня").click()
     assert await view.locator(".inbox-item:not([hidden])").count() == 1
-    await view.get_by_text("Ждёт вас · Нужны вы · 3.4 с").wait_for()
+    await view.get_by_text("Ждёт вас · Безопасность · 3.4 с").wait_for()
     await view.get_by_role("button", name="Сбросить").click()
     await view.get_by_role("button", name="Лента", exact=True).click()
 
@@ -86,8 +86,11 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await draft.fill("Спасибо, отвечу завтра")
     assert await draft.input_value() == "Спасибо, отвечу завтра"
     await view.locator('[data-id="1"] [data-action=expected]').click()
+    await view.get_by_label("Какое действие ожидалось").fill("смена пароля")
+    await view.locator('[data-id="1"] [data-action=expected]').click()
     await view.get_by_text("Отмечено как ожидаемое").wait_for()
-    assert expected == ["/console/api/inbox/1/expected"]
+    assert expected == [["/console/api/inbox/items/11/expected",
+                         {"system": "bybit", "account": "main", "action": "смена пароля"}]]
 
     await view.get_by_text("Правила диспетчера", exact=True).click()
     box = view.get_by_label("Правила диспетчера")

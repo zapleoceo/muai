@@ -47,7 +47,7 @@ export const api = {
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
-  inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
+  inboxExpected: (itemId, body) => post("api/inbox/items/" + enc(itemId) + "/expected", body),
   inboxRules: () => request("api/inbox/rules"),
   saveInboxRules: text => put("api/inbox/rules", {text}),
   queue: async (tab, area = null, project = null) => {

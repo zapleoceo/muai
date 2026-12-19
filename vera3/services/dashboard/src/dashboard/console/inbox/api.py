@@ -52,10 +52,3 @@ async def create(event_id: int) -> dict:
     from dashboard.console.inbox.dispatch import enqueue
     return await enqueue(event_id)
 
-
-@router.post("/{event_id}/expected", dependencies=[Depends(actions.require_same_origin)])
-async def expected(event_id: int) -> dict:
-    mark = await marks.mark_expected(event_id)
-    if mark is None:
-        raise HTTPException(404, "Входящее не найдено")
-    return mark
