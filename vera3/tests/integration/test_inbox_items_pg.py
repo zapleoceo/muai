@@ -204,10 +204,19 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
         await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
         assert await conn.fetchval(derive) == before
         assert await conn.fetchval("SELECT to_regclass('public.owner_actions')") is None
+        # Журнал не потерян: запись владельца лежит в сохранённой таблице.
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved WHERE id=$1", action) == 1
         await put(str(e2), marked.replace("login_new_device", "x"))
         assert await state(str(e2)) == ("message", "no_action", None)
         await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))      # повтор отката безопасен
         await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
+        await conn.execute("INSERT INTO owner_actions (system, account, action, source) "
+                           "VALUES ('okx','a','login_new_device','duet')")
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))   # второй откат дописывает
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 2
+        await conn.execute(_sql("092_owner_actions.sql"))           # и снова накат: индекс и счётчик на месте
+        assert await conn.fetchval("SELECT count(*) FROM pg_indexes WHERE tablename='owner_actions' "
+                                   "AND indexname='ix_owner_actions_match'") == 1
     finally:
         await conn.close()
         await close_engine()

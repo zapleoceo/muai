@@ -2,7 +2,8 @@
 import importlib
 
 import pytest
-from dashboard.console.inbox import feed, rapid, security
+from dashboard.console.inbox import dispatch, feed, rapid, repo, security
+from dashboard.console.studio_team import state as st
 from sqlalchemy.exc import OperationalError
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.inbox import owner_actions as oa
@@ -62,13 +63,48 @@ async def test_annotate_carries_hint_only_for_a_record_before_the_mail(sqlite_db
     assert again["security"]["hint"] is None
 
 
-async def test_annotate_survives_missing_journal(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("failure", [
+    OperationalError("select", {}, Exception("no such table: owner_actions")), RuntimeError("boom"),
+    TimeoutError()])
+async def test_annotate_survives_any_journal_failure(sqlite_db, monkeypatch, failure):
     async def gone(**kw):
-        raise OperationalError("select", {}, Exception("no such table: owner_actions"))
+        raise failure
     monkeypatch.setattr(oa, "hint_for", gone)
     result = {"route": "ops"}
     await security.annotate(mail(), result)
     assert result["security"]["hint"] is None and result["route"] == "ops"
+
+
+async def test_annotate_is_bounded_by_its_own_budget(sqlite_db, monkeypatch):
+    import asyncio
+    async def slow(**kw):
+        await asyncio.sleep(5)
+    monkeypatch.setattr(oa, "hint_for", slow)
+    monkeypatch.setattr(security, "HINT_SECONDS", 0.05)
+    result = {"route": "ops"}
+    await security.annotate(mail(), result)
+    assert result["security"]["hint"] is None
+
+
+async def test_pending_item_keeps_its_mark_when_the_dispatcher_decides(sqlite_db):
+    mark = {"system": "bybit", "account": "main@mail.com", "action": "api_settings_changed",
+            "params": {}, "hint": None}
+    await st.put(repo.RECEIPT, "7", {"decision": "pending", "reason": "Передано", "task_id": None,
+                                     "reaction": "specialist", "security": mark})
+    decided = await dispatch.save_decision(7, "memory", "Информация без открытого поручения")
+    assert decided["security"] == mark
+    assert (await st.find(repo.RECEIPT, "7"))["security"] == mark
+
+
+async def test_replay_does_not_bring_back_a_closed_alert(sqlite_db):
+    await st.put(repo.RECEIPT, "7", {"decision": "memory", "reason": "x",
+                                     "security": {"system": "bybit", "expected": True}})
+    result = {"route": "memory"}
+    await security.annotate(mail(), result)
+    assert result["security"]["expected"] is True
+    fresh = {"route": "memory"}
+    await security.annotate({**mail(), "id": 8}, fresh)               # другое письмо — без признака
+    assert "expected" not in fresh["security"]
 
 
 async def test_feed_shows_alert_without_account_or_params(sqlite_db):

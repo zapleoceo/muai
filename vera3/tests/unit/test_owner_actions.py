@@ -182,7 +182,7 @@ async def test_http_503_when_journal_is_missing(sqlite_db):
     async with sqlite_db() as s:
         await s.execute(text("DROP TABLE owner_actions"))
         await s.commit()
-    for call in (api.get_owner_actions(10), api.post_owner_action(KEY)):
+    for call in (api.get_owner_actions(10), api.post_owner_action(KEY), api.mark_expected(5)):
         with pytest.raises(HTTPException) as err:
             await call
         assert err.value.status_code == 503

@@ -1,4 +1,5 @@
 -- 092 (откат): вернуть inbox_items_derive из 091 и удалить журнал действий владельца.
+-- Журнал сохраняется в owner_actions_092_saved (удалять отдельно, когда он не нужен).
 -- Строки inbox_items не трогаются; их kind/reaction пересчитаются при следующей записи документа.
 -- Накат: docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 < infra/rollback/092_owner_actions_down.sql
 -- Затем: DELETE FROM schema_migrations WHERE version = '092_owner_actions';
@@ -60,6 +61,19 @@ BEGIN
     WHERE id = item_id;
 END $$;
 
-DROP TABLE IF EXISTS owner_actions;
+-- Записи журнала (в том числе решения владельца «Это ожидаемо») не теряем: таблица уходит в
+-- owner_actions_092_saved. Повторный откат дописывает в неё остаток и убирает рабочую таблицу.
+DO $$
+BEGIN
+    IF to_regclass('public.owner_actions') IS NOT NULL THEN
+        IF to_regclass('public.owner_actions_092_saved') IS NULL THEN
+            ALTER TABLE owner_actions RENAME TO owner_actions_092_saved;
+            ALTER INDEX IF EXISTS ix_owner_actions_match RENAME TO ix_owner_actions_092_saved;
+        ELSE
+            INSERT INTO owner_actions_092_saved SELECT * FROM owner_actions;
+            DROP TABLE owner_actions;
+        END IF;
+    END IF;
+END $$;
 
 COMMIT;

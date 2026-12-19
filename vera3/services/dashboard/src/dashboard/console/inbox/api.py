@@ -83,6 +83,7 @@ async def mark_expected(event_id: int) -> dict:
     from dashboard.console.inbox import repo
     from dashboard.console.studio_team import state as st
     with _journal():
+        await owner_actions.recent(1)  # журнала нет (092 не накатана) — 503, а не вводящий в заблуждение 409
         try:
             made = await owner_actions.mark_expected(str(event_id), recorded_by="owner")
         except LookupError:
