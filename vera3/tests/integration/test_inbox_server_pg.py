@@ -543,6 +543,9 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
     try:
         async with engine.begin() as db:
             await pg_schema_reset(db)
+        # Таблицы создаёт миграция (у неё DEFAULT для steps, нужный триггеру зеркала), не ORM.
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
         await worker.configure(True)
         for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql",
                      "092_owner_actions.sql"):
