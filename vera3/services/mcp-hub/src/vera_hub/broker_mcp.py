@@ -39,7 +39,7 @@ _KEY = re.compile(r"[a-f0-9]{64}")
 
 _STATUS_TEXT = {
     401: "Broker refused the hub key (not configured or rotated).",
-    403: "The hub key lacks the Broker scope for this tool.",
+    403: "The hub key lacks the Broker scope {scope} for this tool.",
     404: "Not found in Broker (or this Broker build has no such route yet).",
     409: "Broker reports a conflict; read the queue again before retrying.",
     422: "Broker rejected the arguments.",
@@ -98,8 +98,8 @@ class BrokerConnector:
         except httpx.HTTPError:
             return _text_result({"error": "Broker did not answer."}, error=True)
         if reply.status_code != 200:
-            out: dict[str, Any] = {"error": _STATUS_TEXT.get(reply.status_code,
-                                                             "Broker returned an error."),
+            text = _STATUS_TEXT.get(reply.status_code, "Broker returned an error.")
+            out: dict[str, Any] = {"error": text.format(scope=tool.scope),
                                    "status": reply.status_code}
             if reply.status_code == 422 and (found := _problems(reply)):
                 out["problems"] = found

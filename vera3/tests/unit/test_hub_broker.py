@@ -89,7 +89,7 @@ async def test_default_tools_need_only_read_scopes():
     assert all(r.headers["x-console-key"] == KEY for r in fake.requests)
     assert all(r.url.host == "aib.zapleo.com" and r.url.scheme == "https" for r in fake.requests)
     forbidden = await call(connector(FakeBroker(403)), "usage")
-    assert forbidden["isError"] and "scope" in forbidden["content"][0]["text"]
+    assert forbidden["isError"] and "usage:read" in forbidden["content"][0]["text"]
 
 
 async def test_no_key_or_provider_text_reaches_agent():
