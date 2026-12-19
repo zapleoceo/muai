@@ -28,3 +28,6 @@
 
 ## Тесты
 `tests/unit/test_inbox_i2_browser.py` (браузер, мок API), `tests/unit/test_inbox_marks.py` (SLA, «ждёт меня»).
+
+## Функции
+`marks.marks` (отметки по событиям), `marks.sla_summary` (SLA за сутки), `marks.waits_for_owner` (критерий «ждёт меня»), `marks.expected_ready` и `marks.can_expect` (доступность «Это ожидаемо»).
