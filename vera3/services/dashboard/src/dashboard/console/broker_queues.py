@@ -45,7 +45,8 @@ class _Draft(BaseModel):
 
 class _Rollback(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    to: int | None = Field(default=None, gt=0)
+    expected_current: int = Field(ge=0, le=2**31 - 1)
+    to: int = Field(ge=0, le=2**31 - 1)
 
 
 async def _call(method: str, path: str, json: Any = None, params: dict | None = None) -> Any:
@@ -89,7 +90,7 @@ async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(g
 
 @router.post("/queues/{name}/versions", dependencies=[Depends(require_same_origin)])
 async def queue_draft(name: Annotated[str, _NAME], body: _Draft) -> Any:
-    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump(exclude_none=True))
+    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump())
 
 
 @router.post("/queues/{name}/versions/{version}/check", dependencies=[Depends(require_same_origin)])

@@ -9,6 +9,7 @@ from console_kit import client, console_app
 from dashboard.console import broker_management as management
 
 pytestmark = pytest.mark.asyncio
+ROLLBACK = {"expected_current": 2, "to": 1}
 BASE = "/console/api/studio/broker/queues"
 DRAFT = {"capability": "chat:fast", "deadline_ms": 30000, "kind": "agent",
          "steps": [{"provider": "gemini", "timeout_ms": 8000}, {"provider": "groq", "timeout_ms": 8000}]}
@@ -60,7 +61,7 @@ async def test_proxies_each_action_to_management(sqlite_db, broker):
                  ("post", BASE + "/agent.t/versions", DRAFT, "POST", "/management/queues/agent.t/versions"),
                  ("post", BASE + "/agent.t/versions/2/check", {}, "POST", "/management/queues/agent.t/versions/2/check"),
                  ("post", BASE + "/agent.t/versions/2/activate", {}, "POST", "/management/queues/agent.t/versions/2/activate"),
-                 ("post", BASE + "/agent.t/rollback", {"to": 1}, "POST", "/management/queues/agent.t/rollback")]
+                 ("post", BASE + "/agent.t/rollback", {"expected_current": 2, "to": 1}, "POST", "/management/queues/agent.t/rollback")]
         for verb, url, body, method, path in calls:
             broker["seen"].clear()
             reply = await (owner.get(url) if verb == "get" else owner.post(url, json=body))
@@ -79,7 +80,7 @@ async def test_validation_and_broker_errors_are_plain_text(sqlite_db, broker):
         reply = await owner.post(BASE + "/agent.t/versions", json=DRAFT)
         assert reply.status_code == 422 and "already used" in reply.json()["detail"]
         broker["reply"] = httpx.Response(409, json={"detail": "internal"})
-        reply = await owner.post(BASE + "/agent.t/rollback", json={})
+        reply = await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
         assert reply.status_code == 409 and "internal" not in reply.text
         for failure in (httpx.Response(500, text="private"), httpx.ReadTimeout("private")):
             broker["reply"] = failure
@@ -112,7 +113,7 @@ async def test_pult_reaches_only_queue_endpoints(sqlite_db, broker):
         await owner.post(BASE + "/agent.t/versions", json=DRAFT)
         await owner.post(BASE + "/agent.t/versions/1/check", json={})
         await owner.post(BASE + "/agent.t/versions/1/activate", json={})
-        await owner.post(BASE + "/agent.t/rollback", json={})
+        await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
     assert broker["seen"], "no upstream call made"
     assert all(r.url.path.startswith("/management/queues") for r in broker["seen"])
     assert {r.method for r in broker["seen"]} == {"GET", "POST"}
@@ -123,7 +124,7 @@ async def test_missing_write_right_is_said_plainly_not_as_unavailable(sqlite_db,
     broker["reply"] = httpx.Response(403, json={"detail": "scope"})
     async with client(console_app()) as owner:
         for url, body in ((BASE + "/agent.t/versions", DRAFT), (BASE + "/agent.t/versions/1/activate", {}),
-                          (BASE + "/agent.t/rollback", {})):
+                          (BASE + "/agent.t/rollback", ROLLBACK)):
             reply = await owner.post(url, json=body)
             assert reply.status_code == 403
             assert "queues:write" in reply.text and "позже" not in reply.text
@@ -131,3 +132,14 @@ async def test_missing_write_right_is_said_plainly_not_as_unavailable(sqlite_db,
     async with client(console_app()) as owner:
         reply = await owner.post(BASE + "/chat-fast/versions/1/activate", json={})
         assert reply.status_code == 409 and "системные" in reply.text
+
+
+async def test_rollback_needs_both_versions_and_forwards_them(sqlite_db, broker):
+    """A repeated click must carry the same pair, so the Broker can tell a retry from a new request."""
+    async with client(console_app()) as owner:
+        for bad in ({}, {"to": 1}, {"expected_current": 2}, {"expected_current": -1, "to": 1}):
+            assert (await owner.post(BASE + "/agent.t/rollback", json=bad)).status_code == 422
+        assert broker["seen"] == []
+        await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
+    import json as _json
+    assert _json.loads(broker["seen"][0].content) == ROLLBACK

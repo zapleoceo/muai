@@ -68,8 +68,7 @@ export function brokerQueues(root) {
   function renderDetail() {
     if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите очередь или создайте новую."));
     const q = current;
-    const canRollback = q.active_version > 0
-      && (q.versions.some(v => v.status === "retired") || q.kind === "system");
+    const canRollback = q.rollback_to != null;
     detail.replaceChildren(
       box("bq-head", h("h3", {}, q.name), h("small", {}, q.kind),
         button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
@@ -117,9 +116,10 @@ export function brokerQueues(root) {
     return run("Включаем…", async () => apply(await api(url(q, v, "activate"), {}), `Версия ${v.version} включена`));
   };
   const rollback = q => {
-    if (!window.confirm(`Откатить очередь «${q.name}» на версию, которая была включена перед текущей?`)) return;
-    return run("Откатываем…", async () =>
-      apply(await api(`${base}/${enc(q.name)}/rollback`, {}), "Очередь откатена"));
+    const target = q.rollback_to === 0 ? "встроенную цепочку" : "версию " + q.rollback_to;
+    if (!window.confirm(`Откатить очередь «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
+    return run("Откатываем…", async () => apply(await api(`${base}/${enc(q.name)}/rollback`,
+      { expected_current: q.active_version, to: q.rollback_to }), "Очередь откатена"));
   };
 
   function editor(q) {
