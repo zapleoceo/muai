@@ -1094,7 +1094,15 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
         rows = items if "tab=active" in route.request.url else []
         await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
 
+    async def stuck(route):
+        # честное «Застряли» (K3): заблокированные названы отдельно и в колонку не входят
+        area = {"count": 0, "items": [], "groups": [
+            {"key": "stuck", "label": "застряли", "count": 0},
+            {"key": "blocked", "label": "заблокированы", "count": 9}]}
+        await route.fulfill(json={"after_s": 3600, "areas": {k: area for k in ("all", "work", "personal")}})
+
     await context.route("**/api/queue?*", queue)
+    await context.route("**/api/stuck", stuck)
     page = await context.new_page()
     await page.goto(f"{served}/console/#tasks")
     board = view(page, "tasks").locator(".board")
@@ -1112,7 +1120,8 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     await go(page, "office", "summary")
     figures = view(page, "summary").locator("[data-figure] b")
     await figures.first.wait_for()
-    assert await figures.all_text_contents() == ["8", "1", "0", "9", "0"]
+    assert await figures.all_text_contents() == ["8", "1", "0", "0", "0"]
+    assert "заблокированы 9" in await view(page, "summary").locator(".lane-note").inner_text()
     await shot(page, "390-summary")
     await context.close()
 
