@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared import telegram_duet as duet
 from vera_shared.db.models_room_oauth import RoomOAuthClient, RoomOAuthGrant
 from vera_shared.db.oauth_grants import grant_alive, grant_hash
-from vera_shared.hub.telegram import agent_generation, connector_generation, family_current, hub_family
+from vera_shared.hub.telegram import (
+    agent_generation,
+    connector_generation,
+    family_current,
+    hub_family,
+)
 
 
 @dataclass(frozen=True)
