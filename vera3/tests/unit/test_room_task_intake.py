@@ -67,7 +67,7 @@ async def test_actor_is_recorded_as_creator_and_room_author():
     assert origin.origin == ORIGIN and origin.result_recipient == RECIPIENT
     assert task.created_by == "dot" and task.project == "Vera"
     assert f"office:dot:{SOURCE}" in [r["ref"] for r in task.refs]
-    assert task.responsible == "Acer_Dispatcher" and "owner_dispatch: dot" not in str(task.refs)
+    assert task.responsible == "Server_Dispatcher" and "owner_dispatch: dot" not in str(task.refs)
 
 
 async def test_same_source_id_from_other_actor_is_separate_namespace():

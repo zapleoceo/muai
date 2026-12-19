@@ -33,12 +33,12 @@ async def test_one_signal_per_block(sqlite_db):
     assert not await wd.dispatch_blocked(late)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "b"))
-        assert row.responsible == "Acer_Dispatcher"
+        assert row.responsible == "Server_Dispatcher"
         assert row.next_checkpoint_at == late + timedelta(minutes=15)
         assert row.status == "blocked" and row.fencing_token == 1 and row.lease_holder == "claude"
         msg = (await db.scalars(select(RoomMessageRow))).one()
         assert (msg.to_agent, msg.status, msg.task_id) == ("dot", "blocked", "b")
-        assert "Acer_Dispatcher" in msg.body
+        assert "Server_Dispatcher" in msg.body
     await _state("b", "unblocked")
     await _state("b", "blocked")
     assert await wd.dispatch_blocked(late + timedelta(seconds=10)) == ["b"]
