@@ -118,7 +118,7 @@ export function brokerQueues(root) {
     return run("Включаем…", async () => apply(await api(url(q, v, "activate"), { op: opId() }), `Версия ${v.version} включена`));
   };
   const rollback = q => {
-    const target = q.rollback_to === 0 ? "встроенную цепочку" : "версию " + q.rollback_to;
+    const target = q.rollback_to === 0 ? (q.kind === "system" ? "встроенную цепочку" : "выключенное состояние") : "версию " + q.rollback_to;
     if (!window.confirm(`Откатить очередь «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
     return run("Откатываем…", async () => apply(await api(`${base}/${enc(q.name)}/rollback`,
       { expected_current: q.active_version, to: q.rollback_to, op: opId() }), "Очередь откатена"));
