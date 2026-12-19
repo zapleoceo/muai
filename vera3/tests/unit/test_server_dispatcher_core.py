@@ -22,7 +22,7 @@ from server_dispatcher.queue_client import (
     classify_refusal,
 )
 from server_dispatcher.rules import by_rule
-from server_dispatcher.trace import Trace, sla_state
+from server_dispatcher.trace import SLA_MS, Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, parse_verdict
 from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
 from vera_shared.inbox.contracts import InboxItem
@@ -130,21 +130,23 @@ def test_prompt_stable_part_first_with_owner_rules():
 
 
 def test_sla_measured_from_receipt():
-    clock = Clock(T0 + timedelta(seconds=14))
+    clock = Clock(T0 + timedelta(seconds=59))
     trace = Trace(received_at=T0, clock=clock)
-    assert trace.elapsed_ms() == 14_000 and trace.left_s(15_000) == 1.0
-    assert sla_state(15_000, None) == "in_time" and sla_state(15_001, None) == "late"
+    assert SLA_MS == 60_000
+    assert trace.elapsed_ms() == 59_000 and trace.left_s(SLA_MS) == 1.0
+    assert sla_state(60_000, None) == "in_time" and sla_state(60_001, None) == "late"
+    assert sla_state(20_000, None) == "in_time"  # прежние 15 с больше не срыв
     assert sla_state(100, "breach_queue") == "breach_queue"
 
 
 @pytest.mark.asyncio
 async def test_sla_counts_delay_before_pickup():
-    clock = Clock(T0 + timedelta(seconds=9))
+    clock = Clock(T0 + timedelta(seconds=54))
     queue = FakeQueue(ok_result())
     d = await decide(item(), ports(queue, clock), idem_prefix="shadow")
-    assert d.decision_ms == 9_000 and d.received_at == T0
-    assert queue.calls[0][1] == pytest.approx(3.0)  # до 12 с от получения осталось 3 с
-    late = await decide(item(), ports(FakeQueue(ok_result()), Clock(T0 + timedelta(seconds=16))),
+    assert d.decision_ms == 54_000 and d.received_at == T0 and d.sla_state == "in_time"
+    assert queue.calls[0][1] == pytest.approx(3.0)  # до отметки 57 с от получения осталось 3 с
+    late = await decide(item(), ports(FakeQueue(ok_result()), Clock(T0 + timedelta(seconds=61))),
                         idem_prefix="shadow")
     assert late.sla_state == "breach_model" and late.decided_by == "rule:model_unavailable"
 

@@ -18,11 +18,12 @@ from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.prompt import build_prompt, has_text
 from server_dispatcher.queue_client import QueueResult
 from server_dispatcher.rules import FALLBACK, NO_TEXT, by_rule
-from server_dispatcher.trace import Trace, sla_state
+from server_dispatcher.trace import SLA_MS, Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, Verdict, parse_verdict
 
 CONTEXT_UNTIL_MS = 1_800
-MODEL_UNTIL_MS = 12_000
+# Модель зовётся, пока до SLA остаётся запас на запись решения.
+MODEL_UNTIL_MS = SLA_MS - 3_000
 QUEUE_DEADLINE_S = 8.7
 MIN_MODEL_S = 0.5
 

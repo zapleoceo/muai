@@ -1,7 +1,7 @@
 # Сервер-диспетчер (D1, «Офис с нуля»)
 
-Карточка `office-redesign-d1-server-dispatcher`. Основа — T1 §4.3 (бюджет 15 с, три шага
-очереди Брокера), §13.3 (шаги для ленты), решение владельца после v4 (правила владельца),
+Карточка `office-redesign-d1-server-dispatcher`. Основа — T1 §4.3 (три шага
+очереди Брокера; цель SLA — 1 минута по решению владельца #13630, в T1 было 15 с), §13.3 (шаги для ленты), решение владельца после v4 (правила владельца),
 §17.5 (финансовые входящие — Финансисту), §18.3 (порядок частей промпта).
 
 Код: `services/dispatcher/src/server_dispatcher/`. Отдельная служба, не процесс пульта.
@@ -32,7 +32,7 @@
 | сразу | `by_rule` (`rules.py`, `RuleHit`): операция банка → `to_finance`; уже связано с карточкой → `assign`; уведомление → `no_action`; старше 7 дней → `no_action` | — |
 | сразу | правила владельца `load_owner_rules()` → `OwnerRules` | — |
 | до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error) |
-| до 12 с | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.server-dispatcher`, клиентский дедлайн `min(8,7 с, 12 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
+| до 57 с (`MODEL_UNTIL_MS = SLA_MS − 3 с`) | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.server-dispatcher`, клиентский дедлайн `min(8,7 с, 57 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
 
 Правила без модели смотрят только на поля входящего, без его текста. Если модели нечего
 читать — в переписке из контекста нет текста и у входящего нет `summary` (`has_text`), —
@@ -104,7 +104,7 @@ system/user). Неизменная часть идёт первой и поба�
 код в `detail`. Шаги: `picked`, `rule`, `owner_rules`, `context`, `model`, `decided`.
 
 `sla_state(decision_ms, breach)`: срыв очереди или модели называется прямо
-(`breach_queue`, `breach_model`), иначе `in_time` (≤ 15 с) или `late`.
+(`breach_queue`, `breach_model`), иначе `in_time` (≤ `SLA_MS` = 60 000 мс, 1 минута — решение владельца #13630) или `late`.
 
 ## Что не попадает в журнал
 

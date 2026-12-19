@@ -15,7 +15,8 @@ from typing import Any
 
 from vera_shared.timeutil import utc_naive_now
 
-SLA_MS = 15_000
+# Решение владельца #13630: цель SLA диспетчера — 1 минута от получения (было 15 с по T1 §4.3).
+SLA_MS = 60_000
 DETAIL_CHARS = 80
 SLA_STATES = ("in_time", "late", "breach_model", "breach_queue")
 
@@ -45,7 +46,7 @@ class Trace:
 
 
 def sla_state(decision_ms: int, breach: str | None) -> str:
-    """Срыв очереди или модели называется прямо; иначе — уложились ли в 15 с."""
+    """Срыв очереди или модели называется прямо; иначе — уложились ли в SLA_MS (1 мин)."""
     if breach in ("breach_model", "breach_queue"):
         return breach
     return "in_time" if decision_ms <= SLA_MS else "late"

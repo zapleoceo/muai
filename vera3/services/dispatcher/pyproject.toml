@@ -1,7 +1,7 @@
 [project]
 name = "vera-server-dispatcher"
 version = "0.1.0"
-description = "Vera 3.0 — Server Dispatcher (Office redesign D1): one decision per inbox item within 15 s"
+description = "Vera 3.0 — Server Dispatcher (Office redesign D1): one decision per inbox item within 1 minute"
 requires-python = ">=3.12"
 dependencies = [
     "vera-shared",
