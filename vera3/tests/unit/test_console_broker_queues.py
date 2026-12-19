@@ -81,7 +81,7 @@ async def test_validation_and_broker_errors_are_plain_text(sqlite_db, broker):
         broker["reply"] = httpx.Response(409, json={"detail": "internal"})
         reply = await owner.post(BASE + "/agent.t/rollback", json={})
         assert reply.status_code == 409 and "internal" not in reply.text
-        for failure in (httpx.Response(403), httpx.Response(500, text="private"), httpx.ReadTimeout("private")):
+        for failure in (httpx.Response(500, text="private"), httpx.ReadTimeout("private")):
             broker["reply"] = failure
             reply = await owner.get(BASE)
             assert reply.status_code == 503 and "private" not in reply.text
@@ -116,3 +116,18 @@ async def test_pult_reaches_only_queue_endpoints(sqlite_db, broker):
     assert broker["seen"], "no upstream call made"
     assert all(r.url.path.startswith("/management/queues") for r in broker["seen"])
     assert {r.method for r in broker["seen"]} == {"GET", "POST"}
+
+
+async def test_missing_write_right_is_said_plainly_not_as_unavailable(sqlite_db, broker):
+    """Prod has no queues:write at first: the Broker's 403 must read as "no right", not "try later"."""
+    broker["reply"] = httpx.Response(403, json={"detail": "scope"})
+    async with client(console_app()) as owner:
+        for url, body in ((BASE + "/agent.t/versions", DRAFT), (BASE + "/agent.t/versions/1/activate", {}),
+                          (BASE + "/agent.t/rollback", {})):
+            reply = await owner.post(url, json=body)
+            assert reply.status_code == 403
+            assert "queues:write" in reply.text and "позже" not in reply.text
+    broker["reply"] = httpx.Response(409, json={"detail": "system"})
+    async with client(console_app()) as owner:
+        reply = await owner.post(BASE + "/chat-fast/versions/1/activate", json={})
+        assert reply.status_code == 409 and "системные" in reply.text

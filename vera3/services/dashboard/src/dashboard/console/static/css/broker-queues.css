@@ -28,3 +28,5 @@
   .bq-body { grid-template-columns: 1fr; }
   .bq-edit-step { grid-template-columns: 1.4em 1fr 1fr; }
 }
+
+.bq-locked { padding: 8px 10px; border-radius: 8px; background: var(--card-2, rgba(128,128,128,.12)); }

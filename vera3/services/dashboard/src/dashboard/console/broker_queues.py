@@ -17,8 +17,9 @@ from dashboard.console.actions import require_same_origin
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
 _NAME = Path(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _UNAVAILABLE = "Очереди пока недоступны. Попробуйте позже."
-_ERRORS = {404: "Очередь или версия не найдены. Обновите список.",
-           409: "Так сделать нельзя: нет предыдущей версии или активной очереди."}
+_ERRORS = {403: "У пульта нет права менять очереди. Включите область queues:write в Брокере.",
+           404: "Очередь или версия не найдены. Обновите список.",
+           409: "Так сделать нельзя: системные очереди закрыты для изменения, версии, на которую можно откатить, нет, или очередь не включена."}
 
 
 class _Step(BaseModel):

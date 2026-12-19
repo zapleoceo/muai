@@ -69,11 +69,13 @@ export function brokerQueues(root) {
     if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите очередь или создайте новую."));
     const q = current;
     const canRollback = q.active_version > 0
-      && (q.versions.some(v => v.status === "retired" && v.version < q.active_version) || q.kind === "system");
+      && (q.versions.some(v => v.status === "retired") || q.kind === "system");
     detail.replaceChildren(
       box("bq-head", h("h3", {}, q.name), h("small", {}, q.kind),
         button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
-      statsBlock(), versionsBlock(q), editor(q));
+      q.kind === "system" ? box("bq-locked", h("small", {},
+        "Системная очередь: ею идёт обычный чат всех проектов, поэтому здесь её можно только смотреть. Откатить можно, если она уже была включена.")) : null,
+      statsBlock(), versionsBlock(q), q.kind === "system" ? null : editor(q));
     detail.querySelector(".bq-rollback").disabled = !canRollback;
   }
   function statsBlock() {
@@ -94,7 +96,7 @@ export function brokerQueues(root) {
         result ? checkResult(result) : null,
         v.version === 0 ? null : box("bq-actions",
           button("Проверить", () => check(q, v), "bq-check", "check"),
-          v.status === "active" ? null : button("Включить", () => activate(q, v), "bq-activate", "play")));
+          v.status === "active" || q.kind === "system" ? null : button("Включить", () => activate(q, v), "bq-activate", "play")));
     });
     return box("bq-versions", ...rows);
   }
@@ -115,7 +117,7 @@ export function brokerQueues(root) {
     return run("Включаем…", async () => apply(await api(url(q, v, "activate"), {}), `Версия ${v.version} включена`));
   };
   const rollback = q => {
-    if (!window.confirm(`Откатить очередь «${q.name}» на предыдущую версию?`)) return;
+    if (!window.confirm(`Откатить очередь «${q.name}» на версию, которая была включена перед текущей?`)) return;
     return run("Откатываем…", async () =>
       apply(await api(`${base}/${enc(q.name)}/rollback`, {}), "Очередь откатена"));
   };
