@@ -1,5 +1,5 @@
 /** Management uses the console session and the scoped project API. */
-import { box, h, icon } from "../../studio/ui.js";
+import { box, h, icon } from "../kit.js";
 import { projectLimits } from "./project-limits.js";
 
 export function brokerAdmin(root) {

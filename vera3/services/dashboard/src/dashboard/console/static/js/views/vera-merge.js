@@ -1,5 +1,5 @@
 /** «Это тот же человек» и «Связи не про него»: поиск, предпросмотр без записи, подтверждение, откат. */
-import { api, box, button, form, h, hide, input, modal, sub, toast } from "../../studio/ui.js";
+import { api, box, button, form, h, hide, input, modal, sub, toast } from "../kit.js";
 
 const COUNT_NAMES = { relationships: "связей", aliases: "идентификаторов", events: "событий", suggestions: "предложений" };
 const OUTCOMES = { retired: "такая уже есть, склеится", revived: "была погашена, вернётся" };

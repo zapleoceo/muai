@@ -1,7 +1,7 @@
 /** Реестр приложений Vera OS: кнопка в доке, окно и его разделы в боковой панели.
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
- * рисуются заново модулями Vera Studio (`static/studio/`). Ключ раздела уникален на всё
+ * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
 // изменения и переходы адресуются тому же экземпляру представления.
@@ -49,16 +49,18 @@ const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsVi
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
+const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
-  const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
+  const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
   return mod.teamView(...args);
 };
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
-const brokerView = async (...args) => (await import("../studio/broker.js")).brokerView(...args);
+const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
+const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
 const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera");
@@ -67,7 +69,7 @@ const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvals
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
-const veraView = async (...args) => (await import("../studio/vera.js")).veraView(...args);
+const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
 
 export const APPS = {
   office: {
@@ -78,6 +80,7 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
+      ["agents-live", "Исполнители", "team", agentsScreenView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
       ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
@@ -102,6 +105,7 @@ export const APPS = {
     render: brokerView,
     sections: [
       ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
+      ["queues", "Очереди", "links", brokerQueues],
       ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
       ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],

@@ -1,9 +1,9 @@
 /** Сессии Офиса в общем справочнике Агентов. Метка подключения не определяет руководителя. */
-import { details } from "../../studio/agent-data.js";
+import { details } from "./agent-data.js";
 import { bars } from "../charts.js";
 import { agentColor, agentName } from "../ui.js";
 import { passportFacts } from "../shell/accounts.js";
-import { box, button, h, icon, modal, span, stamp, sub } from "../../studio/ui.js";
+import { box, button, h, icon, modal, span, stamp, sub } from "../kit.js";
 
 export function placement(session) {
   if (session.machine) return session.machine;
