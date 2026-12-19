@@ -80,8 +80,6 @@ async def mark_expected(event_id: int) -> dict:
     """«Это ожидаемо»: закрыть уведомление безопасности. Что это за действие, берётся из самого письма."""
     from vera_shared.inbox import owner_actions
 
-    from dashboard.console.inbox import repo
-    from dashboard.console.studio_team import state as st
     with _journal():
         await owner_actions.recent(1)  # журнала нет (092 не накатана) — 503, а не вводящий в заблуждение 409
         try:
@@ -90,11 +88,6 @@ async def mark_expected(event_id: int) -> dict:
             raise HTTPException(404, "Нет такого входящего") from None
         except owner_actions.NotSecurityAlert as exc:
             raise HTTPException(409, str(exc)) from None
-    receipt = await st.find(repo.RECEIPT, str(event_id))
-    if receipt and isinstance(receipt.get("security"), dict):
-        # Лента читает документ решения: пометка гаснет и там (повтор записывает то же).
-        await st.put(repo.RECEIPT, str(event_id),
-                     {**receipt, "security": {**receipt["security"], "expected": True}})
     return {"owner_action_id": made.id}
 
 

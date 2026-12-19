@@ -5,6 +5,8 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.inbox import owner_actions
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -40,7 +42,24 @@ def security_view(receipt: Row | None) -> Row:
     if not isinstance(found, dict):
         return {}
     return {"security": {"system": found.get("system"), "action": found.get("action"),
-                         "hint": bool(found.get("hint")), "expected": bool(found.get("expected"))}}
+                         "hint": bool(found.get("hint")), "expected": False}}  # закрытие — из журнала, close_expected
+
+
+async def close_expected(items: list) -> None:
+    """«Закрыто владельцем» читается из журнала owner_actions — единственного источника истины.
+
+    Документ решения может быть перезаписан повторным разбором или недописан после сбоя; журнал
+    пишется в одной транзакции с закрытием письма. Нет журнала (092 не накатана) — признак не ставится.
+    """
+    marked = {int(m["id"]): m for m in items if m.get("security") and str(m["id"]).isdigit()}
+    if not marked:
+        return
+    try:
+        closed = await owner_actions.expected_events(list(marked))
+    except SQLAlchemyError:
+        return
+    for ident in closed & marked.keys():
+        marked[ident]["security"]["expected"] = True
 
 
 def _group(state: str, delivery: bool) -> str:
@@ -200,6 +219,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, wa)
+    await close_expected(items)
     if source in ("", "office") and decision in ("", "action", *TASK_FILTERS):
         for m in office:
             task = m["task"]

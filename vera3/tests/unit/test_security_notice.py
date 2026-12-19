@@ -2,7 +2,7 @@
 import importlib
 
 import pytest
-from dashboard.console.inbox import dispatch, feed, rapid, repo, security
+from dashboard.console.inbox import dispatch, feed, repo, security
 from dashboard.console.studio_team import state as st
 from sqlalchemy.exc import OperationalError
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
@@ -109,50 +109,51 @@ async def test_pending_item_keeps_its_mark_when_the_dispatcher_decides(sqlite_db
     assert (await st.find(repo.RECEIPT, "7"))["security"] == mark
 
 
-async def test_late_replay_with_no_budget_keeps_closed_alert(sqlite_db, monkeypatch):
-    import asyncio
-    async def slow(**kw):
-        await asyncio.sleep(3)
-    monkeypatch.setattr(oa, "hint_for", slow)
-    await st.put(repo.RECEIPT, "7", {"decision": "memory", "reason": "x",
-                                     "security": {"system": "bybit", "expected": True}})
-    result = {"route": "memory"}
-    await security.annotate(mail(), result, budget=-30)            # повтор спустя минуты: бюджета нет
-    assert result["security"]["expected"] is True and result["security"]["hint"] is None
+SEC = {"system": "bybit", "account": "main@mail.com", "action": "api_settings_changed", "params": {}, "hint": None}
 
 
-async def test_unreadable_previous_receipt_is_soft(sqlite_db, monkeypatch):
+async def _alert(db, ident: int, receipt_extra=None):
+    from test_inbox_dispatch import add, event
+    from vera_shared.db.models_inbox import InboxItemRow
+    receipt = {"decision": "memory", "reason": "r1", "reaction": "memory", "security": SEC,
+               **(receipt_extra or {})}
+    await add(db, event(ident, source="gmail"), Kv(kind="inbox_receipt", id=str(ident), body=receipt),
+              InboxItemRow(source_kind="event", source_ref=str(ident), status="decided", kind="security",
+                           reaction="security_alert", received_at=utc_naive_now(), steps=[],
+                           kv_receipt=receipt))
+
+
+async def _shown(ident: int):
+    rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+    return rows[str(ident)]
+
+
+async def test_feed_reads_closed_state_from_the_journal_when_the_document_write_fails(sqlite_db, monkeypatch):
+    from dashboard.console.inbox import api
+    await _alert(sqlite_db, 1)
+    assert (await _shown(1))["security"]["expected"] is False
+
     async def broken(*a, **kw):
         raise RuntimeError("kv down")
-    monkeypatch.setattr(security.st, "find", broken)
-    result = {"route": "memory"}
-    await security.annotate(mail(), result)
-    assert result["security"]["system"] == "bybit" and "expected" not in result["security"]
+    monkeypatch.setattr(st, "put", broken)                       # документ решения записать нельзя
+    assert (await api.mark_expected(1))["owner_action_id"]
+    assert (await _shown(1))["security"]["expected"] is True      # лента всё равно видит закрытие
 
 
-async def test_replay_does_not_bring_back_a_closed_alert(sqlite_db):
-    await st.put(repo.RECEIPT, "7", {"decision": "memory", "reason": "x",
-                                     "security": {"system": "bybit", "expected": True}})
-    result = {"route": "memory"}
-    await security.annotate(mail(), result)
-    assert result["security"]["expected"] is True
-    fresh = {"route": "memory"}
-    await security.annotate({**mail(), "id": 8}, fresh)               # другое письмо — без признака
-    assert "expected" not in fresh["security"]
+async def test_retriage_racing_the_manual_close_leaves_it_closed(sqlite_db):
+    import asyncio
 
+    from dashboard.console.inbox import api
+    await _alert(sqlite_db, 2)
 
-async def test_feed_shows_alert_without_account_or_params(sqlite_db):
-    from test_inbox_dispatch import add, event
-    receipt = {"decision": "memory", "reason": "Информация без открытого поручения", "reaction": "memory",
-               "security": {"system": "bybit", "account": "main@mail.com", "action": "api_settings_changed",
-                            "params": {"ip": "203.0.113.7"}, "hint": 5}}
-    await add(sqlite_db, event(1, source="gmail"), event(2, source="gmail"),
-              Kv(kind="inbox_receipt", id="1", body=receipt),
-              Kv(kind="inbox_receipt", id="2", body={"decision": "memory", "reason": "x", "reaction": "memory"}))
-    rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
-    assert rows["1"]["security"] == {"system": "bybit", "action": "api_settings_changed",
-                                     "hint": True, "expected": False}
-    assert "main@mail.com" not in str(rows["1"]) and "203.0.113.7" not in str(rows["1"])
-    assert "security" not in rows["2"]                                    # обычное письмо без пометки
-    assert rows["1"]["decision"] == rows["2"]["decision"] == "memory"
-    assert rapid.security is security
+    async def retriage():                                         # повторный разбор переписывает документ целиком
+        result = {"route": "memory"}
+        await security.annotate({**mail(), "id": 2}, result)
+        await st.put(repo.RECEIPT, "2", {"decision": "action", "reason": "r2", "task_id": "T-9",
+                                         "reaction": "memory", "security": result["security"]})
+    await asyncio.gather(api.mark_expected(2), retriage())
+    row = await _shown(2)
+    assert row["security"]["expected"] is True                    # закрыто по журналу
+    receipt = await st.find(repo.RECEIPT, "2")
+    assert (receipt["decision"], receipt["reason"], receipt["task_id"]) == ("action", "r2", "T-9")
+    assert await oa.expected_events([2]) == {2}

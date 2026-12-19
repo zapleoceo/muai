@@ -178,6 +178,16 @@ async def mark_expected(source_ref: str, *, recorded_by: str) -> OwnerAction:
         return _action(made)
 
 
+async def expected_events(event_ids: list[int]) -> set[int]:
+    """Письма из списка, которые владелец закрыл кнопкой «Это ожидаемо» (запись owner_retro в журнале)."""
+    if not event_ids:
+        return set()
+    async with get_session() as s:
+        rows = await s.scalars(select(Row.used_event_id).where(
+            Row.source == RETRO_SOURCE, Row.used_event_id.in_(event_ids)))
+        return {int(r) for r in rows}
+
+
 async def recent(limit: int = 50) -> list[OwnerAction]:
     async with get_session() as s:
         rows = await s.scalars(select(Row).order_by(Row.at.desc(), Row.id.desc()).limit(limit))

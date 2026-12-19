@@ -16,9 +16,7 @@ from dataclasses import dataclass
 
 from vera_shared.inbox import owner_actions
 
-from dashboard.console.inbox import repo
 from dashboard.console.inbox.policy import Row
-from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 # Домен отправителя → система журнала. Только биржи: обычная почта github/google не затрагивается.
@@ -77,14 +75,6 @@ async def annotate(row: Row, result: Row, budget: float = HINT_SECONDS) -> None:
         return
     mark = {"system": found.system, "account": found.account, "action": found.action,
             "params": found.params, "hint": None}
-    # Закрытое владельцем письмо не получает тревогу обратно при повторном разборе: читаем до
-    # подсказки и вне её бюджета (поздний повтор иначе остался бы без бюджета и потерял признак).
-    try:
-        previous = await st.find(repo.RECEIPT, str(row["id"]))
-        if isinstance((previous or {}).get("security"), dict) and previous["security"].get("expected"):
-            mark["expected"] = True
-    except Exception:
-        log.warning("previous receipt unreadable", exc_info=True)
     try:
         async with asyncio.timeout(max(0.05, min(budget, HINT_SECONDS))):
             mark["hint"] = await owner_actions.hint_for(

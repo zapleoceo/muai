@@ -30,8 +30,7 @@ API, входит с нового устройства), Дуэт, Dot или п
 `rapid.process_event` после обычного разбора вызывает `security.annotate`. Письмо gmail от известной
 биржи (`SENDERS`: bybit, binance, okx) с темой из `SUBJECTS` получает в документе решения объект
 `security` (система, ящик, действие, IP из текста, подсказка). Маршрут, решение и карточка не меняются;
-обычная почта (в том числе github и google) не затрагивается. Пометка переживает решение диспетчера: `save_decision` переносит `security` в итоговый документ, а повторный
-разбор уже закрытого письма сохраняет `security.expected`. `annotate` укладывается в `HINT_SECONDS` и в остаток общего срока 15 с и при любой
+обычная почта (в том числе github и google) не затрагивается. Пометка переживает решение диспетчера: `save_decision` переносит `security` в итоговый документ, `annotate` укладывается в `HINT_SECONDS` и в остаток общего срока 15 с и при любой
 ошибке журнала ставит пометку без подсказки. `security.notice` разбирает письмо,
 `owner_actions.hint_for` ищет подсказку: подтверждённая запись `duet`/`dot`/`console` строго ДО письма, не
 раньше 30 минут (`WINDOW`), с теми же системой, ящиком, действием и параметрами; закрепляется за этим
@@ -46,7 +45,10 @@ API, входит с нового устройства), Дуэт, Dot или п
 `kind=security`, `reaction=security_alert` и пометкой `security`; иначе 409. Система, ящик и действие
 берутся из самого письма (`kv_receipt.security`), не из запроса. Запись `owner_retro` и решение — одна
 транзакция под блокировкой строки; повтор возвращает то же действие; решение владельца не перетирается.
-После закрытия в документе решения ставится `security.expected`, и пометка гаснет в ленте.
+Единственный источник истины о закрытии — журнал: запись `owner_retro` с `used_event_id` пишется в той же
+транзакции, что и решение в `inbox_items`; документ решения при закрытии не переписывается. Лента
+(`feed.close_expected` через `owner_actions.expected_events`) читает закрытие из журнала, поэтому сбой записи
+документа или параллельный повторный разбор не возвращают тревогу.
 
 ## Значения
 
@@ -65,7 +67,7 @@ API, входит с нового устройства), Дуэт, Dot или п
 `OwnerAction` — запись журнала; `NotSecurityAlert` — отказ «Это ожидаемо»; `clean_params`, `clean_identity`,
 `SYSTEMS`, `ACTIONS`, `MAX_PARAMS`, `BAD_PARAMS`, `SOURCES`, `RETRO_SOURCE`, `WINDOW` — проверка значений и
 окно; `record`, `hint_for`, `mark_expected`, `recent` — операции журнала; `Notice`, `notice`, `annotate`,
-`HINT_SECONDS`, `SENDERS`, `SUBJECTS` (модуль `security`) — разбор письма; `security_view` — строка ленты;
+`HINT_SECONDS`, `SENDERS`, `SUBJECTS` (модуль `security`) — разбор письма; `security_view`, `close_expected`, `expected_events` — строка ленты и закрытие из журнала;
 `get_owner_actions`, `post_owner_action`, `mark_expected` — ручки.
 
 Накат: `scripts/apply_migration.sh infra/migrations/092_owner_actions.sql`.
