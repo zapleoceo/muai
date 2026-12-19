@@ -1,6 +1,6 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников, запуски и пул ключей. */
-import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "./ui.js";
-import {touched} from "../js/preserve.js";
+import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "../kit.js";
+import {touched} from "../preserve.js";
 import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 

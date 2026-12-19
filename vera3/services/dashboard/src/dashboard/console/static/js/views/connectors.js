@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";

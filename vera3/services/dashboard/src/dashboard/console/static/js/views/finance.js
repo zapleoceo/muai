@@ -9,7 +9,7 @@ import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 
 const kinds = {expense:"Расход", refund:"Возврат", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
   payable:"Я должен", receivable:"Мне должны", budget:"Бюджет", opening:"Начальный остаток"};

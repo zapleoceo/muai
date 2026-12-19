@@ -1,5 +1,5 @@
 /** Карточка человека: сведения, связи с правкой, события. Правки подтверждает владелец и может вернуть. */
-import { api, box, button, form, h, label, modal, select, span, stamp, sub } from "../../studio/ui.js";
+import { api, box, button, form, h, label, modal, select, span, stamp, sub } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 import { finished, mergeDialog } from "./vera-merge.js";
 

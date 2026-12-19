@@ -1,5 +1,5 @@
 /** Инструменты фабрик и документы, которые агент получает при запуске. */
-import {api, box, button, empty, face, form, h, icon, input, label, modal, span, stamp, sub, toast} from "./ui.js";
+import {api, box, button, empty, face, form, h, icon, input, label, modal, span, stamp, sub, toast} from "../kit.js";
 
 import {eventName} from "./event-names.js";
 

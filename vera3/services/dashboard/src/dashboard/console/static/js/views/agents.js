@@ -1,6 +1,6 @@
 import { splitAgent } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
-import {h,sub,box,span,button,modal,form,label,input,select,toast,api} from "./ui.js";
+import {h,sub,box,span,button,modal,form,label,input,select,toast,api} from "../kit.js";
 
 const presets=[
   ["atlas","Атлас","Координация","Разбери входящие задачи. Расставь приоритеты, укажи зависимости и предложи следующий шаг по каждой задаче."],
