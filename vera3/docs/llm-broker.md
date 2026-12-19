@@ -330,9 +330,11 @@ Triage, media vision and the Claude-session parser call the broker with
 queue of its `merge_capability`, which exists in the broker already). It is
 **opt-in**: only `AGENT_QUEUES=on` in the service env turns it on; unset or
 anything else means the capability route everywhere (exact rollback, no code
-deploy). A call falls back to its old `capability=` only when the broker answers
-404 `unknown route queue` or 503 `route queues are switched off`; the absence
-is remembered for 60 s. Any other refusal or error is raised and never retried
+deploy). A call falls back to its old `capability=` only on the broker's structured
+refusal `error.type` = `queue_absent` (404) or `queues_off` (503) with
+`stage=before_job`; only an older broker without `error.type` is matched by its
+text (`unknown route queue`, `route queues are switched off`). The absence is
+remembered for 60 s. Any other refusal or error is raised and never retried
 on another route, so no job is submitted twice. Step 1 ships the client only;
 step 2, after B2, defines the queues with measured steps. A queue is defined in
 the broker (`/management/queues`, part B2), not here; a non-system queue has at
@@ -340,7 +342,7 @@ most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
 `chat:fast` — measure before activating.
 
 Helpers in `queue_route.py`: `queues_enabled()` reads the `AGENT_QUEUES`
-switch; `is_queue_absent(status, message)` is the only fallback test;
+switch; `is_queue_absent(status, message, refusal)` is the only fallback test;
 `system_queue_for(capability)` names the built-in queue of a capability; `queue_usable(queue)` is false while the queue is switched off or
 remembered absent; `mark_absent(queue)` starts the 60 s memory;
 `reset_absent()` clears it (tests).

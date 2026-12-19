@@ -141,3 +141,50 @@ async def test_fallback_log_has_no_response_body(monkeypatch, caplog):
 def test_system_queue_follows_capability():
     assert qr.system_queue_for("chat:smart") == "chat-smart"
     assert qr.system_queue_for("structured") is None
+
+
+@pytest.mark.parametrize("status,message,refusal,absent", [
+    (404, "broker 404: x", "queue_absent", True),
+    (503, "broker 503: x", "queues_off", True),
+    (404, "broker 404: unknown route queue 'q'", "something_else", False),  # структура главнее текста
+    (400, "broker 400: x", "queue_absent", False),
+    (404, "broker 404: unknown route queue 'q'", None, True),     # старый Брокер без поля
+    (503, "broker 503: proxy down", None, False),
+    (500, "broker 500: unknown route queue", None, False),
+])
+def test_structured_refusal_decides_text_is_the_old_broker_fallback(status, message, refusal,
+                                                                    absent):
+    assert qr.is_queue_absent(status, message, refusal) is absent
+
+
+def _resp(status, payload):
+    return httpx.Response(status, json=payload, request=httpx.Request("POST", "http://b/v1/jobs"))
+
+
+@pytest.mark.asyncio
+async def test_post_reads_error_type_from_the_body():
+    class C:
+        def __init__(self, r):
+            self.r = r
+
+        async def post(self, *a, **k):
+            return self.r
+
+    body = {"detail": "unknown route queue 'q'", "error": {"type": "queue_absent",
+                                                           "stage": "before_job"}}
+    with pytest.raises(BrokerCallFailed) as e:
+        await bc._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"}, {})
+    assert (e.value.status, e.value.refusal) == (404, "queue_absent")
+    for other in ({"error": "request_cap_exhausted"}, {"detail": "x"}, ["not", "a", "dict"]):
+        with pytest.raises(BrokerCallFailed) as e:
+            await bc._post(C(_resp(429, other)), "/v1/jobs", {}, {})
+        assert e.value.refusal is None
+
+
+@pytest.mark.asyncio
+async def test_structured_queue_absent_falls_back_without_the_old_text(monkeypatch):
+    err = BrokerCallFailed("broker 404: gone", 404, "queue_absent")
+    post = AsyncMock(side_effect=[err, {"job_id": 2}])
+    monkeypatch.setattr(bc, "_post", post)
+    await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    assert _paths(post)[-1] == {"capability": "vision"}
