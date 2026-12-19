@@ -30,6 +30,9 @@ SELECT string_agg(x, '|' ORDER BY x) FROM (
       WHERE n.nspname = 'public'
 ) t(x)"""
 SECRET = "enc:do-not-log"
+# Действующее обязательство без единой строки правила — план не достроен.
+ORPHANS = ("SELECT count(*) FROM fin_obligations o WHERE o.status = 'active' AND NOT EXISTS"
+           " (SELECT 1 FROM fin_plan_items p WHERE p.obligation_id = o.id AND p.generated_by IN ('rule', 'owner'))")
 
 
 def _sql(name: str) -> str:
@@ -195,8 +198,70 @@ async def test_scope_rechecked_at_write_and_undo_import_exact(pg_schema_reset, m
         report = await runner.run(apply=True, today=TODAY, refs=revoked)
         assert (report["written"], report["out_of_scope_at_write"]) == (3, 1)
         assert await conn.fetchval("SELECT count(*) FROM fin_obligations WHERE scope_ref = 'mono:k1'") == 0
-        assert await obligations.undo_import(report["batch"]) == 3
+        assert await obligations.undo_import(report["batch"]) == {"deleted": 3, "kept": []}
         assert await _rows(conn) == before and own is not None
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_import_is_repaired_on_retry_without_touching_owner_edits(pg_schema_reset, monkeypatch):
+    monkeypatch.setenv(importer.FLAG, "apply")
+    conn, _ = await _fresh(pg_schema_reset)
+    real = plan_repo.rebuild_plan
+
+    async def broken(obligation_id: int, today: date) -> dict[str, int]:
+        origin = await conn.fetchval("SELECT origin_ref FROM fin_obligations WHERE id = $1", obligation_id)
+        if origin == "ledger:b1":
+            raise ConnectionError("обрыв между обязательством и планом")
+        return await real(obligation_id, today)
+
+    try:
+        monkeypatch.setattr(plan_repo, "rebuild_plan", broken)
+        with pytest.raises(ConnectionError):
+            await runner.run(apply=True, today=TODAY, refs=_refs)
+        orphans = await conn.fetchval(ORPHANS)
+        assert orphans == 1
+        edited = await conn.fetchval("SELECT p.id FROM fin_plan_items p JOIN fin_obligations o"
+                                     " ON o.id = p.obligation_id WHERE o.origin_ref = 'ledger:p1'")
+        assert await obligations.edit_plan_item(edited, {"amount": Decimal(1)})
+        monkeypatch.setattr(plan_repo, "rebuild_plan", real)
+        retry = await runner.run(apply=True, today=TODAY, refs=_refs)
+        assert retry["repaired"] == 1 and retry["written"] == 4 - (await conn.fetchval(
+            "SELECT count(*) FROM fin_obligations WHERE import_batch <> $1", retry["batch"]))
+        assert await conn.fetchval(ORPHANS) == 0
+        assert await conn.fetchval("SELECT count(*) FROM fin_obligations") == 4
+        assert tuple(await conn.fetchrow("SELECT amount, generated_by FROM fin_plan_items WHERE id = $1",
+                                         edited)) == (Decimal(1), "owner")
+        again = await runner.run(apply=True, today=TODAY, refs=_refs)
+        assert (again["written"], again["repaired"]) == (0, 0)
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_undo_import_keeps_obligations_touched_after_import(pg_schema_reset, monkeypatch):
+    monkeypatch.setenv(importer.FLAG, "apply")
+    conn, _ = await _fresh(pg_schema_reset)
+    try:
+        report = await runner.run(apply=True, today=TODAY, refs=_refs)
+        ids = dict(await conn.fetch("SELECT origin_ref, id FROM fin_obligations"))
+        item = {ref: await conn.fetchval("SELECT id FROM fin_plan_items WHERE obligation_id = $1 AND"
+                                         " generated_by = 'rule' ORDER BY slot LIMIT 1", ids[ref])
+                for ref in ("ledger:p1", "ledger:b1")}
+        assert await obligations.edit_plan_item(item["ledger:p1"], {"amount": Decimal(5)})
+        assert await obligations.mark_paid(item["ledger:b1"], 900, Decimal(1))
+        assert await obligations.add_source(ids["ledger:r1"], 41, "договорённость")
+        kept = sorted([ids["ledger:p1"], ids["ledger:b1"], ids["ledger:r1"]])
+        before = await _rows(conn)
+        assert await obligations.undo_import(report["batch"]) == {"deleted": 1, "kept": kept}
+        after = await _rows(conn)
+        assert [r[0] for r in after["fin_obligations"]] == kept
+        survivors = [r for r in before["fin_plan_items"] if r[1] in kept]
+        assert after["fin_plan_items"] == survivors
+        assert after["fin_obligation_sources"] == before["fin_obligation_sources"]
     finally:
         await conn.close()
         await close_engine()

@@ -21,6 +21,13 @@ from vera_shared.timeutil import utc_naive_now
 MANUAL_SELF = "manual:self"
 LIVE = ("active", "paused")
 FEED = ("planned", "due", "overdue", "partly_paid")
+# Обязательство партии, которого коснулись после переноса: правка владельца или агента,
+# привязанная операция, основание. Такие при откате партии остаются.
+_TOUCHED = (
+    "SELECT o.id FROM fin_obligations o WHERE o.import_batch = :batch AND o.source = 'migration' AND ("
+    " EXISTS (SELECT 1 FROM fin_plan_items p WHERE p.obligation_id = o.id"
+    "  AND (p.generated_by IN ('owner', 'agent') OR p.tx_id IS NOT NULL))"
+    " OR EXISTS (SELECT 1 FROM fin_obligation_sources x WHERE x.obligation_id = o.id))")
 OWNER_FIELDS = ("due_on", "due_text", "due_latest", "amount", "amount_is_estimate", "status")
 
 
@@ -148,12 +155,16 @@ async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, An
         return [dict(r) for r in rows.mappings()]
 
 
-async def undo_import(batch: str) -> int:
-    """Точный откат одной партии переноса: её обязательства, планы и основания (каскадом)."""
+async def undo_import(batch: str) -> dict[str, Any]:
+    """Откат одной партии переноса. Обязательства, которых после переноса коснулись владелец, агент
+    или оплата (правка плана, привязанная операция, основание), не удаляются: их id — в kept."""
+    params = {"batch": batch}
     async with get_session() as s:
+        kept = list((await s.scalars(text(_TOUCHED + " ORDER BY o.id"), params)).all())
         result = await s.execute(text(
-            "DELETE FROM fin_obligations WHERE import_batch = :batch AND source = 'migration'"), {"batch": batch})
-    return result.rowcount
+            "DELETE FROM fin_obligations WHERE import_batch = :batch AND source = 'migration'"
+            f" AND id NOT IN ({_TOUCHED})"), params)
+    return {"deleted": result.rowcount, "kept": kept}
 
 
 async def migrated_totals() -> dict[tuple[str, str], tuple[int, Decimal]]:

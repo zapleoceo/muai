@@ -31,16 +31,21 @@ async def _write(plan: importer.ImportPlan, refs: RefsProvider, today: date) -> 
     batch = f"f7-{today.isoformat()}-{uuid.uuid4().hex[:8]}"
     # Контур перечитывается прямо перед записью: счёт, снятый с подтверждения после отбора, не попадёт.
     fresh = await refs()
-    written = out_of_scope = 0
+    written = out_of_scope = repaired = 0
     for draft in plan.drafts:
         result = await obligations.upsert_obligation(draft, fresh, batch)
         if result is None:
             out_of_scope += 1
-        elif result[1]:
-            written += 1
-            await plan_repo.rebuild_plan(result[0], today)
+            continue
+        ident, created = result
+        written += created
+        # Пересчёт и для уже перенесённых: если прошлый запуск оборвался между записью
+        # обязательства и его планом, повтор достроит план. Правки владельца пересчёт не трогает.
+        change = await plan_repo.rebuild_plan(ident, today)
+        repaired += not created and change["inserted"] > 0
     tables = importer.parity(importer.legacy_totals(plan.legacy), await obligations.migrated_totals())
-    return {"batch": batch, "written": written, "out_of_scope_at_write": out_of_scope, "parity_tables": tables}
+    return {"batch": batch, "written": written, "repaired": repaired, "out_of_scope_at_write": out_of_scope,
+            "parity_tables": tables}
 
 
 async def run(apply: bool = False, today: date | None = None, refs: RefsProvider = scope.confirmed_refs) -> dict[str, Any]:
@@ -64,7 +69,7 @@ async def _main(apply: bool, undo: str) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     await init_engine()
     try:
-        report = {"undone": await obligations.undo_import(undo)} if undo else await run(apply)
+        report = await obligations.undo_import(undo) if undo else await run(apply)
         print(json.dumps(report, ensure_ascii=False, indent=1))
     finally:
         await close_engine()
