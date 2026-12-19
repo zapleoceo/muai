@@ -45,3 +45,11 @@ ORM: `OwnerActionRow`.
 `GET/POST /console/api/inbox/owner-actions`, `POST /console/api/inbox/items/{id}/expected`.
 
 Накат: `scripts/apply_migration.sh infra/migrations/092_owner_actions.sql`.
+
+## Имена в коде
+
+`OwnerAction` — запись журнала; `Reconciled` — исход сверки (`reaction`, `owner_action_id`, `show_owner`);
+`find_match` — поиск совпавшего действия; `clean_params`, `ALLOWED_PARAMS`, `MAX_PARAMS`, `MAX_VALUE` —
+проверка `params`; `NotSecurityAlert` — отказ «Это ожидаемо»; `WINDOW` — окно 30 минут; `RULE` и
+`RETRO_SOURCE` — метки решения и источника. Ручки пульта: `get_owner_actions`, `post_owner_action`,
+`mark_expected`.
