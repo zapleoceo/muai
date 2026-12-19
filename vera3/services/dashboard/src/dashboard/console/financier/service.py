@@ -9,9 +9,9 @@ import asyncio
 import logging
 import os
 from datetime import UTC, date, datetime
-from zoneinfo import ZoneInfo
 
 from vera_shared.timeutil import utc_naive_now
+from zoneinfo import ZoneInfo
 
 from dashboard.console.finance import scope
 from dashboard.console.financier import agent, flag, passes, runs
