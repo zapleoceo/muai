@@ -336,3 +336,8 @@ With no queues defined on the broker nothing changes. A queue is defined in
 the broker (`/management/queues`, part B2), not here; a non-system queue has at
 most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
 `chat:fast` — measure before activating.
+
+Helpers in `queue_route.py`: `queues_enabled()` reads the `AGENT_QUEUES`
+switch; `queue_usable(queue)` is false while the queue is switched off or
+remembered absent; `mark_absent(queue)` starts the 60 s memory;
+`reset_absent()` clears it (tests).
