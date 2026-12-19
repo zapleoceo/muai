@@ -184,7 +184,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 
 Старые страницы Веры и Офиса (`/`, `/events`, `/graph`, `/approvals`, `/tasks`, `/sources`, `/settings`, `/hub`, `/office/hourly`, `/search-ui`, `/_progress` и их подадреса) удалены (R3): GET на них отвечает 303 в пульт, список — `console/legacy_pages.py`, `docs/office-panel.md`. `/journal` в этом списке пока тоже перенаправляется на Рабочий стол.
 
-### Readable event text (`dashboard/event_text.py`, `dashboard/ui/markdown.py`)
+### Readable event text (`dashboard/event_text.py`)
 
 `events.content_text` — это заголовок «Ключ: значение» (`Author`, `From`, `To`,
 `Subject`, `Chat`, `Where`, `Date`, `Direction`), строка `---` и тело. Показывать
@@ -198,10 +198,11 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 карточка события (`kv_block` — блок «название — значение») берут поля оттуда,
 а не режут сырой префикс.
 
-`render_markdown` — единственное место, где текст модели превращается в HTML:
-экранирует всё, затем включает только свои теги.
+Ответ модели рисует пульт (`vera-search.js`), старый `render_markdown` удалён вместе с `/search-ui` (R3).
 
-### Graph visualizer (`dashboard/graph_routes.py`, `graph_page.py`, `graph_script.py`)
+### Graph visualizer (страница `/graph` удалена в R3; экран — «Вера» → «Люди», `console/vera/people.py`)
+
+Описание ниже — исторический контракт данных графа; ручки `/api/graph*` и модули `graph_*` из дашборда удалены.
 
 `/graph` renders Vera's L1 substrate (entities + relationships) as an
 interactive force-directed graph via Cytoscape.js (CDN, same pattern as
@@ -411,7 +412,7 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 - **Ответ поиска**: источники без автора и места (память агента) получают заголовок из начала текста,
   а не одинаковое название источника.
 
-Имена в коде этих правок: маршрут событий карточки — `graph_entity_events`; `event_view.mail_addresses`
+Имена в коде этих правок: `event_view.mail_addresses`
 собирает адреса из From/To/Cc для ссылок на граф; `journal_view.relationship_ids` отбирает записи журнала,
 чьи концы нужно доставать из таблицы связей.
 

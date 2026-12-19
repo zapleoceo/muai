@@ -142,9 +142,9 @@ status pending|accepted|rejected, UNIQUE(entity_a, entity_b).
 ## 3. UI (`/entities/duplicates`)
 
 Секция «Вера предлагает объединить»: кнопка
-`entities_analyze` (POST `/entities/analyze`) запускает раунд в фоне
+«Проанализировать» запускает раунд в фоне
 процесса дашборда; каждое предложение — два досье + улика Веры + кнопки
-`entities_suggestion` (POST `/entities/suggestion`): «оставить A» /
+«оставить A» /
 «оставить B» (→ `merge_entities`) / «разные люди».
 
 ### merge_entities — без самопетель и дублей связей (2026-07-17)
@@ -241,8 +241,7 @@ tools-сервере юзербота, где `sync_project_rosters` старт�
   Сбой брокера → фолбэк «кластер N».
 - `recompute_clusters(limit)` — снапшот ядра → сообщества → ярлыки →
   кэш JSON в `app_control['graph_clusters']` (`get_clusters` читает).
-  Пересчёт только кнопкой «🎨 Раскрасить по темам» на `/graph` (`graph_recluster`,
-  POST `/graph/recluster`, фон) — граф дрейфует медленно, жечь LLM на
+  Пересчёт только кнопкой «🎨 Раскрасить по темам» в «Вера» → «Люди» (`vera_recluster`, фон) — граф дрейфует медленно, жечь LLM на
   каждый просмотр незачем.
 - `/api/graph` подмешивает `cluster` в узлы и `cluster_labels` в ответ;
   страница красит ободки узлов цветом кластера и рисует легенду.
