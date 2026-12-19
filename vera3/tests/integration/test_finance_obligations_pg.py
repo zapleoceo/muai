@@ -19,6 +19,7 @@ from vera_shared.finance.obligations import MANUAL_SELF, ObligationDraft
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 TODAY = date(2026, 12, 19)
 REFS = {"mono:k1"}
+OWNER_MIGRATION = "110_fin_obligation_owner_fields.sql"
 F7_TABLES = ("fin_parties", "fin_obligations", "fin_obligation_sources", "fin_plan_items")
 CATALOG = """
 SELECT string_agg(x, '|' ORDER BY x) FROM (
@@ -97,6 +98,7 @@ async def _fresh(pg_schema_reset) -> tuple[asyncpg.Connection, str]:
         before = await conn.fetchval(CATALOG)
         for _ in range(2):
             await conn.execute(_sql("101_fin_obligations.sql"))
+            await conn.execute(_sql(OWNER_MIGRATION))
     except BaseException:
         await conn.close()
         await close_engine()
@@ -126,6 +128,7 @@ async def test_migration_101_idempotent_and_rollback_exact_when_empty(pg_schema_
         assert await conn.fetchval(CATALOG) == before
         assert await conn.fetchval("SELECT to_regnamespace('rollback_101')") is None
         await conn.execute(_sql("101_fin_obligations.sql"))
+        await conn.execute(_sql(OWNER_MIGRATION))
         assert await conn.fetchval(CATALOG) == after
     finally:
         await conn.close()
@@ -225,7 +228,7 @@ async def test_interrupted_import_is_repaired_on_retry_without_touching_owner_ed
         assert orphans == 1
         edited = await conn.fetchval("SELECT p.id FROM fin_plan_items p JOIN fin_obligations o"
                                      " ON o.id = p.obligation_id WHERE o.origin_ref = 'ledger:p1'")
-        assert await obligations.edit_plan_item(edited, {"amount": Decimal(1)})
+        assert await obligations.edit_plan_item(edited, {"amount": Decimal(1)}, REFS)
         monkeypatch.setattr(plan_repo, "rebuild_plan", real)
         retry = await runner.run(apply=True, today=TODAY, refs=_refs)
         assert retry["repaired"] == 1 and retry["written"] == 4 - (await conn.fetchval(
@@ -251,7 +254,7 @@ async def test_undo_import_keeps_obligations_touched_after_import(pg_schema_rese
         item = {ref: await conn.fetchval("SELECT id FROM fin_plan_items WHERE obligation_id = $1 AND"
                                          " generated_by = 'rule' ORDER BY slot LIMIT 1", ids[ref])
                 for ref in ("ledger:p1", "ledger:b1")}
-        assert await obligations.edit_plan_item(item["ledger:p1"], {"amount": Decimal(5)})
+        assert await obligations.edit_plan_item(item["ledger:p1"], {"amount": Decimal(5)}, REFS)
         assert await obligations.mark_paid(item["ledger:b1"], 900, Decimal(1))
         assert await obligations.add_source(ids["ledger:r1"], 41, "договорённость")
         kept = sorted([ids["ledger:p1"], ids["ledger:b1"], ids["ledger:r1"]])
@@ -307,9 +310,9 @@ async def test_rebuild_keeps_owner_edit_mark_paid_idempotent_and_feed(pg_schema_
         assert await plan_repo.rebuild_plan(ident, TODAY) == {"inserted": 3, "updated": 0, "cancelled": 0}
         assert await plan_repo.rebuild_plan(ident, TODAY) == {"inserted": 0, "updated": 0, "cancelled": 0}
         items = {r["slot"]: r["id"] for r in await conn.fetch("SELECT id, slot FROM fin_plan_items")}
-        assert await obligations.edit_plan_item(items["2027-01"], {"amount": Decimal(55)})
+        assert await obligations.edit_plan_item(items["2027-01"], {"amount": Decimal(55)}, REFS)
         with pytest.raises(ValueError):
-            await obligations.edit_plan_item(items["2027-01"], {"generated_by": "rule"})
+            await obligations.edit_plan_item(items["2027-01"], {"generated_by": "rule"}, REFS)
         await conn.execute("UPDATE fin_obligations SET schedule = jsonb_set(schedule, '{amount}', '\"30\"')")
         await plan_repo.rebuild_plan(ident, date(2026, 12, 21))
         plan = {r["slot"]: (r["amount"], r["status"], r["generated_by"])

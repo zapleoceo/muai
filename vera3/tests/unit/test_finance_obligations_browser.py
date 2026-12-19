@@ -1,0 +1,81 @@
+"""Экран «Обязательства» (F7): разделы, лента с плавающим сроком, правка владельца уходит в API и видна сразу.
+
+Таблиц 101 в SQLite нет, поэтому ответы API обязательств подменяются; сами ответы проверяет
+tests/integration/test_finance_obligations_owner_pg.py на живом PostgreSQL.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+import test_console_browser as browser
+
+chromium = browser.chromium
+served = browser.served
+pytestmark = pytest.mark.asyncio
+
+THEIRS = {"id": 2, "direction": "owed_to_me", "kind": "salary", "title": "Зарплата", "currency": "USD",
+          "total_amount": None, "remaining_amount": None, "terms": None, "status": "active", "edited": [],
+          "next_id": 12, "next_due_on": None, "next_due_text": "крайний срок 28.12.2026", "next_amount": "917.31",
+          "next_estimate": True}
+FEED = {"today": "2026-12-19", "items": [
+    {"id": 11, "obligation_id": 1, "title": "Долг Пете", "direction": "i_owe", "due_on": "2026-12-20",
+     "due_text": None, "due_latest": None, "amount": "40", "amount_is_estimate": False, "currency": "USD",
+     "status": "planned", "floating": False},
+    {"id": 12, "obligation_id": 2, "title": "Зарплата", "direction": "owed_to_me", "due_on": None,
+     "due_text": "крайний срок 28.12.2026", "due_latest": "2026-12-28", "amount": "917.31",
+     "amount_is_estimate": True, "currency": "USD", "status": "planned", "floating": True}]}
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromium, width):
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    posted: list[tuple[str, dict]] = []
+    state = {"title": "Долг Пете", "edited": []}
+
+    async def api(route) -> None:
+        request = route.request
+        if request.method == "POST":
+            change = request.post_data_json
+            posted.append((request.url.split("/api/finance")[1], change))
+            state.update(title=change.get("title", state["title"]), edited=sorted(change))
+            body: dict = {"ok": True}
+        elif "/feed" in request.url:
+            body = FEED
+        elif "owed_to_me" in request.url:
+            body = {"items": [THEIRS]}
+        else:
+            body = {"items": [{**THEIRS, "id": 1, "direction": "i_owe", "kind": "debt", "title": state["title"],
+                               "remaining_amount": "40", "edited": state["edited"], "next_id": 11,
+                               "next_due_on": "2026-12-20", "next_due_text": None, "next_amount": "40",
+                               "next_estimate": False}]}
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    await page.context.route(re.compile(r"/api/finance/obligations"), api)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
+        await view.get_by_role("button", name="Обязательства", exact=True).click()
+        mine = view.get_by_role("region", name="Я должен")
+        feed = view.get_by_role("region", name="Лента платежей")
+        await mine.get_by_text("Долг Пете", exact=True).wait_for()
+        assert "Осталось 40 USD" in await mine.inner_text()
+        assert "≈ 917,31 USD" in await view.get_by_role("region", name="Мне должны").inner_text()
+        floating = feed.locator(".fin-block").filter(has_text="Зарплата")
+        assert "крайний срок 28.12.2026" in await floating.inner_text()
+        assert "плавающий срок" in await floating.inner_text()
+        texts = await feed.locator(".fin-block strong").all_inner_texts()
+        assert texts == ["Долг Пете", "Зарплата"]
+        await browser.shot(page, f"finance-obligations-{width}")
+
+        await mine.get_by_role("button", name="Изменить: Долг Пете").click()
+        await mine.get_by_label("Название", exact=True).fill("Долг Пете за ремонт")
+        await mine.get_by_role("button", name="Сохранить").click()
+        await mine.get_by_text("Долг Пете за ремонт", exact=True).wait_for()
+        await mine.get_by_text("Изменено вами", exact=False).wait_for()
+        assert posted == [("/obligations/1/edit", {"title": "Долг Пете за ремонт"})]
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
