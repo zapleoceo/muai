@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.names import allowed, split_tool_name
 
 from vera_hub.auth import AgentCtx
@@ -96,15 +97,23 @@ class HubRpc:
         started = time.monotonic()
         name = params["name"]
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        fresh = await self.meta.fresh(agent) if _lazy(agent) else None
+        result: dict[str, Any] | None = None
+        try:
+            fresh = await self.meta.fresh(agent) if _lazy(agent) else None
+            if fresh is not None and fresh.tools_mode == "catalog" and name != CALL:
+                result = (await self.meta.hub_catalog(fresh) if name == CATALOG
+                          else await self.meta.hub_tools(fresh, args.get("connector")))
+        except SQLAlchemyError as exc:
+            # без прав из БД режим каталога закрыт: отказ, а не ответ по старым правам
+            record_call(agent.name, "tools/call", "error", _ms(started), tool=name,
+                        error=type(exc).__name__)
+            return error(rid, UPSTREAM_FAILED, "hub catalog is unavailable, retry later")
         if fresh is None or fresh.tools_mode != "catalog":
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=name)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name}")
         if name == CALL:
             inner = {"name": args.get("name"), "arguments": args.get("arguments")}
             return await self._call(fresh, rid, inner, cached=True)
-        result = (await self.meta.hub_catalog(fresh) if name == CATALOG
-                  else await self.meta.hub_tools(fresh, args.get("connector")))
         if result is None:
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=TOOLS)
             return error(rid, INVALID_PARAMS, f"unknown connector: {str(args.get('connector'))[:40]}")

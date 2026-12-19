@@ -97,3 +97,17 @@ def test_catalog_for_20_connectors_fits_1500_tokens():
     assert len(text) / 2.5 <= 1500
     assert view == catalog_view(CATS, list(reversed(rows)), ["*"],
                                 {f"vera/conn{i:02d}": ["сверка платежа"] for i in range(20)})
+
+
+async def test_rights_store_failure_closes_catalog_mode(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    hub = Hub(monkeypatch)
+
+    async def broken(_agent):
+        raise OperationalError("SELECT", {}, Exception("db down"))
+    monkeypatch.setattr("vera_hub.meta.MetaTools.fresh", lambda self, agent: broken(agent))
+    for tool in ("hub_catalog", "hub_tools", "hub_call"):
+        out = await hub.tool("fin", tool, connector="vera/finance", name="vera__finance__balance")
+        assert out["error"]["message"] == "hub catalog is unavailable, retry later"
+    assert hub.fakes["fin.example"].calls() == []
+    assert {c["status"] for c in hub.calls if c["tool"].startswith("hub_")} == {"error"}
