@@ -109,7 +109,7 @@ class _Session:
 
 
 def _db_rows():
-    txs = [(1, AT, "-25.00", "USD", "Hetzner Online", "self", {"id": "BANKREF12345"}),
+    txs = [(1, AT, "-25.00", "USD", "Hetzner Online", "self", {"reference": "BANKREF12345"}),
            (2, AT, "-9.00", "USD", "Cafe", "self", {})]
     cands = [(1, 10, AT, "attachment", "gmail", "Invoice Hetzner 25 USD ref BANKREF12345"),
              (2, 20, AT, "text", "telegram", "Cafe 9 USD")]
