@@ -18,6 +18,28 @@ produce a certified total. The date of the balance and the latest successful sou
 contact are separate fields. A balance shown as recorded is not independent evidence
 that all preceding bank movements arrived.
 
+## Balance lines
+
+The «История» tab opens with the balance chart: one chart per currency, switched in place
+(amounts in different currencies are never added; no exchange rates are applied). `lines`
+in `balances.py` turns the existing daily series of one currency into runs of known values:
+one thin line per own account, plus the personal total as a separate, thicker line.
+Missing days break the line and are never interpolated; an estimated stretch is a separate
+dashed run, and the total has no value where any included account is unknown or estimated.
+An account the owner excluded from the total keeps its (dashed) line but is marked
+`in_total: false`. Accounts of the other Mono profile and ledger rows with another owner
+or payer never reach the chart. `overview.read` attaches `lines` to each currency group;
+it reads stored balances only and writes or syncs nothing.
+
+The browser view (`finance-lines.js`) draws SVG lines on a shared date axis with a
+tap/hover crosshair: the tooltip lists the date and every visible line's value. The
+legend doubles as labels (colour + shape per account, current value) and toggles lines;
+the y-scale follows the visible lines.
+A day picked by click, tap, drag or keys is kept per currency (ISO date) across data
+refreshes and history filter redraws; if it leaves the range, the chart falls back to the
+latest day with a value. The total is per currency, not an FX-converted sum of all accounts.
+The categorical palette was checked with the dataviz validator against the console panes in light and dark mode.
+
 ## Conditions before automatic posting
 
 Use the existing authorized, scoped source workers for ingestion. Persist an immutable,
@@ -75,6 +97,8 @@ forecast still reads the current ledger even if nightly materialization is disab
   A rollout after 02:00 is eligible on its first healthy worker tick; someone does not have to
   wait until the next day. Confirm the matching `nightly_as_of_day` in the owner calendar rather
   than inferring execution from the deployment or from the live forecast.
+- `lines` builds the per-account and total runs for the balance chart; `_runs` splits a
+  series at every missing day and at estimate boundaries.
 - `posted_operations` materializes settled ledger movements for the overview. `statement_key`
   provides a stable opaque identity for an account-scoped provider transaction.
   `matches_statement` requires confirmed account, provider proof and matching facts before

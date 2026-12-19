@@ -3,31 +3,23 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import UTC, datetime, time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from email.utils import parseaddr
 
 from fastapi import HTTPException
 from sqlalchemy import String, cast, func, or_, select, tuple_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
+from vera_shared.money.amounts import CODES, MASK, MONEY, parse_money
+from vera_shared.money.finance_scope import finance_scope
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.inbox import policy, repo
 from dashboard.console.studio_team import state as st
 
-SOURCES = ("gmail", "telegram", "whatsapp", "instagram", "trello", "voice",
-           "voice_command", "manual", "vera_memory")
-SYMBOLS = {"₫": "VND", "đ": "VND", "₽": "RUB", "€": "EUR", "$": "USD", "₴": "UAH",
-           "₸": "KZT", "฿": "THB", "руб": "RUB", "грн": "UAH", "rp": "IDR", "¥": "JPY"}
-CODES = r"usd|eur|rub|vnd|idr|thb|uah|kzt|gbp|sgd|cny|jpy|aud|cad|hkd|aed|inr|pln|myr|₫|đ|₽|€|\$|₴|₸|฿|руб|грн|rp|¥"
-NUM = r"(?:[0-9]{1,3}(?:[., \u00a0\u202f][0-9]{3})+|[0-9]{1,15})(?:[.,][0-9]{1,2})?"
-MONEY = re.compile(
-    rf"(?<!\w)(?P<prefix>{CODES})\s*(?P<value>{NUM})(?![0-9])|"
-    rf"(?<![\w.,])(?P<amount>{NUM})\s*(?P<suffix>{CODES})(?![a-zа-я])", re.I)
 SIGNALS = (
     ("refund", r"возврат средств|вернули деньги|возврат по|refund(?:ed)?|hoàn tiền"),
     ("transfer", r"между (?:своими )?счетами|на свой сч[её]т|between (?:my |own )?accounts|internal transfer"),
@@ -44,25 +36,8 @@ SIGNALS = (
 PATTERNS = [(k, re.compile(p, re.I)) for k, p in SIGNALS]
 SENSITIVE = re.compile(r"\b(?:otp|pin|cvv|cvc)\b|одноразов|код подтверждения|verification code|mã xác thực", re.I)
 SKIP = re.compile(r"unsubscribe|отписаться|промокод|скидк[аи]|promo code", re.I)
-MASK = re.compile(r"(?<!\w)(?:\d[ -]?){9,19}(?!\d)|[^\s@]+@[^\s@]+|https?://\S+")
 TITLES = {"unknown": "Уточнить направление", "refund": "Возврат", "income": "Поступление", "expense": "Расход", "bill": "К оплате",
           "payable": "Я должен", "receivable": "Мне должны", "transfer": "Перевод"}
-
-
-def parse_money(match: re.Match) -> tuple[str, Decimal] | None:
-    cur = (match["prefix"] or match["suffix"]).lower()
-    value = "".join((match["value"] or match["amount"]).split())
-    sep = max(value.rfind("."), value.rfind(","))
-    tail = ""
-    if sep >= 0 and len(value) - sep <= 3:
-        value, tail = value[:sep], "." + value[sep + 1:]
-    try:
-        amount = Decimal(value.replace(".", "").replace(",", "") + tail)
-    except InvalidOperation:
-        return None
-    if not 0 < amount < 10**15:
-        return None
-    return SYMBOLS.get(cur, cur.upper()), amount
 
 
 DECLINE = re.compile(r"отклон[её]н|не (?:прош[её]л|выполнен|оплачен)|declined|failed payment|payment failed|unsuccessful|từ chối", re.I)
@@ -80,16 +55,7 @@ CONFIRM = re.compile(r"списан|оплачен|оплатил|покупка
 
 
 def _scope() -> set[tuple[str, str]]:
-    """Only exact personal channel/account pairs from the protected deployment."""
-    try:
-        entries = json.loads(os.environ.get("VERA_FINANCE_SOURCES") or "[]")
-    except ValueError:
-        return set()
-    if not isinstance(entries, list):
-        return set()
-    return {(entry[0], entry[1]) for entry in entries
-            if isinstance(entry, list) and len(entry) == 2 and all(isinstance(v, str) for v in entry)
-            and entry[0] in SOURCES and entry[1].strip() and "*" not in entry[1]}
+    return finance_scope()
 
 
 def enabled() -> bool:

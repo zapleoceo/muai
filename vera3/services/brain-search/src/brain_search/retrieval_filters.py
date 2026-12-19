@@ -14,8 +14,12 @@ from vera_shared.timeutil import utc_naive_now
 UNTRIAGED_GRACE = timedelta(days=2)
 
 #: Разговоры с Верой — не «события мира». Системно по nature (её проставляет
-#: триаж), source-фильтр остаётся для ещё не классифицированных.
-NOT_A_WORLD_EVENT = (" AND (nature IS NULL OR nature <> 'conversation_with_me')"
+#: триаж), source-фильтр остаётся для ещё не классифицированных. Запись у ноутбука
+#: (`voice`) триаж тоже помечает conversation_with_me, но это созвоны и встречи
+#: владельца с людьми — их ищут (`kind=call`), поэтому пропускается только эта пара
+#: (voice + conversation_with_me); прочие исключённые классы (my_intent) — как были.
+VOICE_IS_WORLD = "(source = 'voice' AND nature = 'conversation_with_me')"
+NOT_A_WORLD_EVENT = (f" AND (nature IS NULL OR nature <> 'conversation_with_me' OR {VOICE_IS_WORLD})"
                      " AND source <> 'vera_chat'"
                      f" AND {NOT_HIDDEN_SQL}")
 
@@ -47,7 +51,8 @@ def project_clause(project, time_range, source: str | None = None,
     """WHERE для проектной выборки по колонке `project` — её проставляют триаж
     и sync_projects (правила: vera_shared.projects.rules); на проде она
     заполнена у 99.8% событий, поэтому ящики и названия чатов не дублируем."""
-    conds = ["(nature IS NULL OR nature NOT IN ('conversation_with_me', 'my_intent'))",
+    conds = ["(nature IS NULL OR nature NOT IN ('conversation_with_me', 'my_intent') "
+             f"OR {VOICE_IS_WORLD})",
              "source <> 'vera_chat'", NOT_HIDDEN_SQL,
              "(project = :pname OR (project IS NULL AND occurred_at > :fresh_after))"]
     params: dict[str, Any] = {"pname": project.name,

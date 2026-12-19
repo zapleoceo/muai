@@ -78,6 +78,29 @@ def _total(accounts: list[dict], index: int) -> str | None:
     return format(sum(Decimal(v) for v in items), "f")
 
 
+def _runs(values: list[str | None], estimated: list[bool]) -> list[dict]:
+    """Contiguous known values. A missing day always breaks the line; nothing is interpolated."""
+    runs: list[dict] = []
+    for i, value in enumerate(values):
+        flag = bool(estimated[i])
+        if value is None:
+            continue
+        last = runs[-1] if runs else None
+        if last and last["start"] + len(last["values"]) == i and last["estimated"] == flag:
+            last["values"].append(value)
+        else:
+            runs.append({"start": i, "values": [value], "estimated": flag})
+    return runs
+
+
+def lines(group: dict) -> dict:
+    """Line series of one currency: one per account plus the personal total of included accounts."""
+    accounts = [{"account": a["account"], "in_total": not a["excluded"], "runs": _runs(a["values"], a["estimated"])}
+                for a in group["accounts"]]
+    totals = group["totals"]
+    return {"accounts": accounts, "total": _runs(totals, [False] * len(totals))}
+
+
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
              bounds: tuple[date, date] | None = None, confirmed: bool = False) -> dict:
     start, end = bounds or ledger.period(month)

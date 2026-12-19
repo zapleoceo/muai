@@ -59,9 +59,9 @@ def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
         "from_agent": "office_dashboard", "task_id": task_id, "to_agent": recipient,
         "status": "request",
         "body": (
-            f"{target}, проверьте отсутствие приёма и назначение в карточке."
+            f"{target}, карточку никто не взял: назначьте исполнителя или возьмите сами."
             if reserve
-            else f"{target}, подтвердите приём захватом карточки."
+            else f"{target}, карточка назначена вам."
         ),
     }
 
