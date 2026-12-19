@@ -155,3 +155,10 @@ async def record_all(record_id: str) -> dict[str, Any] | None:
     async with get_session() as s:
         row = (await s.execute(text("SELECT kv FROM fin_records WHERE id = :id"), {"id": record_id})).first()
     return _doc(row.kv) if row else None
+
+
+async def account_refs() -> dict[str, str | None]:
+    """Имя счёта без учёта регистра → provider_ref (None — ручной счёт): для личного контура переноса F7."""
+    async with get_session() as s:
+        rows = await s.execute(text("SELECT name, provider_ref FROM fin_accounts ORDER BY id"))
+        return {r.name.strip().casefold(): r.provider_ref for r in rows}

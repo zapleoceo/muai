@@ -66,7 +66,9 @@ FinanceSource F4, понимание транзакций F5) читают та�
 `DROP TRIGGER IF EXISTS fin_mirror_ins|_upd|_del ON console_studio_items`.
 
 `finance_review`, `finance_undo`, расписания и снимок календаря остаются
-служебными документами KV и не переносятся.
+служебными документами KV и не переносятся. Обязательства календаря (записи
+`bill`/`payable`/`receivable` и снимок) переносит в таблицы 101 отдельный
+перенос F7 — см. [finance-obligations.md](finance-obligations.md).
 
 ## Bybit: история счёта (T1 §8.4)
 
@@ -111,6 +113,7 @@ JSON-теле: вариант «параметры в адресе + пусто�
   SyncResult)` — курсор и результат прохода ручки.
 - `sync_report(source)` — состояние всех ручек источника.
 - `parity()` — сверка KV и таблиц.
+- `account_refs()` — имя счёта → `provider_ref` (личный контур переноса F7).
 
 ## Служба vera3-finance
 
