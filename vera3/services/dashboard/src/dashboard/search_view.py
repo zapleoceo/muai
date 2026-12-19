@@ -1,7 +1,6 @@
 """Строка источника под ответом поиска: человеческий заголовок вместо сырого письма."""
 from __future__ import annotations
 
-
 from dashboard.event_text import (
     EventLine,
     snippet_of,
