@@ -1,6 +1,7 @@
 """Owner console to Broker queues. Synthetic data, in-memory HTTP transport."""
 from __future__ import annotations
 
+import json
 import secrets
 
 import httpx
@@ -67,7 +68,7 @@ async def test_proxies_each_action_to_management(sqlite_db, broker):
             reply = await (owner.get(url) if verb == "get" else owner.post(url, json=body))
             assert reply.status_code == 200, (url, reply.text)
             assert (broker["seen"][0].method, broker["seen"][0].url.path) == (method, path)
-        assert broker["seen"][0].content == b'{"to":1}'
+        assert json.loads(broker["seen"][0].content) == {"expected_current": 2, "to": 1}
 
 
 async def test_validation_and_broker_errors_are_plain_text(sqlite_db, broker):
@@ -141,5 +142,4 @@ async def test_rollback_needs_both_versions_and_forwards_them(sqlite_db, broker)
             assert (await owner.post(BASE + "/agent.t/rollback", json=bad)).status_code == 422
         assert broker["seen"] == []
         await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
-    import json as _json
-    assert _json.loads(broker["seen"][0].content) == ROLLBACK
+    assert json.loads(broker["seen"][0].content) == ROLLBACK
