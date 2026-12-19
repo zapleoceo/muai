@@ -295,3 +295,33 @@ async def test_parity_compares_keys_values_and_links(pg_schema_reset):
     finally:
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_pg_read_shapes_equal_kv(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        # Ручные записи: документ целиком, порядок как у KV.
+        await st.put("finance", "r2", {"rev": 1, "kind": "income", "day": "2026-12-02", "amount": "5",
+                                       "currency": "USD", "title": "Доход", "at": "2026-12-02T01:00:00+00:00"})
+        assert await repo.records() == await st.rows("finance")
+        assert await repo.record("r1") == await st.find("finance", "r1")
+        assert await repo.record("nope") is None
+        # Точки остатков: все поля, которые читают страницы; ts и profile в таблицах не хранятся.
+        points = await repo.balance_points()
+        for currency in ("UAH", "USD"):
+            kv_points = (await st.find("finance_balances", currency))["snapshots"]
+            assert [_norm(p) for p in points[currency]] == sorted(
+                (_norm(p) for p in kv_points), key=lambda p: (p["day"], p["account"]))
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+def _norm(point: dict) -> dict:
+    keep = {k: v for k, v in point.items() if k not in ("ts", "profile")}
+    keep["balance"] = None if keep["balance"] is None else Decimal(keep["balance"])
+    keep["estimated"] = bool(keep.get("estimated"))
+    if keep.get("observed_at"):
+        keep["observed_at"] = datetime.fromisoformat(keep["observed_at"])
+    return keep

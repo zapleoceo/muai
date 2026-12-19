@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance import ledger
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
@@ -176,7 +177,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
 
 async def read(month: str) -> dict:
-    return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
+    return timeline(await fr.rows(ledger.STORE), await st.rows(STORE), month)
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:

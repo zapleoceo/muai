@@ -17,6 +17,7 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance import bybit, bybit_sync, ledger, mono_api, sources
 from dashboard.console.inbox import repo
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_review"
@@ -118,7 +119,7 @@ async def _month(month: str, state: dict) -> tuple[list[dict], dict]:
     if not _enabled():
         return [], {}
     month = start.strftime("%Y-%m")
-    book = await st.rows(ledger.STORE)
+    book = await fr.rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
     confirmed = {r["proof"] for r in existing.values() if r.get("proof")}
     known = sources.known_signatures(book)
