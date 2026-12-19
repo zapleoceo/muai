@@ -145,3 +145,6 @@ JSON-теле: вариант «параметры в адресе + пусто�
 
 Связь с F5 тонкая: F6 только читает и пишет колонки `status/explanation/explained_by/confidence`. Когда F5 хранит
 правила владельца (`fin_explanations`), «для похожих» можно заменить вызовом `explain_rules.owner_rule`.
+
+Код: `vera_shared.finance.feed` (`page`, `review_count`, `classify`, исключение `NotFound` — операции нет или она вне
+контура) и `dashboard.console.finance.feed_api` (`get_feed`, тело запроса `Classify`).
