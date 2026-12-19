@@ -62,3 +62,53 @@ async def test_migration_twice_check_constraints_and_exact_rollback(pg_schema_re
     finally:
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_revoke_waits_for_our_commit_then_nothing_is_written(pg_schema_reset):
+    """Две сессии: A пишет и держит транзакцию, отзыв B ждёт её коммита; после него новый проход не пишет."""
+    import asyncio
+
+    from vera_shared.db.engine import get_session
+    from vera_shared.finance import explain_repo
+
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires local PostgreSQL test database")
+    assert make_url(url).host in ("localhost", "127.0.0.1")
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    revoke = None
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP VIEW IF EXISTS fin_postings")
+        await conn.execute("DROP TABLE IF EXISTS fin_explanations, fin_explain_rules, fin_tx_links, fin_transactions,"
+                           " fin_balances, fin_records, fin_sync_state, fin_accounts")
+        await conn.execute(_sql(MIGRATIONS / "094_finance_tables.sql"))
+        await conn.execute(_sql(MIGRATIONS / "106_fin_explanations.sql"))
+        account = await conn.fetchval("INSERT INTO fin_accounts (source, external_hash, name, provider_ref)"
+                                      " VALUES ('mono','a','A','mono:k1') RETURNING id")
+        tx = [await conn.fetchval("INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount)"
+                                  " VALUES ($1,$2,'statement', now(), current_date, -5) RETURNING id", account, f"h{n}")
+              for n in (1, 2)]
+        await conn.execute("DELETE FROM console_studio_items WHERE kind = 'finance_mono'")
+        await conn.execute("INSERT INTO console_studio_items (kind, id, body) VALUES ('finance_mono', 'self',"
+                           " '{\"accounts\": {\"k1\": {}}}')")
+        found = explain_repo.Explained("x", "rule", 0.9, "r")
+        async with get_session() as a:
+            assert await explain_repo._save(tx[0], found, {"mono:k1"}, "run-1", session=a) is True  # A держит транзакцию
+            revoke = asyncio.create_task(conn.execute(
+                "DELETE FROM console_studio_items WHERE kind = 'finance_mono' AND id = 'self'"))
+            await asyncio.sleep(1.0)
+            assert not revoke.done()  # отзыв B ждёт коммита A
+            await a.commit()
+        await asyncio.wait_for(revoke, 10)  # после коммита A отзыв проходит
+        assert await explain_repo._save(tx[1], found, {"mono:k1"}, "run-2") is False  # новый проход ничего не пишет
+        assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 1
+    finally:
+        if revoke is not None and not revoke.done():
+            revoke.cancel()
+        await conn.close()
+        await close_engine()

@@ -102,7 +102,34 @@ def _live(alias: str, dialect: str) -> str:
     return f"(({alias}.provider_ref LIKE 'mono:%' AND {mono}) OR ({alias}.provider_ref LIKE 'bybit:%' AND {bybit}))"
 
 
-async def _save(tx_id: int, found: Explained, refs: set[str], run_id: str | None = None) -> bool:
+LOCK_SCOPE = (
+    "SELECT 1 FROM console_studio_items WHERE (kind = 'finance_mono' AND id = 'self')"
+    " OR (kind = 'finance_bybit' AND id NOT LIKE '%/%') ORDER BY kind, id FOR SHARE"
+)
+
+
+async def _insert(s, tx_id: int, found: Explained, refs: set[str], run_id: str | None) -> bool:
+    dialect = s.bind.dialect.name
+    if dialect == "postgresql":
+        # Строки контура берутся FOR SHARE до вставки: отзыв (UPDATE/DELETE документа) ждёт нашего коммита, а сама
+        # вставка видит самое свежее закоммиченное состояние — окна READ COMMITTED между проверкой и записью нет.
+        await s.execute(text(LOCK_SCOPE))
+    stmt = text(
+        "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id, run_id)"
+        " SELECT t.id, 'explained', :e, :by, :r, :c, :l, :run FROM fin_transactions t"
+        " JOIN fin_accounts a ON a.id = t.account_id"
+        f" WHERE t.id = :t AND a.provider_ref IN :refs AND {_live('a', dialect)}"
+        " AND (CAST(:l AS BIGINT) IS NULL OR EXISTS (SELECT 1 FROM fin_transactions lt JOIN fin_accounts la"
+        f" ON la.id = lt.account_id WHERE lt.id = :l AND la.provider_ref IN :refs AND {_live('la', dialect)}))"
+        " ON CONFLICT (tx_id) DO NOTHING"
+    ).bindparams(bindparam("refs", expanding=True))
+    result = await s.execute(stmt, {"t": tx_id, "e": found.explanation, "by": found.explained_by, "r": found.rule,
+                                    "c": found.confidence, "l": found.linked_tx_id, "run": run_id,
+                                    "refs": sorted(refs)})
+    return bool(result.rowcount)  # записана ровно одна строка или ни одной
+
+
+async def _save(tx_id: int, found: Explained, refs: set[str], run_id: str | None = None, session=None) -> bool:
     """Первое объяснение остаётся: повтор прохода ничего не меняет. True — запись создана.
 
     Контур проверяется в самой вставке двумя способами: счёт в переданном `refs` и в живом источнике контура
@@ -110,22 +137,12 @@ async def _save(tx_id: int, found: Explained, refs: set[str], run_id: str | None
     """
     if not refs:
         return False
+    if session is not None:  # вызывающий держит транзакцию (тест блокировки); коммит за ним
+        return await _insert(session, tx_id, found, refs, run_id)
     async with get_session() as s:
-        dialect = s.bind.dialect.name
-        stmt = text(
-            "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id, run_id)"
-            " SELECT t.id, 'explained', :e, :by, :r, :c, :l, :run FROM fin_transactions t"
-            " JOIN fin_accounts a ON a.id = t.account_id"
-            f" WHERE t.id = :t AND a.provider_ref IN :refs AND {_live('a', dialect)}"
-            " AND (CAST(:l AS BIGINT) IS NULL OR EXISTS (SELECT 1 FROM fin_transactions lt JOIN fin_accounts la"
-            f" ON la.id = lt.account_id WHERE lt.id = :l AND la.provider_ref IN :refs AND {_live('la', dialect)}))"
-            " ON CONFLICT (tx_id) DO NOTHING"
-        ).bindparams(bindparam("refs", expanding=True))
-        result = await s.execute(stmt, {"t": tx_id, "e": found.explanation, "by": found.explained_by,
-                                        "r": found.rule, "c": found.confidence, "l": found.linked_tx_id,
-                                        "run": run_id, "refs": sorted(refs)})
+        written = await _insert(s, tx_id, found, refs, run_id)
         await s.commit()
-    return bool(result.rowcount)  # записана ровно одна строка или ни одной
+    return written
 
 
 async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset(),
