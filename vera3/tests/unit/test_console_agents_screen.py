@@ -210,3 +210,88 @@ async def test_dispatcher_card_numbers(sqlite_db):
     assert d["model"] == "m-good" and d["alive"] is None and d["pulse_source"] == "inbox_attempts"
     assert [e["error_kind"] for e in d["errors"]] == ["timeout"]
     assert "outcome" not in d["errors"][0] and "error_body" not in d["errors"][0]
+
+
+async def test_mixed_aware_and_naive_times_do_not_break_the_endpoint(sqlite_db):
+    a = await _session("A", "same@example.invalid")
+    b = await _session("B", "same@example.invalid")
+    c = await _session("C", "same@example.invalid")
+    windows = {
+        a["instance_id"]: [{"window": "5h", "percent_used": 10, "resets_at": "2026-12-24T20:00:00+00:00",
+                            "measured_at": "2026-12-19T09:00:00+00:00"}],
+        b["instance_id"]: [{"window": "5h", "percent_used": 20, "resets_at": "2026-12-24T20:00:30",
+                            "measured_at": "2026-12-19T09:30:00"}],
+        c["instance_id"]: [{"window": "5h", "percent_used": 30, "resets_at": "2026-12-24T23:00:00+03:00",
+                            "measured_at": None}, {"window": "week"}],
+    }
+    async with sqlite_db() as s:
+        for ident, limits in windows.items():
+            await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == ident)
+                            .values(limits=limits, limits_measured_at=datetime(2026, 12, 19, 8, 0)))
+        await s.commit()
+    response = await _get()
+    assert response.status_code == 200
+    group, = response.json()["accounts"]
+    five = next(w for w in group["windows"] if w["window"] == "5h")
+    assert five["percent_used"] == 20 and five["mismatch"] is False
+    assert any(w["window"] == "week" for w in group["windows"])
+
+
+async def test_reset_mismatch_detected_across_aware_and_naive(sqlite_db):
+    a = await _session("A", "same@example.invalid")
+    b = await _session("B", "same@example.invalid")
+    async with sqlite_db() as s:
+        for ident, reset in ((a["instance_id"], "2026-12-24T20:00:00+00:00"),
+                             (b["instance_id"], "2026-12-24T21:00:00")):
+            await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == ident)
+                            .values(limits=[{"window": "5h", "resets_at": reset}]))
+        await s.commit()
+    group, = (await _get()).json()["accounts"]
+    assert group["windows"][0]["mismatch"] is True
+
+
+async def test_stale_report_does_not_count_cards_in_work(sqlite_db):
+    issued = await _session("A", "ok@example.invalid", work=2)
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorReportRow).where(
+            OfficeExecutorReportRow.executor_id == issued["instance_id"])
+            .values(at=utc_naive_now() - timedelta(minutes=45)))
+        await s.commit()
+    body = (await _get()).json()
+    row = body["accounts"][0]["sessions"][0]
+    assert row["stale"] is True and row["cards_in_work"] == 0 and row["subagents"] == 0
+    assert body["counters"]["busy"] == 0
+
+
+async def test_report_of_previous_epoch_is_not_used(sqlite_db):
+    issued = await _session("A", "ok@example.invalid")
+    await register_instance(principal="claude", resume=issued["instance"])
+    row = (await _get()).json()["accounts"][0]["sessions"][0]
+    assert row["reported_at"] is None and row["stale"] is True and row["cards_in_work"] == 0
+
+
+async def _misses(sqlite_db, attempts_by_item):
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        items = []
+        for ref, wait in (("slow", 40), ("failed", 50), ("order", 60)):
+            row = InboxItemRow(source_kind="mail", source_ref=ref, status="decided",
+                               received_at=now - timedelta(minutes=10),
+                               decided_at=now - timedelta(minutes=10) + timedelta(seconds=wait))
+            s.add(row)
+            items.append(row)
+        await s.flush()
+        for row in items:
+            for n, outcome, kind in attempts_by_item.get(row.source_ref, ()):
+                s.add(InboxAttemptRow(item_id=row.id, n=n, outcome=outcome, error_kind=kind,
+                                      at=now - timedelta(minutes=9)))
+        await s.commit()
+    return (await _get()).json()["dispatcher"]["misses"]
+
+
+async def test_dispatcher_miss_reasons_slow_failed_and_first_attempt(sqlite_db):
+    misses = await _misses(sqlite_db, {
+        "failed": [(1, "error", None)],
+        # по алфавиту раньше «auth», но первая по номеру — «timeout»
+        "order": [(2, "error", "auth"), (1, "error", "timeout"), (3, "ok", None)]})
+    assert misses == {"slow": 1, "failed": 1, "timeout": 1}

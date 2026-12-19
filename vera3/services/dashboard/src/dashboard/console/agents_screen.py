@@ -5,15 +5,16 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -55,16 +56,22 @@ def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
 
 def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
              now: datetime) -> AgentSession:
-    cards, subagents = _count(work)
+    stale = reported_at is None or (now - reported_at).total_seconds() > STALE_AFTER_S
+    # устаревший самоотчёт: «в работе» из него не считаем, иначе сессия вечно «занята»
+    cards, subagents = (0, 0) if stale else _count(work)
     missing = missing_passport(r, reported_at is not None)
     return AgentSession(
         reference=r.reference, label=r.label, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
         status=r.status, alive=(now - r.last_seen_at).total_seconds() <= PULSE_TTL_S,
         reported_at=reported_at,
-        stale=reported_at is None or (now - reported_at).total_seconds() > STALE_AFTER_S,
-        cards_in_work=cards, subagents=subagents, passport_complete=not missing,
+        stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
         passport_missing=missing)
+
+
+def _naive(at: datetime | None) -> datetime | None:
+    """Наивный UTC: aware и наивные времена сравнивать нельзя."""
+    return at.astimezone(UTC).replace(tzinfo=None) if at is not None and at.tzinfo else at
 
 
 def _windows(members: list[RegisteredExecutor]) -> list[LimitBar]:
@@ -73,13 +80,14 @@ def _windows(members: list[RegisteredExecutor]) -> list[LimitBar]:
     resets: dict[str, list[datetime]] = {}
     for r in members:
         for w in r.passport.limits or []:
-            at = w.measured_at or r.passport.limits_measured_at
-            if w.resets_at:
-                resets.setdefault(w.window, []).append(w.resets_at)
+            at = _naive(w.measured_at or r.passport.limits_measured_at)
+            reset = _naive(w.resets_at)
+            if reset:
+                resets.setdefault(w.window, []).append(reset)
             old = best.get(w.window)
             if old is None or (at and (old.measured_at is None or at > old.measured_at)):
                 best[w.window] = LimitBar(window=w.window, percent_used=w.percent_used,
-                                          resets_at=w.resets_at, measured_at=at)
+                                          resets_at=reset, measured_at=at)
     for window, bar in best.items():
         times = resets.get(window, [])
         bar.mismatch = len(times) > 1 and (max(times) - min(times)).total_seconds() > SAME_RESET_S
@@ -118,9 +126,14 @@ async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, date
     """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре)."""
     last = dict((await s.execute(select(Report.executor_id, func.max(Report.at))
                                  .group_by(Report.executor_id))).all())
+    current = {i for i, in (await s.execute(
+        select(Reg.executor_id).join(Instance, and_(Instance.instance_id == Reg.executor_id,
+                                                     Instance.epoch == Reg.epoch)))).all()}
     work: dict[str, Any] = {}
     reported: dict[str, datetime] = {}
     for executor_id, epoch, raw in (await s.execute(select(Reg.executor_id, Reg.epoch, Reg.work))).all():
+        if executor_id not in current:  # другая эпоха: отчёт прежнего подключения не наш
+            continue
         ref = registration_reference(executor_id, epoch)
         work[ref] = raw
         if executor_id in last and last[executor_id] is not None:

@@ -15,7 +15,6 @@ from dashboard.console.sla import TARGET_S, percentile
 WINDOW_H = 24
 ERRORS = 5
 OK_OUTCOMES = ("ok", "success")
-PULSE_TTL_S = 30
 
 
 def _reason(failed: dict[int, str | None], item_id: int, decided: bool) -> str:
@@ -31,9 +30,12 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
                            .where(Item.status.in_(("new", "deciding")))) or 0
     items = (await s.execute(select(Item.id, Item.received_at, Item.decided_at)
                              .where(Item.received_at >= since))).all()
-    failed = dict((await s.execute(
-        select(Attempt.item_id, func.min(Attempt.error_kind))
-        .where(Attempt.at >= since, Attempt.outcome.notin_(OK_OUTCOMES)).group_by(Attempt.item_id))).all())
+    failed: dict[int, str | None] = {}
+    for item_id, kind in (await s.execute(
+            select(Attempt.item_id, Attempt.error_kind)
+            .where(Attempt.at >= since, Attempt.outcome.notin_(OK_OUTCOMES))
+            .order_by(Attempt.item_id, Attempt.n))).all():
+        failed.setdefault(item_id, kind)  # первая неудачная попытка по номеру n
     waits: list[float] = []
     misses: Counter[str] = Counter()
     due = 0
