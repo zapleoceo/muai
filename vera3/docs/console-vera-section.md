@@ -39,3 +39,7 @@
 ## Код
 
 `dashboard/console/vera/`: `gate.py` (общие зависимости, `section_router`), `suggestions_repo.py` (`decide_suggestion`), `routes.py` (`ROUTERS`, подключаются в `mount.py`), по одному модулю на экран. Экраны: `static/js/views/vera-*.js`, подключены в `static/js/apps.js`. Тесты: `test_console_vera_section.py` (только владелец, старые экраны живы, без секретов, пустые данные), `test_console_vera_people.py`, `test_console_vera_browser.py`.
+
+## Ребро графа и роль из переписки
+
+`edge_payload` отдаёт `source` и `target` как номера узлов всегда. Раньше для роли, выведенной из переписки, он затирал `source` строкой `"history"`, и `graph_snapshot` падал на сравнении строки с числом: «Люди» открывались с ошибкой 500 (прод, 19.12). Теперь такая роль помечена полем `origin: "history"`. Проверка: `test_graph_snapshot_with_a_history_role_keeps_numeric_edge_ends` и `test_console_people_graph_opens_with_a_history_role` в `test_pair_roles_db.py`.
