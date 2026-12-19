@@ -14,6 +14,7 @@ from financier_support import (
     FakeF7,
     create_runs,
     ddl,
+    drop,
     fake_f5,
     install,
     seed_ledger,
@@ -67,6 +68,7 @@ async def test_nightly_rebuilds_plan_marks_overdue_and_leaves_summary(sqlite_db,
 
 async def test_missing_dependencies_make_partial_run_not_failure(sqlite_db, monkeypatch):
     await create_runs()
+    await drop(sqlite_db, "fin_transactions", "fin_plan_items", "fin_explanations")
     install(monkeypatch)
     daily = await passes.daily_pass(CTX)
     nightly = await passes.nightly_pass(CTX)
