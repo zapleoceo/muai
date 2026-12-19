@@ -43,10 +43,16 @@ class _Draft(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class _Activate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class _Rollback(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_current: int = Field(ge=0, le=2**31 - 1)
     to: int = Field(ge=0, le=2**31 - 1)
+    op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 async def _call(method: str, path: str, json: Any = None, params: dict | None = None) -> Any:
@@ -99,8 +105,10 @@ async def queue_check(name: Annotated[str, _NAME], version: Annotated[int, Path(
 
 
 @router.post("/queues/{name}/versions/{version}/activate", dependencies=[Depends(require_same_origin)])
-async def queue_activate(name: Annotated[str, _NAME], version: Annotated[int, Path(gt=0, le=2**31 - 1)]) -> Any:
-    return await _call("POST", f"/queues/{name}/versions/{version}/activate")
+async def queue_activate(name: Annotated[str, _NAME], version: Annotated[int, Path(gt=0, le=2**31 - 1)],
+                         body: _Activate | None = None) -> Any:
+    return await _call("POST", f"/queues/{name}/versions/{version}/activate",
+                       json=body.model_dump() if body else None)
 
 
 @router.post("/queues/{name}/rollback", dependencies=[Depends(require_same_origin)])

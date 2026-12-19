@@ -10,7 +10,7 @@ from console_kit import client, console_app
 from dashboard.console import broker_management as management
 
 pytestmark = pytest.mark.asyncio
-ROLLBACK = {"expected_current": 2, "to": 1}
+ROLLBACK = {"expected_current": 2, "to": 1, "op": "op-click-0001"}
 BASE = "/console/api/studio/broker/queues"
 DRAFT = {"capability": "chat:fast", "deadline_ms": 30000, "kind": "agent",
          "steps": [{"provider": "gemini", "timeout_ms": 8000}, {"provider": "groq", "timeout_ms": 8000}]}
@@ -61,14 +61,14 @@ async def test_proxies_each_action_to_management(sqlite_db, broker):
                  ("get", BASE + "/agent.t/stats?hours=6", None, "GET", "/management/queues/agent.t/stats"),
                  ("post", BASE + "/agent.t/versions", DRAFT, "POST", "/management/queues/agent.t/versions"),
                  ("post", BASE + "/agent.t/versions/2/check", {}, "POST", "/management/queues/agent.t/versions/2/check"),
-                 ("post", BASE + "/agent.t/versions/2/activate", {}, "POST", "/management/queues/agent.t/versions/2/activate"),
-                 ("post", BASE + "/agent.t/rollback", {"expected_current": 2, "to": 1}, "POST", "/management/queues/agent.t/rollback")]
+                 ("post", BASE + "/agent.t/versions/2/activate", {"op": "act-click-0001"}, "POST", "/management/queues/agent.t/versions/2/activate"),
+                 ("post", BASE + "/agent.t/rollback", ROLLBACK, "POST", "/management/queues/agent.t/rollback")]
         for verb, url, body, method, path in calls:
             broker["seen"].clear()
             reply = await (owner.get(url) if verb == "get" else owner.post(url, json=body))
             assert reply.status_code == 200, (url, reply.text)
             assert (broker["seen"][0].method, broker["seen"][0].url.path) == (method, path)
-        assert json.loads(broker["seen"][0].content) == {"expected_current": 2, "to": 1}
+        assert json.loads(broker["seen"][0].content) == ROLLBACK
 
 
 async def test_validation_and_broker_errors_are_plain_text(sqlite_db, broker):
@@ -113,7 +113,7 @@ async def test_pult_reaches_only_queue_endpoints(sqlite_db, broker):
         await owner.get(BASE + "/agent.t/stats?hours=6")
         await owner.post(BASE + "/agent.t/versions", json=DRAFT)
         await owner.post(BASE + "/agent.t/versions/1/check", json={})
-        await owner.post(BASE + "/agent.t/versions/1/activate", json={})
+        await owner.post(BASE + "/agent.t/versions/1/activate", json={"op": "act-click-0001"})
         await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
     assert broker["seen"], "no upstream call made"
     assert all(r.url.path.startswith("/management/queues") for r in broker["seen"])
@@ -124,22 +124,30 @@ async def test_missing_write_right_is_said_plainly_not_as_unavailable(sqlite_db,
     """Prod has no queues:write at first: the Broker's 403 must read as "no right", not "try later"."""
     broker["reply"] = httpx.Response(403, json={"detail": "scope"})
     async with client(console_app()) as owner:
-        for url, body in ((BASE + "/agent.t/versions", DRAFT), (BASE + "/agent.t/versions/1/activate", {}),
+        for url, body in ((BASE + "/agent.t/versions", DRAFT), (BASE + "/agent.t/versions/1/activate", {"op": "act-click-0001"}),
                           (BASE + "/agent.t/rollback", ROLLBACK)):
             reply = await owner.post(url, json=body)
             assert reply.status_code == 403
             assert "queues:write" in reply.text and "позже" not in reply.text
     broker["reply"] = httpx.Response(409, json={"detail": "system"})
     async with client(console_app()) as owner:
-        reply = await owner.post(BASE + "/chat-fast/versions/1/activate", json={})
+        reply = await owner.post(BASE + "/chat-fast/versions/1/activate", json={"op": "act-click-0001"})
         assert reply.status_code == 409 and "системные" in reply.text
 
 
 async def test_rollback_needs_both_versions_and_forwards_them(sqlite_db, broker):
     """A repeated click must carry the same pair, so the Broker can tell a retry from a new request."""
     async with client(console_app()) as owner:
-        for bad in ({}, {"to": 1}, {"expected_current": 2}, {"expected_current": -1, "to": 1}):
+        for bad in ({}, {"to": 1}, {"expected_current": 2}, {"expected_current": -1, "to": 1},
+                    {"expected_current": 2, "to": 1}, {**ROLLBACK, "op": "x"}, {**ROLLBACK, "op": "bad op!"}):
             assert (await owner.post(BASE + "/agent.t/rollback", json=bad)).status_code == 422
         assert broker["seen"] == []
         await owner.post(BASE + "/agent.t/rollback", json=ROLLBACK)
     assert json.loads(broker["seen"][0].content) == ROLLBACK
+
+
+async def test_activate_forwards_its_operation_id(sqlite_db, broker):
+    async with client(console_app()) as owner:
+        assert (await owner.post(BASE + "/agent.t/versions/1/activate", json={"op": "x"})).status_code == 422
+        await owner.post(BASE + "/agent.t/versions/1/activate", json={"op": "act-click-0001"})
+    assert json.loads(broker["seen"][0].content) == {"op": "act-click-0001"}

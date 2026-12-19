@@ -9,6 +9,8 @@ const STATUS = { active: "включена", draft: "черновик", retired:
 const percent = share => Math.round(share * 100) + "%";
 const stepText = s => s.provider + (s.model ? "/" + s.model : "") + " " + s.timeout_ms / 1000 + " с";
 
+const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
+
 export function brokerQueues(root) {
   let queues = [], current = null, stats = null, checks = {}, busy = false;
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
@@ -113,13 +115,13 @@ export function brokerQueues(root) {
   });
   const activate = (q, v) => {
     if (!window.confirm(`Включить версию ${v.version} очереди «${q.name}»? Новые задания пойдут по ней сразу.`)) return;
-    return run("Включаем…", async () => apply(await api(url(q, v, "activate"), {}), `Версия ${v.version} включена`));
+    return run("Включаем…", async () => apply(await api(url(q, v, "activate"), { op: opId() }), `Версия ${v.version} включена`));
   };
   const rollback = q => {
     const target = q.rollback_to === 0 ? "встроенную цепочку" : "версию " + q.rollback_to;
     if (!window.confirm(`Откатить очередь «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
     return run("Откатываем…", async () => apply(await api(`${base}/${enc(q.name)}/rollback`,
-      { expected_current: q.active_version, to: q.rollback_to }), "Очередь откатена"));
+      { expected_current: q.active_version, to: q.rollback_to, op: opId() }), "Очередь откатена"));
   };
 
   function editor(q) {
