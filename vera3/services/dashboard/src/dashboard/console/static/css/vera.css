@@ -1,0 +1,11 @@
+/* Раздел «Вера»: только раскладка. Цвета, шрифты и поверхности — из общей темы пульта. */
+.vera-split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+.vera-graph-box { min-width: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.vera-graph { display: block; width: 100%; height: auto; min-height: 280px; }
+.vera-graph g { cursor: pointer; }
+.vera-graph g:focus-visible { outline: 2px solid var(--accent); }
+.vera-person { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.vera-person img { border-radius: 50%; }
+.figure-big { font-size: 24px; font-weight: 700; }
+@container (max-width: 700px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 850px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
