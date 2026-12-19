@@ -71,7 +71,7 @@ async def embed_query(question: str) -> list[float] | None:
         return vec
     try:
         vecs = await asyncio.wait_for(embed([focus]), timeout=EMBED_TIMEOUT_S)
-    except (LLMCallFailed, asyncio.TimeoutError) as e:
+    except (TimeoutError, LLMCallFailed) as e:
         log.warning("Embed failed: %s — fallback only FTS", e)
         return None
     if cached and vecs:
