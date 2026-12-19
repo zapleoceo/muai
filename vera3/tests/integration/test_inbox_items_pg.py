@@ -219,8 +219,10 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
         await conn.execute("INSERT INTO owner_actions (id, system, account, action, source) "
                            "VALUES ($1, 'binance', 'z', 'login_new_device', 'dot')", action)
         await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
-        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 2
+        # Живая строка с занятым id не потеряна: она в сохранённой таблице под новым id.
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 3
         assert await conn.fetchval("SELECT system FROM owner_actions_092_saved WHERE id=$1", action) == "bybit"
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved WHERE system='binance'") == 1
         await conn.execute(_sql("092_owner_actions.sql"))           # и снова накат: индекс и счётчик на месте
         assert await conn.fetchval("SELECT count(*) FROM pg_indexes WHERE tablename='owner_actions' "
                                    "AND indexname='ix_owner_actions_match'") == 1

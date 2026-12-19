@@ -109,6 +109,27 @@ async def test_pending_item_keeps_its_mark_when_the_dispatcher_decides(sqlite_db
     assert (await st.find(repo.RECEIPT, "7"))["security"] == mark
 
 
+async def test_late_replay_with_no_budget_keeps_closed_alert(sqlite_db, monkeypatch):
+    import asyncio
+    async def slow(**kw):
+        await asyncio.sleep(3)
+    monkeypatch.setattr(oa, "hint_for", slow)
+    await st.put(repo.RECEIPT, "7", {"decision": "memory", "reason": "x",
+                                     "security": {"system": "bybit", "expected": True}})
+    result = {"route": "memory"}
+    await security.annotate(mail(), result, budget=-30)            # повтор спустя минуты: бюджета нет
+    assert result["security"]["expected"] is True and result["security"]["hint"] is None
+
+
+async def test_unreadable_previous_receipt_is_soft(sqlite_db, monkeypatch):
+    async def broken(*a, **kw):
+        raise RuntimeError("kv down")
+    monkeypatch.setattr(security.st, "find", broken)
+    result = {"route": "memory"}
+    await security.annotate(mail(), result)
+    assert result["security"]["system"] == "bybit" and "expected" not in result["security"]
+
+
 async def test_replay_does_not_bring_back_a_closed_alert(sqlite_db):
     await st.put(repo.RECEIPT, "7", {"decision": "memory", "reason": "x",
                                      "security": {"system": "bybit", "expected": True}})

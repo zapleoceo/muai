@@ -77,16 +77,20 @@ async def annotate(row: Row, result: Row, budget: float = HINT_SECONDS) -> None:
         return
     mark = {"system": found.system, "account": found.account, "action": found.action,
             "params": found.params, "hint": None}
+    # Закрытое владельцем письмо не получает тревогу обратно при повторном разборе: читаем до
+    # подсказки и вне её бюджета (поздний повтор иначе остался бы без бюджета и потерял признак).
+    try:
+        previous = await st.find(repo.RECEIPT, str(row["id"]))
+        if isinstance((previous or {}).get("security"), dict) and previous["security"].get("expected"):
+            mark["expected"] = True
+    except Exception:
+        log.warning("previous receipt unreadable", exc_info=True)
     try:
         async with asyncio.timeout(max(0.05, min(budget, HINT_SECONDS))):
             mark["hint"] = await owner_actions.hint_for(
                 event_id=int(row["id"]), system=found.system, account=found.account,
                 action=found.action, params=found.params,
                 received_at=row.get("received_at") or row["at"])
-            # Повторный разбор уже закрытого владельцем письма не возвращает тревогу.
-            previous = await st.find(repo.RECEIPT, str(row["id"]))
-            if isinstance((previous or {}).get("security"), dict) and previous["security"].get("expected"):
-                mark["expected"] = True
     except Exception:
         # Журнал не развёрнут (092), недоступен или медлит: пометка без подсказки, разбор не страдает.
         log.warning("owner_actions hint skipped", exc_info=True)
