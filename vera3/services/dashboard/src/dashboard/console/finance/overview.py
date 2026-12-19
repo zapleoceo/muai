@@ -3,7 +3,14 @@ from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
-from dashboard.console.finance import balances, balances_usd, bybit, bybit_sync, ledger, mono_sync
+from dashboard.console.finance import (
+    balances,
+    balances_usd,
+    bybit,
+    bybit_sync,
+    ledger,
+    mono_sync,
+)
 from dashboard.console.studio_team import state as st
 
 

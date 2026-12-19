@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from dashboard.console.finance import balances, fx_repo
+from dashboard.console.finance import fx_repo
 
 BASE = "USD"
 
