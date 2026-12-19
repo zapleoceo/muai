@@ -12,7 +12,7 @@
 
 ## Сервер пульта
 
-`console/broker_queues.py` (`router`) — тонкий фасад только для сессии владельца, как `broker_management`: ключ управления остаётся на сервере (`BROKER_MANAGEMENT_KEY`, нужны области `queues:read` и `queues:write`), изменяющие запросы проверяют `Origin`. Пути под `/console/api/studio/broker/queues`: список, `{name}/stats`, `{name}/versions` (черновик), `{name}/versions/{v}/check`, `…/activate`, `{name}/rollback`. Проверку правил делает Брокер: список нарушений приходит владельцу одной строкой («Очередь не прошла проверку: …»); иные ошибки — обычным текстом без внутренних деталей.
+`console/broker_queues.py` (`router`) — тонкий фасад только для сессии владельца, как `broker_management`: ключ управления остаётся на сервере (`BROKER_MANAGEMENT_KEY`, нужны области `queues:read` и `queues:write`), изменяющие запросы проверяют `Origin`. Обработчики `queues` (список), `queue_stats`, `queue_draft`, `queue_check`, `queue_activate`, `queue_rollback`. Пути под `/console/api/studio/broker/queues`: список, `{name}/stats`, `{name}/versions` (черновик), `{name}/versions/{v}/check`, `…/activate`, `{name}/rollback`. Проверку правил делает Брокер: список нарушений приходит владельцу одной строкой («Очередь не прошла проверку: …»); иные ошибки — обычным текстом без внутренних деталей.
 
 ## Порядок выката
 
