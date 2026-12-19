@@ -240,8 +240,16 @@ function usdPanel(report, days) {
   const box = h("div", {class:"fin-lines-usd"});
   const lines = Object.entries(usd.rates).map(([c, v]) => v.gap ? c+": "+v.reason :
     c+" → USD "+rateFmt.format(v.rate)+" · "+v.source+" · "+stamp(v.quoted_at)+(v.stale ? " · курс не обновился" : "")+(v.approximate ? " · приблизительно" : ""));
-  box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals)}}),
-    h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
+  const known = usd.totals.some(v => v != null);
+  if (known) box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals)}}));
+  else {
+    const first = Object.entries(usd.since || {}).map(([c, d]) => c+": "+(d ? day(d) : "остатка нет"));
+    box.append(h("p", {class:"fin-note", role:"status"},
+      "Общий итог пока не посчитать: нет дня, на который известны остатки сразу во всех валютах"+
+      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")+
+      " Нули не подставляются."));
+  }
+  box.append(h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
     ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
   if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},
     "Нет курса: "+usd.gaps.map(g => g.currency).join(", ")+". Линия разорвана, суммы не подставлены."));
@@ -257,7 +265,7 @@ export function balanceLines(report, ctx = {}) {
     root.append(h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
-  const names = usd && (usd.totals.some(v => v != null) || usd.gaps.length) ? [...codes, USD] : codes;
+  const names = usd ? [...codes, USD] : codes;  // вкладка есть всегда; без общего дня она объясняет причину
   const context = {...ctx, month:(report.balances.today || "").slice(0, 7)};
   if (!names.includes(chosen)) chosen = codes[0];
   // Per-currency charts are never mixed; the combined USD view is a separate, labelled switch.

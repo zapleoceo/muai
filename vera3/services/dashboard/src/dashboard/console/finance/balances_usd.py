@@ -29,7 +29,11 @@ def combine(report: dict, rates: dict[str, dict]) -> dict:
         items = [t[i] for _, t in parts]
         broken = gaps or not items or None in items
         totals.append(None if broken else format(sum(Decimal(v) * r for (r, _), v in zip(parts, items)).quantize(Decimal("0.01")), "f"))
-    return {"currency": BASE, "days": days, "totals": totals, "gaps": gaps,
+    since = {}
+    for code in rates:
+        known = [d for d, v in zip(days, report["currencies"][code]["totals"], strict=True) if v is not None]
+        since[code] = known[0] if known else None  # первый день, на который остаток валюты известен
+    return {"currency": BASE, "days": days, "totals": totals, "gaps": gaps, "since": since,
             "rates": {c: {k: r[k] for k in ("rate", "source", "quoted_at", "stale", "approximate", "gap", "reason")}
                       for c, r in rates.items()}}
 
