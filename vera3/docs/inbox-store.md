@@ -103,3 +103,5 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 `FINANCE_INBOX=on` (по умолчанию `off`). Лента показывает строки `tx:<id>` с действием «Транзакция» (переход в Финансы).
 Откат: `FINANCE_INBOX=off` и `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт
 только число принятых операций. Тесты: `tests/unit/test_inbox_finance.py`.
+
+Функции репозитория F4: `inbox.repo.last_cursor` (курсор источника — наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
