@@ -9,6 +9,11 @@ export const decisions = {
   pending: "На разборе", action: "Нужна реакция", memory: "В память", noise: "Мусор", work: "IT STEP · Jira",
 };
 
+export const reactions = {
+  assign: "В задачу", reply_needed: "Нужен ответ", no_action: "Без действий", spam: "Спам", expected: "Ожидаемо",
+  security_alert: "Безопасность", to_finance: "В финансы", needs_owner: "Нужны вы",
+};
+
 const person = id => id && agentName(id);
 const annotation = (label, ...values) => h("div", {class:"inbox-step"}, h("dt", {}, label), h("dd", {}, ...values));
 const note = text => h("div", {class:"inbox-text"}, text);
@@ -81,6 +86,10 @@ export function inboxItem(row, source, actions) {
     h("span", {class:"inbox-outcome"},
       status ? h("span", {class:"inbox-stage", "data-tone":status.tone}, status.label)
         : h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
+      row.mark?.reaction && h("span", {class:"inbox-reaction", "data-reaction":row.mark.reaction,
+        title:row.mark.decision_ms != null ? "Решено за " + (row.mark.decision_ms / 1000).toFixed(1) + " с" : undefined},
+        (row.waits ? "Ждёт вас · " : "") + (reactions[row.mark.reaction] || row.mark.reaction),
+        row.mark.decision_ms != null && " · " + (row.mark.decision_ms / 1000).toFixed(1) + " с"),
       row.review && h("span", {}, "Нужна сверка"),
       status && h("span", {class:"inbox-person", title:status.owner},
         status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
@@ -101,14 +110,26 @@ export function inboxItem(row, source, actions) {
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
+  const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
     row.source!=="office" && message, path(row),
     /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
       h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
     row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
-      : row.can_create && create, error);
+      : row.can_create && create, tools, error);
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
   if (row.source !== "office") bindMessage(card, row, message);
   return card;
+}
+
+/** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */
+function ownerActions(row) {
+  const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
+  const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
+  const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
+  return h("div", {class:"inbox-actions"},
+    h("button", {type:"button", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
+    h("button", {type:"button", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
+    draft, copy);
 }

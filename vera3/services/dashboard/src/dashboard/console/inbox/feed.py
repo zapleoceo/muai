@@ -9,7 +9,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, finance_rows, repo
+from dashboard.console.inbox import ci, finance_rows, marks, repo
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
@@ -113,7 +113,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
 
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
-                    wa: str | None = None) -> tuple[list, str | None]:
+                    wa: str | None = None, reaction: str = "", waiting: bool = False) -> tuple[list, str | None]:
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
@@ -124,9 +124,15 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     for _ in range(4):
         page = await repo.events(since=None if history else start, before=bound, sources=streams, term=q, limit=175,
                                  pending_only=decision == "pending", wa=wa)
+        found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
             bound = (row["at"], row["id"])
             if not visible(row):
+                continue
+            mark = found.get(row["id"])
+            if reaction and (mark or {}).get("reaction") != reaction:
+                continue
+            if waiting and not marks.waits_for_owner(mark):
                 continue
             label, reason = classify(row, chats)
             if decision and not history and decision != label:
@@ -160,10 +166,14 @@ async def _enrich(items: list, lookup: dict) -> None:
     for m in messages:
         m["key"] = linked.get(int(m["id"]), m["key"])
     indexed, context, tasks = await repo.details(ids, [m["key"] for m in messages])
+    found = await marks.marks(ids)
     for m, ident in zip(messages, ids, strict=True):
         key = m.pop("key")
         m["id"] = str(ident)
         m["context"] = context.get(ident, [])
+        mark = found.get(ident)
+        m["mark"] = mark
+        m["waits"] = marks.waits_for_owner(mark)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
         m["task"] = lookup.get(key) or tasks.get(key)
         if m["decision"] == "work" or (m["task"] and m["task"]["state"] == "cancelled" and m["decision"] != "action"):
@@ -175,7 +185,7 @@ async def _enrich(items: list, lookup: dict) -> None:
 
 
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
-                wa: str | None = None) -> Row:
+                wa: str | None = None, reaction: str = "", waiting: bool = False) -> Row:
     now = utc_naive_now()
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
@@ -189,8 +199,8 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     office, lookup = await _office(now, counts, last)
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
-    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, wa)
-    if source in ("", "office") and decision in ("", "action", *TASK_FILTERS):
+    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, wa, reaction, waiting)
+    if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
         for m in office:
             task = m["task"]
             if decision in TASK_FILTERS:
@@ -220,6 +230,6 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
     return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources,
-            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)},
+            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

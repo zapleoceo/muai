@@ -8,7 +8,7 @@ import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
 import { icon } from "../../studio/ui.js";
-import { decisions, inboxItem } from "./inbox-item.js";
+import { decisions, inboxItem, reactions } from "./inbox-item.js";
 
 const ROW = Symbol("row");
 const TASK_GROUPS = ["open","unclaimed","working","waiting","stuck"];
@@ -26,18 +26,28 @@ store.define("inbox", {
 });
 
 /** Строка видна под мгновенным фильтром: тот же смысл, что у запроса к серверу. */
-function matches(row, decision, q) {
+function matches(row, decision, q, reaction = "", waiting = false) {
+  if (reaction && row.mark?.reaction !== reaction) return false;
+  if (waiting && !row.waits) return false;
   if (q && !`${row.title ?? ""} ${row.text ?? ""} ${row.task?.title ?? ""}`.toLocaleLowerCase().includes(q)) return false;
   if (!decision || decision === "history") return true;
   if (TASK_GROUPS.includes(decision)) return Boolean(row.task) && (decision === "open" || row.task.group === decision);
   return row.decision === decision;
 }
 
+/** Шапка: решения за сутки уложились в цель (15 с); `decision_ms` один источник для экрана и карточки агента. */
+function slaText(sla) {
+  if (!sla || !sla.decided) return "SLA решения: за сутки решений нет";
+  const share = Math.round(sla.in_time_share * 100);
+  return `SLA решения: ${share}% за ${sla.target_ms / 1000} с · медиана ${(sla.median_ms / 1000).toFixed(1)} с` +
+    (sla.late ? ` · опозданий ${sla.late}` : "") + (sla.waiting ? ` · ждут вас ${sla.waiting}` : "");
+}
+
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
 const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
 
 export function inboxView(root, ctx) {
-  let source = "", decision = "open", timer, data, waiting = false, rendered = null;
+  let source = "", reaction = "", mineOnly = false, decision = "open", timer, data, waiting = false, rendered = null;
   const fresh = new Set();
   const cursors = [""];
   const groups = TASK_GROUPS;
@@ -48,22 +58,48 @@ export function inboxView(root, ctx) {
   const whatsapp = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
+  const reactionSelect = h("select", {"aria-label":"Реакция диспетчера", onchange:() => { reaction = reactionSelect.value; reset(); },
+    },h("option", {value:""}, "Все реакции"), ...Object.entries(reactions).map(([id, label]) => h("option", {value:id}, label)));
+  const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
+  const sla = h("p", {class:"inbox-sla", role:"status"}, "SLA решения: считаем…");
+  const rulesText = h("textarea", {rows:5, maxLength:2000, "aria-label":"Правила диспетчера"});
+  const rulesNote = h("span", {class:"muted", role:"status"});
+  const rulesSave = button("Сохранить правила", async () => {
+    rulesSave.disabled = true;
+    try { await api.saveInboxRules(rulesText.value); rulesNote.textContent = "Сохранено"; }
+    catch (err) { rulesNote.textContent = err.message; }
+    finally { rulesSave.disabled = false; }
+  }, {class:"primary"});
+  const rulesRevert = button("Вернуть прежние", async () => {
+    rulesRevert.disabled = true;
+    try { rulesText.value = (await api.revertInboxRules()).text; rulesNote.textContent = "Возвращено"; }
+    catch (err) { rulesNote.textContent = err.message; }
+    finally { rulesRevert.disabled = false; }
+  });
+  const rules = h("details", {class:"inbox-rules", ontoggle:async () => {
+    if (!rules.open || rulesText.dataset.loaded) return;
+    try { rulesText.value = (await api.inboxRules()).text; rulesText.dataset.loaded = "1"; }
+    catch (err) { rulesNote.textContent = err.message; }
+  }}, h("summary", {}, "Правила диспетчера"),
+    h("p", {class:"muted"}, "Что вы хотите видеть и что считать шумом: диспетчер читает это при каждом решении."),
+    rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesRevert, rulesNote));
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
     decision = "open";
-    source = sourceSelect.value = search.value = owners.value = "";
+    source = reaction = sourceSelect.value = reactionSelect.value = search.value = owners.value = "";
+    mineOnly = false;
     filters.scrollLeft = 0;
     reset();
   }, {class:"ghost", hidden:true});
-  const header = div("header", h("h1", {}, "Входящие"),
+  const header = div("header", h("h1", {}, "Входящие"), sla,
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
   const columns = div("columns", ...["Задача или сообщение", "Статус и исполнитель", "Что дальше", "Обновление"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   root.replaceChildren(div("screen", header, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, resetAll), filters, columns, div("newer-slot", newer), list, pager));
+    div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, reactionSelect, mine, resetAll), rules, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -80,7 +116,7 @@ export function inboxView(root, ctx) {
     } finally { creating.delete(id); }
   }
 
-  const params = () => ({source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
+  const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
     before:cursors.at(-1), ...(source === "whatsapp" && whatsapp.value ? {wa:whatsapp.value} : {})});
 
   function load() {
@@ -93,7 +129,7 @@ export function inboxView(root, ctx) {
     if (source !== "whatsapp") whatsapp.value = "";
     cursors.length = 1;
     clearTimeout(timer);
-    resetAll.hidden = !(source || owners.value || search.value || (decision && !["history","open"].includes(decision)));
+    resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || (decision && !["history","open"].includes(decision)));
     quick();
     if (delay) timer = setTimeout(load, delay);
     else load();
@@ -101,7 +137,8 @@ export function inboxView(root, ctx) {
 
   /** Мгновенно: кнопки фильтра и видимость уже загруженных строк, без ожидания сервера. */
   function quick() {
-    sourceSelect.hidden = isTasks();
+    sourceSelect.hidden = reactionSelect.hidden = mine.hidden = isTasks();
+    mine.setAttribute("aria-pressed", String(mineOnly));
     owners.hidden = !isTasks();
     filters.hidden = isTasks() || decision === "history";
     if (source !== "whatsapp") whatsapp.hidden = true;
@@ -110,7 +147,7 @@ export function inboxView(root, ctx) {
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
     const settled = rendered === JSON.stringify(params());
     const q = search.value.trim().toLocaleLowerCase();
-    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q);
+    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q, reaction, mineOnly);
   }
 
   function selectSource(id) {
@@ -135,6 +172,8 @@ export function inboxView(root, ctx) {
 
   function draw() {
     const {counts} = data;
+    sla.textContent = slaText(data.sla);
+    sla.dataset.state = data.sla?.in_time_share == null || data.sla.in_time_share >= 0.95 ? "ok" : "late";
     const titles = new Map((data.sources || []).map(s => [s.id, s.title]));
     titles.set("office", "Офис");
     const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key] ?? 0)), title),

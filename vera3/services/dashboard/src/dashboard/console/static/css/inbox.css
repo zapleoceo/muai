@@ -130,3 +130,12 @@
 .inbox-newer { height:32px; padding:0 14px; border-radius:16px; background:var(--accent); color:#fff;
   box-shadow:0 2px 8px rgb(0 0 0 / .2) }
 .inbox-newer[hidden] { display:none }
+
+.inbox-sla { margin:0; font-size:13px; color:var(--muted) }
+.inbox-sla[data-state=late] { color:var(--danger, #c44) }
+.inbox-mine[aria-pressed=true] { border-color:var(--accent, currentColor); font-weight:600 }
+.inbox-reaction { font-size:12px; color:var(--muted) }
+.inbox-reaction[data-reaction=security_alert], .inbox-reaction[data-reaction=needs_owner] { color:var(--danger, #c44) }
+.inbox-rules textarea { width:100%; box-sizing:border-box }
+.inbox-rules-actions, .inbox-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px }
+.inbox-actions textarea { width:100%; box-sizing:border-box }

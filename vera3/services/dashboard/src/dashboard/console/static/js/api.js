@@ -23,6 +23,12 @@ const post = (path, payload) => request(path, {
   body: JSON.stringify(payload ?? {}),
 });
 
+const put = (path, payload) => request(path, {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload ?? {}),
+});
+
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
@@ -42,6 +48,9 @@ export const api = {
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
+  inboxRules: () => request("api/inbox/rules"),
+  saveInboxRules: text => put("api/inbox/rules", {text}),
+  revertInboxRules: () => post("api/inbox/rules/revert", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
