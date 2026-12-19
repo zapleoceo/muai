@@ -1,5 +1,5 @@
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
-import {h,box,sub,span,button,tool,icon,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "./ui.js";
+import {h,box,sub,span,button,tool,icon,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
 const triggers={manual:"Вручную",hourly:"Каждый час",daily:"Ежедневно",workdays:"По будням",weekly:"Раз в неделю"};
 const week=["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
 const states={queued:"В очереди",sending:"Отправка",running:"В работе",review:"На согласовании",cancelled:"Остановлен",failed:"Ошибка",done:"Готово"};

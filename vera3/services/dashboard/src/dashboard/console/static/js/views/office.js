@@ -1,5 +1,5 @@
 /** «Новая задача» в общей очереди Офиса (`POST api/studio/tasks`); после создания — наша карточка задачи. */
-import {h,box,sub,modal,api,form,label,input,select} from "./ui.js";
+import {h,box,sub,modal,api,form,label,input,select} from "../kit.js";
 
 export function newTask(ctx,draft={}){
   const titleField=input("Что нужно сделать?",{required:true,maxLength:300,value:draft.title||""});

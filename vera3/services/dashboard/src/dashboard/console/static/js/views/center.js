@@ -1,5 +1,5 @@
 /** Условия запуска и журнал отдельного профиля. */
-import { api, box, button, form, h, input, label, stamp, sub, toast } from "./ui.js";
+import { api, box, button, form, h, input, label, stamp, sub, toast } from "../kit.js";
 
 export function budget(ctx, a) {
   const p = a.policy;

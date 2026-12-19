@@ -1,9 +1,9 @@
 /** Агенты: штат, карточка сотрудника, структура, коннекторы и правила департамента. */
-import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "./ui.js";
+import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "../kit.js";
 import {budget,control} from "./center.js";
 import {roles} from "./roles.js";
 import {teamMap} from "./team-map.js";
-import {facts} from "../js/views/executors.js";
+import {facts} from "./executors.js";
 import {departmentView,dutyPanel,toolPanel} from "./department.js";
 import {structure} from "./roster.js";
 import {editAgent,run} from "./agents.js";

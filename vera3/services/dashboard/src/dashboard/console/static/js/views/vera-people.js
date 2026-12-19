@@ -1,5 +1,5 @@
 /** «Люди»: граф связей и карточка человека с объединением и правкой связей. */
-import { api, box, button, h, select, sub, toast } from "../../studio/ui.js";
+import { api, box, button, h, select, sub, toast } from "../kit.js";
 import { drawGraph } from "./vera-graph.js";
 import { showPerson } from "./vera-person.js";
 

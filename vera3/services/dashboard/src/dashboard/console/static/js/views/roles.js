@@ -1,6 +1,6 @@
 /** Распределение обязанностей команды. Частота дежурств не доказывает выполнение запуска. */
 import { departmentView } from "./department.js";
-import { box, button, h, icon, span, sub } from "./ui.js";
+import { box, button, h, icon, span, sub } from "../kit.js";
 
 export const memoryLink = ctx => button("Память Веры", () => ctx.open("vera", "sources"), "plain", "vera");
 
