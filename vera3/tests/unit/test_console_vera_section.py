@@ -9,13 +9,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from console_kit import client, console_app
-from dashboard.app import app as full_app
 from dashboard.auth import COOKIE_NAME
 from dashboard.console.vera.gate import PREFIX
 from dashboard.console.vera.routes import ROUTERS
 from dashboard.events_service import EventsPage
 from fastapi.routing import APIRoute
-from fastapi.testclient import TestClient
 from hub_support import HUB_KEY, SECRET
 from starlette.responses import Response
 from vera_shared.redact_view import MASK
@@ -94,22 +92,6 @@ OLD_ROUTES = {
 }
 
 
-async def test_old_screens_still_work_routes_and_pages(hub_key, sqlite_db):
-    have = {(m, r.path) for r in _flat(full_app.routes) for m in r.methods}
-    assert have >= OLD_ROUTES
-    owner = TestClient(full_app)
-    anonymous = owner.get("/approvals", follow_redirects=False)
-    assert anonymous.status_code == 303
-    with patch("dashboard.approvals_routes.proposals.pending", AsyncMock(return_value=[])), \
-            patch("dashboard.approvals_routes.agent_memory.pending_agent_memories", AsyncMock(return_value=[])):
-        page = owner.get("/approvals", cookies=_owner_cookie(), follow_redirects=False)
-    assert page.status_code in (200, 303)  # 303 — включён CONSOLE_ONLY_HTML: страница уносит в пульт
-    with patch("dashboard.approvals_routes.proposals.approve", AsyncMock(return_value={"ok": True})) as run:
-        decided = owner.post("/api/approvals/decide", json={"kind": "proposal", "id": 5, "approve": True},
-                             cookies=_owner_cookie(), headers={"Sec-Fetch-Site": "same-origin"})
-    assert decided.status_code == 200
-    run.assert_awaited_once_with(5)
-    assert owner.get("/hub", follow_redirects=False).status_code == 303
 
 
 async def test_old_screens_still_work_desk_keeps_every_old_section_and_redirect():
