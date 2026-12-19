@@ -1,0 +1,163 @@
+"""Экран «Агенты»: сессии по аккаунтам с лимитами и состоянием, счётчики и карточка диспетчера.
+
+Только чтение уже собранных данных (паспорт v3, реестр, карточки комнаты). Прав не выдаёт и не меняет;
+ничего недостающего не выдумывает: нет данных — поле пустое, а паспорт помечен неполным.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.intake_common import office_room
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.agents_contracts import (
+    AccountGroup,
+    AgentCounters,
+    AgentSession,
+    AgentsScreen,
+    DispatcherCard,
+    LimitBar,
+)
+from dashboard.console.agents_dispatcher import dispatcher_card
+from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.registrations import registration_reference, registrations
+
+PULSE_TTL_S = 60
+STALE_AFTER_S = 30 * 60
+SAME_RESET_S = 60
+BUSY = ("busy",)
+
+
+def _count(raw: Any) -> tuple[int, int]:
+    """(карточек в работе, субагентов) из самоотчёта work; чужой формат не роняет экран."""
+    if not isinstance(raw, list):
+        return 0, 0
+    items = [w for w in raw if isinstance(w, dict)]
+    return len(items), sum(w["subagents"] for w in items
+                           if isinstance(w.get("subagents"), int) and not isinstance(w["subagents"], bool)
+                           and w["subagents"] > 0)
+
+
+def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
+    """Чего не хватает в паспорте v3; пустой паспорт — все шесть пунктов."""
+    p = r.passport
+    checks = {"account": p.account_label, "plan": p.plan, "model": p.declared_model,
+              "hardware": p.hardware, "limits": p.limits, "report": reported or None}
+    return [name for name, value in checks.items() if not value]
+
+
+def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
+             now: datetime) -> AgentSession:
+    cards, subagents = _count(work)
+    missing = missing_passport(r, reported_at is not None)
+    return AgentSession(
+        reference=r.reference, label=r.label, machine=r.machine, runtime=r.runtime,
+        model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
+        status=r.status, alive=(now - r.last_seen_at).total_seconds() <= PULSE_TTL_S,
+        reported_at=reported_at,
+        stale=reported_at is None or (now - reported_at).total_seconds() > STALE_AFTER_S,
+        cards_in_work=cards, subagents=subagents, passport_complete=not missing,
+        passport_missing=missing)
+
+
+def _windows(members: list[RegisteredExecutor]) -> list[LimitBar]:
+    """По каждому окну — самый свежий замер; сбросы у сессий одного аккаунта разошлись — mismatch."""
+    best: dict[str, LimitBar] = {}
+    resets: dict[str, list[datetime]] = {}
+    for r in members:
+        for w in r.passport.limits or []:
+            at = w.measured_at or r.passport.limits_measured_at
+            if w.resets_at:
+                resets.setdefault(w.window, []).append(w.resets_at)
+            old = best.get(w.window)
+            if old is None or (at and (old.measured_at is None or at > old.measured_at)):
+                best[w.window] = LimitBar(window=w.window, percent_used=w.percent_used,
+                                          resets_at=w.resets_at, measured_at=at)
+    for window, bar in best.items():
+        times = resets.get(window, [])
+        bar.mismatch = len(times) > 1 and (max(times) - min(times)).total_seconds() > SAME_RESET_S
+    return list(best.values())
+
+
+def _group_key(r: RegisteredExecutor) -> tuple[str | None, str | None, str | None]:
+    p = r.passport
+    if p.account_key:
+        return f"provider:{p.account_key}", p.account_label, p.account_provider
+    return (r.account, r.account, None) if r.account else (None, None, None)
+
+
+def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
+                 reported: dict[str, datetime], now: datetime) -> list[AccountGroup]:
+    grouped: dict[str | None, list[RegisteredExecutor]] = {}
+    heads: dict[str | None, tuple[str | None, str | None]] = {}
+    for r in rows:
+        key, label, provider = _group_key(r)
+        grouped.setdefault(key, []).append(r)
+        heads.setdefault(key, (label, provider))
+    groups = []
+    for key, members in grouped.items():
+        sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now)
+                           for r in members), key=lambda x: (not x.alive, x.label))
+        sources = {r.passport.limits_source for r in members if r.passport.limits_source}
+        plans = sorted({r.passport.plan for r in members if r.passport.plan})
+        groups.append(AccountGroup(
+            key=key, label=heads[key][0], provider=heads[key][1], plan=", ".join(plans) or None,
+            limits_source=next(iter(sources)) if len(sources) == 1 else ("mixed" if sources else None),
+            windows=_windows(members), sessions=sessions))
+    return sorted(groups, key=lambda g: (g.key is None, g.label or ""))
+
+
+async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime]]:
+    """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре)."""
+    last = dict((await s.execute(select(Report.executor_id, func.max(Report.at))
+                                 .group_by(Report.executor_id))).all())
+    work: dict[str, Any] = {}
+    reported: dict[str, datetime] = {}
+    for executor_id, epoch, raw in (await s.execute(select(Reg.executor_id, Reg.epoch, Reg.work))).all():
+        ref = registration_reference(executor_id, epoch)
+        work[ref] = raw
+        if executor_id in last and last[executor_id] is not None:
+            reported[ref] = last[executor_id]
+    return work, reported
+
+
+async def _unassigned(s: AsyncSession, now: datetime) -> int:
+    return await s.scalar(select(func.count()).select_from(RoomTaskRow).where(
+        RoomTaskRow.room == office_room(), RoomTaskRow.status == "open",
+        (RoomTaskRow.lease_holder.is_(None)) | (RoomTaskRow.lease_until <= now))) or 0
+
+
+async def _dispatcher(s: AsyncSession, now: datetime) -> DispatcherCard:
+    """Нет таблиц или ошибка чтения — карточка «нет данных», остальной экран не страдает."""
+    try:
+        async with s.begin_nested():
+            return await dispatcher_card(s, now)
+    except Exception:  # noqa: BLE001 — недоступность источника не должна ронять экран
+        return DispatcherCard(available=False)
+
+
+async def agents_screen() -> AgentsScreen:
+    now = utc_naive_now()
+    async with get_session() as s:
+        rows = await registrations(s, now)
+        work, reported = await _self_reports(s)
+        cards = await _unassigned(s, now)
+        dispatcher = await _dispatcher(s, now)
+    groups = build_groups(rows, work, reported, now)
+    sessions = [x for g in groups for x in g.sessions]
+    counters = AgentCounters(
+        total=len(sessions), alive=sum(x.alive for x in sessions),
+        busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
+        unassigned_cards=cards)
+    return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S, stale_after_s=STALE_AFTER_S,
+                        counters=counters, dispatcher=dispatcher, accounts=groups)
+
+
+__all__ = ["agents_screen", "build_groups", "missing_passport"]
