@@ -7,7 +7,7 @@ import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 import { decisions, inboxItem } from "./inbox-item.js";
 
 const ROW = Symbol("row");

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance import ledger
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
@@ -175,8 +176,8 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             "days": [d.isoformat() for d in days], "currencies": currencies}
 
 
-async def read(month: str) -> dict:
-    return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
+async def read(month: str, rows=fr.rows) -> dict:
+    return timeline(await rows(ledger.STORE), await st.rows(STORE), month)
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:
@@ -210,11 +211,11 @@ async def save(change: Selection | Snapshot | Color | Shown) -> dict:
             points.append({"account": name, "day": day, "balance": format(change.balance, "f")})
             state["snapshots"] = points
         else:
-            group = (await read(change.month))["currencies"].get(change.currency, {})
+            group = (await read(change.month, st.rows))["currencies"].get(change.currency, {})
             visible = {a["account"].casefold() for a in group.get("accounts", [])}
             selected = {name.casefold() for name in change.excluded}
             if not selected <= visible:
                 raise HTTPException(409, "Список счетов изменился. Обновите страницу")
             state["excluded"] = sorted((set(state.get("excluded", [])) - visible) | selected)
         await st.edit(STORE, change.currency, state.get("rev", 0) if style else change.rev, state)
-        return await read(change.month)
+        return await read(change.month, st.rows)

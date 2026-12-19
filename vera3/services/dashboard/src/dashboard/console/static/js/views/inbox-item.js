@@ -3,7 +3,7 @@ import { h } from "../dom.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
 import { agentName } from "../ui.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 
 export const decisions = {
   pending: "На разборе", action: "Нужна реакция", memory: "В память", noise: "Мусор", work: "IT STEP · Jira",

@@ -1,8 +1,8 @@
 /** Vera OS: стол с доком, верхняя панель, адрес в #hash, карточка задачи, живые обновления, выход. */
-import { studioContext } from "../studio/context.js";
-import { newTask } from "../studio/office.js";
-import { modal } from "../studio/ui.js";
-import { APPS, parseRoute } from "./apps.js";
+import { studioContext } from "./views/context.js";
+import { newTask } from "./views/office.js";
+import { modal } from "./kit.js";
+import { APPS, appOf, parseRoute } from "./apps.js";
 import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
@@ -34,7 +34,7 @@ function mark() {
 function officeOpen(id, params = {}) {
   if (id === "task") openTask(params.room, params.taskId);
   else if (id === "new-task") newTask(ctx);
-  else desk.open("office", id, params);
+  else desk.open(appOf(id) ?? "office", id, params);
 }
 
 /** Карточка задачи (`views/task.js`) — в рабочей области окна Офиса, «Назад»/Esc возвращают к разделу. */
