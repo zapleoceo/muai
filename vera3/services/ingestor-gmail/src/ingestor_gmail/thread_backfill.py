@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 
 import httpx
+from vera_shared.backfill_lock import exclusive_backfill
 from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.ingest.gmail_thread import HEADERS, thread_fields
 
@@ -72,12 +73,13 @@ async def _account(account: str, token: str, report: Report, limit: int | None) 
 async def run(apply: bool, account: str | None = None, limit: int | None = None,
               fetcher: MessageFetcher | None = None) -> Report:
     report, fetcher = Report(apply=apply), fetcher or MessageFetcher()
-    for acc in sorted(await accounts_missing()):
-        if account and acc != account:
-            continue
-        token = await fetcher.token(acc)
-        if token is None:
-            report.no_token += 1
-            continue
-        await _account(acc, token, report, limit)
+    async with exclusive_backfill():  # не вместе с вложениями и денежными фактами V2
+        for acc in sorted(await accounts_missing()):
+            if account and acc != account:
+                continue
+            token = await fetcher.token(acc)
+            if token is None:
+                report.no_token += 1
+                continue
+            await _account(acc, token, report, limit)
     return report

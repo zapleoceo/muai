@@ -25,6 +25,7 @@ from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_gmail import gmail_api
+from ingestor_gmail.attachments import apply_blocks, attachment_blocks, live_enabled
 from ingestor_gmail.gmail_api import (
     HistoryExpired,
     ScopeInsufficient,
@@ -146,6 +147,8 @@ class Sync:
             messages = await fetch_full_messages(self.token, [mid])
             specs = [_format_event(acc.email, m) for m in messages
                      if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
+            if specs:
+                await self.add_attachments(messages[0], specs[0])
             del messages  # release MIME parts before fetching another message
             if not specs:
                 continue
@@ -157,6 +160,19 @@ class Sync:
             await sync_author_entities(fresh, source="gmail",
                                        author_of=_correspondent_entity_of(acc.email))
         return True
+
+    async def add_attachments(self, msg: dict, spec: dict) -> None:
+        """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.
+        Только по явному режиму и для личных ящиков (`attachments.live_enabled`)."""
+        if not live_enabled(self.account.email):
+            return
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                blocks, names = await attachment_blocks(client, self.token, msg)
+        except Exception as e:  # noqa: BLE001 — письмо важнее вложения
+            log.warning("вложения письма %s пропущены: %s", msg.get("id"), e)
+            return
+        apply_blocks(spec, blocks, names)
 
     async def run(self, box: Mailbox) -> str | None:
         acc = self.account

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 from collections.abc import AsyncIterator
 from time import monotonic
@@ -140,6 +141,14 @@ async def fetch_headers(client: httpx.AsyncClient, access_token: str, mid: str,
     """Only threadId and the named headers: 5 quota units instead of 60 for format=full."""
     return await _get(client, access_token, "messages/" + mid, format="metadata",
                       metadataHeaders=list(headers), fields="id,threadId,payload/headers")
+
+
+async def fetch_attachment(client: httpx.AsyncClient, access_token: str, mid: str,
+                           attachment_id: str) -> bytes | None:
+    """Байты вложения (Gmail отдаёт base64url). Удалённое вложение — None."""
+    body = await _get(client, access_token, f"messages/{mid}/attachments/{attachment_id}")
+    data = (body or {}).get("data")
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)) if data else None
 
 
 async def fetch_messages(access_token: str, query: str, max_total: int = 500) -> list[dict]:
