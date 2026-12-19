@@ -1,0 +1,97 @@
+"""vera3-dispatcher: python -m server_dispatcher.service. Режим — DISPATCHER_MODE (по умолчанию off)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+from vera_shared.db.engine import close_engine, init_engine
+
+from server_dispatcher import shadow, shadow_store
+from server_dispatcher.context_client import ContextClient
+from server_dispatcher.decide import Ports
+from server_dispatcher.mode import ENV, dispatcher_mode
+from server_dispatcher.owner_rules import load_owner_rules
+from server_dispatcher.queue_client import DEFAULT_QUEUE, QueueClient, broker_http
+
+log = logging.getLogger("server_dispatcher")
+
+HEARTBEAT = Path(os.getenv("DISPATCHER_HEARTBEAT", "/tmp/dispatcher-alive"))
+HEARTBEAT_EVERY_S = 60
+# Опрос по первичному ключу раз в секунду вместо отдельного LISTEN-соединения: до 1 с задержки
+# честно входит в замер SLA, он считается от received_at.
+POLL_S = 1.0
+REPORT_EVERY = timedelta(minutes=10)
+# Отдельный проект Брокера с собственным дневным лимитом: тень тратит деньги и не должна есть
+# бюджет проекта Веры, на котором работает действующий диспетчер пульта.
+REQUIRED = ("BROKER_URL", "DISPATCHER_BROKER_KEY", "SEARCH_URL", "INTERNAL_SECRET")
+
+
+def missing_config() -> list[str]:
+    """Имена незаданных переменных (значения не читаются в журнал)."""
+    return [name for name in REQUIRED if not os.environ.get(name)]
+
+
+def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
+    """`broker` — клиент из `broker_http` (ключ в заголовке); `search` — без ключа Брокера."""
+    return Ports(
+        context=ContextClient(search, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
+        queue=QueueClient(broker, os.environ["BROKER_URL"],
+                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE),
+        owner_rules=load_owner_rules,
+    )
+
+
+async def _heartbeat() -> None:
+    while True:
+        await asyncio.to_thread(HEARTBEAT.touch)
+        await asyncio.sleep(HEARTBEAT_EVERY_S)
+
+
+async def _report(ports: Ports) -> None:
+    s = await shadow_store.sla_summary(ports.clock() - timedelta(hours=1))
+    log.info("shadow sla 1h: decided=%d in_time=%.1f%% p95_ms=%d fallback=%.1f%%",
+             s.total, s.in_time_share * 100, s.p95_ms, s.fallback_share * 100)
+
+
+async def run_shadow(ports: Ports, stop: asyncio.Event) -> None:
+    """Пульс отмечается только после удачного прохода: зависшая или падающая тень видна по healthcheck."""
+    cursor, reported = 0, ports.clock()
+    while not stop.is_set():
+        try:
+            cursor = await shadow.pass_once(ports, cursor)
+            await asyncio.to_thread(HEARTBEAT.touch)
+            if ports.clock() - reported >= REPORT_EVERY:
+                reported = ports.clock()
+                await _report(ports)
+        except Exception as e:  # noqa: BLE001 — проход повторится; текст ошибки БД несёт параметры строки
+            log.error("shadow pass failed: %s", type(e).__name__)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), POLL_S)
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    mode = dispatcher_mode()
+    if mode == "off" or (missing := missing_config()):
+        if mode != "off":
+            log.error("%s=%s, but not configured: %s — staying idle", ENV, mode, ", ".join(missing))
+        else:
+            log.info("%s=off — idle", ENV)
+        await _heartbeat()
+        return
+    await init_engine()
+    try:
+        async with httpx.AsyncClient() as search, broker_http(os.environ["DISPATCHER_BROKER_KEY"]) as broker:
+            log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
+            await run_shadow(build_ports(search, broker), asyncio.Event())
+    finally:
+        await close_engine()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

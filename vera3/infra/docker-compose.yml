@@ -611,6 +611,34 @@ services:
     logging: *default-logging
 
   # ─── Finance sync ───────────────────────────────────────────────────────
+  # Сервер-диспетчер D1 (docs/server-dispatcher.md): решение по входящему за 15 с вне процесса пульта.
+  # Выключен дважды: без профиля контейнер не стартует, а с профилем DISPATCHER_MODE=off — простой.
+  # Тень: COMPOSE_PROFILES=dispatcher и DISPATCHER_MODE=shadow — пишет только dispatcher_shadow (105).
+  dispatcher:
+    build:
+      context: ..
+      dockerfile: services/dispatcher/Dockerfile
+    container_name: vera3-dispatcher
+    profiles: ["dispatcher"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
+      DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.server-dispatcher}"
+      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
+      BROKER_URL: ${BROKER_URL:-}
+      # Отдельный проект Брокера с дневным лимитом: тень тратит деньги на модели и не ест бюджет
+      # проекта Веры (BROKER_PROJECT_KEY), на котором работает диспетчер пульта. Пусто = простой.
+      DISPATCHER_BROKER_KEY: ${DISPATCHER_BROKER_KEY:-}
+      SEARCH_URL: http://brain-search:8000
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
   # Синхронизация Mono и Bybit вне процесса пульта (docs/finance-store.md).
   # Тот же образ и роль БД; секреты расшифровываются тем же TOKEN_SECRET.
   finance:
