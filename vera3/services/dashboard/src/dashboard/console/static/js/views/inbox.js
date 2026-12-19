@@ -47,7 +47,7 @@ const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
 const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
 
 export function inboxView(root, ctx) {
-  let source = "", reaction = "", waiting = false, decision = "open", timer, data, waiting = false, rendered = null;
+  let source = "", reaction = "", mineOnly = false, decision = "open", timer, data, waiting = false, rendered = null;
   const fresh = new Set();
   const cursors = [""];
   const groups = TASK_GROUPS;
@@ -59,7 +59,7 @@ export function inboxView(root, ctx) {
     oninput:() => reset(280)});
   const reactionSelect = h("select", {"aria-label":"Реакция диспетчера", onchange:() => { reaction = reactionSelect.value; reset(); },
     },h("option", {value:""}, "Все реакции"), ...Object.entries(reactions).map(([id, label]) => h("option", {value:id}, label)));
-  const mine = button("Ждёт меня", () => { waiting = !waiting; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
+  const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
   const sla = h("p", {class:"inbox-sla", role:"status"}, "SLA решения: считаем…");
   const rulesText = h("textarea", {rows:5, maxLength:2000, "aria-label":"Правила диспетчера"});
   const rulesNote = h("span", {class:"muted", role:"status"});
@@ -82,7 +82,7 @@ export function inboxView(root, ctx) {
   const resetAll = button("Сбросить", () => {
     decision = "open";
     source = reaction = sourceSelect.value = reactionSelect.value = search.value = owners.value = "";
-    waiting = false;
+    mineOnly = false;
     filters.scrollLeft = 0;
     reset();
   }, {class:"ghost", hidden:true});
@@ -109,7 +109,7 @@ export function inboxView(root, ctx) {
     } finally { creating.delete(id); }
   }
 
-  const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && waiting ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
+  const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
     before:cursors.at(-1)});
 
   function load() {
@@ -121,7 +121,7 @@ export function inboxView(root, ctx) {
   function reset(delay = 0) {
     cursors.length = 1;
     clearTimeout(timer);
-    resetAll.hidden = !(source || reaction || waiting || owners.value || search.value || (decision && !["history","open"].includes(decision)));
+    resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || (decision && !["history","open"].includes(decision)));
     quick();
     if (delay) timer = setTimeout(load, delay);
     else load();
@@ -130,7 +130,7 @@ export function inboxView(root, ctx) {
   /** Мгновенно: кнопки фильтра и видимость уже загруженных строк, без ожидания сервера. */
   function quick() {
     sourceSelect.hidden = reactionSelect.hidden = mine.hidden = isTasks();
-    mine.setAttribute("aria-pressed", String(waiting));
+    mine.setAttribute("aria-pressed", String(mineOnly));
     owners.hidden = !isTasks();
     filters.hidden = isTasks() || decision === "history";
     for (const node of [...totals.children, ...filters.children])
@@ -138,7 +138,7 @@ export function inboxView(root, ctx) {
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
     const settled = rendered === JSON.stringify(params());
     const q = search.value.trim().toLocaleLowerCase();
-    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q, reaction, waiting);
+    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q, reaction, mineOnly);
   }
 
   function selectSource(id) {

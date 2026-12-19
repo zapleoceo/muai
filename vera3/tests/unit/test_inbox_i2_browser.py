@@ -68,11 +68,13 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     assert await view.locator(".inbox-item:not([hidden])").count() == 1
     await view.get_by_text("Ждёт вас · Нужны вы · 3.4 с").wait_for()
     await view.get_by_role("button", name="Сбросить").click()
+    await view.get_by_role("button", name="Лента", exact=True).click()
 
     async with page.expect_response(lambda r: "reaction=spam" in r.url):
         await view.get_by_label("Реакция диспетчера").select_option("spam")
     assert await view.locator(".inbox-item:not([hidden])").count() == 1
     await view.get_by_role("button", name="Сбросить").click()
+    await view.get_by_role("button", name="Лента", exact=True).click()
     await view.locator(".inbox-item").nth(2).wait_for()
 
     await view.locator('[data-id="3"] summary').click()
