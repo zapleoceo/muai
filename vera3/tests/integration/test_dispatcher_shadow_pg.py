@@ -32,7 +32,9 @@ def _statements(path: Path) -> list[str]:
 async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     import vera_shared.db.engine as engine_mod
-    from server_dispatcher import owner_rules  # noqa: F401 — console_prefs и console_studio_items в схеме
+    from server_dispatcher import (
+        owner_rules,  # noqa: F401 — console_prefs и console_studio_items в схеме
+    )
     from vera_shared.db import models_dispatcher, models_inbox  # noqa: F401
     from vera_shared.db.engine import close_engine, get_engine, get_session, init_engine
 
