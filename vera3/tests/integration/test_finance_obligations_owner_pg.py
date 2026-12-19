@@ -1,12 +1,12 @@
 """PostgreSQL: правки владельца на обязательстве (миграция 110), их сохранность и API экрана F7."""
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 
 import asyncpg
 import pytest
-from dashboard.console import actions
-from dashboard.console.finance import ledger, obligations_api, scope
+from dashboard.console.finance import ledger
 from dashboard.console.finance import obligations_import as runner
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -128,6 +128,11 @@ async def test_obligations_api_from_tables_to_owner_screen(pg_schema_reset, monk
     conn, _ = await _fresh(pg_schema_reset)
     try:
         ids, _ = await _imported(conn, monkeypatch)
+        # Пульт читает секреты при импорте; в интеграционном прогоне их задаём сами (как test_inbox_items_pg).
+        monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", os.environ.get("TELEGRAM_BOT_TOKEN") or "1:test")
+        from dashboard.console import actions
+        from dashboard.console.finance import obligations_api, scope
 
         async def refs() -> set[str]:
             return set(REFS)
