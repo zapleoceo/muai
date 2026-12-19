@@ -1,5 +1,5 @@
 /** «Дубли»: пары карточек по одной. «Один человек» объединяет с предпросмотром, «Разные» запоминает отказ. */
-import { api, box, button, h, sub, toast } from "../../studio/ui.js";
+import { api, box, button, h, sub, toast } from "../kit.js";
 import { finished } from "./vera-merge.js";
 
 const KINDS = { suggestion: "Предложение Веры", username: "Одинаковый @username", email: "Одинаковый рабочий email" };

@@ -1,5 +1,5 @@
 /** «Ход разбора»: что приходит, что разбирается и сколько осталось. Пауза и лимит — те же, что в «Оповещениях». */
-import { api, box, button, h, number, sub, toast } from "../../studio/ui.js";
+import { api, box, button, h, number, sub, toast } from "../kit.js";
 
 const REFRESH_MS = 30000;
 

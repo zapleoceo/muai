@@ -1,13 +1,15 @@
 """Подключение пульта к приложению дашборда."""
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from dashboard.console import (
     actions,
     auth_routes,
     broker_management,
+    broker_queues,
     cf_routes,
     connectors,
     direct_login,
@@ -28,11 +30,25 @@ from dashboard.console.pages import STATIC_DIR
 from dashboard.console.studio_team import api as studio_team
 from dashboard.console.vera.routes import ROUTERS as vera_routers
 
+# Вкладки, открытые до переезда static/studio, подгружают модули по старым адресам.
+moved = APIRouter()
+_SHARED = {"ui.js": "js/kit.js", "dusk.webp": "img/dusk.webp", "mark.svg": "img/mark.svg"}
+
+
+@moved.get("/console/static/studio/{name}", include_in_schema=False)
+def moved_studio_file(name: str) -> RedirectResponse:
+    """Старый адрес `static/studio/<файл>` ведёт на новое место файла."""
+    if "/" in name or "\\" in name or name.startswith("."):
+        return RedirectResponse("/console/static/", status_code=308)
+    target = _SHARED.get(name) or ("css/" + name if name.endswith(".css") else "js/views/" + name)
+    return RedirectResponse("/console/static/" + target, status_code=308)
+
 
 def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
+    app.include_router(moved)
     for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
-                   cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router,
+                   cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    department.router, documents.router, inbox.router, connectors.router,
                    listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, hub_api.router, *vera_routers):

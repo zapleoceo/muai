@@ -122,7 +122,7 @@ async def test_old_screens_still_work_desk_keeps_every_old_section_and_redirect(
     from dashboard.console.legacy_pages import _destination
     assert _destination("/hub") == "hub" and _destination("/sources") == "connectors"
     assert _destination("/tasks") == "tasks" and _destination("/events/7") == "event:7"
-    assert Path(pages.STATIC_DIR / "studio" / "vera.js").is_file()
+    assert Path(pages.STATIC_DIR / "js" / "views" / "vera.js").is_file()
 
 
 # --- 3. без секретов -------------------------------------------------------------------------------

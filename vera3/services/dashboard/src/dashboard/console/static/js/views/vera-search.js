@@ -1,5 +1,5 @@
 /** «Спросить Веру»: вопрос, ответ и события, на которых он основан. */
-import { api, box, button, h, stamp, sub } from "../../studio/ui.js";
+import { api, box, button, h, stamp, sub } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 
 export function searchView(root) {

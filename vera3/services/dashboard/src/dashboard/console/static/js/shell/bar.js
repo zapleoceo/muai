@@ -1,8 +1,8 @@
 /** Верхняя панель Vera OS: меню «Vera OS» (приложения и выход), окна, «Создать», точка живых
  * обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K), тема, справка и часы. */
-import { editAgent } from "../../studio/agents.js";
-import { newTask } from "../../studio/office.js";
-import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../../studio/ui.js";
+import { editAgent } from "../views/agents.js";
+import { newTask } from "../views/office.js";
+import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../kit.js";
 import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";

@@ -107,6 +107,15 @@ async def _log_usage(meta: dict[str, Any], workflow: str | None,
         log.warning("usage_log write failed: %s", e)
 
 
+def _refusal(r: httpx.Response) -> dict | None:
+    """The `error` object of a structured broker refusal, or None when the body has none."""
+    try:
+        error = r.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    return error if isinstance(error, dict) else None
+
+
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any]) -> dict[str, Any]:
     try:
@@ -114,7 +123,8 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
     except Exception as e:
         raise BrokerCallFailed(f"broker network: {e}") from e
     if r.status_code >= 400:
-        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code)
+        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code,
+                               _refusal(r))
     return r.json()
 
 
@@ -231,7 +241,7 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
         try:
             return await _post(c, "/v1/jobs", {"queue": queue}, payload)
         except BrokerCallFailed as e:
-            if not is_queue_absent(e.status, str(e)):
+            if not is_queue_absent(e.status, str(e), e.refusal):
                 raise
             mark_absent(queue)
             log.info("queue %s absent on broker (HTTP %s) — falling back to %s", queue,

@@ -12,6 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from dashboard.console.finance import ledger
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 router = APIRouter()
@@ -99,7 +100,7 @@ def build_forecast(rows: list[dict], month: str, today: date | None = None) -> d
 
 async def refresh_forecast(month: str = "") -> dict:
     """Callable for the scheduler; also refresh on read to avoid stale confirmations."""
-    return build_forecast(await st.rows(ledger.STORE), month)
+    return build_forecast(await fr.rows(ledger.STORE), month)
 
 
 @router.get("/calendar")
