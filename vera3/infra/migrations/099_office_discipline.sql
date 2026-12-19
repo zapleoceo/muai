@@ -1,7 +1,9 @@
 -- 099 (Офис с нуля, O1): журнал дисциплины карточек.
 --   * office_discipline_log — шаги лестниц «отметка ≤30 мин» (remind → release) и
 --     «ленивый агент» 15 мин (nudge → escalate → handoff) для якоря карточки; один шаг на
---     якорь (уникальность), mode = shadow (только запись) | on (запись и действие).
+--     якорь в каждом режиме (уникальность включает mode), mode = shadow (только запись) |
+--     on (запись и действие). Режим on читает только свои шаги: накопленные теневые шаги
+--     его не подавляют и остаются лишь для отчёта тени.
 --     Признак «ленивый» на карточке и в «Агентах» читается отсюда.
 -- Только новая пустая таблица; старый код её не читает. Идемпотентна.
 -- Применять ДО выкладки кода (scripts/apply_migration.sh), после бэкапа.
@@ -27,7 +29,7 @@ CREATE TABLE IF NOT EXISTS office_discipline_log (
     holder      VARCHAR(64),
     target      VARCHAR(64),
     data        JSONB        NOT NULL DEFAULT '{}'::jsonb,
-    CONSTRAINT uq_office_discipline_step UNIQUE (room, task_id, rule, step, anchor)
+    CONSTRAINT uq_office_discipline_step UNIQUE (room, task_id, rule, step, anchor, mode)
 );
 CREATE INDEX IF NOT EXISTS ix_office_discipline_at ON office_discipline_log (decided_at);
 

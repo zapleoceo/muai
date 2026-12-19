@@ -70,7 +70,8 @@ async def _check(router: PickRouter, room: str, task_id: str, now: datetime,
         if rule is None or anchor is None:
             return []
         steps = due_steps(rule, anchor=anchor, next_checkpoint_at=row.next_checkpoint_at,
-                          done=await repo.done_steps(s, room, task_id, rule, anchor), now=now)
+                          done=await repo.done_steps(s, room, task_id, rule, anchor, mode),
+                          now=now)
         written: list[str] = []
         for step in steps:
             target = (await pick_executor(router, row.project, now.replace(tzinfo=UTC),

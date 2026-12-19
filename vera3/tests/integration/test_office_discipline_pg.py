@@ -70,4 +70,7 @@ async def test_migration_099_is_idempotent_and_keeps_one_step_per_anchor(pg_db):
     async with pg_db() as s:
         assert await discipline_repo.record_step(s, **values) is True
         assert await discipline_repo.record_step(s, **values) is False
-        assert await discipline_repo.done_steps(s, "main", "t", "lazy", anchor) == {"nudge"}
+        assert await discipline_repo.done_steps(s, "main", "t", "lazy", anchor, "shadow") == {
+            "nudge": anchor}
+        assert await discipline_repo.done_steps(s, "main", "t", "lazy", anchor, "on") == {}
+        assert await discipline_repo.record_step(s, **{**values, "mode": "on"}) is True

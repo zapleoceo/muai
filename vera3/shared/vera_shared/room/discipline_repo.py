@@ -30,11 +30,13 @@ async def last_attempt_at(s: AsyncSession, room: str, task_id: str) -> datetime 
 
 
 async def done_steps(s: AsyncSession, room: str, task_id: str, rule: str,
-                     anchor: datetime) -> set[str]:
+                     anchor: datetime, mode: str) -> dict[str, datetime]:
+    """Шаги только этого режима и когда сделаны: теневые записи не подавляют боевые."""
     log = OfficeDisciplineLogRow
-    return set((await s.execute(select(log.step).where(
+    rows = await s.execute(select(log.step, log.decided_at).where(
         log.room == room, log.task_id == task_id, log.rule == rule,
-        log.anchor == anchor))).scalars())
+        log.anchor == anchor, log.mode == mode))
+    return {r.step: r.decided_at for r in rows}
 
 
 async def record_step(s: AsyncSession, **values: Any) -> bool:

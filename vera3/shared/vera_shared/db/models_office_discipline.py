@@ -12,10 +12,11 @@ from vera_shared.db.models import BigIntPk, JsonType
 
 
 class OfficeDisciplineLogRow(Base):
-    """Шаг лестницы для якоря карточки; в тени только запись, в боевом режиме ещё и действие."""
+    """Шаг лестницы для якоря карточки; в тени только запись, в боевом режиме ещё и действие.
+    Режим входит в ключ: теневой шаг никогда не подавляет боевой на том же якоре."""
     __tablename__ = "office_discipline_log"
     __table_args__ = (
-        UniqueConstraint("room", "task_id", "rule", "step", "anchor",
+        UniqueConstraint("room", "task_id", "rule", "step", "anchor", "mode",
                          name="uq_office_discipline_step"),
         CheckConstraint("rule IN ('checkpoint', 'lazy')", name="ck_office_discipline_rule"),
         CheckConstraint("step IN ('remind', 'release', 'nudge', 'escalate', 'handoff')",

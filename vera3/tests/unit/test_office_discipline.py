@@ -40,20 +40,28 @@ def test_rule_for_state(state, rule):
 
 
 def _names(rule, done, minutes):
-    return [s.step for s in due_steps(rule, anchor=T0, next_checkpoint_at=None, done=done,
+    done_at = {name: T0 + at * MIN for name, at in done.items()}
+    return [s.step for s in due_steps(rule, anchor=T0, next_checkpoint_at=None, done=done_at,
                                       now=T0 + minutes * MIN)]
 
 
 def test_ladders_go_one_step_at_a_time():
-    assert _names("checkpoint", set(), 29) == []
-    assert _names("checkpoint", set(), 300) == ["remind"]
-    assert _names("checkpoint", {"remind"}, 44) == []
-    assert _names("checkpoint", {"remind"}, 45) == ["release"]
-    assert _names("checkpoint", {"remind", "release"}, 300) == []
-    assert _names("lazy", set(), 14) == [] and _names("lazy", set(), 15) == ["nudge"]
-    assert _names("lazy", {"nudge"}, 30) == ["escalate"]
-    assert _names("lazy", {"nudge", "escalate"}, 44) == []
-    assert _names("lazy", {"nudge", "escalate"}, 45) == ["handoff"]
+    assert _names("checkpoint", {}, 29) == []
+    assert _names("checkpoint", {}, 300) == ["remind"]
+    assert _names("checkpoint", {"remind": 30}, 44) == []
+    assert _names("checkpoint", {"remind": 30}, 45) == ["release"]
+    assert _names("checkpoint", {"remind": 30, "release": 45}, 300) == []
+    assert _names("lazy", {}, 14) == [] and _names("lazy", {}, 15) == ["nudge"]
+    assert _names("lazy", {"nudge": 15}, 30) == ["escalate"]
+    assert _names("lazy", {"nudge": 15, "escalate": 30}, 44) == []
+    assert _names("lazy", {"nudge": 15, "escalate": 30}, 45) == ["handoff"]
+
+
+def test_next_step_waits_its_gap_after_a_late_previous_step():
+    assert _names("checkpoint", {"remind": 100}, 114) == []
+    assert _names("checkpoint", {"remind": 100}, 115) == ["release"]
+    assert _names("lazy", {"nudge": 50}, 64) == []
+    assert _names("lazy", {"nudge": 50}, 65) == ["escalate"]
 
 
 @pytest.mark.parametrize(("raw", "mode"), [(None, "shadow"), ("", "shadow"), (" ON ", "on"),
@@ -233,3 +241,26 @@ async def test_shadow_full_ladders_change_no_task_lease_handoff_or_message(sqlit
     steps = {t: [s for _, s, _, _ in await _log(t)] for t in ids}
     assert steps == {"S1": ["remind", "release"], "S2": ["nudge", "escalate", "handoff"],
                      "S3": ["nudge", "escalate", "handoff"]}
+
+
+@pytest.mark.asyncio
+async def test_shadow_steps_never_suppress_the_real_action_after_switching_on(sqlite_db, monkeypatch):
+    """Карточка проходит тень, затем on на том же якоре: реальное действие ровно один раз."""
+    claimed = await tasks.claim(room="main", task_id="M1", agent="claude", lease_seconds=14400)
+    now = utc_naive_now()
+    monkeypatch.setenv("OFFICE_DISCIPLINE", "shadow")
+    assert await discipline.discipline_pass(Router(), now + 31 * MIN) == [("main", "M1", "remind")]
+    assert await discipline.discipline_pass(Router(), now + 46 * MIN) == [("main", "M1", "release")]
+    assert await _messages("M1") == []
+    monkeypatch.setenv("OFFICE_DISCIPLINE", "on")
+    assert await discipline.discipline_pass(Router(), now + 47 * MIN) == [("main", "M1", "remind")]
+    assert await discipline.discipline_pass(Router(), now + 48 * MIN) == []  # теневой release не в счёт
+    assert await discipline.discipline_pass(Router(), now + 61 * MIN) == []  # 15 мин после remind
+    assert await discipline.discipline_pass(Router(), now + 63 * MIN) == [("main", "M1", "release")]
+    assert await discipline.discipline_pass(Router(), now + 70 * MIN) == []
+    row = await _row("M1")
+    assert (row.status, row.lease_holder, row.fencing_token) == ("open", None,
+                                                                 claimed["fencing_token"])
+    assert [m[0] for m in await _messages("M1")] == ["claude", None]
+    assert [(s, m) for _, s, m, _ in await _log("M1")] == [
+        ("remind", "shadow"), ("release", "shadow"), ("remind", "on"), ("release", "on")]

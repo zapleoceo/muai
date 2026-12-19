@@ -42,12 +42,15 @@ def checkpoint_due(base: datetime, next_checkpoint_at: datetime | None) -> datet
     return min(next_checkpoint_at, cap)
 
 
-def _ladder(rule: Rule, names: tuple[StepName, ...], anchor: datetime,
-            starts: list[datetime], done: set[str], now: datetime) -> list[Step]:
-    """Только первый несделанный шаг: после простоя лестница идёт по шагу за проход."""
-    for name, at in zip(names, starts, strict=True):
+def _ladder(rule: Rule, names: tuple[StepName, ...], anchor: datetime, first: datetime,
+            gap: timedelta, done: dict[str, datetime], now: datetime) -> list[Step]:
+    """Первый несделанный шаг. Следующий шаг — не раньше чем через gap после фактического
+    предыдущего: после простоя или включения режима держатель получает свои 15 минут."""
+    at = first
+    for name in names:
         if name not in done:
             return [Step(rule, name, anchor, at)] if at <= now else []
+        at = max(at, done[name]) + gap
     return []
 
 
@@ -60,10 +63,10 @@ def rule_for(state: str) -> Rule | None:
 
 
 def due_steps(rule: Rule, *, anchor: datetime, next_checkpoint_at: datetime | None,
-              done: set[str], now: datetime) -> list[Step]:
-    """Наступивший и ещё не сделанный шаг лестницы для якоря (не больше одного)."""
+              done: dict[str, datetime], now: datetime) -> list[Step]:
+    """Наступивший и ещё не сделанный шаг лестницы для якоря (не больше одного); done —
+    сделанные шаги этого режима и когда."""
     if rule == "checkpoint":
-        due = checkpoint_due(anchor, next_checkpoint_at)
-        return _ladder(rule, CHECKPOINT_STEPS, anchor, [due, due + RELEASE_AFTER], done, now)
-    starts = [anchor + LAZY_AFTER * i for i in (1, 2, 3)]
-    return _ladder(rule, LAZY_STEPS, anchor, starts, done, now)
+        first = checkpoint_due(anchor, next_checkpoint_at)
+        return _ladder(rule, CHECKPOINT_STEPS, anchor, first, RELEASE_AFTER, done, now)
+    return _ladder(rule, LAZY_STEPS, anchor, anchor + LAZY_AFTER, LAZY_AFTER, done, now)
