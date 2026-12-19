@@ -123,8 +123,7 @@ export function inboxItem(row, source, actions) {
   return card;
 }
 
-/** «Ответить»/«Написать» открывают черновик (отправляет владелец вне экрана), «Транзакция» ведёт в Финансы,
- */
+/** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */
 function ownerActions(row) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
@@ -132,6 +131,5 @@ function ownerActions(row) {
   return h("div", {class:"inbox-actions"},
     h("button", {type:"button", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
     h("button", {type:"button", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
-    row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
     draft, copy);
 }
