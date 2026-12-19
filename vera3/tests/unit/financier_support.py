@@ -9,6 +9,10 @@ from typing import Any
 
 from dashboard.console.financier import runs
 from sqlalchemy import text
+from vera_shared.db import (  # noqa: F401 — как в полном наборе: эти таблицы уже в Base
+    models_fx,
+    models_money,
+)
 from vera_shared.db.engine import get_engine
 
 REFS = {"mono:k1"}
@@ -37,7 +41,16 @@ PLAN_DDL = (
 async def ddl(db: Any, statements: tuple[str, ...]) -> None:
     async with db() as s:
         for statement in statements:
+            # Другие тесты набора регистрируют свои модели (event_money, fx_rates…) в Base — схема теста своя.
+            await s.execute(text(f"DROP TABLE IF EXISTS {statement.split()[2]}"))
             await s.execute(text(statement))
+        await s.commit()
+
+
+async def drop(db: Any, *names: str) -> None:
+    async with db() as s:
+        for name in names:
+            await s.execute(text(f"DROP TABLE IF EXISTS {name}"))
         await s.commit()
 
 

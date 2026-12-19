@@ -53,7 +53,8 @@ async def test_tools_over_ledger_and_plan(sqlite_db, monkeypatch):
     assert await tools.call("owner.ask", {"tx_id": 2, "question": "что это?"}, CTX) is True
     outlook = await tools.call("forecast.compute", {"days": 30}, CTX)
     assert outlook["by_currency"]["USD"]["net"] == "480" and outlook["net_usd"] == "480"
-    for name in ("vera.context_transaction", "vera.context_event", "vera.entity", "fx.rate"):
+    assert (await tools.call("fx.rate", {"base": "EUR", "quote": "USD"}, CTX))["rate"] is None  # курсов нет
+    for name in ("vera.context_transaction", "vera.context_event", "vera.entity"):
         answer = await tools.call(name, {"event_id": 1, "base": "EUR", "quote": "USD", "amount": 1}, CTX)
         assert answer["available"] is False
     assert (await tools.call("vera.entity", {}, CTX))["reason"] == NOT_YET

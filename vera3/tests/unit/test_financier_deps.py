@@ -13,6 +13,7 @@ from financier_support import (
     TODAY,
     FakeF7,
     ddl,
+    drop,
     fake_f5,
     install,
     seed_ledger,
@@ -23,6 +24,8 @@ pytestmark = pytest.mark.asyncio
 
 
 async def test_everything_unavailable_without_tables_and_modules(sqlite_db, monkeypatch):
+    await drop(sqlite_db, "fin_transactions", "fin_balances", "fin_tx_links", "fx_rates", "event_money",
+               "fin_plan_items", "fin_explanations", "financier_runs")
     monkeypatch.delenv("INTERNAL_SECRET", raising=False)
     assert await deps_ledger.transactions(REFS) == Unavailable("F1")
     assert await deps_ledger.balances(REFS) == Unavailable("F1")
