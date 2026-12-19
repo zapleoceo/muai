@@ -87,3 +87,26 @@ def test_missing_lists_included_accounts_without_todays_balance():
     cfg[0]["excluded"] = ["новый", "евро"]
     out = balances_usd.combine(balances.timeline(rows, cfg, "2026-01", confirmed=True), rates)
     assert [m["account"] for m in out["missing"]] == ["Карта"]
+
+
+def estimated_report(snapshots):
+    rows = [row("USD", "100")]
+    cfg = [{"id": "USD", "snapshots": snapshots}]
+    return balances.timeline(rows, cfg, "2026-01", confirmed=True)
+
+
+def test_estimated_today_counts_as_missing_like_the_total():
+    snaps = [{"day": "2026-01-01", "account": "Мono", "balance": "7"},
+             {"day": "2026-01-02", "account": "Мono", "balance": "8", "estimated": True}]
+    report = estimated_report(snaps)
+    out = balances_usd.combine(report, {"USD": rate("USD", "1")})
+    mono = next(m for m in out["missing"] if m["account"] == "Мono")
+    assert mono["last_known"] == "2026-01-01"  # оценка 2 января не считается подтверждённой
+    assert out["totals"][-1] is None            # итог исключает те же оценочные точки
+
+
+def test_last_known_skips_estimated_points():
+    snaps = [{"day": "2026-01-01", "account": "Мono", "balance": "7", "estimated": True},
+             {"day": "2026-01-02", "account": "Мono", "balance": "8", "estimated": True}]
+    out = balances_usd.combine(estimated_report(snaps), {"USD": rate("USD", "1")})
+    assert next(m for m in out["missing"] if m["account"] == "Мono")["last_known"] is None

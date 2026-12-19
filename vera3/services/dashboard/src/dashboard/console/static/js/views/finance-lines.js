@@ -108,9 +108,10 @@ function chart(code, days, group, ctx = {}) {
         if (previous && previous.start + previous.values.length === r.start)
           pts.unshift([x(r.start-1), y(Number(previous.values.at(-1)))]);
         const d = pts.map(([px, py], k) => (k ? "L" : "M")+px.toFixed(2)+" "+py.toFixed(2)).join(" ")+(pts.length === 1 ? " h.1" : "");
-        graph.append(svg("path", {d, class:"fin-lines-path"+(r.estimated ? " estimated" : "")+(s.inTotal ? "" : " outside"),
-          "data-slot":s.slot < 0 ? "total" : String(s.slot % SLOTS), "vector-effect":"non-scaling-stroke",
-          ...(s.color ? {style:"--c:"+s.color} : {})}));
+        const path = svg("path", {d, class:"fin-lines-path"+(r.estimated ? " estimated" : "")+(s.inTotal ? "" : " outside"),
+          "data-slot":s.slot < 0 ? "total" : String(s.slot % SLOTS), "vector-effect":"non-scaling-stroke"});
+        if (s.color) path.style.setProperty("--c", s.color);  // CSSOM: атрибут style закрыт CSP
+        graph.append(path);
         previous = r;
       }
       const dot = mark(s.slot, s.color);

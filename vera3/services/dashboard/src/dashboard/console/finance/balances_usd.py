@@ -29,13 +29,16 @@ def combine(report: dict, rates: dict[str, dict]) -> dict:
         items = [t[i] for _, t in parts]
         broken = gaps or not items or None in items
         totals.append(None if broken else format(sum(Decimal(v) * r for (r, _), v in zip(parts, items)).quantize(Decimal("0.01")), "f"))
-    missing = []  # включённые счета без остатка на сегодняшний срез; остаток не переносится вперёд
+    missing = []  # включённые счета без подтверждённого остатка на сегодня; оценки (≈) не считаются, остаток не переносится
     for code, group in sorted(report["currencies"].items()):
         for account in group["accounts"]:
-            values = account["values"]
-            if account["excluded"] or not values or values[-1] is not None:
+            values, estimated = account["values"], account["estimated"]
+            if account["excluded"] or not values:
                 continue
-            last = [d for d, v in zip(days, values, strict=True) if v is not None]
+            confirmed = [v is not None and not e for v, e in zip(values, estimated, strict=True)]
+            if confirmed[-1]:
+                continue
+            last = [d for d, ok in zip(days, confirmed, strict=True) if ok]
             missing.append({"currency": code, "account": account["account"], "last_known": last[-1] if last else None})
     since = {}
     for code in rates:
