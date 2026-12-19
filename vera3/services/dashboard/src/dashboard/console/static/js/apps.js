@@ -1,7 +1,7 @@
 /** Реестр приложений Vera OS: кнопка в доке, окно и его разделы в боковой панели.
  * Разделы Офиса — наши экраны (`views/`): монтируются один раз и живут, пока открыто окно,
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
- * рисуются заново модулями Vera Studio (`static/studio/`). Ключ раздела уникален на всё
+ * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
 // изменения и переходы адресуются тому же экземпляру представления.
@@ -54,13 +54,21 @@ const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
-  const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
+  const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
   return mod.teamView(...args);
 };
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
-const brokerView = async (...args) => (await import("../studio/broker.js")).brokerView(...args);
-const veraView = async (...args) => (await import("../studio/vera.js")).veraView(...args);
+const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
+const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
+const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
+const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera");
+const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
+const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
+const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
+const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
+const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
+const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
 
 export const APPS = {
   office: {
@@ -109,8 +117,13 @@ export const APPS = {
     symbol: "vera",
     render: veraView,
     sections: [
-      ["sources", "Источники", "links"], ["processing", "Оповещения и очередь", "settings"], ["hub", "Хаб MCP", "zones"],
-      ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
+      ["sources", "Источники", "links"], ["processing", "Оповещения и очередь", "settings"],
+      ["vera-progress", "Ход разбора", "gauge", progressView], ["vera-connect", "Подключить источник", "plus", connectView],
+      ["vera-search", "Поиск", "search", searchView], ["vera-events", "События", "jobs", eventsView],
+      ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
+      ["vera-approvals", "Согласования", "check", approvalsView],
+      ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
+      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView],
     ],
   },
 };
@@ -119,7 +132,8 @@ export const APPS = {
 const PARENT = {
   sla: "tasks", events: "settings",
   disconnected: "department", people: "department", org: "department", assignment: "models",
-  processing: "sources", hublog: "hub", connected: "hub",
+  processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
+  hublog: "hub", connected: "hub", "vera-hub-edit": "hub",
 };
 export const parentOf = key => PARENT[key] ?? key;
 

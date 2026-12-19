@@ -3,7 +3,16 @@ from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
-from dashboard.console.finance import balances, bybit, bybit_sync, ledger, mono_sync
+from vera_shared.finance import scope as personal
+
+from dashboard.console.finance import (
+    balances,
+    balances_usd,
+    bybit,
+    bybit_sync,
+    ledger,
+    mono_sync,
+)
 from dashboard.console.studio_team import state as st
 
 
@@ -44,9 +53,10 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     non_owned = {key for doc in mono_docs if doc["id"] != "self" for key in doc.get("accounts", {})}
     settings = [{**doc, "snapshots": [p for p in doc.get("snapshots", []) if p.get("mono") not in non_owned]}
                 for doc in settings]
+    confirmed = personal.confirmed_refs(mono_docs, "")  # тот же контур, что у Входящих (F4)
     owned = {
         key: account for doc in mono_docs if doc["id"] == "self"
-        for key, account in doc.get("accounts", {}).items()
+        for key, account in doc.get("accounts", {}).items() if "mono:" + key in confirmed
     }
     connections = []
     coverage = [{"source": "Mono", "status": "Назначение счёта не подтверждено или выписка не загружена."}]
@@ -116,6 +126,7 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for group in chart["currencies"].values():
         group["lines"] = balances.lines(group)
+    chart["usd"] = await balances_usd.build(chart)
     operations.sort(key=lambda x: (x["movement_day"], x["id"]), reverse=True)
     seen = {(a["account"].casefold(), a["currency"]) for a in connections}
     for currency, group in chart["currencies"].items():

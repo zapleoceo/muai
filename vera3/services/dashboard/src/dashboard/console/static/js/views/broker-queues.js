@@ -1,5 +1,5 @@
 /** Брокер → Очереди (B2): таблица очередей, редактор шагов, проверка, включение, откат. */
-import { api, box, button, h, icon, number, usd } from "../../studio/ui.js";
+import { api, box, button, h, icon, number, usd } from "../kit.js";
 
 const base = "studio/broker/queues";
 const enc = encodeURIComponent;

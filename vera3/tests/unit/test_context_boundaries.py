@@ -2,6 +2,7 @@
 каналы Финансов для кандидатов к транзакции. Синтетика, без реальных данных."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -69,6 +70,9 @@ async def test_project_visibility_keeps_my_intent_excluded(sqlite_db):
 class _Session:
     def __init__(self) -> None:
         self.sql, self.params = "", {}
+
+    def begin_nested(self) -> Any:
+        return contextlib.nullcontext()
 
     async def execute(self, sql: Any, params: dict[str, Any]) -> list[Any]:
         self.sql, self.params = str(sql), params

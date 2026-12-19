@@ -7,6 +7,12 @@ from vera_shared.redact_view import redact_view
 class BrokerCallFailed(Exception):
     """Broker returned non-2xx or all providers exhausted."""
 
+    def __init__(self, message: str = "", status: int | None = None,
+                 refusal: dict | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.refusal = refusal
+
 
 class BrokerJobPending(BrokerCallFailed):
     """The client's poll ceiling passed while the broker still works the job.

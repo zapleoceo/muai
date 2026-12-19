@@ -32,6 +32,9 @@ class InboxCandidate:
     received_at: datetime | None = None
     occurred_at: datetime | None = None
     thread_key: str | None = None
+    kind: str | None = None
+    summary: str | None = None
+    tx_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,7 @@ class InboxItem:
     job_state: str | None
     updated_at: datetime
     steps: list[dict[str, Any]] = field(default_factory=list)
+    tx_id: int | None = None
 
 
 class InboxSource(Protocol):

@@ -3,7 +3,7 @@ import { h } from "../dom.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
 import { agentName } from "../ui.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 
 export const decisions = {
   pending: "На разборе", action: "Нужна реакция", memory: "В память", noise: "Мусор", work: "IT STEP · Jira",
@@ -105,6 +105,7 @@ export function inboxItem(row, source, actions) {
     row.source!=="office" && message, path(row),
     /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
       h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
+    row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create, error);
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);

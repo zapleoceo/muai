@@ -340,3 +340,22 @@ class TestGmailRoute:
         assert "НАЧАЛО_ПИСЬМА" in prompt
         assert "оплатить 4200 USD до 15 января ФАКТ_В_ХВОСТЕ" in prompt
         assert len(prompt) < 12_000
+
+
+# ─── очереди Брокера (office B3): каждый вызов триажа несёт queue= ──────────
+
+
+@pytest.mark.asyncio
+async def test_triage_calls_pass_agent_queue():
+    seen = []
+
+    async def fake_chat(**kwargs):
+        seen.append(kwargs["queue"])
+        raise RuntimeError("stop after capture")
+
+    with patch("brain_triage.triage_calls.chat_async", AsyncMock(side_effect=fake_chat)):
+        with pytest.raises(RuntimeError):
+            await triage_one(_row())
+        with pytest.raises(RuntimeError):
+            await triage_group_batch([_row(1), _row(2)])
+    assert seen == ["agent.triage", "agent.triage"]

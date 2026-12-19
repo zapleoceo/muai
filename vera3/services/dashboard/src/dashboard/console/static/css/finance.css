@@ -255,3 +255,11 @@ body.dark .fin-page {
 .fin-lines-key strong { font-weight: 600; color: var(--muted); }
 .fin-lines-key[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
 .fin-lines-key.total { font-weight: 600; }
+.fin-centres-color { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
+.fin-centres-color::-webkit-color-swatch-wrapper { padding: 0; }
+.fin-centres-color::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.fin-centres-color::-moz-color-swatch { border: 0; border-radius: 50%; }
+.fin-centres-mode { display: flex; gap: 6px; flex-wrap: wrap; }
+.fin-centres-mode button[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
+.fin-lines-keywrap { display: inline-flex; align-items: center; gap: 4px; }
+.fin-lines-rate { display: block; }

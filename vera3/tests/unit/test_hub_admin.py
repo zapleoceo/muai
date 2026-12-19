@@ -107,16 +107,16 @@ async def test_agent_auth_caches_and_rejects_bad_headers():
 
     async def lookup(token):
         lookups.append(token)
-        return Row() if token == "good" else None
+        return Row() if token == "vhub_good" else None
 
     async def touch(agent_id):
         touched.append(agent_id)
     auth = AgentAuth(lookup, touch)
-    assert (await auth.resolve("Bearer good")).allow == ("sniffer",)
-    assert (await auth.resolve("Bearer good")).name == "probe"
-    assert lookups == ["good"] and touched == [1]
+    assert (await auth.resolve("Bearer vhub_good")).allow == ("sniffer",)
+    assert (await auth.resolve("Bearer vhub_good")).name == "probe"
+    assert lookups == ["vhub_good"] and touched == [1]
     assert await auth.resolve("Bearer bad") is None
     assert await auth.resolve("Bearer bad") is None
-    assert lookups == ["good", "bad"]
+    assert lookups == ["vhub_good", "bad"]
     for header in (None, "", "Basic good", "Bearer ", "Bearer " + "x" * 300):
         assert await auth.resolve(header) is None
