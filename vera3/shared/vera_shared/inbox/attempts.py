@@ -55,3 +55,17 @@ async def attempts(item_id: int) -> list[dict[str, Any]]:
             select(Attempt).where(Attempt.item_id == item_id).order_by(Attempt.n)
         )
         return [{name: getattr(r, name) for name in FIELDS} for r in rows]
+
+
+async def attempts_for(item_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """Обращения к очереди сразу для пачки входящих (лента дашборда): один запрос."""
+    if not item_ids:
+        return {}
+    async with get_session() as s:
+        rows = await s.scalars(
+            select(Attempt).where(Attempt.item_id.in_(item_ids)).order_by(Attempt.item_id, Attempt.n)
+        )
+        out: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(r.item_id, []).append({name: getattr(r, name) for name in FIELDS})
+        return out

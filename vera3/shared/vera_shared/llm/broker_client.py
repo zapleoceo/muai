@@ -61,6 +61,8 @@ def broker_enabled() -> bool:
     return bool(BROKER_URL and BROKER_PROJECT_KEY)
 
 
+_embed_model = ""
+
 # Shared httpx client — TLS handshake reuse for performance
 _http: httpx.AsyncClient | None = None
 _http_lock = asyncio.Lock()
@@ -144,6 +146,14 @@ def _chat_payload(messages: list[dict[str, Any]], max_tokens: int, temperature: 
     return payload
 
 
+def _count(value: Any) -> int:
+    """Счётчик токенов из ответа Брокера: мусор или отрицательное — 0, а не падение вызова."""
+    try:
+        return max(0, int(float(value or 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "provider": data.get("provider"),
@@ -154,6 +164,9 @@ def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
         "latency_ms": data.get("latency_ms", 0),
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
+        # подмножество tokens_in, прочитанное из кеша провайдера и записанное в него (B1)
+        "cache_read_tokens": _count(data.get("cache_read_tokens")),
+        "cache_write_tokens": _count(data.get("cache_write_tokens")),
     }
 
 
@@ -274,5 +287,12 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
     }
+    global _embed_model
+    _embed_model = str(data.get("model") or "")
     await _log_usage(meta, "embed", None, "embedding")
     return data.get("embeddings", [])
+
+
+def last_embed_model() -> str:
+    """Модель последнего ответа /v1/embed в этом процессе ("" — ещё не было)."""
+    return _embed_model
