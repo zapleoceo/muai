@@ -7,16 +7,27 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 import httpx
 from vera_shared.attachment_text import attachment_block, attachment_text, is_readable
+from vera_shared.money.finance_scope import finance_scope
 
 from ingestor_gmail.gmail_api import fetch_attachment
 
 log = logging.getLogger("gmail-attachments")
 MAX_PER_MESSAGE = 5
 MAX_TOTAL_CHARS = 40_000
+
+
+def live_enabled(account: str) -> bool:
+    """Текст вложений при обычном приёме: выключен, пока `GMAIL_ATTACHMENT_TEXT` не `on`,
+    и даже включённый — только для личных ящиков из `VERA_FINANCE_SOURCES` (источник gmail).
+    Рабочие ящики сюда не попадают никогда."""
+    if os.environ.get("GMAIL_ATTACHMENT_TEXT", "off").strip().lower() != "on":
+        return False
+    return ("gmail", account) in finance_scope()
 
 
 @dataclass(frozen=True)

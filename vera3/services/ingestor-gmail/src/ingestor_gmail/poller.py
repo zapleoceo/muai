@@ -25,7 +25,7 @@ from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_gmail import gmail_api
-from ingestor_gmail.attachments import apply_blocks, attachment_blocks
+from ingestor_gmail.attachments import apply_blocks, attachment_blocks, live_enabled
 from ingestor_gmail.gmail_api import (
     HistoryExpired,
     ScopeInsufficient,
@@ -162,7 +162,10 @@ class Sync:
         return True
 
     async def add_attachments(self, msg: dict, spec: dict) -> None:
-        """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо."""
+        """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.
+        Только по явному режиму и для личных ящиков (`attachments.live_enabled`)."""
+        if not live_enabled(self.account.email):
+            return
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 blocks, names = await attachment_blocks(client, self.token, msg)

@@ -81,3 +81,52 @@ def test_migration_098_shape():
     assert "CREATE TABLE IF NOT EXISTS event_money" in sql
     assert "CREATE INDEX IF NOT EXISTS ix_event_money_amount_time" in sql
     assert "uq_event_money" in sql and "ON DELETE CASCADE" in sql
+
+
+def test_live_attachment_text_off_by_default_and_personal_only(monkeypatch):
+    from ingestor_gmail.attachments import live_enabled
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","me@x"],["telegram","main"]]')
+    monkeypatch.delenv("GMAIL_ATTACHMENT_TEXT", raising=False)
+    assert not live_enabled("me@x")                      # режим выключен по умолчанию
+    monkeypatch.setenv("GMAIL_ATTACHMENT_TEXT", "off")
+    assert not live_enabled("me@x")
+    monkeypatch.setenv("GMAIL_ATTACHMENT_TEXT", "on")
+    assert live_enabled("me@x")                          # личный ящик из списка
+    assert not live_enabled("work@corp.example")         # рабочий ящик — никогда
+    monkeypatch.delenv("VERA_FINANCE_SOURCES")
+    assert not live_enabled("me@x")                      # пустой список — никого
+
+
+@pytest.mark.asyncio
+async def test_poller_skips_attachments_for_non_allowed_account(monkeypatch):
+    from types import SimpleNamespace
+
+    from ingestor_gmail import poller
+    called = []
+
+    async def boom(*a, **k):
+        called.append(1)
+        return "", []
+    monkeypatch.setattr(poller, "attachment_blocks", boom)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","me@x"]]')
+    monkeypatch.setenv("GMAIL_ATTACHMENT_TEXT", "off")
+    sync = poller.Sync(account=SimpleNamespace(email="me@x"), token="t")
+    spec = {"content_text": "x", "metadata_": {}}
+    await sync.add_attachments({"id": "m"}, spec)
+    assert not called and spec == {"content_text": "x", "metadata_": {}}
+
+
+@pytest.mark.asyncio
+async def test_saving_facts_writes_only_event_money(sqlite_db):
+    """Парсинг фактов не создаёт проводок: затрагивается одна таблица event_money."""
+    from vera_shared.db.engine import Base
+    async with sqlite_db() as s:
+        ev = EventRow(source="gmail", source_event_id="e2", content_text="x", occurred_at=AT)
+        s.add(ev)
+        await s.flush()
+        before = {t: (await s.execute(select(func.count()).select_from(Base.metadata.tables[t]))).scalar()
+                  for t in Base.metadata.tables if t.startswith("fin_")}
+        await save_facts(s, ev.id, AT, extract_facts("---\n$5"))
+        after = {t: (await s.execute(select(func.count()).select_from(Base.metadata.tables[t]))).scalar()
+                 for t in before}
+        assert before == after
