@@ -261,3 +261,5 @@
 Выбор счетов (`excluded`) и цвет счёта (`colors`, hex) хранятся на сервере в документе остатков валюты (`finance_balances`, чтение остаётся на KV), поэтому переживают перезагрузку и другой браузер. `POST /console/api/finance/balances/color {month, currency, rev, account, color|null}` меняет цвет (null — цвет по умолчанию); в `GET /balances` у счёта есть `color`.
 
 `GET /console/api/finance/balances/usd?month=` (`balances_usd`) — общий вид: итог выбранных счетов каждой валюты × сегодняшний курс `fx_repo.lookup(<валюта>, USD)` (F2). Истории курсов нет, поэтому все дни считаются одним курсом, и интерфейс это пишет. В ответе: `totals`, `rates` (курс, источник, время котировки, `stale`, `approximate`) и `gaps`. Нет курса валюты — `totals` разорваны на всех днях (`null`), в `gaps` причина; подстановок нет.
+
+Имена кода F3: `balances.Color` и `api.color_account` (цвет), `api.get_balances_usd`, `balances_usd.read` и `balances_usd.combine` (общий вид; `combine` — чистая функция от отчёта остатков и курсов).
