@@ -26,6 +26,7 @@ from dashboard.console.inbox import (
     jobs,
     payments,
     repo,
+    security,
     selection,
 )
 from dashboard.console.inbox.policy import (
@@ -90,6 +91,8 @@ async def _routing() -> Row:
 async def _reaction(row: Row, budget: float) -> Row:
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
+    if found := security.notice(row):
+        return await security.reconcile(row, found)
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
     if payments.payment_notice(row):
@@ -251,7 +254,7 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
             decision = "action" if task else "pending"
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
-            decision, reason = route, dispatch.SKIP[route]
+            decision, reason = route, result.get("reason") or dispatch.SKIP[route]
         else:
             decision, reason = "pending", "Передано профильному обработчику"
         now = utc_naive_now()
@@ -276,11 +279,14 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
                     "notice",
                     "internal_review",
                     "verify_after_triage",
+                    "expected",
+                    "security_alert",
                 )
                 else route,
                 "importance": result["importance"],
                 "save": result.get("save") is not False,
                 "fallback": result.get("_failure"),
+                **({"owner_action_id": result["owner_action_id"]} if result.get("owner_action_id") else {}),
                 **facts,
             },
         )
