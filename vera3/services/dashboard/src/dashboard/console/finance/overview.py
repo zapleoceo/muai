@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
+from vera_shared.finance import scope as personal
+
 from dashboard.console.finance import (
     balances,
     balances_usd,
@@ -11,8 +13,6 @@ from dashboard.console.finance import (
     ledger,
     mono_sync,
 )
-from vera_shared.finance import scope as personal
-
 from dashboard.console.studio_team import state as st
 
 
