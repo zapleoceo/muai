@@ -128,11 +128,10 @@ function ownerActions(row, _unused, actions, error) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
-  const alert = row.mark?.reaction === "security_alert";
   const done = row.mark?.reaction === "expected";
   const what = h("input", {type:"text", maxLength:255, hidden:true, placeholder:"Что вы сделали (например, смена пароля)",
     "aria-label":"Какое действие ожидалось"});
-  const expected = h("button", {type:"button", "data-action":"expected", disabled:done, hidden:!alert && !done, onclick:async () => {
+  const expected = h("button", {type:"button", "data-action":"expected", disabled:done, hidden:!row.can_expect && !done, onclick:async () => {
     if (what.hidden) { what.hidden = false; what.focus(); return; }
     if (!what.value.trim()) return;
     expected.disabled = true;

@@ -1,10 +1,13 @@
 """Решение Сервера-диспетчера по входящему (inbox_items) для экрана: реакция, время, SLA, «ждёт меня»."""
 from __future__ import annotations
 
+import importlib.util
+import time
 from datetime import timedelta
 from statistics import median
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.timeutil import utc_naive_now
@@ -45,3 +48,28 @@ async def sla_summary() -> dict:
     return {"target_ms": SLA_TARGET_MS, "decided": len(rows), "late": late,
             "in_time_share": round(1 - late / len(rows), 3) if rows else None,
             "median_ms": int(median(times)) if times else None, "waiting": waiting or 0}
+
+
+_ready: tuple[float, bool] = (0.0, False)
+
+
+async def expected_ready() -> bool:
+    """Действие «Это ожидаемо» доступно, только когда на сервере есть модуль D2 и таблица журнала (миграция 092)."""
+    global _ready
+    at, value = _ready
+    if time.monotonic() - at < 60:
+        return value
+    value = importlib.util.find_spec("vera_shared.inbox.owner_actions") is not None
+    if value:
+        try:
+            async with get_session() as s:
+                await s.execute(text("SELECT 1 FROM owner_actions LIMIT 1"))
+        except DBAPIError:  # таблицы нет — миграция не накатана
+            value = False
+    _ready = (time.monotonic(), value)
+    return value
+
+
+def can_expect(mark: dict | None, ready: bool) -> bool:
+    """Только открытое уведомление безопасности, у которого есть строка во Входящих."""
+    return ready and bool(mark) and mark["reaction"] == "security_alert" and mark["status"] != "closed"
