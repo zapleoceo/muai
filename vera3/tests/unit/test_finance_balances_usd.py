@@ -110,3 +110,24 @@ def test_last_known_skips_estimated_points():
              {"day": "2026-01-02", "account": "Мono", "balance": "8", "estimated": True}]
     out = balances_usd.combine(estimated_report(snaps), {"USD": rate("USD", "1")})
     assert next(m for m in out["missing"] if m["account"] == "Мono")["last_known"] is None
+
+
+def entry(kind, day, amount, account):
+    return {"kind": kind, "day": day, "amount": amount, "currency": "USD", "account": account}
+
+
+def test_card_channel_is_the_bybit_account_not_a_phantom_one():
+    rows = [entry("expense", "2026-01-02", "10", "Bybit Card")]
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Bybit", "balance": "100"}]}]
+    out = balances_usd.combine(balances.timeline(rows, cfg, "2026-01", confirmed=True), {"USD": rate("USD", "1")})
+    accounts = balances.timeline(rows, cfg, "2026-01")["currencies"]["USD"]["accounts"]
+    assert [a["account"] for a in accounts] == ["Bybit"]
+    assert out["missing"] == []  # «Bybit Card» не создаёт отдельный счёт без остатка
+
+
+def test_card_movements_after_snapshot_move_balance_without_double_count():
+    rows = [entry("expense", "2026-01-01", "10", "Bybit Card"), entry("expense", "2026-01-02", "15", "Bybit Card")]
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Bybit", "balance": "100"}]}]
+    usd = balances.timeline(rows, cfg, "2026-01")["currencies"]["USD"]
+    # 1 января снимок уже учитывает расход того же дня (остаётся 100), 2 января расход уменьшает остаток.
+    assert usd["totals"] == ["100", "85"]
