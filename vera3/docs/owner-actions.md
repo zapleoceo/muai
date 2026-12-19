@@ -26,6 +26,20 @@ ORM: `OwnerActionRow`.
 
 Разбор письма в (система, аккаунт, действие, параметры) делает D1; здесь только журнал и сверка.
 
+## Границы (приёмка DOT, #13190)
+
+- «Это ожидаемо» (`mark_expected`) работает только для `kind=security`, `reaction=security_alert`,
+  `status=decided`; иное — `NotSecurityAlert` (409), входящее не меняется.
+- Запись действия и решение — одна транзакция под блокировкой строки. Повтор после `expected`
+  возвращает то же действие и ничего не добавляет; решение владельца (`decided_by=owner:…`)
+  `reconcile` не перетирает.
+- `params` — только ключи `key_label`, `key_suffix`, `ip`, `device`, `scope`, `setting`,
+  `permissions`; до 8 полей, значения — числа, bool или строки до 64 символов. Иное — ValueError (422);
+  у письма с такими параметрами совпадения нет, оно показывается владельцу.
+- Доставка: несовпадение даёт `Reconciled.show_owner=True` и строку `security`/`security_alert`/`decided`
+  в `inbox_repo.changes()` и `recent()` — её читают лента Входящих и дашборд. Отправка в Telegram — шаг
+  диспетчера D1 по `show_owner`; тест D2 проверяет попадание в ленту.
+
 ## Пульт
 
 `GET/POST /console/api/inbox/owner-actions`, `POST /console/api/inbox/items/{id}/expected`.

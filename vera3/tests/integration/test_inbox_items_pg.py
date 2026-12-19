@@ -167,7 +167,7 @@ async def test_migration_092_owner_actions_idempotent(pg_schema_reset):
         await conn.execute(_sql("092_owner_actions.sql"))
         await conn.execute(
             "INSERT INTO owner_actions (system, account, action, params, source) "
-            "VALUES ('bybit', 'main', 'api_settings_changed', '{\"key\": \"ab12\"}', 'duet')")
+            "VALUES ('bybit', 'main', 'api_settings_changed', '{\"key_suffix\": \"ab12\"}', 'duet')")
         row = await conn.fetchrow("SELECT * FROM owner_actions")
         assert (row["confirmed"], row["at"] is not None) == (True, True)
     finally:

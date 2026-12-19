@@ -73,12 +73,19 @@ async def mark_expected(item_id: int, body: dict) -> dict:
         made = await owner_actions.mark_expected(item_id, **_action_fields(body), recorded_by="owner")
     except LookupError:
         raise HTTPException(404, "Нет такого входящего") from None
+    except owner_actions.NotSecurityAlert as exc:
+        raise HTTPException(409, str(exc)) from None
     return {"owner_action_id": made.id}
 
 
 def _action_fields(body: dict) -> dict:
     fields = {k: body.get(k) for k in ("system", "account", "action")}
     params = body.get("params") or {}
-    if not all(isinstance(v, str) and 0 < len(v.strip()) <= 255 for v in fields.values()) or not isinstance(params, dict):
-        raise HTTPException(422, "Нужны system, account, action и params-объект")
+    if not all(isinstance(v, str) and 0 < len(v.strip()) <= 255 for v in fields.values()):
+        raise HTTPException(422, "Нужны system, account, action")
+    from vera_shared.inbox import owner_actions
+    try:
+        params = owner_actions.clean_params(params)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     return {**fields, "params": params}
