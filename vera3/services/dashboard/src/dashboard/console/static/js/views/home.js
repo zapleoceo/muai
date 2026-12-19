@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
+import { inboxFeedWidget } from "./inbox-feed.js";
 import { invalidate, overviewData, snapshot, stuckData, taskData } from "../store.js";
 import { agentName, actorName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
@@ -124,6 +125,7 @@ export function homeView(root, ctx) {
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
       board(groups, closed, ctx.open, area, stuck),
+      inboxFeedWidget(),
       h("section", { class: "desk-actions" },
         headline(asks, groups),
         asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null,

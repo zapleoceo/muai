@@ -103,6 +103,32 @@ class HubCallRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
+class HubSourceStatRow(Base):
+    """Подсказка helps_with (миграция 104): свой счёт у каждого агента, цели и коннектора."""
+    __tablename__ = "hub_source_stats"
+
+    agent: Mapped[str] = mapped_column(String(32), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connector: Mapped[str] = mapped_column(String(40), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    useful: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    avg_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_useful_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class HubSourceReportRow(Base):
+    """Отметка прогона «источник пригодился» (миграция 104): повтор того же прогона пуст."""
+    __tablename__ = "hub_source_reports"
+
+    agent: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connector: Mapped[str] = mapped_column(String(40), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
+    useful: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 def upstream_dict(row: HubUpstreamRow) -> dict[str, Any]:
     """Для админки: всё, кроме шифротекста секрета (только флаг `has_secret`)."""
     return {
