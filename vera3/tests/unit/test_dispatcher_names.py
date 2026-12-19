@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 from unittest.mock import AsyncMock, patch
 
 from dashboard.console.inbox import delivery, worker
@@ -9,10 +10,18 @@ from vera_shared.office import dispatcher_names as names
 from vera_shared.office import task_intake
 
 
-def test_new_records_use_new_name_old_still_deliverable():
-    assert task_intake.TRIAGE == names.DISPATCHER == "Server_Dispatcher"
-    assert {names.DISPATCHER, names.LEGACY_DISPATCHER} <= set(delivery.PRINCIPALS)
+def test_new_records_keep_old_name_until_switch_both_deliverable():
+    assert task_intake.TRIAGE == names.DISPATCHER == "Acer_Dispatcher"
+    assert {names.LEGACY_DISPATCHER, names.SERVER_DISPATCHER} <= set(delivery.PRINCIPALS)
     assert delivery.PRINCIPALS["Acer_Dispatcher"] == delivery.PRINCIPALS["Server_Dispatcher"]
+
+
+def test_switch_by_setting_and_unknown_value_falls_back(monkeypatch):
+    for value, expected in (("Server_Dispatcher", "Server_Dispatcher"), ("evil", "Acer_Dispatcher")):
+        monkeypatch.setenv("DISPATCHER_NAME", value)
+        assert importlib.reload(names).DISPATCHER == expected
+    monkeypatch.delenv("DISPATCHER_NAME")
+    assert importlib.reload(names).DISPATCHER == "Acer_Dispatcher"
 
 
 def _run(env: dict[str, str]) -> int:

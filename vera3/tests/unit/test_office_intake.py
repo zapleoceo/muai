@@ -279,7 +279,7 @@ async def test_repeat_create_does_not_repost_and_flag_enables_auto_pickup(monkey
     async with get_session() as s:
         manual = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
         automatic = await s.get(RoomTaskRow, (ROOM, other["task_id"]))
-        assert manual.responsible == automatic.responsible == "Server_Dispatcher"
+        assert manual.responsible == automatic.responsible == "Acer_Dispatcher"
         assert manual.waiting_reason and not manual.auto_pickup
         assert automatic.auto_pickup and automatic.waiting_reason is None
     assert made["task_id"] != other["task_id"]

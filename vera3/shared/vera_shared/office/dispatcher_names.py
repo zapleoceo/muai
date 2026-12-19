@@ -1,9 +1,14 @@
 """Имя диспетчера первичного разбора (X1): одно место вместо зашитого `Acer_Dispatcher`.
 
-Новые записи пишутся под `DISPATCHER`. Прежнее имя остаётся в `LEGACY_DISPATCHER`: карточки,
-уже созданные под ним, и внешние вызывающие продолжают работать (доставка и разбор узнают оба)."""
+Новые записи пишутся под `DISPATCHER`: по умолчанию прежнее имя, пока Сервер-диспетчер D1 не
+включён; на шаге 2 вместе с переключением D1 задаётся DISPATCHER_NAME=Server_Dispatcher.
+Оба имени принимаются всегда (`DISPATCHERS`): доставка и старые карточки работают."""
 from __future__ import annotations
 
-DISPATCHER = "Server_Dispatcher"
+import os
+
 LEGACY_DISPATCHER = "Acer_Dispatcher"
-DISPATCHERS = frozenset({DISPATCHER, LEGACY_DISPATCHER})
+SERVER_DISPATCHER = "Server_Dispatcher"
+DISPATCHERS = frozenset({LEGACY_DISPATCHER, SERVER_DISPATCHER})
+_chosen = os.environ.get("DISPATCHER_NAME", LEGACY_DISPATCHER)
+DISPATCHER = _chosen if _chosen in DISPATCHERS else LEGACY_DISPATCHER
