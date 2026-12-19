@@ -32,6 +32,9 @@ window.emit = (type, data, id = 1) => streams.at(-1).dispatchEvent(
 window.cls = 0;
 new PerformanceObserver(list => {
   for (const e of list.getEntries()) if (!e.hadRecentInput) {
+    // Дашборд лежит под окнами и обновляется сам (K2): его сдвиги владелец не видит.
+    const under = x => (x.node?.parentElement ?? x.node)?.closest?.("#launcher");
+    if (e.sources.length && e.sources.every(under)) continue;
     window.cls += e.value;
     (window.shifts ||= []).push(e.sources.map(x => (x.node?.className || x.node?.nodeName) + ":" + JSON.stringify([x.previousRect.y, x.currentRect.y, x.previousRect.height, x.currentRect.height])));
   }

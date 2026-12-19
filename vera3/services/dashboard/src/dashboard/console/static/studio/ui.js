@@ -76,7 +76,7 @@ export function toast(msg){
   const el=$("#toast"); el.textContent=msg;el.hidden=false;clearTimeout(timer);
   timer=setTimeout(()=>el.hidden=true,3300);
 }
-const activePanel=()=>$(".win:not([hidden]) .inspector");
+const activePanel=()=>$(".win.front:not([hidden]) .inspector");
 export function back(){
   const dlg=activePanel();
   if(!dlg?.open)return;

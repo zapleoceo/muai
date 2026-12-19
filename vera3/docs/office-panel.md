@@ -180,7 +180,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
 | `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change {topic, cursor}` / `resync`, пульс ([console-live-store.md](console-live-store.md)) | `get_stream` → `change_stream` → `last_event_id`, `events_after`, `live_topics.probe_all` |
 | `GET /console/api/queue/changes?since=N` | `QueueChanges`: задачи с событиями после `N` или `full` | `queue_changes` → `live_repo.changed_tasks`, `tasks_service.load_items` |
-| `GET /console/api/prefs`, `PUT /console/api/prefs/{key}` | настройки владельца (`console_prefs`, миграция 100) | `prefs.py` → `prefs_repo` |
+| `GET /console/api/prefs`, `PUT /console/api/prefs/{key}` | настройки владельца (`console_prefs`, миграция 100) | `prefs.py` → `prefs_repo`; ключ `windows` проверяет `window_prefs.py` |
 | `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 Студия Веры (профили E9, права, процессы, запуски, Брокер) — те же `/console/api/studio/...`
@@ -307,8 +307,13 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 «Vera OS» (приложения и «Выйти»), «Окна», «Создать» (новая задача, новый агент), точка живых
 обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K: приложения, разделы, задачи, агенты), смена
 темы (светлая по умолчанию, тёмная — `body.dark`, выбор в `localStorage`), справка, часы.
-Снизу — док с четырьмя цветными приложениями. Видимо **одно окно**: у окна «светофор»
-(закрыть, свернуть, развернуть), слева — разделы приложения (`js/shell/desk.js`).
+Снизу — док с цветными приложениями. Дашборд (`#launcher`) — постоянный нижний слой, он всегда
+смонтирован и обновляется под открытыми окнами. Окна лежат поверх него: **несколько сразу**,
+порядок наложения — по последнему обращению (клик по окну или кнопка дока выводят его наверх).
+У окна «светофор» (закрыть, свернуть, развернуть), слева — разделы приложения
+(`js/shell/desk.js`). «Свернуть» прячет одно окно, пустой адрес `#` сворачивает все. Положение
+и размер окон хранятся на сервере (`console_prefs`, ключ `windows`; `docs/console-live-store.md`),
+«Окна → Сбросить размеры» возвращает положение по умолчанию.
 
 | Приложение | Разделы | Откуда |
 |---|---|---|
