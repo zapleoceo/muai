@@ -56,29 +56,27 @@ export function inboxFeedWidget() {
   list.addEventListener("scroll", () => { savedTop = list.scrollTop; });
   let latest = null;
   let waiting = 0;
-  const draw = () => {
-    const state = latest;
-    empty.hidden = Boolean(state.items.size);
-    empty.textContent = state.error && !state.items.size ? "Лента недоступна" : "Входящих пока нет";
-    reconcile(list, [...state.items.values()], {
-      key: (row) => String(row.id), sig: (row) => JSON.stringify(row), create: line,
-    });
-    waiting = 0;
-    more.hidden = true;
+  const shown = new Set();
+  // all=false: прокручено вниз — показываем только уже видимые строки, новые ждут под счётчиком.
+  const draw = (all) => {
+    const rows = [...latest.items.values()].filter((row) => all || shown.has(String(row.id)));
+    empty.hidden = Boolean(latest.items.size);
+    empty.textContent = latest.error && !latest.items.size ? "Лента недоступна" : "Входящих пока нет";
+    reconcile(list, rows, { key: (row) => String(row.id), sig: (row) => JSON.stringify(row), create: line });
+    shown.clear();
+    for (const row of rows) shown.add(String(row.id));
+    if (all) waiting = 0;
+    more.hidden = !waiting;
+    more.textContent = `Новых: ${waiting}`;
   };
-  // Прокручено вниз — новые строки не вставляем над читаемыми, а копим под счётчиком.
-  more.onclick = () => { list.scrollTop = 0; draw(); };
-  list.addEventListener("scroll", () => { if (list.scrollTop < 4 && latest && waiting) draw(); });
+  more.onclick = () => { list.scrollTop = 0; draw(true); };
+  list.addEventListener("scroll", () => { if (list.scrollTop < 4 && latest && waiting) draw(true); });
   store.subscribe("inboxFeed", (state, diff) => {
     const first = latest === null;
     latest = state;
-    if (!first && list.scrollTop >= 4 && diff.added.size) {
-      waiting += diff.added.size;
-      more.textContent = `Новых: ${waiting}`;
-      more.hidden = false;
-      return;
-    }
-    draw();
+    if (first || list.scrollTop < 4) return draw(true);
+    waiting = [...state.items.keys()].filter((key) => !shown.has(key)).length;
+    draw(false);
   });
   return widget;
 }

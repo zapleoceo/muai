@@ -93,3 +93,12 @@ async def test_topic_cursor_moves_on_step(sqlite_db):
     await repo.add_step(item, "triage", "done")
     async with get_session() as s:
         assert await live_repo.inbox_items_version(s) != before
+
+
+async def test_topic_cursor_moves_on_attempt_only(sqlite_db):
+    item = await put(source_ref="9", status="deciding")
+    async with get_session() as s:
+        before = await live_repo.inbox_items_version(s)
+    await inbox_attempts.add_attempt(item, queue="q", step=1, provider="p", model="m", ms=10, outcome="ok")
+    async with get_session() as s:
+        assert await live_repo.inbox_items_version(s) != before

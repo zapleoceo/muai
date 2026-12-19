@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
-from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
@@ -39,9 +39,10 @@ async def last_inbox_event_id(s: AsyncSession) -> int:
 
 
 async def inbox_items_version(s: AsyncSession) -> str:
-    """Курсор ленты входящих: любая правка строки (шаг, решение) двигает updated_at."""
+    """Курсор ленты входящих: правка строки двигает updated_at, попытка очереди — число и время попыток."""
     top = (await s.execute(select(func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id)))).one()
-    return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}"
+    tries = (await s.execute(select(func.count(), func.max(InboxAttemptRow.at)))).one()
+    return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}|{tries[0]}|{tries[1].isoformat() if tries[1] else ''}"
 
 
 async def prefs_version(s: AsyncSession) -> str:

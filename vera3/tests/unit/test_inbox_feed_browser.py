@@ -72,3 +72,28 @@ async def test_empty_feed_shows_honest_empty_state(served, chromium):
     assert await page.locator(".inbox-feed .feed-row").count() == 0
     assert not problems
     await context.close()
+
+
+async def test_new_rows_wait_under_counter_while_scrolled(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    old = [row(i, triage="done", decided="done") for i in range(30, 0, -1)]
+    pages = [{"items": old, "etag": "a"}]
+    await serve_feed(context, pages)
+    await page.goto(f"{served}/console/")
+    await page.locator(".feed-row[data-key='1']").wait_for()
+    await page.evaluate("document.querySelector('.feed-list').scrollTop = 300")
+    await page.evaluate("emit('hello', {cursor: 1, topics: {tasks: '1', inbox_feed: 'a'}}, 1)")
+    pages[0] = {"items": [row(31), *old], "etag": "b"}
+    await page.evaluate("emit('change', {topic: 'inbox_feed', cursor: 'b'}, 1)")
+    await page.locator(".feed-newer", has_text="Новых: 1").wait_for()
+    assert await page.locator(".feed-row[data-key='31']").count() == 0
+    changed = [row(31), row(30, triage="active"), *old[1:]]
+    pages[0] = {"items": changed, "etag": "c"}
+    await page.evaluate("emit('change', {topic: 'inbox_feed', cursor: 'c'}, 1)")
+    await page.locator(".feed-row[data-key='30'] [data-state=active]").wait_for()
+    assert await page.locator(".feed-newer", has_text="Новых: 1").is_visible()
+    assert await page.locator(".feed-row[data-key='31']").count() == 0
+    await page.locator(".feed-newer").click()
+    await page.locator(".feed-row[data-key='31']").wait_for()
+    assert not problems
+    await context.close()
