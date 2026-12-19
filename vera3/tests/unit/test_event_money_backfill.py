@@ -155,3 +155,9 @@ async def test_tx_rows_fall_back_to_text_without_event_money_table(monkeypatch):
 
     got = await tx_repo.rows_with_amount(S(), Decimal("10"), AT, AT)  # type: ignore[arg-type]
     assert [r.id for r in got] == [5]
+
+
+def test_attachment_text_strips_nul_bytes():
+    got = attachment_text("a.txt", "text/plain", b"Total\x00 10 USD\x00")
+    assert got == "Total 10 USD" and "\x00" not in got
+    assert attachment_text("b.txt", "text/plain", b"\x00\x00") is None

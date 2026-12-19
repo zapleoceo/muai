@@ -30,6 +30,7 @@ from vera_shared.llm.broker_errors import (
     _short,
 )
 from vera_shared.llm.broker_jobs import poll_job
+from vera_shared.llm.queue_route import is_queue_absent, mark_absent, queue_usable
 
 __all__ = [
     "BrokerCallFailed",
@@ -106,6 +107,15 @@ async def _log_usage(meta: dict[str, Any], workflow: str | None,
         log.warning("usage_log write failed: %s", e)
 
 
+def _refusal(r: httpx.Response) -> dict | None:
+    """The `error` object of a structured broker refusal, or None when the body has none."""
+    try:
+        error = r.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    return error if isinstance(error, dict) else None
+
+
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any]) -> dict[str, Any]:
     try:
@@ -113,7 +123,8 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
     except Exception as e:
         raise BrokerCallFailed(f"broker network: {e}") from e
     if r.status_code >= 400:
-        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}")
+        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code,
+                               _refusal(r))
     return r.json()
 
 
@@ -180,6 +191,7 @@ async def chat_async_via_broker(
     resume_job_id: int | str | None = None,
     free_only: bool = False,
     interactive: bool = False,
+    queue: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -217,10 +229,24 @@ async def chat_async_via_broker(
         except (BrokerJobGone, BrokerJobErrored) as e:
             log.info("job %s not resumable (%s) — resubmitting", resume_job_id, e)
 
-    job = await _post(c, "/v1/jobs", {"capability": capability}, payload)
+    job = await _submit_job(c, capability, queue if not model else None, payload)
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            workflow=workflow, event_id=event_id, capability=capability)
+
+
+async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
+                      payload: dict[str, Any]) -> dict[str, Any]:
+    if queue and queue_usable(queue):
+        try:
+            return await _post(c, "/v1/jobs", {"queue": queue}, payload)
+        except BrokerCallFailed as e:
+            if not is_queue_absent(e.status, str(e), e.refusal):
+                raise
+            mark_absent(queue)
+            log.info("queue %s absent on broker (HTTP %s) — falling back to %s", queue,
+                     e.status, capability)
+    return await _post(c, "/v1/jobs", {"capability": capability}, payload)
 
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,

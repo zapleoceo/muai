@@ -4,7 +4,7 @@
  * заголовок и тянется за угол, место хранится на сервере (`layout.js`); уже — окно во весь стол,
  * разделы строкой.
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
-import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../../studio/ui.js";
+import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
 import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";

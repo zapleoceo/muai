@@ -267,6 +267,7 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     assert txt == "на фото кот"
     assert captured["capability"] == "vision"
     assert captured["event_id"] == 42
+    assert captured["kw"]["queue"] == "agent.media-vision"
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
     # бы локальную vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S

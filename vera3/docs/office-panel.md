@@ -302,7 +302,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | Журнал правил (`settings.js`, `guardLogView`, ключ `events`) | Последние срабатывания «сработал бы» со ссылкой на задачу; действия и исполнитель — словами (`ACTIONS`, `ACTORS`, например «вернуть карточку в пул»), технические ключи — в подсказке строки |
 | Настройки (`cloudflare.js`, `cloudflareView`, ключ `cloudflare`) | Подключение Cloudflare для «Сайтов» |
 
-Пульт — **Vera OS**: интерфейс перенесён из Vera Studio (`static/studio/`: `desk.css`, `apps.css`,
+Пульт — **Vera OS**: интерфейс перенесён из Vera Studio (`static/js/views/`, стили в `static/css/`: `desk.css`, `apps.css`,
 `workspace.css`, обои `dusk.webp`, знак `mark.svg`). Сверху — панель (`js/shell/bar.js`): меню
 «Vera OS» (приложения и «Выйти»), «Окна», «Создать» (новая задача, новый агент), точка живых
 обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K: приложения, разделы, задачи, агенты), смена
@@ -727,3 +727,9 @@ Cloudflare порт 8443 (так работают sim и lbot): новый вы�
 а непроверенные выделяет отдельно. Статус связи сопровождается временем последней отметки.
 Самоотчёт о лимите показывается как самоотчёт; числовой остаток не вычисляется из истории
 вызовов. Виджет не меняет правила допуска или права исполнителя.
+
+### Старые адреса `static/studio`
+
+После переезда файлов Studio в `static/js/views`, `static/css` и `static/img` вкладки, открытые до выката, подгружают модули
+по старым адресам. Маршрут `moved_studio_file` (`console/mount.py`) отвечает на `/console/static/studio/<файл>` кодом 308
+на новое место файла (`ui.js` теперь `js/kit.js`); покрыт тестом `test_old_static_studio_address_still_serves_the_file`.
