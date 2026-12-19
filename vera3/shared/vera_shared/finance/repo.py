@@ -103,3 +103,10 @@ async def parity() -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(text("SELECT check_name, kv, tables FROM finance_parity()"))
         return [{"check": r.check_name, "kv": int(r.kv), "tables": int(r.tables)} for r in rows]
+
+
+async def account_refs() -> dict[str, str | None]:
+    """Имя счёта без учёта регистра → provider_ref (None — ручной счёт): для личного контура переноса F7."""
+    async with get_session() as s:
+        rows = await s.execute(text("SELECT name, provider_ref FROM fin_accounts ORDER BY id"))
+        return {r.name.strip().casefold(): r.provider_ref for r in rows}
