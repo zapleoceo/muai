@@ -76,6 +76,7 @@ async def call(conn: BrokerConnector, name: str, args: dict[str, Any] | None = N
     return reply["result"]
 
 
+@pytest.mark.asyncio
 async def test_default_tools_need_only_read_scopes():
     """Скоупы ключа хаба в AIbroker — usage:read и queues:read, ничего сверх."""
     fake = FakeBroker()
@@ -92,6 +93,7 @@ async def test_default_tools_need_only_read_scopes():
     assert forbidden["isError"] and "usage:read" in forbidden["content"][0]["text"]
 
 
+@pytest.mark.asyncio
 async def test_no_key_or_provider_text_reaches_agent():
     conn = connector(FakeBroker())
     results = [await call(conn, "usage"), await call(conn, "health"),
@@ -112,6 +114,7 @@ async def test_no_key_or_provider_text_reaches_agent():
     assert KEY not in repr(conn)
 
 
+@pytest.mark.asyncio
 async def test_write_tools_off_by_default():
     fake = FakeBroker()
     conn = connector(fake)
@@ -129,6 +132,7 @@ async def test_write_tools_off_by_default():
     assert {t.scope for t in WRITE_TOOLS} == {"queues:write"}
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name,args", [
     ("queue", {"name": "../usage"}), ("queue", {}), ("queue_stats", {"name": "q", "hours": 0}),
     ("queue_stats", {"name": "q", "hours": True}), ("usage", {"from": "yesterday"}),
@@ -139,6 +143,7 @@ async def test_bad_arguments_never_reach_broker(name, args):
     assert fake.requests == []
 
 
+@pytest.mark.asyncio
 async def test_missing_key_and_unreachable_broker_are_honest():
     no_key = BrokerConnector("short", transport=httpx.MockTransport(FakeBroker()))
     assert KEY_ENV in (await call(no_key, "usage"))["content"][0]["text"]
@@ -174,6 +179,7 @@ class _InProcess:
         return None
 
 
+@pytest.mark.asyncio
 async def test_per_agent_access_through_hub(monkeypatch):
     """Duet и DOT (`*`) видят и зовут Брокер через хаб; агент с одним `aib/video` — нет."""
     monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
@@ -212,6 +218,7 @@ async def test_per_agent_access_through_hub(monkeypatch):
     assert len(fake.requests) == 1
 
 
+@pytest.mark.asyncio
 async def test_stdio_process_speaks_mcp_without_key():
     """Тот же модуль, что хаб запускает на проде, отдельным процессом; ключа нет — честный отказ."""
     boot = f"import sys; sys.path.insert(0, {str(SRC)!r}); from vera_hub.broker_mcp import main; main()"
@@ -240,6 +247,7 @@ def test_writes_flag_is_opt_in(monkeypatch):
     assert "queue_activate" not in seen[0].tools and "queue_activate" in seen[1].tools
 
 
+@pytest.mark.asyncio
 async def test_serve_answers_line_by_line(monkeypatch, capsys):
     lines = "\n".join([json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}), "not json",
                        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
