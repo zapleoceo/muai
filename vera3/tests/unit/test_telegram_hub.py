@@ -207,6 +207,44 @@ async def test_the_connector_row_is_the_real_switch(monkeypatch, sqlite_db):
         assert not a.telegram.sends
 
 
+async def cycle_row():
+    """Disable then re-enable the connector row. The database trigger (migration 109, proven in
+    tests/integration/test_hub_access_generation_pg.py) bumps the generation on each change."""
+    for enabled in (False, True):
+        async with get_session() as db:
+            await db.execute(update(HubUpstreamRow).where(HubUpstreamRow.slug == "telegram").values(
+                enabled=enabled, access_generation=HubUpstreamRow.access_generation + 1))
+
+
+async def test_disable_then_enable_does_not_revive_an_old_send(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        waiting = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                     request_id=REQ))["pending_id"]
+        approved = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                      request_id=REQ + "-b"))["pending_id"]
+        for n, pending_id in enumerate((waiting, approved)):
+            await duet_pending.announced(pending_id, 700 + n)
+        assert await duet_pending.decide(approved, 701, approve=True) == "approved"
+        await cycle_row()  # off, then on again: the agent and the row look exactly as before
+        assert (await call(a, "telegram_chats")).status_code == 200
+        assert await duet_pending.decide(waiting, 700, approve=True) == "revoked"
+        refused = await a.private.post("/duet/execute", json={"pending_id": approved},
+                                       headers={"X-Duet-Approval": APPROVAL})
+        assert refused.status_code == 409 and refused.json()["detail"] == "not_approved_or_revoked"
+        assert not a.telegram.sends
+        stale = payload(await call(a, "telegram_send_status", pending_id=approved))
+        assert stale["status"] == "revoked"
+        # a fresh prepare after the re-enable works, even with a reused request_id
+        fresh = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT, request_id=REQ))
+        assert fresh["pending_id"] not in (waiting, approved) and fresh["status"] == "pending"
+        await duet_pending.announced(fresh["pending_id"], 710)
+        assert await duet_pending.decide(fresh["pending_id"], 710, approve=True) == "approved"
+        done = await a.private.post("/duet/execute", json={"pending_id": fresh["pending_id"]},
+                                    headers={"X-Duet-Approval": APPROVAL})
+        assert done.status_code == 200 and [s[1] for s in a.telegram.sends] == [TEXT]
+
+
 async def test_status_belongs_to_the_agent_that_prepared(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as a:
         await add_agent("dot")

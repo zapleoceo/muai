@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared import telegram_duet as duet
 from vera_shared.db.models_room_oauth import RoomOAuthClient, RoomOAuthGrant
 from vera_shared.db.oauth_grants import grant_alive, grant_hash
-from vera_shared.hub.telegram import hub_agent_may
+from vera_shared.hub.telegram import connector_generation, family_current, hub_agent_may, hub_family
 
 
 @dataclass(frozen=True)
@@ -38,8 +38,8 @@ async def family_may_send(db: AsyncSession, family_id: str, scope: str = duet.SE
     if not family_id or not duet.pinned_client():
         return False
     if family_id.startswith(duet.HUB_FAMILY):
-        # Hub rights are read on every check, so removing them voids a pending send too.
-        return scope in duet.HUB_SCOPES and await hub_agent_may(db, family_id[len(duet.HUB_FAMILY):])
+        # Rights and the connector generation are read on every check: a switch-off voids a pending send for good.
+        return scope in duet.HUB_SCOPES and await family_current(db, family_id)
     rows = (await db.scalars(select(RoomOAuthGrant).join(
         RoomOAuthClient, RoomOAuthClient.client_id == RoomOAuthGrant.client_id
     ).where(RoomOAuthGrant.family_id == family_id))).all()
@@ -52,10 +52,11 @@ async def family_may_send(db: AsyncSession, family_id: str, scope: str = duet.SE
 
 async def hub_grant(db: AsyncSession, agent: str) -> DuetGrant | None:
     """The hub's stand-in for an OAuth grant: live only while the agent keeps its hub rights."""
-    if not duet.pinned_client() or not await hub_agent_may(db, agent):
+    generation = await connector_generation(db)
+    if not duet.pinned_client() or generation is None or not await hub_agent_may(db, agent):
         return None
     return DuetGrant(duet.pinned_client(), duet.HUB_SCOPES, datetime.max.replace(tzinfo=UTC),
-                     duet.HUB_FAMILY + agent)
+                     hub_family(agent, generation))
 
 
 def _valid(row: RoomOAuthGrant) -> DuetGrant | None:

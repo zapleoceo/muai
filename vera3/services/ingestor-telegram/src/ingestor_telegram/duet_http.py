@@ -16,6 +16,7 @@ from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
+from vera_shared.hub.telegram import family_agent
 
 from ingestor_telegram import duet_dialogs as telegram
 from ingestor_telegram.duet_pages import DialogPages
@@ -117,8 +118,8 @@ async def _status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
     if item is None or item.client_id != duet.pinned_client():
         raise usage.Denied(404, "pending_not_found")
     # A hub send is visible only to the hub agent that prepared it, and never to the OAuth connector.
-    via_hub = item.grant_family.startswith(duet.HUB_FAMILY) or grant.family_id.startswith(duet.HUB_FAMILY)
-    if via_hub and item.grant_family != grant.family_id:
+    owner, caller = family_agent(item.grant_family), family_agent(grant.family_id)
+    if (owner or caller) and owner != caller:
         raise usage.Denied(404, "pending_not_found")
     return _view(item)
 

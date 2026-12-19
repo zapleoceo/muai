@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
@@ -40,6 +40,9 @@ class HubUpstreamRow(Base):
     cache_ttl_s: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Меняется триггером БД (миграция 109) при смене enabled/url/transport: см. hub/telegram.py.
+    access_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0,
+                                                   server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
