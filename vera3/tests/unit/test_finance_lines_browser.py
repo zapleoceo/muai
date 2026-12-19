@@ -191,3 +191,55 @@ async def test_main_screen_colour_and_visibility_survive_another_browser(served,
         assert not errors
     finally:
         await other.context.close()
+
+
+@pytest.mark.asyncio
+async def test_main_screen_picked_day_and_filters_survive_total_round_trip(served, chromium):
+    """Регрессия #290: выбранный день и фильтры живут после История → «Общий $» → исходная валюта и обновления."""
+    await seed()
+    await rates(3)
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        codes = view.get_by_role("group", name="Валюта графика")
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await plot.press("End")
+        latest = await head.inner_text()
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        assert await head.inner_text() == picked != latest
+        await view.get_by_label("Направление", exact=True).select_option("expense")
+        await view.get_by_label("Счёт", exact=True).select_option("")
+
+        async def same_usd() -> None:
+            chart = view.get_by_role("figure", name="Остатки счетов в USD")
+            assert await chart.locator(".fin-lines-head").inner_text() == picked
+            assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
+
+        await codes.get_by_role("button", name="Общий $").click()
+        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
+        await total.locator(".fin-lines-plot").wait_for()
+        # Обновление на «Общем $» не сбрасывает ни день, ни фильтры.
+        await total.locator(".fin-lines-plot").press("End")
+        total_day = await total.locator(".fin-lines-head").inner_text()
+        await view.get_by_role("button", name="Обновить финансы").click()
+        await total.locator(".fin-lines-plot").wait_for()
+        assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
+        await codes.get_by_role("button", name="USD", exact=True).click()
+        await same_usd()
+        await codes.get_by_role("button", name="Общий $").click()
+        assert await view.get_by_role("figure", name="Остатки счетов в Общий $").locator(
+            ".fin-lines-head").inner_text() == total_day
+        await codes.get_by_role("button", name="USD", exact=True).click()
+        await same_usd()
+        await view.get_by_label("Направление", exact=True).select_option("")
+        assert await view.get_by_label("Направление", exact=True).input_value() == ""
+        assert not errors
+    finally:
+        await page.context.close()
