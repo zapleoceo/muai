@@ -80,3 +80,11 @@ async def recent_calls(limit: int = 100) -> list[HubCallRow]:
         rows = await session.execute(
             select(HubCallRow).order_by(HubCallRow.id.desc()).limit(limit))
         return list(rows.scalars())
+
+
+async def agent_rights(agent_id: int) -> HubAgentRow | None:
+    """Текущая запись включённого агента: режим каталога сверяет права на каждом вызове."""
+    async with get_session() as session:
+        found = await session.execute(select(HubAgentRow).where(
+            HubAgentRow.id == agent_id, HubAgentRow.enabled.is_(True)))
+        return found.scalar_one_or_none()
