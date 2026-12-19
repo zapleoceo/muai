@@ -89,7 +89,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, область
   `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба
   несёт `hub_challenge()` — клиент сам находит OAuth-сервер. Гранты комнаты, памяти и
-  Telegram хаб не принимает; грант хаба не открывает ни комнату, ни память напрямую.
+  Telegram хаб не принимает (к Telegram у хаба свой внутренний путь, раздел ниже); грант хаба не открывает ни комнату, ни память напрямую.
   OAuth-грант не кэшируется (`cacheable`): грант, `enabled` и `allow` читаются из БД на
   каждом запросе, так что отзыв гранта, отключение агента и снятие права действуют со
   следующего вызова, и на уже открытом соединении. Кэш 30 с остаётся только у `vhub_…`.
@@ -260,6 +260,30 @@ stateless, JSON-ответы), за которым стоят все серве�
 `ROOM_ATTEST_ACTORS` и `ROOM_OAUTH_ACTORS` его не содержат. Адресовать такому
 агенту сообщение в комнате — `to_agent="hub/dot"`.
 
+## Telegram в хабе
+
+Личная MTProto-сессия уже на сервере (`vera3-ingestor-telegram`), поэтому апстрим
+`personal/telegram` — обычный HTTP: `http://mcp:8000/mcp/telegram-hub` (внутренний хост
+`mcp`, значит заголовок `X-Vera-Hub-Agent` уходит), bearer — сервисный токен `hub`.
+Снаружи путь закрыт в nginx (`location = /mcp/telegram-hub` → 404).
+
+- Вход (`BearerAuthMiddleware._telegram_hub`): токен `hub` и агент `claude-duet` или `dot`
+  (`HUB_AGENTS`), и при каждом запросе `hub_agent_may` читает `hub_agents`: агент включён,
+  его `allow` покрывает `personal/telegram` (`*` тоже). Снятие права или `enabled=false`
+  действует со следующего вызова; кэша нет. Остальные агенты, OAuth-грант и токен комнаты — 401/403.
+- Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором): ровно пять —
+  `telegram_chats`, `telegram_history`, `telegram_search`, `telegram_send_prepare`,
+  `telegram_send_status`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
+- Внутренний путь `ingestor-telegram` `POST /hub/{operation}`: `X-Internal-Secret` и агент
+  хаба; права читает `hub_grant` из тех же таблиц на каждой операции (`HubCaller` в `duet_usage`
+  заменяет OAuth-токен, квоты и журнал те же, в `args` лишь имя агента, без текста).
+- Отправка только `prepare`: владелец жмёт «Отправить» в боте Веры. Ожидающая отправка живёт в
+  семействе `hub:<агент>`; `family_may_send` для него проверяет те же права хаба, так что
+  снятие права аннулирует и уже подготовленную отправку (`revoked`).
+- Идемпотентность: `request_id` обязателен у `telegram_send_prepare`; ключ строки —
+  `prepare_key(семейство, request_id)`, повтор возвращает первую отправку и ничего не добавляет,
+  тот же `request_id` с другим текстом — `409 request_id_reused` (`RequestIdReused`).
+
 ## Админка `/hub`
 
 Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
@@ -285,7 +309,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 | IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
 | Personal | `personal/google` | выключен | решение Димы: собственный OAuth-клиент Google на сервере |
-| Personal | `personal/telegram` | выключен | решение Димы: перенос личной MTProto-сессии на сервер |
+| Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
 

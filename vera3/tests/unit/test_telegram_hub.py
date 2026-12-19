@@ -12,8 +12,10 @@ from fastapi import FastAPI
 from ingestor_telegram import duet_dialogs, duet_direct
 from ingestor_telegram.duet_http import router
 from sqlalchemy import func, select, update
-from telegram_duet_support import MCP_HEADERS, SECRET as INTERNAL, register, synthetic_app
-from test_telegram_duet_userbot import CHAT, SECRET as APPROVAL, TEXT, TelegramDouble
+from telegram_duet_support import MCP_HEADERS, register, synthetic_app
+from telegram_duet_support import SECRET as INTERNAL
+from test_telegram_duet_userbot import CHAT, TEXT, TelegramDouble
+from test_telegram_duet_userbot import SECRET as APPROVAL
 from vera_mcp import telegram_hub_tools
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_pending

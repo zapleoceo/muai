@@ -46,8 +46,8 @@ from vera_mcp.room_oauth import enabled as room_oauth_enabled
 from vera_mcp.room_oauth import settings as room_oauth_settings
 from vera_mcp.room_question_tools import QUESTION_TOOLS
 from vera_mcp.room_tools import ROOM_TOOLS, room_task_metadata_correct
-from vera_mcp.telegram_rules_tools import register_rules_tools
 from vera_mcp.telegram_hub_tools import register_telegram_hub_tools
+from vera_mcp.telegram_rules_tools import register_rules_tools
 from vera_mcp.telegram_tools import register_telegram_tools
 from vera_mcp.write_tools import WRITE_TOOLS
 

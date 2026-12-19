@@ -10,8 +10,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
-from vera_shared.auth import internal_secret_ok
 from vera_shared import telegram_duet as duet
+from vera_shared.auth import internal_secret_ok
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
