@@ -134,6 +134,7 @@ data: {"topic":"inbox","cursor":"90212"}
 |---|---|---|
 | `tasks` | `GET /console/api/queue?tab=active` и `?tab=done` (поле `cursor`) | `GET /console/api/queue/changes?since=N`: задачи с видимыми событиями после `N` (окно 64 id ниже — поздний коммит), `removed` — `[room, task_id]` пропавших; больше 500 событий — `full` |
 | `inbox` | `GET /console/api/inbox?…` (поле `etag`) | тот же адрес с `since=<etag>` → `{unchanged: true, etag}`; построчная дельта — часть I2 на `inbox_items` |
+| `inbox_feed` | `GET /console/api/inbox/feed` (поле `etag`; шаги из `inbox_items` и `inbox_attempts`, лента дашборда `views/inbox-feed.js`) | `since=<etag>` → `{unchanged: true, etag}`; курсор темы — `max(updated_at)\|max(id)` из `inbox_items` |
 
 ## Настройки владельца: `console_prefs`
 

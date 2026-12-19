@@ -1,0 +1,75 @@
+/** Лента входящих дашборда (T1 §13.3, K4): каждое входящее и его шаги на глазах.
+ * Ресурс `inboxFeed` хранилища, правка строк по ключу; один узел на всё приложение, поэтому
+ * перерисовка дашборда его не пересоздаёт. Единственная точка подключения: `inboxFeedWidget()`. */
+import { api } from "../api.js";
+import { h } from "../dom.js";
+import { reconcile } from "../keyed.js";
+import { store } from "../store.js";
+
+const STATE_TEXT = { pending: "ждёт", active: "идёт", done: "готово", skipped: "нет", failed: "сбой" };
+
+store.define("inboxFeed", {
+  topics: ["inbox_feed"],
+  keyOf: (row) => String(row.id),
+  async load(_params, etag) {
+    const data = await api.inboxFeed(etag || "");
+    if (data.unchanged) return { unchanged: true, cursor: data.etag };
+    return { items: data.items, cursor: data.etag };
+  },
+});
+
+const seconds = (ms) => (ms < 1000 ? `${ms} мс` : `${(ms / 1000).toFixed(1).replace(".", ",")} с`);
+
+function chip(step) {
+  const note = step.ms != null ? seconds(step.ms) : STATE_TEXT[step.state];
+  const node = h("li", { class: "feed-step", "data-state": step.state, "data-step": step.step,
+    title: [step.label, step.detail].filter(Boolean).join(": ") },
+  h("b", {}, step.label), h("small", {}, note));
+  if (step.optional) node.dataset.optional = "";
+  return node;
+}
+
+function line(item) {
+  const age = item.received_at ? new Date(`${item.received_at}Z`).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
+  return h("li", { class: "feed-row", "data-status": item.status, "data-sla": item.sla_state ?? "" },
+    h("p", { class: "feed-title", title: item.title }, h("small", {}, [age, item.source].filter(Boolean).join(" · ")), item.title),
+    h("ol", { class: "feed-steps", "aria-label": "Шаги обработки" }, ...item.steps.map(chip)));
+}
+
+let widget = null;
+
+export function inboxFeedWidget() {
+  if (widget) return widget;
+  const list = h("ol", { class: "feed-list", "aria-live": "off" });
+  const empty = h("p", { class: "feed-empty muted" }, "Загрузка…");
+  const more = h("button", { type: "button", class: "feed-newer", hidden: true });
+  widget = h("section", { class: "inbox-feed", "data-feed": "", "data-draft": "", "aria-label": "Лента входящих" },
+    h("h2", {}, "Входящие"), more, empty, list);
+  let latest = null;
+  let waiting = 0;
+  const draw = () => {
+    const state = latest;
+    empty.hidden = Boolean(state.items.size);
+    empty.textContent = state.error && !state.items.size ? "Лента недоступна" : "Входящих пока нет";
+    reconcile(list, [...state.items.values()], {
+      key: (row) => String(row.id), sig: (row) => JSON.stringify(row), create: line,
+    });
+    waiting = 0;
+    more.hidden = true;
+  };
+  // Прокручено вниз — новые строки не вставляем над читаемыми, а копим под счётчиком.
+  more.onclick = () => { list.scrollTop = 0; draw(); };
+  list.addEventListener("scroll", () => { if (list.scrollTop < 4 && latest && waiting) draw(); });
+  store.subscribe("inboxFeed", (state, diff) => {
+    const first = latest === null;
+    latest = state;
+    if (!first && list.scrollTop >= 4 && diff.added.size) {
+      waiting += diff.added.size;
+      more.textContent = `Новых: ${waiting}`;
+      more.hidden = false;
+      return;
+    }
+    draw();
+  });
+  return widget;
+}

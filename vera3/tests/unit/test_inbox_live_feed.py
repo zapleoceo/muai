@@ -1,0 +1,95 @@
+"""K4: лента входящих дашборда — шаги из колонок и попыток, необязательный шаг диспетчера, ручка и тема."""
+import pytest
+from console_kit import client, console_app
+from dashboard.console import live_repo, live_topics
+from dashboard.console.inbox import live_feed
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_inbox import InboxItemRow as Row
+from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+async def put(**values) -> int:
+    base = {"source_kind": "event", "source": "telegram", "account": "tg", "received_at": utc_naive_now(),
+            "status": "new", "steps": [], "summary": "Привет"}
+    async with get_session() as s:
+        row = Row(**{**base, **values})
+        s.add(row)
+        await s.commit()
+        return row.id
+
+
+def states(row: dict) -> dict[str, str]:
+    return {s["step"]: s["state"] for s in row["steps"]}
+
+
+async def test_empty_feed_is_honest(sqlite_db):
+    page = await live_feed.feed()
+    assert page["items"] == []
+
+
+async def test_new_item_waits_and_dispatcher_is_optional(sqlite_db):
+    await put(source_ref="1")
+    row = (await live_feed.feed())["items"][0]
+    assert states(row) == {"received": "done", "triage": "pending", "dispatch": "skipped", "decided": "pending"}
+    assert [s["optional"] for s in row["steps"]] == [False, False, True, False]
+
+
+async def test_rule_decision_without_dispatcher(sqlite_db):
+    await put(source_ref="2", status="decided", decision="noise", decided_at=utc_naive_now(),
+              decision_ms=420, decided_by="kv:receipt")
+    row = (await live_feed.feed())["items"][0]
+    assert states(row) == {"received": "done", "triage": "done", "dispatch": "skipped", "decided": "done"}
+    assert row["steps"][3]["ms"] == 420
+    assert row["steps"][3]["detail"] == "noise"
+
+
+async def test_deciding_item_with_model_attempt(sqlite_db):
+    item = await put(source_ref="3", status="deciding", job_state="specialist")
+    await inbox_attempts.add_attempt(item, queue="agent.server-dispatcher", step=2, provider="codex",
+                                     model="gpt-x", ms=2100, outcome="ok")
+    row = (await live_feed.feed())["items"][0]
+    assert states(row) == {"received": "done", "triage": "done", "dispatch": "done", "decided": "pending"}
+    assert "gpt-x" in row["steps"][2]["detail"]
+    assert row["steps"][2]["ms"] == 2100
+
+
+async def test_failed_attempt_on_deciding_item_stays_active(sqlite_db):
+    item = await put(source_ref="4", status="deciding")
+    await inbox_attempts.add_attempt(item, queue="q", step=1, provider="p", model="m", ms=3000,
+                                     outcome="error", error_kind="timeout")
+    row = (await live_feed.feed())["items"][0]
+    assert states(row)["dispatch"] == "active"
+    assert "timeout" in row["steps"][2]["detail"]
+
+
+async def test_newest_first_and_title_fallback(sqlite_db):
+    await put(source_ref="5", summary=None, source="gmail", account="a@b", received_at=utc_naive_now())
+    await put(source_ref="6", summary="Позже")
+    titles = [r["title"] for r in (await live_feed.feed())["items"]]
+    assert titles == ["Позже", "gmail · a@b"]
+
+
+async def test_route_requires_login_and_returns_etag(sqlite_db):
+    await put(source_ref="7")
+    app = console_app()
+    async with client(app, signed_in=False) as anonymous:
+        assert (await anonymous.get("/console/api/inbox/feed")).status_code in (401, 403)
+    async with client(app) as owner:
+        first = (await owner.get("/console/api/inbox/feed")).json()
+        again = (await owner.get("/console/api/inbox/feed", params={"since": first["etag"]})).json()
+    assert len(first["items"]) == 1
+    assert again == {"unchanged": True, "etag": first["etag"]}
+
+
+async def test_topic_cursor_moves_on_step(sqlite_db):
+    assert "inbox_feed" in live_topics.PROBES
+    item = await put(source_ref="8")
+    async with get_session() as s:
+        before = await live_repo.inbox_items_version(s)
+    from vera_shared.inbox import repo
+    await repo.add_step(item, "triage", "done")
+    async with get_session() as s:
+        assert await live_repo.inbox_items_version(s) != before

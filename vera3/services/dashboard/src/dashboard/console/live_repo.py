@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
+from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
@@ -35,6 +36,12 @@ async def events_after(s: AsyncSession, after: int, limit: int) -> list[tuple[in
 
 async def last_inbox_event_id(s: AsyncSession) -> int:
     return int((await s.execute(select(func.max(EventRow.id)))).scalar() or 0)
+
+
+async def inbox_items_version(s: AsyncSession) -> str:
+    """Курсор ленты входящих: любая правка строки (шаг, решение) двигает updated_at."""
+    top = (await s.execute(select(func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id)))).one()
+    return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}"
 
 
 async def prefs_version(s: AsyncSession) -> str:
