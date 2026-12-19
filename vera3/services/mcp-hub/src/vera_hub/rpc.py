@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.names import allowed, split_tool_name
@@ -20,13 +21,14 @@ from vera_hub.errors import UpstreamError
 from vera_hub.lazy import CALL, CATALOG, META_NAMES, META_TOOLS, TOOLS, catalog_mode_on
 from vera_hub.meta import MetaTools
 from vera_hub.response_cache import (
+    PRIVATE_PROJECTS,
     Key,
     ResponseCache,
     cache_key,
     read_only,
     response_cache_on,
 )
-from vera_hub.upstreams import Registry, Upstream
+from vera_hub.upstreams import Registry, Upstream, internal_hosts
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 LATEST = "2025-06-18"
@@ -90,8 +92,23 @@ class HubRpc:
         if method == "tools/call":
             if params.get("name") in META_NAMES:
                 return await self._meta(agent, rid, params)
+            if _lazy(agent):
+                return await self._direct(agent, rid, params)
             return await self._call(agent, rid, params)
         return error(rid, METHOD_NOT_FOUND, f"method not supported: {method[:64]}")
+
+    async def _direct(self, agent: AgentCtx, rid: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Агент каталога зовёт инструмент по полному имени: права тоже свежие, не из кэша входа."""
+        try:
+            fresh = await self.meta.fresh(agent)
+        except SQLAlchemyError as exc:
+            record_call(agent.name, "tools/call", "error", 0, error=type(exc).__name__)
+            return error(rid, UPSTREAM_FAILED, "hub catalog is unavailable, retry later")
+        if fresh is None:
+            name = params.get("name") if isinstance(params.get("name"), str) else ""
+            record_call(agent.name, "tools/call", "denied", 0, tool=name)
+            return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
+        return await self._call(fresh, rid, params)
 
     async def _meta(self, agent: AgentCtx, rid: Any, params: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
@@ -131,7 +148,12 @@ class HubRpc:
             spec = self.catalog.tool_spec(up, tool)
         if not read_only(spec):
             return None, False
-        key = cache_key(agent.name, up.id, up.updated_at, tool, arguments) if up.cache_ttl_s > 0 else None
+        # Личные и свои коннекторы Веры (память, комната, Telegram, почта, финансы) отвечают с
+        # учётом скрытого владельцем и агента: кеш хаба этого не видит — их ответы не кешируются.
+        if up.cache_ttl_s <= 0 or up.project in PRIVATE_PROJECTS \
+                or urlsplit(up.url).hostname in internal_hosts():
+            return None, True
+        key = cache_key(agent.name, up.id, up.updated_at, tool, arguments)
         return key, True
 
     async def _call(self, agent: AgentCtx, rid: Any, params: dict[str, Any], *,

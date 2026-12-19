@@ -19,6 +19,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+#: личные данные владельца и свои коннекторы Веры — не кешируются никогда
+PRIVATE_PROJECTS = frozenset({"vera", "personal"})
 MAX_ENTRIES = 512
 MAX_ENTRY_BYTES = 256 * 1024
 _ON = ("1", "on", "true", "yes")

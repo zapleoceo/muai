@@ -111,3 +111,26 @@ async def test_rights_store_failure_closes_catalog_mode(monkeypatch):
         assert out["error"]["message"] == "hub catalog is unavailable, retry later"
     assert hub.fakes["fin.example"].calls() == []
     assert {c["status"] for c in hub.calls if c["tool"].startswith("hub_")} == {"error"}
+
+
+async def test_catalog_agent_full_name_call_uses_fresh_rights(monkeypatch):
+    hub = Hub(monkeypatch)
+    assert "result" in await hub.tool("fin", "vera__finance__balance")
+    hub.agents["fin"].allow = ["sniffer"]
+    revoked = await hub.tool("fin", "vera__finance__balance")
+    assert revoked["error"]["message"] == "unknown tool: vera__finance__balance"
+    hub.agents["fin"].enabled = False
+    assert "error" in await hub.tool("fin", "sniffer__catalog__search")
+    assert hub.fakes["fin.example"].calls() == ["balance"]
+
+
+async def test_catalog_agent_full_name_call_fails_closed_without_rights_store(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    hub = Hub(monkeypatch)
+
+    async def broken(_agent):
+        raise OperationalError("SELECT", {}, Exception("db down"))
+    monkeypatch.setattr("vera_hub.meta.MetaTools.fresh", lambda self, agent: broken(agent))
+    out = await hub.tool("fin", "vera__finance__balance")
+    assert out["error"]["message"] == "hub catalog is unavailable, retry later"
+    assert hub.fakes["fin.example"].calls() == []
