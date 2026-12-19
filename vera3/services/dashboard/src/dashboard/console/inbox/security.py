@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import re
 from dataclasses import dataclass
@@ -19,12 +20,12 @@ SENDERS = {"bybit.com": "bybit", "binance.com": "binance", "okx.com": "okx",
            "github.com": "github", "accounts.google.com": "google", "google.com": "google"}
 # Тема письма → действие (первое совпадение).
 SUBJECTS = (
-    (re.compile(r"api.{0,30}(?:creat|создан)", re.I), "api_key_created"),
-    (re.compile(r"api.{0,30}(?:chang|modif|updat|измен|обнов)", re.I), "api_settings_changed"),
-    (re.compile(r"whitelist|белый список", re.I), "withdrawal_whitelist_changed"),
-    (re.compile(r"new (?:device|login|sign.?in)|новое устройство|новый вход", re.I), "login_new_device"),
-    (re.compile(r"password (?:chang|reset)|пароль.{0,20}измен", re.I), "password_changed"),
-    (re.compile(r"(?:2fa|two.factor|authenticator).{0,30}(?:chang|disabl|enabl|измен)", re.I),
+    (re.compile(r"api.{0,30}(?:creat|создан)", re.IGNORECASE), "api_key_created"),
+    (re.compile(r"api.{0,30}(?:chang|modif|updat|измен|обнов)", re.IGNORECASE), "api_settings_changed"),
+    (re.compile(r"whitelist|белый список", re.IGNORECASE), "withdrawal_whitelist_changed"),
+    (re.compile(r"new (?:device|login|sign.?in)|новое устройство|новый вход", re.IGNORECASE), "login_new_device"),
+    (re.compile(r"password (?:chang|reset)|пароль.{0,20}измен", re.IGNORECASE), "password_changed"),
+    (re.compile(r"(?:2fa|two.factor|authenticator).{0,30}(?:chang|disabl|enabl|измен)", re.IGNORECASE),
      "two_factor_changed"),
 )
 _FROM = re.compile(r"[\w.+-]+@([\w.-]+)")
@@ -54,10 +55,8 @@ def notice(row: Row) -> Notice | None:
         return None
     params: dict[str, str] = {}
     if found := _IP.search(row.get("content") or ""):
-        try:
+        with contextlib.suppress(ValueError):
             params["ip"] = str(ipaddress.ip_address(found.group(0)))
-        except ValueError:
-            pass
     return Notice(system, str(row["account"]).strip().lower(), action, params)
 
 
