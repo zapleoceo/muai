@@ -316,9 +316,9 @@ stateless, JSON-ответы), за которым стоят все серве�
   включён, его `allow` покрывает `personal/google`. Кэша нет. Остальные агенты — 403, токен
   комнаты и OAuth-грант — 401.
 - Инструменты (`register_google_hub_tools`, отдельный сервер): ровно три, все `readOnlyHint` —
-  `gmail_accounts`, `gmail_search`, `gmail_read`. Они только пересылают вызов.
+  `gmail_accounts`, `gmail_search`, `gmail_read`. Они только пересылают вызов (`gmail_client` — HTTP-клиент к ingestor; в тестах его подменяют).
 - Внутренний путь `ingestor-gmail` `POST /hub/{operation}` (`ingestor_gmail.hub_http`, поднимается
-  рядом с поллером на :8000, наружу не публикуется): `X-Internal-Secret` (`INTERNAL_SECRET`) и агент
+  рядом с поллером на :8000 через `start_hub_server`, наружу не публикуется): `X-Internal-Secret` (`INTERNAL_SECRET`) и агент
   хаба из `HUB_AGENTS`; права из тех же таблиц читаются заново на каждой операции, поэтому
   выключение строки или снятие `allow` действует со следующего вызова, и на открытой сессии.
   Операции `accounts`, `search`, `read`; к Gmail только GET и обмен refresh-токена через
