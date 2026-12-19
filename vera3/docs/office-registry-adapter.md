@@ -25,6 +25,8 @@ Postgres, MCP-инструменты и выход в маршрутизацию
    Засчитанная проба текущей эпохи — единственный путь в `ready`.
 5. `office_state(instance, status, quota_state, quota_reset_at)` — самоотчёт
    `busy`/`sleeping`/`quota`/`offline`; `ready` выставить нельзя (`NotAllowed`).
+6. `office_report(instance, limits, limits_source, work, model, plan, provider_account, hardware)`
+   — самоотчёт паспорта v3 при каждом заходе и не реже раза в 30 минут (см. ниже).
 
 Инструменты — `vera_mcp/office_executor_tools.py`, только в room-MCP. Включаются
 поимённо: `OFFICE_EXECUTOR_TOOLS=claude` — список принципалов (`allowed_principals()`),
@@ -156,6 +158,85 @@ B — aware UTC.
 Сервер сверяет имя с учёткой аутентифицированного подключения и проверяет
 принадлежность экземпляра. Несколько сессий могут иметь общую учётку.
 Сопоставление произвольных внешних логинов не поддерживается.
+
+### Паспорт v3 (A1, миграция 093)
+
+`office_hello(registration_version=3)` работает как версия 2: `account` сверяется
+с принципалом. Дополнительно сессия передаёт о себе `model{declared,effort}`,
+`plan`, `provider_account{provider,label}` и `hardware{name,os,cpu,ram_gb,gpu,npu}`.
+`label` — email аккаунта провайдера, который сессия видит у себя. Это ярлык группы
+в Пульте (решение владельца #12715). Ручной настройки ярлыков нет: новый аккаунт
+появляется сам с первым самоотчётом.
+
+`office_report` пишет последний снимок в `office_executors` (`plan`, `account_label`,
+`account_provider`, `model`, `hardware`, `limits`, `limits_source`, `limits_measured_at`,
+`work`), а в `office_executor_reports` — полный снимок паспорта после применения
+отчёта (не дельту). Частичный отчёт, например только лимиты, пишется вместе с уже
+известными моделью, тарифом, аккаунтом и железом, поэтому каждая строка журнала
+самодостаточна и история не собирается сложением строк. Строки старше 14 дней удаляются
+при записи следующего отчёта того же исполнителя. Лимиты у Claude Code берутся из
+`get_usage`: `plan.windows[]` как `{window: label, percent_used: percentUsed,
+resets_at: resetsAt, measured_at}`, `limits_source=get_usage`. Если данных нет,
+передаётся `limits=null` и `limits_source=unknown`. Пустое поле профиля не стирает
+прежнее значение. Аккаунт — пара (провайдер, email) и меняется только целиком.
+Модель только заявлена сессией. На статус, готовность и
+маршрутизацию паспорт не влияет.
+
+`/console/api/overview` отдаёт паспорт в `registrations[].passport` (только для
+текущей эпохи). Стол группирует исполнителей по `account_key` = провайдер + email:
+один email у Anthropic и OpenAI даёт две группы со своими лимитами, название группы —
+email и провайдер. Без паспорта группа строится по подтверждённой учётке. В шапке группы показаны тариф и окна лимитов с временем
+сброса по самому свежему замеру. Если у сессий одного аккаунта время сброса окна
+расходится больше чем на минуту, окно подсвечено. Клиенты v1 и v2 работают как
+раньше, паспорт у них пустой. Тесты: `tests/unit/test_office_passport.py`.
+
+#### Контракт регистрации v3
+
+Решение владельца (#13076 → #13143, дословно «3 да» на вопрос «Агентам с пустой
+анкетой (без модели и аккаунта) задачи не давать — да или нет?»): исполнитель v3 без
+заявленной модели и аккаунта не становится `ready` и не получает назначений, пока
+паспорт не заполнен. Для v3 `ready` = засчитанная проба текущей эпохи + полный паспорт.
+
+| Поле `office_hello` v3 / `office_report` | Для `ready` | Если не передано |
+|---|---|---|
+| `account` (= принципал) | обязательно, как в v2 | отказ `executor account unavailable`, как в v2 |
+| `runtime`, `machine` | обязательны, как в v1/v2 | схема MCP не примет вызов, как раньше |
+| `model.declared` | **обязательно** | регистрация принята, `passport_complete=false`; `office_wait` не выдаёт проб и оферов (`passport_incomplete=true`), статус `enrolling`, маршрутизатор исполнителя не видит |
+| `provider_account.label` (email) | **обязательно** | то же, что без модели |
+| `provider_account.provider` | не нужно | группа на столе `unknown:email` |
+| `plan`, `model.effort` | не нужно | на столе нет строки |
+| `hardware{name,os,cpu,ram_gb,gpu,npu}` | не нужно | строки «Железо» нет |
+| `limits` | не нужно | `limits=null`, `limits_source=unknown`, строк лимитов нет, замером это не считается |
+
+Неполный v3 дополняет паспорт через `office_report` (или новый `office_hello` v3), и
+следующий `office_wait` выдаёт пробу как обычно. Если `ready` исполнитель того же
+экземпляра присылает v3 с неполным паспортом, он снимается из `ready` (`enrolling`), а
+открытая проба не засчитывается (`passport incomplete`). Версию берём из последнего
+события `hello`/`reconnect` (`registration_version` у v3).
+
+v1 и v2 не меняются: тот же ответ `office_hello` и `office_wait` (новые ключи
+`passport_complete` и `passport_incomplete` есть только у v3), то же событие `hello` в
+`office_executor_events`, колонки паспорта пустые, проба делает их `ready`, как на
+master. Откат с v2/v3 на v1 у того же экземпляра по-прежнему отклоняется
+(`executor registration downgrade`).
+
+Тесты: `tests/unit/test_office_passport_gate.py` (пустой v3 без проб и назначений,
+полный v3 в маршрутизации, дозаполнение через `office_report`, снятие из `ready`,
+v1/v2 как на master), `test_v1_and_v2_clients_unchanged`,
+`test_v3_empty_passport_is_accepted_but_incomplete`.
+
+Код паспорта (готовность): `passport_complete`, `passport_missing`, `hold_not_ready` в
+`passport.py`; `registration_version` в `registry_repo.py`.
+
+Код паспорта:
+- `vera_shared/office/registry/passport.py`: `Profile`, `UsageReport`, `apply_profile`,
+  `office_report`.
+- SQL: `add_report` и `prune_reports` в `registry_repo.py`.
+- Модель журнала: `OfficeExecutorReportRow`.
+- Типы MCP: `vera_mcp/office_passport_types.py` (`Hardware`, `ModelClaim`,
+  `AccountClaim`, `LimitWindow`, `WorkItem`, `profile_of`, `limits_of`).
+- Показ в Пульте: `dashboard/console/passport_view.py` (`passport_view` →
+  `PassportView` с `LimitView`) и `static/js/shell/accounts.js`.
 
 Сначала обновляется сервер. Уже установленные клиенты без версии продолжают
 работать по протоколу 1. Их заявления об учётке остаются неподтверждёнными.

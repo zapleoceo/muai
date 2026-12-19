@@ -7,6 +7,7 @@ import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { when } from "../format.js";
 import { homeView } from "../views/home.js";
+import { accountHeader, accountOf } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
@@ -55,14 +56,15 @@ function executorGroups(entries, generatedAt, openExecutor) {
   const now = generatedAt ? stamp(generatedAt) : new Date();
   const groups = new Map();
   for (const r of entries) {
-    const key = r.account ? "account:" + r.account : "unverified";
-    if (!groups.has(key)) groups.set(key, {account:r.account, members:[]});
+    const account = accountOf(r);
+    const key = account ? "account:" + account.key : "unverified";
+    if (!groups.has(key)) groups.set(key, {account, members:[]});
     groups.get(key).members.push(r);
   }
   const sorted = [...groups.entries()].sort(([,a],[,b]) =>
-    Number(!a.account) - Number(!b.account) || (a.account || "").localeCompare(b.account || "", "ru"));
+    Number(!a.account) - Number(!b.account) || (a.account?.key || "").localeCompare(b.account?.key || "", "ru"));
   return sorted.map(([key, {account, members}]) => h("section", {class:"desk-account", "data-key":key},
-    h("h3", {}, account || "Аккаунт не подтверждён"),
+    ...accountHeader(account, members),
     ...members.sort((a,b) => Number(online(b, now)) - Number(online(a, now))
       || a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
@@ -125,7 +127,7 @@ export function widgets(ctx, open) {
   function roster(data) {
     const entries = data.registrations || [];
     const now = data.generated_at ? stamp(data.generated_at) : new Date();
-    const ready = entries.filter(r => r.account && online(r, now)).length;
+    const ready = entries.filter(r => accountOf(r) && online(r, now)).length;
     people.set(String(ready), "На связи · из " + entries.length + " регистраций");
     const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Нет регистраций")], true);

@@ -28,6 +28,22 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 
 
+@router.get("/rules")
+async def get_rules() -> dict:
+    from dashboard.console.inbox.dispatch import owner_rules
+    return {"text": await owner_rules()}
+
+
+@router.put("/rules", dependencies=[Depends(actions.require_same_origin)])
+async def put_rules(body: dict) -> dict:
+    from dashboard.console.inbox.dispatch import set_owner_rules
+    text = body.get("text")
+    if not isinstance(text, str) or len(text) > 2000:
+        raise HTTPException(422, "Нужен текст правил до 2000 символов")
+    await set_owner_rules(text)
+    return {"text": text.strip()}
+
+
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])
 async def create(event_id: int) -> dict:
     from dashboard.console.inbox.dispatch import enqueue

@@ -246,7 +246,7 @@ async def _checks(conn, monkeypatch):
         assert kw["interactive"] is True
         assert kw["free_only"] is True
         calls.append(data["inputs"][0]["id"])
-        return json.dumps({"items": [{"id": calls[-1], "route": "memory", "save": True}]}), {}
+        return json.dumps({"items": [{"id": calls[-1], "action": "memory", "save": True}]}), {}
 
     with monkeypatch.context() as mp:
         mp.setattr(dispatch, "decide", _DECIDE)

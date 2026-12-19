@@ -15,6 +15,12 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.office.ports.executor import ExecutorStatus, QuotaState, SelfStatus
 from vera_shared.office.registry import registry_repo as repo
+from vera_shared.office.registry.passport import (
+    Profile,
+    apply_profile,
+    hold_not_ready,
+    passport_complete,
+)
 from vera_shared.office.registry.readiness import reconnect, self_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive, naive_at, readiness_of, store_readiness
@@ -33,6 +39,7 @@ class HelloClaim:
     projects_available: tuple[str, ...]
     max_parallel: int = 1
     registration_version: int = 1
+    profile: Profile | None = None
 
 
 def _now() -> datetime:
@@ -42,9 +49,9 @@ def _now() -> datetime:
 async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict[str, Any]:
     # Проверяем по имени из аутентифицированного соединения. Логины,
     # произвольные алиасы и соответствия из самой заявки не принимаются.
-    if claim.registration_version not in (1, 2):
+    if claim.registration_version not in (1, 2, 3):
         raise ValueError("unsupported registration version")
-    checked = claim.registration_version == 2
+    checked = claim.registration_version >= 2
     if checked and (claim.account != principal or principal == "unknown"
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", principal)):
         raise ValueError("executor account unavailable")
@@ -70,13 +77,25 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         row.runtime, row.machine, row.account = claim.runtime, claim.machine, claim.account
         row.projects_available, row.max_parallel = projects, claim.max_parallel
         row.tier, row.last_seen_at = tier_of(principal), naive_at(now)
+        complete = None
+        if claim.registration_version >= 3:
+            apply_profile(row, claim.profile or Profile())
+            complete = passport_complete(row)
+            if not complete:
+                hold_not_ready(row)
         await s.flush()
-        repo.add_event(s, row.executor_id, kind, naive_at(now),
-                       {"epoch": ident.epoch, "runtime": claim.runtime,
-                        "claimed_projects": projects, "account_checked": checked})
+        data = {"epoch": ident.epoch, "runtime": claim.runtime,
+                "claimed_projects": projects, "account_checked": checked}
+        if claim.registration_version >= 3:
+            # v1/v2 пишут событие ровно как до A1; версию отмечаем только у v3.
+            data["registration_version"] = claim.registration_version
+        repo.add_event(s, row.executor_id, kind, naive_at(now), data)
         out = {"executor_id": row.executor_id, "epoch": row.epoch, "status": row.status,
                "tier": row.tier, "capabilities": [], "ready_ttl_s": READY_TTL_S,
                "projects_verified": [], "account_checked": checked}
+        if complete is not None:
+            # Только v3: ответ v1/v2 остаётся как на master.
+            out["passport_complete"] = complete
         await s.commit()
     return out
 

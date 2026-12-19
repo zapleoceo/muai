@@ -2,6 +2,7 @@
 import { details } from "../../studio/agent-data.js";
 import { bars } from "../charts.js";
 import { agentColor, agentName } from "../ui.js";
+import { passportFacts } from "../shell/accounts.js";
 import { box, button, h, icon, modal, span, stamp, sub } from "../../studio/ui.js";
 
 export function placement(session) {
@@ -89,7 +90,8 @@ export function registrationPassport(r) {
         ["Окружение", r.runtime], ["Устройство или облако", r.machine],
         ["Модель", model || "Модель не сообщена"], ["Ответила фактически", served || "Нет данных"],
         ["Остаток квоты провайдера", "Нет данных"],
-        ...(reports[r.quota_report] ? [["Самоотчёт о квоте", reports[r.quota_report]]] : [])]),
+        ...(reports[r.quota_report] ? [["Самоотчёт о квоте", reports[r.quota_report]]] : []),
+        ...passportFacts(r)]),
       h("h3", {}, "Проекты"),
       facts([["Заявлены сессией", r.claimed_projects.join(", ") || "Нет заявок"],
         ["Доступ подтверждён", r.verified_projects.join(", ") || "Нет подтверждения"]]),

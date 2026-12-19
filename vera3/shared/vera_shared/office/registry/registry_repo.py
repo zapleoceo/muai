@@ -5,11 +5,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_registry import (
     OfficeExecutorEventRow,
+    OfficeExecutorReportRow,
     OfficeExecutorRow,
     OfficeProbeRow,
 )
@@ -27,6 +28,15 @@ def add_event(s: AsyncSession, executor_id: str, kind: str, at: datetime,
     s.add(OfficeExecutorEventRow(executor_id=executor_id, kind=kind, at=at, data=data or {}))
 
 
+def add_report(s: AsyncSession, executor_id: str, at: datetime, body: dict[str, Any]) -> None:
+    s.add(OfficeExecutorReportRow(executor_id=executor_id, at=at, body=body))
+
+
+async def prune_reports(s: AsyncSession, executor_id: str, before: datetime) -> None:
+    await s.execute(delete(OfficeExecutorReportRow).where(
+        OfficeExecutorReportRow.executor_id == executor_id, OfficeExecutorReportRow.at < before))
+
+
 async def checked_registration(s: AsyncSession, executor_id: str) -> bool:
     """Для уже обновлённого экземпляра не разрешаем откат к неподтверждённой заявке."""
     event = OfficeExecutorEventRow
@@ -34,6 +44,15 @@ async def checked_registration(s: AsyncSession, executor_id: str) -> bool:
         event.executor_id == executor_id, event.kind.in_(("hello", "reconnect"))
     ).order_by(event.id.desc()).limit(1))
     return (data or {}).get("account_checked") is True
+
+
+async def registration_version(s: AsyncSession, executor_id: str) -> int:
+    """Версия последнего hello/reconnect: 3 пишется явно, v1/v2 — по account_checked."""
+    event = OfficeExecutorEventRow
+    data = await s.scalar(select(event.data).where(
+        event.executor_id == executor_id, event.kind.in_(("hello", "reconnect"))
+    ).order_by(event.id.desc()).limit(1)) or {}
+    return int(data.get("registration_version") or (2 if data.get("account_checked") else 1))
 
 
 async def probe_for_update(s: AsyncSession, probe_id: str) -> OfficeProbeRow | None:
