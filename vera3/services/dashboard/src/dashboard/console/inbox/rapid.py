@@ -317,6 +317,8 @@ async def process_event(ticket: Row) -> None:
     except Exception as exc:
         result = _fallback(row)
         result["_failure"] = type(exc).__name__
-    await security.annotate(row, result)
+    # Срок решения 15 с общий: пометка тратит только остаток после разбора.
+    left = 15 - (utc_naive_now() - row["received_at"]).total_seconds()
+    await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
     await _commit(ticket, row, result)

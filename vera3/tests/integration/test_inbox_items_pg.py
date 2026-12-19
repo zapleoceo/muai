@@ -187,9 +187,9 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
 
         await conn.execute(_sql("092_owner_actions.sql"))
         await conn.execute(_sql("092_owner_actions.sql"))
-        await put(str(e2), marked)
-        await put(str(e1), marked)
+        # Письма, помеченные до накатки, пересчитаны самой миграцией (без повторной записи документа).
         assert await state(str(e1)) == ("security", "security_alert", None)
+        await put(str(e2), marked)
         assert await state(str(e2)) == ("security", "security_alert", None)
         await put("plain", '{"decision": "memory", "reaction": "memory"}')
 
@@ -212,8 +212,15 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
         await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
         await conn.execute("INSERT INTO owner_actions (system, account, action, source) "
                            "VALUES ('okx','a','login_new_device','duet')")
-        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))   # второй откат дописывает
+        # Нумерация продолжается за сохранённым журналом: новый id больше старых, откат не упирается в дубль.
+        fresh = await conn.fetchval("SELECT id FROM owner_actions WHERE system='okx'")
+        assert fresh > action
+        # Пересекающийся id (записанный вручную) не ломает откат и не затирает сохранённую запись.
+        await conn.execute("INSERT INTO owner_actions (id, system, account, action, source) "
+                           "VALUES ($1, 'binance', 'z', 'login_new_device', 'dot')", action)
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
         assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 2
+        assert await conn.fetchval("SELECT system FROM owner_actions_092_saved WHERE id=$1", action) == "bybit"
         await conn.execute(_sql("092_owner_actions.sql"))           # и снова накат: индекс и счётчик на месте
         assert await conn.fetchval("SELECT count(*) FROM pg_indexes WHERE tablename='owner_actions' "
                                    "AND indexname='ix_owner_actions_match'") == 1

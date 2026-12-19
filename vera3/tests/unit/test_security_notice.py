@@ -86,6 +86,19 @@ async def test_annotate_is_bounded_by_its_own_budget(sqlite_db, monkeypatch):
     assert result["security"]["hint"] is None
 
 
+async def test_annotate_spends_only_the_remaining_sla_budget(sqlite_db, monkeypatch):
+    import asyncio
+    seen = []
+    async def slow(**kw):
+        await asyncio.sleep(3)
+    monkeypatch.setattr(oa, "hint_for", slow)
+    real = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda delay: (seen.append(delay), real(delay))[1])
+    result = {"route": "ops"}
+    await security.annotate(mail(), result, budget=0.1)           # от срока осталось 0,1 с
+    assert seen and seen[0] <= 0.1 and result["security"]["hint"] is None
+
+
 async def test_pending_item_keeps_its_mark_when_the_dispatcher_decides(sqlite_db):
     mark = {"system": "bybit", "account": "main@mail.com", "action": "api_settings_changed",
             "params": {}, "hint": None}

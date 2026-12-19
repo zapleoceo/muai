@@ -32,6 +32,18 @@ CREATE TABLE IF NOT EXISTS owner_actions (
 
 CREATE INDEX IF NOT EXISTS ix_owner_actions_match ON owner_actions (system, account, action, at DESC);
 
+-- После отката и повторного наката нумерация продолжается за сохранённым журналом
+-- (owner_actions_092_saved), иначе повторный откат упрётся в одинаковые id.
+DO $$
+DECLARE top bigint;
+BEGIN
+    IF to_regclass('public.owner_actions_092_saved') IS NOT NULL THEN
+        SELECT GREATEST(COALESCE((SELECT max(id) FROM owner_actions_092_saved), 0),
+                        COALESCE((SELECT max(id) FROM owner_actions), 0), 1) INTO top;
+        PERFORM setval(pg_get_serial_sequence('owner_actions', 'id'), top);
+    END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION inbox_items_derive(item_id bigint) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -95,5 +107,8 @@ BEGIN
         updated_at = clock_timestamp() AT TIME ZONE 'UTC'
     WHERE id = item_id;
 END $$;
+
+-- Письма, помеченные кодом до накатки 092, получают kind=security / reaction=security_alert.
+SELECT inbox_items_derive(id) FROM inbox_items WHERE jsonb_typeof(kv_receipt->'security') = 'object';
 
 COMMIT;

@@ -67,24 +67,27 @@ def notice(row: Row) -> Notice | None:
 HINT_SECONDS = 1.5
 
 
-async def annotate(row: Row, result: Row) -> None:
-    """Добавить к результату разбора пометку security; маршрут и решение остаются как были."""
+async def annotate(row: Row, result: Row, budget: float = HINT_SECONDS) -> None:
+    """Добавить к результату разбора пометку security; маршрут и решение остаются как были.
+
+    `budget` — сколько секунд из общего срока решения можно потратить на журнал и документ.
+    """
     found = notice(row)
     if not found:
         return
-    hint = None
+    mark = {"system": found.system, "account": found.account, "action": found.action,
+            "params": found.params, "hint": None}
     try:
-        async with asyncio.timeout(HINT_SECONDS):
-            hint = await owner_actions.hint_for(
-                event_id=int(row["id"]), system=found.system, account=found.account, action=found.action,
-                params=found.params, received_at=row.get("received_at") or row["at"])
+        async with asyncio.timeout(max(0.05, min(budget, HINT_SECONDS))):
+            mark["hint"] = await owner_actions.hint_for(
+                event_id=int(row["id"]), system=found.system, account=found.account,
+                action=found.action, params=found.params,
+                received_at=row.get("received_at") or row["at"])
+            # Повторный разбор уже закрытого владельцем письма не возвращает тревогу.
+            previous = await st.find(repo.RECEIPT, str(row["id"]))
+            if isinstance((previous or {}).get("security"), dict) and previous["security"].get("expected"):
+                mark["expected"] = True
     except Exception:
         # Журнал не развёрнут (092), недоступен или медлит: пометка без подсказки, разбор не страдает.
         log.warning("owner_actions hint skipped", exc_info=True)
-    mark = {"system": found.system, "account": found.account, "action": found.action,
-            "params": found.params, "hint": hint}
-    # Повторный разбор уже закрытого владельцем письма не возвращает тревогу.
-    previous = await st.find(repo.RECEIPT, str(row["id"]))
-    if isinstance((previous or {}).get("security"), dict) and previous["security"].get("expected"):
-        mark["expected"] = True
     result["security"] = mark

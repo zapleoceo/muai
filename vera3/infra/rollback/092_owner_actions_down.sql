@@ -70,7 +70,7 @@ BEGIN
             ALTER TABLE owner_actions RENAME TO owner_actions_092_saved;
             ALTER INDEX IF EXISTS ix_owner_actions_match RENAME TO ix_owner_actions_092_saved;
         ELSE
-            INSERT INTO owner_actions_092_saved SELECT * FROM owner_actions;
+            INSERT INTO owner_actions_092_saved SELECT * FROM owner_actions ON CONFLICT (id) DO NOTHING;
             DROP TABLE owner_actions;
         END IF;
     END IF;
