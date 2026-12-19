@@ -36,9 +36,17 @@ def _url() -> str:
     return url
 
 
+async def _copies(conn: asyncpg.Connection, table: str) -> list[str]:
+    return [r["relname"] for r in await conn.fetch(
+        "SELECT relname FROM pg_class WHERE relkind = 'r' AND relname LIKE $1 "
+        "AND pg_table_is_visible(oid) ORDER BY relname", f"{table}_rb%")]
+
+
 async def _drop(conn: asyncpg.Connection) -> None:
     for table in TABLES:
-        await conn.execute(f"DROP TABLE IF EXISTS {table}, {table}_rb104 CASCADE")
+        for copy in await _copies(conn, table):
+            await conn.execute(f'DROP TABLE IF EXISTS "{copy}" CASCADE')
+        await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
     await conn.execute("DELETE FROM schema_migrations WHERE version = '104_hub_source_stats'")
 
 
@@ -68,10 +76,17 @@ async def test_104_counts_once_per_run_and_rolls_back_without_loss():
         assert await helps_with("dispatcher") == {}
 
         await conn.execute(_rollback())
-        assert await conn.fetchval("SELECT count(*) FROM hub_source_stats_rb104") == 1
-        assert await conn.fetchval("SELECT count(*) FROM hub_source_reports_rb104") == 2
+        [stats] = await _copies(conn, "hub_source_stats")
+        [reports] = await _copies(conn, "hub_source_reports")
+        assert await conn.fetchval(f'SELECT count(*) FROM "{stats}"') == 1
+        assert await conn.fetchval(f'SELECT count(*) FROM "{reports}"') == 2
         await conn.execute(_sql(MIGRATION))
         assert await conn.fetchval("SELECT count(*) FROM hub_source_stats") == 0
+        await report_useful("finance", "run-2", marks)
+        await conn.execute(_rollback())
+        assert len(await _copies(conn, "hub_source_stats")) == 2, "второй откат не теряет первый"
+        assert len(await _copies(conn, "hub_source_reports")) == 2
+        await conn.execute(_sql(MIGRATION))
     finally:
         await _drop(conn)
         await conn.close()

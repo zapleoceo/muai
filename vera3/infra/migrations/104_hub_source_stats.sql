@@ -42,7 +42,7 @@ ON CONFLICT (version) DO NOTHING;
 
 COMMIT;
 
--- Откат без потери данных: таблицы переименовываются, а не удаляются; код с выключенным
--- HUB_SOURCE_STATS их не читает. Повторное применение 104 после отката создаёт пустые таблицы,
--- прежние данные остаются в *_rb104.
--- Rollback: BEGIN; ALTER TABLE hub_source_stats RENAME TO hub_source_stats_rb104; ALTER INDEX hub_source_stats_pkey RENAME TO hub_source_stats_rb104_pkey; ALTER INDEX ix_hub_source_stats_helps RENAME TO ix_hub_source_stats_helps_rb104; ALTER TABLE hub_source_reports RENAME TO hub_source_reports_rb104; ALTER INDEX hub_source_reports_pkey RENAME TO hub_source_reports_rb104_pkey; DELETE FROM schema_migrations WHERE version = '104_hub_source_stats'; COMMIT;
+-- Откат без потери данных: таблицы переименовываются с меткой времени отката, а не удаляются;
+-- код с выключенным HUB_SOURCE_STATS их не читает. Метка делает имена уникальными: откат после
+-- повторного применения 104 не сталкивается с копиями прошлого отката (hub_source_*_rb<время>).
+-- Rollback: BEGIN; DO $rb$ DECLARE s text := to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS'); BEGIN EXECUTE format('ALTER TABLE hub_source_stats RENAME TO %I', 'hub_source_stats_rb' || s); EXECUTE format('ALTER INDEX hub_source_stats_pkey RENAME TO %I', 'hub_source_stats_rb' || s || '_pkey'); EXECUTE format('ALTER INDEX ix_hub_source_stats_helps RENAME TO %I', 'ix_hub_source_stats_rb' || s); EXECUTE format('ALTER TABLE hub_source_reports RENAME TO %I', 'hub_source_reports_rb' || s); EXECUTE format('ALTER INDEX hub_source_reports_pkey RENAME TO %I', 'hub_source_reports_rb' || s || '_pkey'); END $rb$; DELETE FROM schema_migrations WHERE version = '104_hub_source_stats'; COMMIT;
