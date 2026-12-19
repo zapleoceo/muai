@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -23,7 +23,9 @@ from dashboard.tasks_service import (
     owner_close_question,
     owner_move,
     owner_pause,
+    owner_recover,
     owner_resolve_wait,
+    owner_start,
     submit_answer,
 )
 
@@ -65,6 +67,23 @@ class AnswerBody(BaseModel):
 class CloseQuestionBody(ReasonBody):
     qid: int = Field(ge=1, le=2**31 - 1)
     expected_fencing_token: int = Field(ge=0, le=2**62)
+
+
+class RecoverBody(BaseModel):
+    expected_fencing_token: int = Field(ge=0, le=2**62)
+    stop_source: str = Field(min_length=1, max_length=2000)
+    effects: str = Field(min_length=1, max_length=2000)
+    residual_risk_ack: bool = False
+    run_ref: str | None = Field(default=None, max_length=500)
+    stop_ref: str | None = Field(default=None, max_length=500)
+
+
+class StartBody(BaseModel):
+    expected_fencing_token: int = Field(ge=0, le=2**62)
+    status: Literal["keep", "open"] = "keep"
+    clear_wait: bool = False
+    auto_pickup: Literal["keep", "on", "off"] = "keep"
+    reason: str | None = Field(default=None, max_length=2000)
 
 
 class GuardBody(ReasonBody):
@@ -113,6 +132,23 @@ async def task_action(room: str, task_id: str, action: str, body: ReasonBody) ->
     if action not in calls:
         raise HTTPException(404, "unknown action")
     return await _run(calls[action])
+
+
+@router.post("/tasks/{room}/{task_id}/recover", dependencies=TASK_WRITE)
+async def recover(room: str, task_id: str, body: RecoverBody) -> dict[str, bool]:
+    """Снять зависшую аренду: тот же `recovery.recover`, что был у `/tasks/.../recover`."""
+    return await _run(lambda: owner_recover(
+        room, task_id, body.expected_fencing_token, stop_source=body.stop_source,
+        effects=body.effects, residual_risk_ack=body.residual_risk_ack,
+        run_ref=body.run_ref, stop_ref=body.stop_ref))
+
+
+@router.post("/tasks/{room}/{task_id}/start", dependencies=TASK_WRITE)
+async def start(room: str, task_id: str, body: StartBody) -> dict[str, bool]:
+    """Вернуть задачу в работу после восстановления: `recovery.start`."""
+    return await _run(lambda: owner_start(
+        room, task_id, body.expected_fencing_token, status=body.status,
+        clear_wait=body.clear_wait, auto_pickup=body.auto_pickup, reason=body.reason))
 
 
 @router.post("/guards/{key}", dependencies=GUARD_WRITE)

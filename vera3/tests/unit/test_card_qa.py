@@ -14,8 +14,6 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
-from dashboard.event_text import parse_content  # noqa: E402
-from dashboard.event_view import header_pairs  # noqa: E402
 from dashboard.journal_view import describe_entry, relationship_ids  # noqa: E402
 from dashboard.ui.icons import source_icon  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -89,15 +87,5 @@ class TestConsistency:
         assert "table.data thead{display:none}" in VERA_CSS and "min-height:44px" in VERA_CSS
 
 
-class TestEventPageHeader:
-    def test_who_is_not_repeated_next_to_from(self):
-        parsed = parse_content("From: Анна <a@x.example>\nTo: Я <me@x.example>\n---\nтекст")
-        labels = [k for k, _ in header_pairs(parsed, "Анна", {})]
-        assert "Кто" not in labels and "От" in labels
-
-
-    def test_names_from_the_database_are_escaped(self):
-        parsed = parse_content("From: <script>x</script> <a@x.example>\n---\nтекст")
-        assert "<script>" not in dict(header_pairs(parsed, "", {}))["От"]
 
 

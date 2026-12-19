@@ -223,3 +223,60 @@ async def test_owner_closes_obsolete_question_without_answer(sqlite_db):
         q = next(q for q in card["questions"] if q["qid"] == qid)
         assert q["status"] == "withdrawn" and not q["answers"]
         assert len([e for e in card["events"] if e["kind"] == "question_closed"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_owner_recovers_and_starts_a_task_through_the_console(sqlite_db, monkeypatch):
+    """R3: кнопки `recover` и `start` старой страницы живут в пульте и зовут те же функции."""
+    from unittest.mock import AsyncMock
+
+    from dashboard.console import actions
+
+    await seed_tasks()
+    recover, start = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(actions, "owner_recover", recover)
+    monkeypatch.setattr(actions, "owner_start", start)
+    rec = {"expected_fencing_token": 1, "stop_source": "run stopped", "effects": "none",
+           "residual_risk_ack": True, "run_ref": "run-1"}
+    async with client(console_app()) as c:
+        assert (await c.post(f"{CARD}/recover", json=rec)).json() == {"ok": True}
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 2, "status": "open",
+                                                    "clear_wait": True, "auto_pickup": "on",
+                                                    "reason": "go"})).json() == {"ok": True}
+    recover.assert_awaited_once_with("main", "T-held", 1, stop_source="run stopped", effects="none",
+                                     residual_risk_ack=True, run_ref="run-1", stop_ref=None)
+    start.assert_awaited_once_with("main", "T-held", 2, status="open", clear_wait=True,
+                                   auto_pickup="on", reason="go")
+
+
+@pytest.mark.asyncio
+async def test_recover_and_start_are_validated_owner_only_and_same_origin(sqlite_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from dashboard.console import actions
+    from vera_shared.room.tasks import StaleLease, TaskNotFound
+
+    await seed_tasks()
+    recover, start = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(actions, "owner_recover", recover)
+    monkeypatch.setattr(actions, "owner_start", start)
+    rec = {"expected_fencing_token": 1, "stop_source": "s", "effects": "e"}
+    async with client(console_app()) as c:
+        assert (await c.post(f"{CARD}/recover", json={"effects": "e"})).status_code == 422
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 1,
+                                                    "status": "done"})).status_code == 422
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 1,
+                                                    "auto_pickup": "x"})).status_code == 422
+        for url, body in ((f"{CARD}/recover", rec), (f"{CARD}/start", {"expected_fencing_token": 1})):
+            assert (await c.post(url, json=body,
+                                 headers={"origin": "https://evil.example"})).status_code == 403
+        recover.side_effect = StaleLease("устарел токен")
+        assert (await c.post(f"{CARD}/recover", json=rec)).status_code == 409
+        start.side_effect = TaskNotFound("main", "T-held")
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 1})).status_code == 404
+        start.side_effect = ValueError("unresolved_question")
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 1})).status_code == 422
+        assert (await c.post("/console/api/tasks/main/nope/recover", json=rec)).status_code == 404
+    async with client(console_app(), signed_in=False) as c:
+        assert (await c.post(f"{CARD}/recover", json=rec)).status_code == 401
+        assert (await c.post(f"{CARD}/start", json={"expected_fencing_token": 1})).status_code == 401
