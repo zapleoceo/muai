@@ -19,7 +19,7 @@ def test_new_records_keep_old_name_until_switch_both_deliverable():
 def test_switch_by_setting_and_unknown_value_falls_back(monkeypatch):
     for value, expected in (("Server_Dispatcher", "Server_Dispatcher"), ("evil", "Acer_Dispatcher")):
         monkeypatch.setenv("DISPATCHER_NAME", value)
-        assert importlib.reload(names).DISPATCHER == expected
+        assert expected == importlib.reload(names).DISPATCHER
     monkeypatch.delenv("DISPATCHER_NAME")
     assert importlib.reload(names).DISPATCHER == "Acer_Dispatcher"
 
