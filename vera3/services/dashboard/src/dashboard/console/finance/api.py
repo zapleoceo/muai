@@ -45,6 +45,16 @@ async def get_balances(month: Month = "") -> dict:
     return await balances.read(month)
 
 
+@router.post("/balances/color", dependencies=[Depends(actions.require_same_origin)])
+async def color_account(change: balances.Color) -> dict:
+    return await balances.save(change)
+
+
+@router.post("/balances/shown", dependencies=[Depends(actions.require_same_origin)])
+async def show_account(change: balances.Shown) -> dict:
+    return await balances.save(change)
+
+
 @router.post("/balances/selection", dependencies=[Depends(actions.require_same_origin)])
 async def select_accounts(change: balances.Selection) -> dict:
     return await balances.save(change)

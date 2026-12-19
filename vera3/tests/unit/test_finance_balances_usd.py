@@ -1,0 +1,66 @@
+"""Общий вид остатков в USD и цвета счетов."""
+from datetime import date
+
+import pytest
+from dashboard.console.finance import balances, balances_usd, ledger
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 2))
+
+
+def rate(code, value, gap=False):
+    return {"base": code, "quote": "USD", "rate": value, "source": "monobank", "quoted_at": "2026-01-02T00:00:00Z",
+            "stale": False, "approximate": False, "gap": gap, "reason": "нет курса" if gap else None}
+
+
+def row(currency, amount, account="Карта"):
+    return {"kind": "opening", "day": "2026-01-01", "amount": amount, "currency": currency, "account": account}
+
+
+def report(config=()):
+    rows = [row("USD", "100"), row("UAH", "4000"), row("VND", "250000")]
+    return balances.timeline(rows, list(config), "2026-01")
+
+
+def test_combined_total_uses_today_rate_and_signs_source():
+    rates = {"USD": rate("USD", "1"), "UAH": rate("UAH", "0.025"), "VND": rate("VND", "0.00004")}
+    out = balances_usd.combine(report(), rates)
+    assert out["currency"] == "USD"
+    assert out["totals"] == ["210.00", "210.00"]
+    assert out["rates"]["UAH"]["source"] == "monobank" and out["gaps"] == []
+
+
+def test_missing_rate_breaks_line_without_substitution():
+    rates = {"USD": rate("USD", "1"), "UAH": rate("UAH", None, gap=True), "VND": rate("VND", "0.00004")}
+    out = balances_usd.combine(report(), rates)
+    assert out["totals"] == [None, None]
+    assert out["gaps"] == [{"currency": "UAH", "reason": "нет курса"}]
+
+
+def test_unselected_currency_is_not_needed():
+    cfg = [{"id": "UAH", "excluded": ["карта"]}]
+    rates = {"USD": rate("USD", "1"), "UAH": rate("UAH", None, gap=True), "VND": rate("VND", "0.00004")}
+    assert balances_usd.combine(report(cfg), rates)["totals"] == ["110.00", "110.00"]
+
+
+def test_color_is_part_of_timeline():
+    cfg = [{"id": "USD", "colors": {"карта": "#aabbcc"}}]
+    assert report(cfg)["currencies"]["USD"]["accounts"][0]["color"] == "#aabbcc"
+    assert report()["currencies"]["USD"]["accounts"][0]["color"] is None
+
+
+def test_color_must_be_hex():
+    with pytest.raises(ValueError):
+        balances.Color(month="2026-01", currency="USD", rev=0, account="Карта", color="red")
+
+
+def test_hidden_and_color_reach_lines():
+    cfg = [{"id": "USD", "colors": {"карта": "#aabbcc"}, "hidden": ["карта"]}]
+    account = balances.lines(report(cfg)["currencies"]["USD"])["accounts"][0]
+    assert (account["color"], account["hidden"], account["in_total"]) == ("#aabbcc", True, True)
+
+
+def test_shown_model():
+    assert balances.Shown(month="2026-01", currency="USD", rev=0, account="Карта", shown=False).shown is False

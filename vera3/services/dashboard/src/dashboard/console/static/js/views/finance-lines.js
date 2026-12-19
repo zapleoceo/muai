@@ -23,8 +23,12 @@ function svg(tag, props) {
 }
 
 /** Метка ряда: цвет и форма, чтобы линии различались и без цвета. */
-const mark = slot => h("i", {class:"fin-lines-mark", "data-slot":slot < 0 ? "total" : String(slot % SLOTS),
-  "data-shape":slot < 0 ? "line" : String(slot % SLOTS), "aria-hidden":"true"});
+const mark = (slot, color) => {
+  const el = h("i", {class:"fin-lines-mark", "data-slot":slot < 0 ? "total" : String(slot % SLOTS),
+    "data-shape":slot < 0 ? "line" : String(slot % SLOTS), "aria-hidden":"true"});
+  if (color) el.style.setProperty("--c", color);
+  return el;
+};
 
 function niceTicks(lo, hi) {
   if (lo === hi) return [lo];
@@ -48,15 +52,18 @@ function dateTicks(days) {
   return kept.map(([i, iso], k) => [i, monthName(iso, k === 0 || iso.slice(5, 7) === "01")]);
 }
 
-function chart(code, days, group) {
+function chart(code, days, group, ctx = {}) {
   const n = days.length;
   const x = i => n > 1 ? W*i/(n-1) : W/2;
   const series = [
-    ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.account, slot:i, runs:a.runs, inTotal:a.in_total}))
+    ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.account, slot:i, runs:a.runs, inTotal:a.in_total,
+      color:a.color, off:Boolean(a.hidden)}))
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
   ];
   const id = s => code+"\u0000"+s.key;
+  // Account visibility lives on the server (any browser); the total's switch is local.
+  const isOff = s => s.slot < 0 ? hidden.has(id(s)) : s.off;
   const valueAt = (s, d) => {
     for (const r of s.runs) if (d >= r.start && d < r.start + r.values.length) return [Number(r.values[d-r.start]), r.estimated];
     return null;
@@ -82,7 +89,7 @@ function chart(code, days, group) {
   }
 
   function draw() {
-    const shown = series.filter(s => !hidden.has(id(s)));
+    const shown = series.filter(s => !isOff(s));
     const values = shown.flatMap(s => s.runs.flatMap(r => r.values.map(Number)));
     let lo = Math.min(...values), hi = Math.max(...values);
     if (!values.length) lo = hi = 0;
@@ -102,10 +109,11 @@ function chart(code, days, group) {
           pts.unshift([x(r.start-1), y(Number(previous.values.at(-1)))]);
         const d = pts.map(([px, py], k) => (k ? "L" : "M")+px.toFixed(2)+" "+py.toFixed(2)).join(" ")+(pts.length === 1 ? " h.1" : "");
         graph.append(svg("path", {d, class:"fin-lines-path"+(r.estimated ? " estimated" : "")+(s.inTotal ? "" : " outside"),
-          "data-slot":s.slot < 0 ? "total" : String(s.slot % SLOTS), "vector-effect":"non-scaling-stroke"}));
+          "data-slot":s.slot < 0 ? "total" : String(s.slot % SLOTS), "vector-effect":"non-scaling-stroke",
+          ...(s.color ? {style:"--c:"+s.color} : {})}));
         previous = r;
       }
-      const dot = mark(s.slot);
+      const dot = mark(s.slot, s.color);
       dot.classList.add("fin-lines-dot");
       dots.push([s, dot]);
     }
@@ -128,7 +136,7 @@ function chart(code, days, group) {
           dot.style.left = x(current)/W*100+"%";
           dot.style.top = y(point[0])/H*100+"%";
         }
-        rows.push(h("div", {class:"fin-lines-row"+(s.slot < 0 ? " total" : "")}, mark(s.slot), h("span", {}, s.name),
+        rows.push(h("div", {class:"fin-lines-row"+(s.slot < 0 ? " total" : "")}, mark(s.slot, s.color), h("span", {}, s.name),
           h("strong", {}, point ? (point[1] ? "≈ " : "")+money.format(point[0]) : "—")));
       }
       tip.replaceChildren(h("b", {}, day(days[current])), ...rows);
@@ -140,7 +148,7 @@ function chart(code, days, group) {
         h("small", {}, day(days[current])));
       plot.setAttribute("aria-valuenow", String(current+1));
       plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? money.format(sum[0])+" "+code : "неизвестен"));
-      for (const item of legend.children) {
+      for (const item of legend.querySelectorAll(".fin-lines-key")) {
         const s = series[Number(item.dataset.index)];
         const point = valueAt(s, current);
         item.querySelector("strong").textContent = point ? compact.format(point[0]) : "—";
@@ -150,17 +158,44 @@ function chart(code, days, group) {
     move(current, !tip.hidden && tip.childNodes.length > 0);
   }
 
+  const error = h("div", {class:"fin-warning", role:"alert"});
+  const saving = async (path, body) => {
+    error.textContent = "";
+    try {
+      await ctx.finance("/balances/"+path, {month:ctx.month, currency:code, rev:group.rev || 0, ...body});
+    } catch (err) {
+      error.textContent = err.message;
+      return false;  // not saved: the caller restores the confirmed state
+    }
+    try { await ctx.reload(); } catch (err) { error.textContent = err.message; }
+    return true;
+  };
   legend.append(...series.map((s, i) => {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
-      "aria-pressed":String(!hidden.has(id(s))), title:s.inTotal ? s.name : s.name+" · вне итога"},
-    mark(s.slot), h("span", {}, s.name+(s.inTotal || s.slot < 0 ? "" : " ∉")), h("strong", {}));
-    button.onclick = () => {
-      if (hidden.has(id(s))) hidden.delete(id(s)); else hidden.add(id(s));
-      button.setAttribute("aria-pressed", String(!hidden.has(id(s))));
-      draw();
+      "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
+    mark(s.slot, s.color), h("span", {}, s.name+(s.inTotal || s.slot < 0 ? "" : " ∉")), h("strong", {}));
+    const sync = () => { button.setAttribute("aria-pressed", String(!isOff(s))); draw(); };
+    button.onclick = async () => {
+      if (s.slot < 0) {
+        if (hidden.has(id(s))) hidden.delete(id(s)); else hidden.add(id(s));
+      } else {
+        const before = s.off;
+        s.off = !before;
+        if (ctx.finance) {
+          sync();
+          if (!await saving("shown", {account:s.name, shown:!s.off})) { s.off = before; sync(); }
+          return;
+        }
+      }
+      sync();
     };
-    return button;
-  }));
+    if (s.slot < 0 || !ctx.finance) return button;
+    const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name,
+      value:s.color || getComputedStyle(document.documentElement).getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim().replace(/^(#[0-9a-f]{3})$/i, (m, c) => "#"+[...c.slice(1)].map(x => x+x).join("")) || "#209d8b"});
+    const was = pick.value;
+    pick.onchange = async () => { if (!await saving("color", {account:s.name, color:pick.value})) pick.value = was; };
+    return h("span", {class:"fin-lines-keywrap"}, button, pick);
+  }), error);
   const at = e => {
     const r = plot.getBoundingClientRect();
     return r.width ? Math.round((n-1)*(e.clientX-r.left)/r.width) : current;
@@ -183,9 +218,38 @@ function chart(code, days, group) {
 }
 
 let chosen = "";
+const USD = "Общий $";
+const rateFmt = new Intl.NumberFormat("ru-RU", {maximumSignificantDigits:6});
+const stamp = v => v ? v.slice(8, 10)+"."+v.slice(5, 7)+"."+v.slice(0, 4)+" "+v.slice(11, 16)+" UTC" : "";
 
-export function balanceLines(report) {
-  const {days = [], currencies = {}} = report?.balances || {};
+/** Runs of known values; a null day breaks the line, nothing is interpolated. */
+function runsOf(values) {
+  const runs = [];
+  values.forEach((v, i) => {
+    if (v == null) return;
+    const last = runs.at(-1);
+    if (last && last.start+last.values.length === i) last.values.push(v);
+    else runs.push({start:i, values:[v], estimated:false});
+  });
+  return runs;
+}
+
+/** Combined view: the same confirmed personal totals as the per-currency charts, in USD at today's rate. */
+function usdPanel(report, days) {
+  const usd = report.balances.usd;
+  const box = h("div", {class:"fin-lines-usd"});
+  const lines = Object.entries(usd.rates).map(([c, v]) => v.gap ? c+": "+v.reason :
+    c+" → USD "+rateFmt.format(v.rate)+" · "+v.source+" · "+stamp(v.quoted_at)+(v.stale ? " · курс не обновился" : "")+(v.approximate ? " · приблизительно" : ""));
+  box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals)}}),
+    h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
+    ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
+  if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},
+    "Нет курса: "+usd.gaps.map(g => g.currency).join(", ")+". Линия разорвана, суммы не подставлены."));
+  return box;
+}
+
+export function balanceLines(report, ctx = {}) {
+  const {days = [], currencies = {}, usd} = report?.balances || {};
   const codes = Object.keys(currencies).filter(code => currencies[code].lines &&
     [...currencies[code].lines.accounts.flatMap(a => a.runs), ...currencies[code].lines.total].length);
   const root = h("section", {class:"fin-card fin-lines", "aria-label":"Остатки счетов"});
@@ -193,14 +257,17 @@ export function balanceLines(report) {
     root.append(h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
-  if (!codes.includes(chosen)) chosen = codes[0];
-  // Currencies are never converted: one chart per currency, switched in place.
+  const names = usd && (usd.totals.some(v => v != null) || usd.gaps.length) ? [...codes, USD] : codes;
+  const context = {...ctx, month:(report.balances.today || "").slice(0, 7)};
+  if (!names.includes(chosen)) chosen = codes[0];
+  // Per-currency charts are never mixed; the combined USD view is a separate, labelled switch.
   const switcher = h("div", {class:"fin-lines-codes", role:"group", "aria-label":"Валюта графика"});
   const show = () => {
     for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.textContent === chosen));
-    root.replaceChildren(...(codes.length > 1 ? [switcher] : []), chart(chosen, days, currencies[chosen]));
+    root.replaceChildren(...(names.length > 1 ? [switcher] : []),
+      chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen], context));
   };
-  switcher.append(...codes.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
+  switcher.append(...names.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
   show();
   return root;
 }

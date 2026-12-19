@@ -29,6 +29,18 @@ class Selection(Change):
     excluded: list[Account]
 
 
+class Color(Change):
+    """Цвет счёта на графике; хранится на сервере, поэтому одинаков в любом браузере. null — вернуть цвет по умолчанию."""
+    account: Account
+    color: str | None = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class Shown(Change):
+    """Показан ли счёт на графике (отдельно от `excluded`: скрытый счёт остаётся в итоге)."""
+    account: Account
+    shown: bool
+
+
 class Snapshot(Change):
     account: Account
     day: date
@@ -95,7 +107,8 @@ def _runs(values: list[str | None], estimated: list[bool]) -> list[dict]:
 
 def lines(group: dict) -> dict:
     """Line series of one currency: one per account plus the personal total of included accounts."""
-    accounts = [{"account": a["account"], "in_total": not a["excluded"], "runs": _runs(a["values"], a["estimated"])}
+    accounts = [{"account": a["account"], "in_total": not a["excluded"], "color": a.get("color"),
+                 "hidden": a.get("hidden", False), "runs": _runs(a["values"], a["estimated"])}
                 for a in group["accounts"]]
     totals = group["totals"]
     return {"accounts": accounts, "total": _runs(totals, [False] * len(totals))}
@@ -149,7 +162,13 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
     for cur in sorted(docs.keys() | groups.keys()):
         config = docs.get(cur, {})
         excluded = set(config.get("excluded", []))
-        accounts = [a.series(days, key in excluded, confirmed) for key, a in sorted(groups[cur].items())]
+        colors = config.get("colors", {})
+        accounts = []
+        for key, a in sorted(groups[cur].items()):
+            item = a.series(days, key in excluded, confirmed)
+            item["color"] = colors.get(key)
+            item["hidden"] = key in set(config.get("hidden", []))
+            accounts.append(item)
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
                            "totals": [_total(accounts, i) for i in range(len(days))]}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
@@ -160,13 +179,26 @@ async def read(month: str) -> dict:
     return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
 
 
-async def save(change: Selection | Snapshot) -> dict:
+async def save(change: Selection | Snapshot | Color | Shown) -> dict:
     async with st.atomic():
         state = await st.find(STORE, change.currency) or {}
-        if state.get("rev", 0) != change.rev:
+        style = isinstance(change, Color | Shown)  # оформление графика не конфликтует с остатками: версия не нужна
+        if not style and state.get("rev", 0) != change.rev:
             raise HTTPException(409, "Остатки изменились. Обновите страницу")
         start, end = ledger.period(change.month)
-        if isinstance(change, Snapshot):
+        if isinstance(change, Color | Shown):
+            # Оформление графика: имя счёта не обязано быть в выбранном месяце (график охватывает всю историю).
+            key = change.account.casefold()
+            if isinstance(change, Color):
+                colors = dict(state.get("colors", {}))
+                if change.color:
+                    colors[key] = change.color.lower()
+                else:
+                    colors.pop(key, None)
+                state["colors"] = colors
+            else:
+                state["hidden"] = sorted(set(state.get("hidden", [])) - {key} | (set() if change.shown else {key}))
+        elif isinstance(change, Snapshot):
             if not start <= change.day < end or change.day > ledger.today():
                 raise HTTPException(422, "Укажите прошедший или текущий день выбранного месяца")
             name = redact_view(change.account)
@@ -184,5 +216,5 @@ async def save(change: Selection | Snapshot) -> dict:
             if not selected <= visible:
                 raise HTTPException(409, "Список счетов изменился. Обновите страницу")
             state["excluded"] = sorted((set(state.get("excluded", [])) - visible) | selected)
-        await st.edit(STORE, change.currency, change.rev, state)
+        await st.edit(STORE, change.currency, state.get("rev", 0) if style else change.rev, state)
         return await read(change.month)
