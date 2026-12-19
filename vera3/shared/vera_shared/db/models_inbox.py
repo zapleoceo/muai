@@ -93,3 +93,4 @@ class OwnerActionRow(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     recorded_by: Mapped[str | None] = mapped_column(String(128))
     confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    used_event_id: Mapped[int | None] = mapped_column(BigInteger)  # письмо, которому запись дала подсказку

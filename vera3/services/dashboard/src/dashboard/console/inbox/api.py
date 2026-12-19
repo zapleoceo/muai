@@ -1,10 +1,12 @@
 """Приватная лента владельца."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.console import actions, session, whatsapp
 from dashboard.console.inbox import feed, message
@@ -56,39 +58,51 @@ async def create(event_id: int) -> dict:
 @router.get("/owner-actions")
 async def get_owner_actions(limit: int = Query(50, ge=1, le=200)) -> dict:
     from vera_shared.inbox import owner_actions
-    return {"items": [{**a.__dict__, "at": a.at.isoformat()} for a in await owner_actions.recent(limit)]}
+    with _journal():
+        found = await owner_actions.recent(limit)
+    return {"items": [{**a.__dict__, "at": a.at.isoformat()} for a in found]}
 
 
 @router.post("/owner-actions", dependencies=[Depends(actions.require_same_origin)])
 async def post_owner_action(body: dict) -> dict:
     """Записать действие владельца (пульт; Дуэт и Dot пишут через vera_shared.inbox.owner_actions)."""
     from vera_shared.inbox import owner_actions
-    fields = _action_fields(body)
-    made = await owner_actions.record(**fields, source="console", recorded_by="owner")
+    with _journal():
+        made = await owner_actions.record(
+            system=str(body.get("system", "")), account=str(body.get("account", "")),
+            action=str(body.get("action", "")), params=body.get("params") or {},
+            source="console", recorded_by="owner")
     return {"id": made.id}
 
 
-@router.post("/items/{item_id}/expected", dependencies=[Depends(actions.require_same_origin)])
-async def mark_expected(item_id: int, body: dict) -> dict:
-    """«Это ожидаемо»: записать действие задним числом и закрыть уведомление."""
+@router.post("/{event_id}/expected", dependencies=[Depends(actions.require_same_origin)])
+async def mark_expected(event_id: int) -> dict:
+    """«Это ожидаемо»: закрыть уведомление безопасности. Что это за действие, берётся из самого письма."""
     from vera_shared.inbox import owner_actions
-    try:
-        made = await owner_actions.mark_expected(item_id, **_action_fields(body), recorded_by="owner")
-    except LookupError:
-        raise HTTPException(404, "Нет такого входящего") from None
-    except owner_actions.NotSecurityAlert as exc:
-        raise HTTPException(409, str(exc)) from None
+
+    from dashboard.console.inbox import repo
+    from dashboard.console.studio_team import state as st
+    with _journal():
+        try:
+            made = await owner_actions.mark_expected(str(event_id), recorded_by="owner")
+        except LookupError:
+            raise HTTPException(404, "Нет такого входящего") from None
+        except owner_actions.NotSecurityAlert as exc:
+            raise HTTPException(409, str(exc)) from None
+    receipt = await st.find(repo.RECEIPT, str(event_id))
+    if receipt and isinstance(receipt.get("security"), dict):
+        # Лента читает документ решения: пометка гаснет и там (повтор записывает то же).
+        await st.put(repo.RECEIPT, str(event_id),
+                     {**receipt, "security": {**receipt["security"], "expected": True}})
     return {"owner_action_id": made.id}
 
 
-def _action_fields(body: dict) -> dict:
-    fields = {k: body.get(k) for k in ("system", "account", "action")}
-    params = body.get("params") or {}
-    if not all(isinstance(v, str) and 0 < len(v.strip()) <= 255 for v in fields.values()):
-        raise HTTPException(422, "Нужны system, account, action")
-    from vera_shared.inbox import owner_actions
+@contextlib.contextmanager
+def _journal():
+    """Ошибки журнала — понятные коды: нет таблицы (092 не накатана) — 503, плохие значения — 422."""
     try:
-        params = owner_actions.clean_params(params)
+        yield
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    return {**fields, "params": params}
+    except SQLAlchemyError:
+        raise HTTPException(503, "Журнал действий недоступен") from None

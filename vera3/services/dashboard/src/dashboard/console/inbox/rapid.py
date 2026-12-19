@@ -91,8 +91,6 @@ async def _routing() -> Row:
 async def _reaction(row: Row, budget: float) -> Row:
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
-    if found := security.notice(row):
-        return await security.reconcile(row, found)
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
     if payments.payment_notice(row):
@@ -254,7 +252,7 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
             decision = "action" if task else "pending"
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
-            decision, reason = route, result.get("reason") or dispatch.SKIP[route]
+            decision, reason = route, dispatch.SKIP[route]
         else:
             decision, reason = "pending", "Передано профильному обработчику"
         now = utc_naive_now()
@@ -279,14 +277,12 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
                     "notice",
                     "internal_review",
                     "verify_after_triage",
-                    "expected",
-                    "security_alert",
                 )
                 else route,
                 "importance": result["importance"],
                 "save": result.get("save") is not False,
                 "fallback": result.get("_failure"),
-                **({"owner_action_id": result["owner_action_id"]} if result.get("owner_action_id") else {}),
+                **({"security": result["security"]} if result.get("security") else {}),
                 **facts,
             },
         )
@@ -321,5 +317,6 @@ async def process_event(ticket: Row) -> None:
     except Exception as exc:
         result = _fallback(row)
         result["_failure"] = type(exc).__name__
+    await security.annotate(row, result)
     await _prepare(row, result)
     await _commit(ticket, row, result)

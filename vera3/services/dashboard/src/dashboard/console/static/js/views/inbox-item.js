@@ -82,6 +82,8 @@ export function inboxItem(row, source, actions) {
       status ? h("span", {class:"inbox-stage", "data-tone":status.tone}, status.label)
         : h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
       row.review && h("span", {}, "Нужна сверка"),
+      row.security && h("span", {class:"inbox-security", "data-expected":String(row.security.expected),
+        role:"status"}, row.security.expected ? "Безопасность: подтверждено" : "Безопасность: проверьте"),
       status && h("span", {class:"inbox-person", title:status.owner},
         status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
     h("span", {class:"inbox-next-cell"},
@@ -100,13 +102,22 @@ export function inboxItem(row, source, actions) {
     try { await actions.enqueue(row.id); }
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
+  const expect = h("button", {type:"button", class:"inbox-expected", onclick:async () => {
+    if (expect.disabled) return;
+    expect.disabled = true;
+    error.textContent = "";
+    try { await actions.markExpected(row.id); }
+    catch (err) { error.textContent = err.message; expect.disabled = false; }
+  }}, "Это ожидаемо");
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
     row.source!=="office" && message, path(row),
     /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
       h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
-      : row.can_create && create, error);
+      : row.can_create && create,
+    row.security && !row.security.expected && expect,
+    row.security?.hint && h("p", {class:"muted"}, "Похоже на записанное вами действие"), error);
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
   if (row.source !== "office") bindMessage(card, row, message);
   return card;

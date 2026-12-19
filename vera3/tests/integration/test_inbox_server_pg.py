@@ -529,7 +529,8 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
-    """Доверенное письмо → живой маршрут → решение → inbox_items → то, что читает экран Входящих."""
+    """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта прежним путём."""
+    from dashboard.console.inbox import api, feed
     from vera_shared.inbox import owner_actions
     from vera_shared.inbox import repo as inbox_repo
 
@@ -553,57 +554,41 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
             await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
         assert await jobs.activate()
 
-        async def model(*a, **kw):  # до модели доверенное письмо дойти не должно
-            raise AssertionError("security notice must be decided by the journal")
+        async def model(rows, **kw):  # одна и та же модель решает оба письма
+            return {rows[0]["id"]: {"route": "memory", "save": True}}
 
         monkeypatch.setattr(dispatch, "decide", model)
-        await owner_actions.record(system="bybit", account="fixture", action="api_settings_changed",
-                                   source="duet")
-        monkeypatch.setenv("OWNER_ACTIONS_AUTO_EXPECTED", "1")
-        base = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
-        meta = {**base, "auth_from": "bybit.com"}  # подтверждено провайдером при приёме
-        expected = (await _event("sec-ok", source="gmail", metadata_=meta))[0]["event_id"]
-        other = {**meta, "subject": "New login from a new device"}
-        alert = (await _event("sec-bad", source="gmail", metadata_=other))[0]["event_id"]
-        # Тот же заявленный From и то же записанное действие, но провайдер отправителя не подтвердил.
-        forged = (await _event("sec-forged", source="gmail", metadata_=base))[0]["event_id"]
-        for _ in range(3):
-            assert await server.run_one(jobs.INPUT)
-        forged_receipt = await st.find(repo.RECEIPT, str(forged))
-        assert forged_receipt["reaction"] == "security_alert" and not forged_receipt.get("owner_action_id")
-        assert "не подтверждён" in forged_receipt["reason"]
-        mirror = await inbox_repo.get("event", str(forged))
-        assert (mirror.kind, mirror.reaction) == ("security", "security_alert")
-        assert await conn.fetchval("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
-                                   str(forged)) is None
+        ok = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        plain = {"from": "GitHub <noreply@github.com>", "subject": "API token update"}
+        sec_id = (await _event("sec", source="gmail", metadata_=ok))[0]["event_id"]
+        plain_id = (await _event("plain", source="gmail", metadata_=plain))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.INPUT)
 
-        ok_receipt = await st.find(repo.RECEIPT, str(expected))
-        bad_receipt = await st.find(repo.RECEIPT, str(alert))
-        assert (ok_receipt["reaction"], ok_receipt["decision"]) == ("expected", "memory")
-        assert (bad_receipt["reaction"], bad_receipt["decision"]) == ("security_alert", "memory")
-        assert bad_receipt["decision_ms"] < 15000
+        sec = await st.find(repo.RECEIPT, str(sec_id))
+        ordinary = await st.find(repo.RECEIPT, str(plain_id))
+        assert sec["security"]["action"] == "api_settings_changed" and "security" not in ordinary
+        assert {k: sec[k] for k in ("decision", "reaction")} == {k: ordinary[k] for k in ("decision", "reaction")}
 
-        shown = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
-        assert (shown[str(alert)].kind, shown[str(alert)].reaction, shown[str(alert)].status) == (
-            "security", "security_alert", "decided")
-        assert shown[str(alert)].decided_by == owner_actions.RULE
-        assert (shown[str(expected)].reaction, shown[str(expected)].decided_by) == (
-            "expected", owner_actions.RULE)
-        row = await conn.fetchrow("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
-                                  str(expected))
-        assert row["owner_action_id"] == ok_receipt["owner_action_id"]
-        assert sorted(i.source_ref for i in shown.values() if i.reaction == "security_alert") == sorted(
-            [str(alert), str(forged)])
+        mirror = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
+        assert (mirror[str(sec_id)].kind, mirror[str(sec_id)].reaction) == ("security", "security_alert")
+        assert (mirror[str(plain_id)].kind, mirror[str(plain_id)].reaction) == ("message", "no_action")
 
-        # «Это ожидаемо» закрывает именно этот элемент; повторная запись документа его не откатывает.
-        made = await owner_actions.mark_expected(
-            shown[str(alert)].id, system="bybit", account="fixture", action="login_new_device",
-            recorded_by="owner")
-        await st.put(repo.RECEIPT, str(alert), {**bad_receipt, "touched": True})
-        after = await inbox_repo.get("event", str(alert))
+        # То, что читает экран: строка ленты с пометкой; у обычного письма её нет.
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"] == {"system": "bybit", "action": "api_settings_changed",
+                                                 "hint": False, "expected": False}
+        assert "security" not in rows[str(plain_id)]
+
+        # «Это ожидаемо»: действие и закрытие из письма; лента гаснет; повторная запись документа не откатывает.
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions") == 1
+        await st.put(repo.RECEIPT, str(sec_id), {**await st.find(repo.RECEIPT, str(sec_id)), "touched": True})
+        after = await inbox_repo.get("event", str(sec_id))
         assert (after.reaction, after.decided_by) == ("expected", "owner:owner")
-        assert await conn.fetchval("SELECT owner_action_id FROM inbox_items WHERE source_ref=$1",
-                                   str(alert)) == made.id
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
+        assert await owner_actions.recent() and "security" not in str(await owner_actions.recent())
     finally:
         await conn.execute("""
             DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;

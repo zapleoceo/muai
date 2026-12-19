@@ -34,6 +34,15 @@ DECISIONS = ("pending", "action", "memory", "noise", "work")
 TASK_FILTERS = ("open", "unclaimed", "working", "waiting", "stuck")
 
 
+def security_view(receipt: Row | None) -> Row:
+    """Пометка тревоги для строки ленты: только факты, без аккаунта и параметров письма."""
+    found = (receipt or {}).get("security")
+    if not isinstance(found, dict):
+        return {}
+    return {"security": {"system": found.get("system"), "action": found.get("action"),
+                         "hint": bool(found.get("hint")), "expected": bool(found.get("expected"))}}
+
+
 def _group(state: str, delivery: bool) -> str:
     if state in STUCK:
         return "stuck"
@@ -140,7 +149,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                         "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
                         "ci_notice": row["source"] in SYSTEM or ci.ci_notice(row),
-                        "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}"})
+                        "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}",
+                        **security_view(row["receipt"])})
             if len(out) > PAGE:
                 return out, None
         if len(page) < 175:

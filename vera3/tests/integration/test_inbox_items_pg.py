@@ -154,11 +154,13 @@ async def _concurrent_attempts(item_id: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_migration_092_owner_actions_idempotent(pg_schema_reset):
+async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
+    """092: любой порядок выката; откат возвращает функцию 091 и убирает таблицу."""
     url = _test_url()
     await close_engine()
     engine = await init_engine(url)
     conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    marked = '{"decision": "memory", "reaction": "memory", "security": {"system": "bybit", "action": "login_new_device"}}'
     try:
         async with engine.begin() as db:
             await pg_schema_reset(db)
@@ -166,13 +168,46 @@ async def test_migration_092_owner_actions_idempotent(pg_schema_reset):
                            "DROP TABLE IF EXISTS inbox_items")
         await conn.execute(_sql("090_inbox_items.sql"))
         await conn.execute(_sql("091_inbox_items_mirror.sql"))
+        derive = "SELECT pg_get_functiondef('inbox_items_derive(bigint)'::regprocedure)"
+        before = await conn.fetchval(derive)
+
+        async def put(key, body):
+            await conn.execute(
+                "INSERT INTO console_studio_items (kind, id, body) VALUES ('inbox_receipt', $1, $2::jsonb) "
+                "ON CONFLICT (kind, id) DO UPDATE SET body = EXCLUDED.body", key, body)
+
+        async def state(key):
+            row = await conn.fetchrow("SELECT kind, reaction, owner_action_id FROM inbox_items WHERE source_ref=$1", key)
+            return None if row is None else (row["kind"], row["reaction"], row["owner_action_id"])
+
+        e1, e2 = await _events(2)
+        # До 092 (код выкатили раньше миграции): помеченный документ даёт обычные колонки, ничего не ломается.
+        await put(str(e1), marked)
+        assert await state(str(e1)) == ("message", "no_action", None)
+
         await conn.execute(_sql("092_owner_actions.sql"))
         await conn.execute(_sql("092_owner_actions.sql"))
-        await conn.execute(
-            "INSERT INTO owner_actions (system, account, action, params, source) "
-            "VALUES ('bybit', 'main', 'api_settings_changed', '{\"key_suffix\": \"ab12\"}', 'duet')")
-        row = await conn.fetchrow("SELECT * FROM owner_actions")
-        assert (row["confirmed"], row["at"] is not None) == (True, True)
+        await put(str(e2), marked)
+        await put(str(e1), marked)
+        assert await state(str(e1)) == ("security", "security_alert", None)
+        assert await state(str(e2)) == ("security", "security_alert", None)
+        await put("plain", '{"decision": "memory", "reaction": "memory"}')
+
+        # Решение владельца переживает повторную запись документа.
+        action = await conn.fetchval(
+            "INSERT INTO owner_actions (system, account, action, source) VALUES ('bybit','a','login_new_device','owner_retro') RETURNING id")
+        await conn.execute("UPDATE inbox_items SET reaction='expected', decided_by='owner:owner', owner_action_id=$1 "
+                           "WHERE source_ref=$2", action, str(e1))
+        await put(str(e1), marked.replace("login_new_device", "again"))
+        assert await state(str(e1)) == ("security", "expected", action)
+
+        await conn.execute(_sql("092_owner_actions_down.sql"))
+        assert await conn.fetchval(derive) == before
+        assert await conn.fetchval("SELECT to_regclass('public.owner_actions')") is None
+        await put(str(e2), marked.replace("login_new_device", "x"))
+        assert await state(str(e2)) == ("message", "no_action", None)
+        await conn.execute(_sql("092_owner_actions_down.sql"))      # повтор отката безопасен
+        await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
     finally:
         await conn.close()
         await close_engine()

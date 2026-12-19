@@ -182,3 +182,44 @@ async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width
         assert "owner" not in calls[-1]
     finally:
         await ctx.close()
+
+
+async def test_security_alert_marker_and_expected_button(served, chromium):
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    posts, problems = [], []
+    alert = {"system": "bybit", "action": "api_settings_changed", "hint": True, "expected": False}
+
+    async def inbox(route):
+        request = route.request
+        if request.method == "POST":
+            posts.append(urlsplit(request.url).path)
+            alert["expected"] = True
+            await route.fulfill(json={"owner_action_id": 7})
+            return
+        data = payload(None, None)
+        plain = {**ITEM, "id": "3", "title": "Обычное письмо", "can_create": False}
+        data["items"] = [{**ITEM, "security": dict(alert), "can_create": False}, plain]
+        await route.fulfill(json=data)
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    await view.locator(".inbox-item").first.wait_for()
+    marker = view.locator('[data-id="1"] .inbox-security')
+    await marker.get_by_text("Безопасность: проверьте").wait_for()
+    assert not await view.locator('[data-id="3"] .inbox-security').count()
+    assert not await view.locator('[data-id="3"]').get_by_role("button", name="Это ожидаемо").count()
+    await view.locator('[data-id="1"] summary').click()
+    await view.get_by_text("Похоже на записанное вами действие").wait_for()
+    await view.get_by_role("button", name="Это ожидаемо").click()
+    await view.locator('[data-id="1"] .inbox-security[data-expected="true"]').wait_for()
+    assert posts == ["/console/api/inbox/1/expected"]
+    assert not await view.get_by_role("button", name="Это ожидаемо").count()
+    assert not problems
+    await context.close()

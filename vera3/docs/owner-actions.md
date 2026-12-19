@@ -1,74 +1,65 @@
 # Журнал действий владельца (owner_actions)
 
-Часть D2 «Офиса с нуля» (T1 §4.1, §4.3). Когда владелец что-то делает в чужой системе
-(меняет настройки API, входит с нового устройства), Дуэт, Dot или пульт записывают это
-в `owner_actions`. Письмо-уведомление безопасности, пришедшее следом, закрывается как
-ожидаемое; без записи — сразу показывается владельцу.
+Часть D2 «Офиса с нуля» (T1 §4.1, §4.3). Когда владелец что-то делает в чужой системе (меняет настройки
+API, входит с нового устройства), Дуэт, Dot или пульт записывают это в `owner_actions`. Письмо биржи о
+безопасности, пришедшее следом, **ничем не закрывается автоматически**: оно идёт прежним путём (модель,
+карточка, память), получает пометку «Безопасность: проверьте» в ленте пульта и подсказку «похоже на
+записанное вами действие». Закрывает его только владелец кнопкой «Это ожидаемо».
 
-## Таблица (миграция 092)
+## Таблица и миграции
 
-`owner_actions(id, at, system, account, action, params jsonb, source, recorded_by, confirmed)`.
-`at` — UTC без пояса. `source`: `duet` | `dot` | `console` | `owner_retro`.
-Строки приводятся к нижнему регистру без пробелов по краям (`system`, `account`, `action`).
-ORM: `OwnerActionRow`.
+`owner_actions(id, at, system, account, action, params jsonb, source, recorded_by, confirmed, used_event_id)`.
+`at` — UTC без пояса. `source`: `duet` | `dot` | `console` | `owner_retro` (запись кнопки «Это ожидаемо»).
+`used_event_id` — письмо, которому запись дала подсказку: одна запись подсказывает одно письмо.
 
-## Сверка (`vera_shared.inbox.owner_actions`)
+- `092_owner_actions.sql` создаёт таблицу и **заменяет** рабочую функцию `inbox_items_derive` (триггеры
+  зеркала из 091). Новое в ней: документ решения с объектом `security` даёт `kind=security`,
+  `reaction=security_alert`; решение владельца (`decided_by owner:…`) повторная запись документа не
+  откатывает. Остальные ветки слово в слово из 091.
+- Порядок выката любой. Без 092 код работает: пометка лежит в документе решения, журнал недоступен
+  (подсказки нет, ручки журнала отвечают 503), колонки `inbox_items` обычные. Без кода 092 безвредна.
+- `092_owner_actions_down.sql` — откат: возвращает функцию из 091 и удаляет таблицу. Тест накатывает 092,
+  откатывает и сравнивает определение функции с состоянием после 091.
 
-- `record(system, account, action, params, source, recorded_by)` — записать действие.
-- `reconcile(item_id, system, account, action, params)` — вызывает диспетчер (D1) на шаге
-  0,3–0,5 с для уведомления безопасности от известного отправителя. Совпадение только
-  точное: система + аккаунт + действие + параметры (равенство объектов), действие
-  подтверждено, время в окне ±30 минут от получения письма. Есть совпадение — `reaction=expected`,
-  `owner_action_id` указывает на запись; нет — `reaction=security_alert`. В обоих случаях
-  `kind=security`, `status=decided`, `decided_by=rule:owner_actions`, `reason` объясняет исход.
-- `mark_expected(item_id, …)` — кнопка «Это ожидаемо»: создаёт запись `owner_retro` со временем
-  письма и закрывает уведомление.
+## Живой маршрут
 
-Разбор письма в (система, аккаунт, действие, параметры) делает D1; здесь только журнал и сверка.
+`rapid.process_event` после обычного разбора вызывает `security.annotate`. Письмо gmail от известной
+биржи (`SENDERS`: bybit, binance, okx) с темой из `SUBJECTS` получает в документе решения объект
+`security` (система, ящик, действие, IP из текста, подсказка). Маршрут, решение и карточка не меняются;
+обычная почта (в том числе github и google) не затрагивается. `security.notice` разбирает письмо,
+`owner_actions.hint_for` ищет подсказку: подтверждённая запись `duet`/`dot`/`console` строго ДО письма, не
+раньше 30 минут (`WINDOW`), с теми же системой, ящиком, действием и параметрами; закрепляется за этим
+письмом.
 
-## Границы (приёмка DOT, #13190)
+Лента пульта (`feed.security_view`) отдаёт в строке `security`: система, действие, `hint`, `expected`. Ящик
+и параметры в ленту не попадают. Интерфейс показывает пометку и кнопку «Это ожидаемо».
 
-- «Это ожидаемо» (`mark_expected`) работает только для `kind=security`, `reaction=security_alert`,
-  `status=decided`; иное — `NotSecurityAlert` (409), входящее не меняется.
-- Запись действия и решение — одна транзакция под блокировкой строки. Повтор после `expected`
-  возвращает то же действие и ничего не добавляет; решение владельца (`decided_by=owner:…`)
-  `reconcile` не перетирает.
-- Значения проверяются по формату. `system` — из `SYSTEMS` (bybit, binance, okx, github, google), `action` — из
-  `ACTIONS`, `account` — адрес или токен без пробелов. `params`: `key_suffix` — 4–8 букв и цифр, `ip` — настоящий
-  IP, `key_label`, `device`, `scope`, `setting`, `permissions` — токен до 24 символов без пробелов; до 8 полей. Строка,
-  похожая на цельный ключ, не проходит (ValueError, в ручке 422), в журнал и ответы не попадает. Письмо с такими
-  параметрами с журналом не совпадает и показывается владельцу.
-- Подлинность отправителя: заявленный From подделывается, поэтому `expected` ставится только если провайдер
-  подтвердил домен отправителя. Приём почты (`ingestor_gmail.message_parse.authenticated_domain`) смотрит самый
-  верхний `Authentication-Results` от серверов Google и кладёт в метаданные только `auth_from` — домен с
-  `dmarc=pass` или `dkim=pass`, совпавшим с доменом From. Без `auth_from` (старые письма, нет проверки, чужой
-  заголовок) `Notice.authenticated=False`: исход всегда `security_alert` с причиной «отправитель не подтверждён»,
-  журнал не сверяется, уведомление не гасится.
-- Флаг `OWNER_ACTIONS_AUTO_EXPECTED` (`security.auto_expected`) выключен по умолчанию: пока он не `1/true/on/yes`,
-  любое уведомление безопасности, даже подтверждённое и совпавшее с журналом, остаётся `security_alert` с причиной
-  «авто-закрытие выключено», а владелец закрывает его кнопкой «Это ожидаемо». Включать флаг можно только после
-  доказательства для реального канала доставки Gmail (что верхний `Authentication-Results` ставит именно сервер
-  Google на пути приёма и импорта, а не отправитель); без такого доказательства флаг не включать.
-- Живой маршрут: `rapid._reaction` вызывает `security.notice(row)`. Письмо gmail от известного отправителя
-  (`SENDERS`, тема из `SUBJECTS`) сверяется через `security.reconcile` → `owner_actions.classify` до модели. Аккаунт —
-  ящик, куда пришло письмо: под этим именем действие записывают Дуэт и Dot. В документ решения идут
-  `reaction=expected|security_alert`, `owner_action_id` и причина (`decision=memory`, срок как у обычных правил).
-  Копия `inbox_items` (миграция 092 заменяет `inbox_items_derive`) получает `kind=security`, `reaction`,
-  `owner_action_id`, `decided_by=rule:owner_actions`; решение владельца («Это ожидаемо») повторная запись документа
-  не откатывает. Сквозной тест: `test_security_notice_live_route_to_owner_feed` (письмо → маршрут → `inbox_items` →
-  `recent()` ленты). Telegram-уведомление — шаг D1 по `Reconciled.show_owner`; D2 показывает несовпадение в ленте.
+## «Это ожидаемо»
 
-## Пульт
+`POST /console/api/inbox/{event_id}/expected` → `owner_actions.mark_expected`. Только для письма с
+`kind=security`, `reaction=security_alert` и пометкой `security`; иначе 409. Система, ящик и действие
+берутся из самого письма (`kv_receipt.security`), не из запроса. Запись `owner_retro` и решение — одна
+транзакция под блокировкой строки; повтор возвращает то же действие; решение владельца не перетирается.
+После закрытия в документе решения ставится `security.expected`, и пометка гаснет в ленте.
 
-`GET/POST /console/api/inbox/owner-actions`, `POST /console/api/inbox/items/{id}/expected`.
+## Значения
 
-Накат: `scripts/apply_migration.sh infra/migrations/092_owner_actions.sql`.
+`system` из `SYSTEMS`, `action` из `ACTIONS`, `account` — адрес без пробелов. `params`: `key_suffix` —
+4–8 букв и цифр, `ip` — настоящий IP, `key_label`, `device`, `scope`, `setting`, `permissions` — токен до
+16 символов без серии из 12 и более букв и цифр (ключ Bybit не пройдёт); до 8 полей. Ошибка (`ValueError`,
+в ручке 422) не повторяет имена полей и значения.
+
+## Ручки пульта
+
+`GET/POST /console/api/inbox/owner-actions` (запись от `console`), `POST /console/api/inbox/{event_id}/expected`.
+Нет таблицы (092 не накатана) — 503.
 
 ## Имена в коде
 
-`OwnerAction` — запись журнала; `Reconciled` — исход сверки (`reaction`, `owner_action_id`, `show_owner`);
-`find_match` и `classify` — поиск совпавшего действия и исход сверки; `clean_params`, `clean_identity`,
-`MAX_PARAMS`, `SYSTEMS`, `ACTIONS` — проверка значений; `Notice`, `notice`, `reconcile` (модуль `security`) —
-разбор письма и решение живого маршрута; `NotSecurityAlert` — отказ «Это ожидаемо»; `WINDOW` — окно 30 минут; `RULE` и
-`RETRO_SOURCE` — метки решения и источника. Ручки пульта: `get_owner_actions`, `post_owner_action`,
-`mark_expected`.
+`OwnerAction` — запись журнала; `NotSecurityAlert` — отказ «Это ожидаемо»; `clean_params`, `clean_identity`,
+`SYSTEMS`, `ACTIONS`, `MAX_PARAMS`, `BAD_PARAMS`, `SOURCES`, `RETRO_SOURCE`, `WINDOW` — проверка значений и
+окно; `record`, `hint_for`, `mark_expected`, `recent` — операции журнала; `Notice`, `notice`, `annotate`,
+`SENDERS`, `SUBJECTS` (модуль `security`) — разбор письма; `security_view` — строка ленты;
+`get_owner_actions`, `post_owner_action`, `mark_expected` — ручки.
+
+Накат: `scripts/apply_migration.sh infra/migrations/092_owner_actions.sql`.
