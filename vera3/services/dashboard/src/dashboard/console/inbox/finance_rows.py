@@ -4,15 +4,17 @@ from __future__ import annotations
 from vera_shared.inbox import repo
 from vera_shared.inbox.contracts import InboxItem
 from vera_shared.inbox.finance_intake import KIND
-from vera_shared.inbox.finance_source import SOURCE_LABELS, enabled, visible
+from vera_shared.inbox.finance_source import SOURCE_LABELS, shown, visible
 
-LIMIT = 20
+from dashboard.console.finance import scope
+
+LIMIT = 100
 
 
 def row(item: InboxItem, live: dict) -> dict:
     at = item.received_at.isoformat(timespec="microseconds") + "Z"
     label = SOURCE_LABELS.get(item.source or "", item.source or "")
-    return {"id": f"tx:{item.id}", "at": at, "source": item.source, "title": f"{label} · {live["account"]}",
+    return {"id": f"tx:{item.id}", "at": at, "source": "finance", "title": f"{label} · {live["account"]}",
             "text": live["text"], "decision": "action", "importance": None, "project": None, "topics": [],
             "context": [], "reason": "Новая операция по счёту", "memory": "Операция сохранена в Финансах",
             "task": None, "can_create": False,
@@ -22,10 +24,10 @@ def row(item: InboxItem, live: dict) -> dict:
 
 
 async def rows(source: str, decision: str, q: str) -> list[dict]:
-    """Первая страница: последние операции. Выключено флагом FINANCE_INBOX — пусто."""
-    if not enabled() or source not in ("", "mono", "bybit") or decision not in ("", "action"):
+    """Последние операции личного контура. Выключено флагом FINANCE_INBOX (или он неверен) — пусто."""
+    if not shown() or source not in ("", "finance") or decision not in ("", "action"):
         return []
-    items = [i for i in await repo.recent(kind=KIND, limit=LIMIT) if source in ("", i.source)]
-    live = await visible([i.tx_id for i in items if i.tx_id])  # вне личного контура — строка не показывается
-    shown = [row(i, live[i.tx_id]) for i in items if i.tx_id in live]
-    return [r for r in shown if q.casefold() in (r["title"] + " " + r["text"]).casefold()]
+    items = await repo.recent(kind=KIND, limit=LIMIT)
+    live = await visible([i.tx_id for i in items if i.tx_id], await scope.confirmed_refs())  # вне личного контура — строка не показывается
+    found = [row(i, live[i.tx_id]) for i in items if i.tx_id in live]
+    return [r for r in found if q.casefold() in (r["title"] + " " + r["text"]).casefold()]

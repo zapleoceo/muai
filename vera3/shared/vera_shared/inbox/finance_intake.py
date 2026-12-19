@@ -6,15 +6,13 @@ import logging
 
 from vera_shared.inbox import repo
 from vera_shared.inbox.contracts import InboxSource
-from vera_shared.inbox.finance_source import FinanceSource
 
 log = logging.getLogger(__name__)
 KIND = "transaction"
 
 
-async def run_once(source: InboxSource | None = None, limit: int = 100) -> int:
+async def run_once(source: InboxSource, limit: int = 100) -> int:
     """Идемпотентно: повтор не создаёт второго входящего. Возвращает число обработанных операций."""
-    source = source or FinanceSource()
     found = await source.pull(await repo.last_cursor(KIND), limit)
     for candidate in found:
         await repo.admit(candidate)

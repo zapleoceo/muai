@@ -152,7 +152,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
 
 
 async def _enrich(items: list, lookup: dict) -> None:
-    messages = [m for m in items if m["source"] != "office"]
+    messages = [m for m in items if m["source"] not in ("office", "finance")]
     if not messages:
         return
     ids = [int(m["id"]) for m in messages]
@@ -202,14 +202,24 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
                 continue
             if (not before or _key(m) < before) and (not scanned or _key(m) > scanned) and q.casefold() in (m["title"] + " " + m["text"]).casefold():
                 items.append(m)
+    money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
+    for m in money:  # как строки Офиса: в границах страницы и просмотренного окна, чтобы курсор считался по всем
+        if (not before or _key(m) < before) and (not scanned or _key(m) > scanned):
+            items.append(m)
+        if m["at"] >= _iso(now - timedelta(days=1)):
+            moment = datetime.fromisoformat(m["at"].removesuffix("Z"))
+            last["finance"] = max(last.get("finance", moment), moment)
+            counts["finance"] += 1
     items.sort(key=_key, reverse=True)
     cursor = _key(items[PAGE - 1]) if len(items) > PAGE else scanned
     items = items[:PAGE]
     await _enrich(items, lookup)
-    if not before and source in ("", "mono", "bybit"):
-        items = sorted([*items, *await finance_rows.rows(source, decision, q)], key=_key, reverse=True)[:PAGE]
     config = await st.find("inbox", "config") or {}
-    return {"items": items, "next": cursor, "owners": dict(owners), "sources": await tiles(last, counts),
+    sources = await tiles(last, counts)
+    if "finance" in last:
+        sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
+                        "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
+    return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources,
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)},
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

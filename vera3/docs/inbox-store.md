@@ -95,13 +95,17 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 реализациями; диспетчер от них не зависит.
 
 ## FinanceSource (F4)
-`vera_shared.inbox.finance_source.FinanceSource` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
-`deposit`, `withdrawal`) личного контура (Mono с owner=self, ключ Bybit; иной или неизвестный владелец не проходит) за последние двое суток; счета матери (`owner=mother`), журналы
-биржи и ручные счета не идут. `finance_intake.run_once` кладёт их в `inbox_items` (`source_kind=transaction`,
-`source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`: повтор ничего не создаёт и не перетирает решение
-диспетчера; финансовые таблицы не пишутся. Воркер `console/inbox/finance_worker.py` раз в минуту, только при
-`FINANCE_INBOX=on` (по умолчанию `off`). Текст строки читается из Финансов при показе (`finance_source.visible`): если счёт сменил владельца или доступ отозван, строка пропадает. Лента показывает строки `tx:<id>` с действием «Транзакция» (переход в Финансы).
-Откат: `FINANCE_INBOX=off` и `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт
-только число принятых операций. Тесты: `tests/unit/test_inbox_finance.py`.
-
-Функции репозитория F4: `inbox.repo.last_cursor` (курсор источника — наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
+`vera_shared.inbox.finance_source.FinanceSource(refs)` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
+`deposit`, `withdrawal`) за двое суток по счетам личного контура. Контур один с обзором Финансов:
+`vera_shared.finance.scope.confirmed_refs` — Mono из документа `finance_mono/self` и Bybit только для текущего ключа
+(`bybit:<область>`), отбор по `fin_accounts.provider_ref`; `dashboard.console.finance.scope.confirmed_refs` подставляет
+текущий ключ. Нет ключа — нет Bybit. `finance_intake.run_once(source)` кладёт операции в `inbox_items`
+(`source_kind=transaction`, `source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`:
+повтор ничего не создаёт и не перетирает решение диспетчера; финансовые таблицы не пишутся. Воркер
+`console/inbox/finance_worker.py` раз в минуту, только при `FINANCE_INBOX=on` (по умолчанию `off`; на показе неверное
+значение = `off`). Лента показывает строки `tx:<id>` (источник `finance`, плитка «Финансы») с действием «Транзакция»;
+текст читается из Финансов при показе (`finance_source.visible`): снят счёт из контура или ключ — строка пропадает.
+Строки идут в общую страницу вместе с сообщениями, курсор считается по всем. Откат: `FINANCE_INBOX=off` и
+`finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт только число операций.
+Функции репозитория: `inbox.repo.last_cursor` (наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
+Тесты: `tests/unit/test_inbox_finance.py`.

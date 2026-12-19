@@ -11,6 +11,8 @@ from dashboard.console.finance import (
     ledger,
     mono_sync,
 )
+from vera_shared.finance import scope as personal
+
 from dashboard.console.studio_team import state as st
 
 
@@ -51,9 +53,10 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     non_owned = {key for doc in mono_docs if doc["id"] != "self" for key in doc.get("accounts", {})}
     settings = [{**doc, "snapshots": [p for p in doc.get("snapshots", []) if p.get("mono") not in non_owned]}
                 for doc in settings]
+    confirmed = personal.confirmed_refs(mono_docs, "")  # тот же контур, что у Входящих (F4)
     owned = {
         key: account for doc in mono_docs if doc["id"] == "self"
-        for key, account in doc.get("accounts", {}).items()
+        for key, account in doc.get("accounts", {}).items() if "mono:" + key in confirmed
     }
     connections = []
     coverage = [{"source": "Mono", "status": "Назначение счёта не подтверждено или выписка не загружена."}]

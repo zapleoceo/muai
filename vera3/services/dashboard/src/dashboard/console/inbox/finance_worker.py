@@ -5,14 +5,16 @@ import asyncio
 import logging
 
 from vera_shared.inbox import finance_intake
-from vera_shared.inbox.finance_source import enabled
+from vera_shared.inbox.finance_source import FinanceSource, enabled
+
+from dashboard.console.finance import scope
 
 log = logging.getLogger(__name__)
 EVERY = 60
 
 
 async def tick() -> int:
-    return await finance_intake.run_once() if enabled() else 0
+    return await finance_intake.run_once(FinanceSource(scope.confirmed_refs)) if enabled() else 0
 
 
 async def loop() -> None:

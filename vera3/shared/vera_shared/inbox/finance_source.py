@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -21,13 +22,8 @@ from vera_shared.timeutil import utc_naive_now
 WINDOW = timedelta(days=2)
 POSTINGS = ("statement", "card", "deposit", "withdrawal")
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
-# Личный контур — как в Финансах (overview: owner == "self" учитывается, остальное нет). Явный список, не «всё кроме»:
-# Mono — только счета с owner=self; Bybit — единственный ключ владельца, у его счёта владелец не хранится (NULL), но
-# допустим и self. Любой другой или неизвестный владелец Mono, а также ручные счета не проходят.
-PERSONAL = (
-    "((a.source = 'mono' AND a.owner = 'self')"
-    " OR (a.source = 'bybit' AND a.kind = 'exchange' AND (a.owner IS NULL OR a.owner = 'self')))"
-)
+# Личный контур — vera_shared.finance.scope.confirmed_refs (тот же, что в обзоре Финансов): провайдер_ref в списке.
+PERSONAL = "a.provider_ref IN :refs"
 KINDS = ", ".join(f"'{k}'" for k in POSTINGS)
 
 
@@ -38,26 +34,43 @@ def enabled() -> bool:
     return value == "on"
 
 
+def shown() -> bool:
+    """Для показа: неверное значение флага — как off, ленту не ломаем."""
+    try:
+        return enabled()
+    except ValueError:
+        return False
+
+
 def summary(source: str, amount: Decimal, currency: str | None, description: str | None) -> str:
     sign = "+" if amount > 0 else "−"
     head = f"{SOURCE_LABELS.get(source, source)} · {sign}{abs(amount).normalize():f} {currency or ''}".rstrip()
     return (f"{head} · {description}" if description else head)[:300]
 
 
+RefsProvider = Callable[[], Awaitable[set[str]]]
+
+
 class FinanceSource:
     name = "finance"
 
+    def __init__(self, refs: RefsProvider) -> None:
+        self._refs = refs
+
     async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]:
+        refs = sorted(await self._refs())
+        if not refs:
+            return []
         since = utc_naive_now() - WINDOW
         stmt = text(
             "SELECT t.id, t.at, a.source FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
             f" WHERE t.id > :after AND t.op_type IN ({KINDS}) AND {PERSONAL}"
             " AND t.at >= :since ORDER BY t.id LIMIT :limit"
-        ).columns(at=DateTime(timezone=True))
+        ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
         async with get_session() as s:
             # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.
             bound = since.replace(tzinfo=UTC) if s.bind.dialect.name == "postgresql" else since
-            rows = (await s.execute(stmt, {"after": after_cursor, "since": bound, "limit": limit})).all()
+            rows = (await s.execute(stmt, {"after": after_cursor, "since": bound, "limit": limit, "refs": refs})).all()
         return [
             InboxCandidate(
                 source_kind="transaction",
@@ -77,16 +90,16 @@ def _naive(at: datetime) -> datetime:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
-async def visible(tx_ids: list[int]) -> dict[int, dict]:
+async def visible(tx_ids: list[int], refs: set[str]) -> dict[int, dict]:
     """Операции, которые и сейчас в личном контуре. Сумма, описание и счёт читаются из Финансов при показе:
     во Входящих хранится только ссылка, поэтому смена владельца счёта или отзыв доступа убирает строку."""
-    if not tx_ids:
+    if not tx_ids or not refs:
         return {}
     stmt = text(
         "SELECT t.id, t.amount, t.currency, t.description, a.source, a.name FROM fin_transactions t"
         f" JOIN fin_accounts a ON a.id = t.account_id WHERE t.id IN :ids AND t.op_type IN ({KINDS}) AND {PERSONAL}"
-    ).bindparams(bindparam("ids", expanding=True))
+    ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True))
     async with get_session() as s:
-        rows = (await s.execute(stmt, {"ids": tx_ids})).all()
+        rows = (await s.execute(stmt, {"ids": tx_ids, "refs": sorted(refs)})).all()
     return {r.id: {"account": r.name, "text": summary(r.source, Decimal(str(r.amount)), r.currency, r.description)}
             for r in rows}
