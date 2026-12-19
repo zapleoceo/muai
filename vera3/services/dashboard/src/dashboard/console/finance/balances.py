@@ -15,6 +15,8 @@ from dashboard.console.finance import ledger
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
+# Имя канала карточных операций Bybit (bybit_sync.CHANNEL) — не счёт остатков: карта тратит из портфеля «Bybit».
+CHANNEL_ACCOUNTS = {"bybit card": "Bybit"}
 Account = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -124,6 +126,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
     def account(currency: str, name: str) -> AccountDays:
         label = name or "Без счёта"
+        label = CHANNEL_ACCOUNTS.get(label.casefold(), label)
         return groups[currency].setdefault(label.casefold(), AccountDays(label))
 
     for row in rows:
