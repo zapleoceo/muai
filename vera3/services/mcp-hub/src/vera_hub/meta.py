@@ -6,6 +6,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from vera_shared.agent_runtime.sources import helps_for
 from vera_shared.db.models_hub import HubAgentRow, HubCategoryRow, HubUpstreamRow
 from vera_shared.hub.names import allowed
 from vera_shared.hub.repo_agents import agent_rights
@@ -21,10 +22,6 @@ Rights = Callable[[int], Awaitable[HubAgentRow | None]]
 Helps = Callable[[str], Awaitable[dict[str, list[str]]]]
 
 
-async def no_helps(_agent: str) -> dict[str, list[str]]:
-    return {}
-
-
 def tool_result(payload: dict[str, Any]) -> dict[str, Any]:
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return {"content": [{"type": "text", "text": text}], "structuredContent": payload}
@@ -34,7 +31,7 @@ class MetaTools:
     def __init__(self, registry: Registry, catalog: Catalog, *, rights: Rights = agent_rights,
                  categories: Callable[[], Awaitable[list[HubCategoryRow]]] = list_categories,
                  rows: Callable[[], Awaitable[list[HubUpstreamRow]]] = list_upstreams,
-                 helps: Helps = no_helps) -> None:
+                 helps: Helps = helps_for) -> None:
         self.registry, self.catalog = registry, catalog
         self._rights, self._categories, self._rows, self._helps = rights, categories, rows, helps
 
