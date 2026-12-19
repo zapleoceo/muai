@@ -198,7 +198,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 карточка события (`kv_block` — блок «название — значение») берут поля оттуда,
 а не режут сырой префикс.
 
-Ответ модели рисует пульт (`vera-search.js`), старый `render_markdown` удалён вместе с `/search-ui` (R3).
+Ответ модели рисует пульт (`vera-search.js`), прежний рендер Markdown удалён вместе с `/search-ui` (R3).
 
 ### Graph visualizer (страница `/graph` удалена в R3; экран — «Вера» → «Люди», `console/vera/people.py`)
 
