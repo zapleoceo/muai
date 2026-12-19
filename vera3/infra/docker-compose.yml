@@ -576,6 +576,8 @@ services:
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
+      # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
+      CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
       CONSOLE_ONLY_HTML: ${CONSOLE_ONLY_HTML:-1}
       BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную

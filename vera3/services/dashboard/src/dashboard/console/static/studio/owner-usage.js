@@ -1,4 +1,6 @@
-/** The Broker cookie stays on its host. Never proxy it or persist the report. */
+/** Отчёт берёт сервер пульта ключом управления (`api/studio/broker/usage`): виджет Брокера после
+ * смены домена бота не войдёт. Пока Брокер не отдаёт `/management/usage`, остаётся прежний путь:
+ * cookie Брокера остаётся на его хосте, мы её не проксируем и отчёт не храним. */
 import {h, sub, box, number} from "./ui.js";
 
 const url = "https://aib.zapleo.com/dashboard/usage";
@@ -7,10 +9,15 @@ const source = {jobs:"jobs", jobs_done:"jobs", subscription_runs:"subscriptions"
 const inflight = new Map();
 
 async function report(query) {
-  const res = await fetch(url + query, {credentials:"include", cache:"no-store", redirect:"error",
-    referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5000)});
-  if (!res.ok) return null;
-  const data = await res.json();
+  return (await fetched("api/studio/broker/usage" + query, "same-origin")) ?? fetched(url + query, "include");
+}
+
+async function fetched(address, credentials) {
+  const res = await fetch(address, {credentials, cache:"no-store", redirect:"error",
+    referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5000)}).catch(() => null);
+  if (!res?.ok) return null;
+  const data = await res.json().catch(() => null);
+  if (!data) return null;
   const {total, coverage, by_day:days} = data;
   if (data.scope !== "owner" || data.currency !== "USD" || !(Date.parse(data.from) < Date.parse(data.to)) ||
     ![days,data.by_project,data.by_capability].every(Array.isArray) ||

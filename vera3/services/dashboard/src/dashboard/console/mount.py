@@ -11,6 +11,7 @@ from dashboard.console import (
     broker_queues,
     cf_routes,
     connectors,
+    direct_login,
     hub_api,
     listener_devices,
     prefs,
@@ -30,7 +31,7 @@ from dashboard.console.studio_team import api as studio_team
 
 def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
-    for router in (auth_routes.router, routes.router, routes.api, actions.router,
+    for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    department.router, documents.router, inbox.router, connectors.router,
                    listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,

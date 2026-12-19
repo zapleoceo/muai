@@ -11,6 +11,7 @@ from dashboard.auth import (
     issue_session,
     verify_telegram_auth,
 )
+from dashboard.console import direct_login, sso_repo
 from dashboard.console.session import SSO_STATE_COOKIE, is_state
 from dashboard.csrf import same_origin_or_403
 from dashboard.render import _AUTH_ERROR, _LOGIN_HTML, FAVICON_LINKS
@@ -34,10 +35,24 @@ def _after_login(request: Request) -> str:
 
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
+    if direct_login.login_hosts():
+        # виджет теперь на домене пульта: сессию дашборда выдаёт мост из пульта
+        return RedirectResponse(direct_login.dashboard_login_url("/"), status_code=303)
     bot = get_bot_username()
     return HTMLResponse(
         _LOGIN_HTML.replace("__BOT__", bot).replace("__FAVICON__", FAVICON_LINKS)
     )
+
+
+@router.get("/dashboard-sso", response_model=None)
+async def dashboard_sso(code: str, next: str = "/"):
+    """Приём кода моста из пульта: один раз, минута; открывает сессию дашборда."""
+    if not direct_login.dashboard_code_ok(code) or not await sso_repo.redeem(code):
+        return HTMLResponse("Код входа не принят", status_code=403, headers={"Cache-Control": "no-store"})
+    resp = RedirectResponse(direct_login.safe_next(next), status_code=303,
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    _set_session_cookie(resp)
+    return resp
 
 
 @router.get("/api/tg_login")
