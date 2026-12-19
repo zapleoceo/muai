@@ -628,7 +628,9 @@ services:
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.server-dispatcher}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
-      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
+      # Отдельный проект Брокера с дневным лимитом: тень тратит деньги на модели и не ест бюджет
+      # проекта Веры (BROKER_PROJECT_KEY), на котором работает диспетчер пульта. Пусто = простой.
+      DISPATCHER_BROKER_KEY: ${DISPATCHER_BROKER_KEY:-}
       SEARCH_URL: http://brain-search:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       DB_POOL_SIZE: "2"

@@ -117,24 +117,39 @@ system/user). Неизменная часть идёт первой и поба�
 Контейнер `vera3-dispatcher` (`services/dispatcher/Dockerfile`, `python -m
 server_dispatcher.service`). В `infra/docker-compose.yml` он выключен дважды: без
 `COMPOSE_PROFILES=dispatcher` не стартует вовсе, а с профилем при `DISPATCHER_MODE=off`
-только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу.
+только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу. В режиме `shadow` пульс
+отмечается только после удачного прохода: зависшая или падающая тень видна по healthcheck.
+
+**Тень тратит деньги**: на каждое входящее с текстом — один вызов очереди Брокера (до трёх
+шагов поставщиков). Поэтому у неё свой проект Брокера и свой ключ `DISPATCHER_BROKER_KEY` с
+дневным лимитом бюджета на этом проекте (или лимит на очереди `agent.server-dispatcher`): тень
+не может съесть бюджет проекта Веры, на котором работает действующий диспетчер пульта. Ключ
+Веры (`BROKER_PROJECT_KEY`) служба не читает; без своего ключа тень остаётся в простое.
 
 | Переменная | Значение |
 |---|---|
 | `DISPATCHER_MODE` | `off` (по умолчанию) или `shadow` |
 | `DISPATCHER_QUEUE` | имя очереди Брокера, по умолчанию `agent.server-dispatcher` |
-| `BROKER_URL`, `BROKER_PROJECT_KEY` | Брокер и ключ проекта Веры (новых прав не добавляется) |
+| `BROKER_URL` | Брокер |
+| `DISPATCHER_BROKER_KEY` | ключ **отдельного** проекта Брокера с дневным лимитом (см. выше) |
 | `SEARCH_URL`, `INTERNAL_SECRET` | brain-search для `/context/event` |
 
 `missing_config()` возвращает имена незаданных переменных; в режиме `shadow` без них служба
 пишет в журнал только эти имена и остаётся в простое. `build_ports()` собирает зависимости
-решения из окружения.
+решения из окружения: `build_ports(search, broker)` — клиент brain-search без ключа Брокера и
+клиент `broker_http(DISPATCHER_BROKER_KEY)`.
 
 `run_shadow(ports, stop)` раз в секунду вызывает `shadow.pass_once(ports, cursor)`:
 `vera_shared.inbox.repo.after(id, since=…)` читает новые `inbox_items` за последние 10 минут
 (старое после простоя задним числом не разбирается; строки без `received_at` не берутся),
 `shadow_store.seen()` отсекает уже решённые, до 4 решений идут параллельно, каждое
-записывается `shadow_store.record()`. Раз в 10 минут в журнал уходит сводка
+записывается `shadow_store.record()`.
+
+Входящее не выпадает из замера. Если решение упало исключением, пишется строка
+`failed_decision()`: `needs_owner`, `decided_by = rule:error`, `sla_state = breach_model`, шаг
+`error` с именем типа ошибки. Если не удалась сама запись, курсор останавливается перед первым
+незаписанным входящим и следующий проход берёт его снова (повтор безопасен: `seen()` и
+`Idempotency-Key`). Раз в 10 минут в журнал уходит сводка
 `shadow_store.sla_summary()` → `SlaSummary` за час: число решений, доля ≤ 15 с, p95, доля
 запасного правила.
 
@@ -168,8 +183,13 @@ SELECT count(*) AS decided,
 FROM dispatcher_shadow WHERE decided_at >= now() AT TIME ZONE 'UTC' - interval '1 day';
 ```
 
-Откат: `DISPATCHER_MODE=off` или убрать профиль — таблица перестаёт пополняться; данные
-остаются для разбора.
+Остановка: `DISPATCHER_MODE=off` или убрать профиль — таблица перестаёт пополняться.
+
+Откат схемы: `infra/rollback/105_dispatcher_shadow_down.sql` (сначала остановить службу).
+Таблица переименовывается в `dispatcher_shadow_105_saved` вместе с первичным ключом и индексом,
+строка 105 удаляется из `schema_migrations`; повторный откат дописывает остаток в сохранённую
+таблицу. После отката 105 накатывается заново чисто. Сохранённую таблицу удалять отдельно,
+решением владельца.
 
 ## Тесты
 
@@ -182,8 +202,13 @@ FROM dispatcher_shadow WHERE decided_at >= now() AT TIME ZONE 'UTC' - interval '
 `tests/unit/test_server_dispatcher_shadow.py`: `test_shadow_writes_only_its_own_table` (снимок
 всех таблиц, кроме тени, до и после прохода), `test_shadow_idempotent_per_item`,
 `test_service_off_by_default_stays_idle`, `test_shadow_without_config_stays_idle`,
-`test_shadow_log_has_no_contents`, `test_sla_summary`.
+`test_shadow_log_has_no_contents`, `test_sla_summary`, `test_failed_decision_still_measured`,
+`test_cursor_held_at_first_unrecorded_item`, `test_heartbeat_only_after_successful_pass`,
+`test_shadow_real_path_with_keyed_broker` (настоящие клиенты против HTTP-мока Брокера, который
+отвечает 401 на любой запрос без ключа).
 
 `tests/integration/test_dispatcher_shadow_pg.py` (живой Postgres): миграция 105 идемпотентна и
-проверяет `sla_state`; `test_shadow_writes_only_its_own_table_pg` — md5 всех строк каждой
-таблицы схемы, кроме тени, до и после двух проходов совпадают.
+проверяет `sla_state`; `test_migration_105_up_down_up_keeps_rows` — накат, откат, повторный
+откат, накат, откат с дописыванием; `test_shadow_real_path_writes_only_its_own_table_pg` и
+`test_shadow_writes_only_its_own_table_pg` — md5 всех строк каждой таблицы схемы, кроме тени,
+до и после прохода совпадают (в том числе когда решение упало).
