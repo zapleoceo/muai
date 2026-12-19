@@ -1,8 +1,12 @@
 """Вход в хаб: свой токен у каждого агента, в БД только sha256.
 
-Найденный агент кэшируется на AGENT_CACHE_S: отключение или ротация в админке
-действует не позже чем через это время. Неверный токен тоже кэшируется — перебор
-не превращается в нагрузку на БД.
+Найденный по токену `vhub_…` агент кэшируется на AGENT_CACHE_S: отключение или
+ротация в админке действует не позже чем через это время. OAuth-грант (Duet и DOT,
+право `*`) в кэш не попадает: грант, включение и права агента читаются из БД на
+каждом запросе, поэтому отзыв гранта, отключение агента и снятие права действуют со
+следующего вызова, в том числе на уже открытом соединении (хаб stateless, без
+долгих потоков). Неверный токен тоже кэшируется — перебор не превращается в
+нагрузку на БД.
 """
 from __future__ import annotations
 
@@ -39,6 +43,12 @@ async def agent_for_bearer(token: str) -> HubAgentRow | None:
     return await agent_by_grant(token)
 
 
+def cacheable(token: str) -> bool:
+    """Кэшировать найденного агента можно только по токену хаба: OAuth-грант
+    проверяется на каждом запросе, чтобы отзыв действовал сразу."""
+    return token.startswith(AGENT_TOKEN_PREFIX)
+
+
 class AgentAuth:
     def __init__(self, lookup: Lookup = agent_for_bearer,
                  touch: Callable[[int], Awaitable[None]] = touch_agent) -> None:
@@ -69,7 +79,8 @@ class AgentAuth:
             row = await self._lookup(token)
             agent = AgentCtx(row.id, row.name, tuple(row.allow or ()),
                              getattr(row, "tools_mode", None) or "full") if row else None
-            self._remember(key, now, agent)
+            if agent is None or cacheable(token):
+                self._remember(key, now, agent)
         last = self._touched.get(agent.id) if agent else None
         if agent and (last is None or now - last > TOUCH_EVERY_S):
             self._touched[agent.id] = now

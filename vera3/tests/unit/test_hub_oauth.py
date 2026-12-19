@@ -121,3 +121,103 @@ async def test_grant_needs_the_hub_resource_scope_live_access_and_a_listed_actor
     assert (await agent_by_grant("ok")).name == "claude-duet"
     for token in cases.keys() - {"ok"}:
         assert await agent_by_grant(token) is None, token
+
+
+async def _grant(token: str, actor: str = "claude-duet") -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from vera_shared.db.models_room_oauth import RoomOAuthGrant
+    from vera_shared.db.oauth_grants import grant_hash
+
+    async with get_session() as session:
+        session.add(RoomOAuthGrant(
+            token_hash=grant_hash(token), kind="access", client_id="c", actor=actor,
+            data_json=json.dumps({"resource": HUB_RESOURCE, "scopes": HUB_SCOPES}),
+            expires_at=datetime.now(UTC) + timedelta(hours=1), family_id="f",
+            source_kind="agent"))
+        await session.commit()
+
+
+async def _revoke_grant() -> None:
+    from sqlalchemy import delete
+    from vera_shared.db.models_room_oauth import RoomOAuthGrant
+
+    async with get_session() as session:  # как RoomOAuthProvider.revoke_token: семья гранта удаляется
+        await session.execute(delete(RoomOAuthGrant).where(RoomOAuthGrant.family_id == "f"))
+        await session.commit()
+
+
+async def _set_agent(**values) -> None:
+    from sqlalchemy import update
+
+    async with get_session() as session:
+        await session.execute(update(HubAgentRow).where(HubAgentRow.name == "claude-duet")
+                              .values(**values))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change, expected", [
+    ("revoke_grant", None),
+    ("disable_agent", None),
+    ("narrow_allow", {"sniffer__catalog__search"}),
+])
+async def test_oauth_access_stops_on_the_next_call_of_an_open_connection(
+        sqlite_db, monkeypatch, change, expected):
+    """Отзыв гранта, отключение агента и снятие права действуют со следующего вызова:
+    OAuth-грант не кэшируется, тот же клиент на том же соединении получает отказ сразу."""
+    monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
+    await _hub_agent("claude-duet", ["*"])
+    await _grant("live-grant")
+    fakes = {"a.example": FakeUpstream(["search"]), "b.example": FakeUpstream(["send"])}
+    rows = [row(1, "sniffer", "catalog", "https://a.example/mcp"),
+            row(2, "personal", "telegram", "https://b.example/mcp")]
+
+    async def loader():
+        return rows
+
+    async def touch(_id: int) -> None:
+        return None
+
+    app = build_app(Registry(loader=loader, http=router(fakes)), AgentAuth(touch=touch),
+                    background=False)
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    headers = {"Authorization": "Bearer live-grant"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://hub") as c:
+        first = await c.post(MCP_PATH, json=body, headers=headers)
+        assert {t["name"] for t in first.json()["result"]["tools"]} == \
+            {"sniffer__catalog__search", "personal__telegram__send"}
+        if change == "revoke_grant":
+            await _revoke_grant()
+        elif change == "disable_agent":
+            await _set_agent(enabled=False)
+        else:
+            await _set_agent(allow=["sniffer"])
+        second = await c.post(MCP_PATH, json=body, headers=headers)
+    await drain_calls()
+    if expected is None:
+        assert second.status_code == 401
+    else:
+        assert {t["name"] for t in second.json()["result"]["tools"]} == expected
+
+
+@pytest.mark.asyncio
+async def test_vhub_tokens_stay_cached_but_oauth_grants_never_are():
+    from vera_hub.auth import cacheable
+
+    calls: list[str] = []
+
+    async def lookup(token: str):
+        calls.append(token)
+        return HubAgentRow(id=1, name="claude-duet", allow=["*"], tools_mode="full")
+
+    async def touch(_id: int) -> None:
+        return None
+
+    gate = AgentAuth(lookup, touch)
+    for token in ("vhub_abc", "vhub_abc", "grant", "grant"):
+        assert await gate.resolve(f"Bearer {token}") is not None
+    assert calls == ["vhub_abc", "grant", "grant"]
+    assert cacheable("vhub_abc") and not cacheable("grant")

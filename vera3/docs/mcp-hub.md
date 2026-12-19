@@ -90,6 +90,9 @@ stateless, JSON-ответы), за которым стоят все серве�
   `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба
   несёт `hub_challenge()` — клиент сам находит OAuth-сервер. Гранты комнаты, памяти и
   Telegram хаб не принимает; грант хаба не открывает ни комнату, ни память напрямую.
+  OAuth-грант не кэшируется (`cacheable`): грант, `enabled` и `allow` читаются из БД на
+  каждом запросе, так что отзыв гранта, отключение агента и снятие права действуют со
+  следующего вызова, и на уже открытом соединении. Кэш 30 с остаётся только у `vhub_…`.
 - Объём `*` для Duet и DOT: все коннекторы хаба, сейчас и будущие (память Веры с
   записью, комната и Офис, Сниффер, видео Брокера, IT STEP после секрета, затем
   Telegram, Брокер, Финансы, SIM), все их инструменты — и чтение, и запись. Платные
@@ -352,7 +355,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
-| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer` |
+| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer`, `cacheable` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
