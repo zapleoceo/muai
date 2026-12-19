@@ -57,6 +57,9 @@ async def test_feed_steps_move_in_place_and_new_row_appears(served, chromium, wi
     assert elapsed <= 2000, f"новое входящее видно через {elapsed} мс"
     assert await page.evaluate("kept === document.querySelector('.feed-row[data-key=\"2\"]')")
     assert await feed.locator(".feed-row").count() == 3
+    await page.evaluate("emit('change', {topic: 'tasks', cursor: '2'}, 2)")
+    await page.wait_for_load_state("networkidle")
+    assert await page.locator(".inbox-feed").count() == 1
     assert not problems
     await context.close()
 
