@@ -1,0 +1,146 @@
+"""Репозиторий inbox_items / inbox_attempts — единственный путь к таблицам Входящих (T1 §11)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.inbox.contracts import InboxCandidate, InboxItem
+from vera_shared.timeutil import utc_naive_now
+
+STEP_LIMIT = 20
+# Запись, начатая раньше, может закоммититься позже соседней: changes() перечитывает
+# это окно до курсора. Транзакции зеркала и шагов короткие (доли секунды).
+LATE_COMMIT = timedelta(seconds=5)
+Cursor = tuple[datetime, int]
+
+
+def _item(row: Item) -> InboxItem:
+    return InboxItem(
+        id=row.id,
+        source_kind=row.source_kind,
+        source_ref=row.source_ref,
+        source=row.source,
+        account=row.account,
+        received_at=row.received_at,
+        occurred_at=row.occurred_at,
+        kind=row.kind,
+        status=row.status,
+        reaction=row.reaction,
+        decision=row.decision,
+        summary=row.summary,
+        reason=row.reason,
+        thread_key=row.thread_key,
+        task_id=row.task_id,
+        decided_at=row.decided_at,
+        decided_by=row.decided_by,
+        decision_ms=row.decision_ms,
+        sla_state=row.sla_state,
+        job_state=row.job_state,
+        updated_at=row.updated_at,
+        steps=list(row.steps or []),
+    )
+
+
+async def admit(candidate: InboxCandidate) -> int:
+    """Идемпотентно: повтор того же источника возвращает уже существующий элемент."""
+    values = {
+        "source_kind": candidate.source_kind,
+        "source_ref": candidate.source_ref,
+        "source": candidate.source,
+        "account": candidate.account,
+        "received_at": candidate.received_at,
+        "occurred_at": candidate.occurred_at,
+        "thread_key": candidate.thread_key,
+        "status": "new",
+        "steps": [],
+        "updated_at": utc_naive_now(),
+    }
+    async with get_session() as s:
+        insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+        await s.execute(
+            insert(Item)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=[Item.source_kind, Item.source_ref])
+        )
+        ident = await s.scalar(
+            select(Item.id).where(
+                Item.source_kind == candidate.source_kind, Item.source_ref == candidate.source_ref
+            )
+        )
+        await s.commit()
+    if ident is None:
+        raise LookupError(f"inbox item {candidate.source_kind}:{candidate.source_ref} not admitted")
+    return ident
+
+
+async def get(source_kind: str, source_ref: str) -> InboxItem | None:
+    async with get_session() as s:
+        row = await s.scalar(
+            select(Item).where(Item.source_kind == source_kind, Item.source_ref == source_ref)
+        )
+        return _item(row) if row else None
+
+
+async def recent(*, limit: int = 50, statuses: tuple[str, ...] = ()) -> list[InboxItem]:
+    """Первая страница ленты: новые входящие сверху."""
+    stmt = select(Item)
+    if statuses:
+        stmt = stmt.where(Item.status.in_(statuses))
+    stmt = stmt.order_by(Item.received_at.desc().nulls_last(), Item.id.desc()).limit(limit)
+    async with get_session() as s:
+        return [_item(r) for r in await s.scalars(stmt)]
+
+
+async def changes(after: Cursor | None, limit: int = 200) -> tuple[list[InboxItem], Cursor | None]:
+    """Изменения после курсора (updated_at, id) для живой ленты; доставка «хотя бы раз»."""
+    # Кроме страницы после курсора отдаём окно LATE_COMMIT до него: запись, закоммиченная
+    # позже соседней, не теряется. Потребитель обновляет элемент по id, повтор безвреден.
+    # Сдвигается только по странице, поэтому пачка больше limit дочитывается до конца.
+    order = (Item.updated_at, Item.id)
+    page = select(Item).order_by(*order).limit(limit)
+    if after:
+        at, key = after
+        page = page.where(or_(Item.updated_at > at, and_(Item.updated_at == at, Item.id > key)))
+    async with get_session() as s:
+        rows = list(await s.scalars(page))
+        late = []
+        if after:
+            late = list(
+                await s.scalars(
+                    select(Item)
+                    .where(
+                        Item.updated_at >= after[0] - LATE_COMMIT,
+                        or_(
+                            Item.updated_at < after[0],
+                            and_(Item.updated_at == after[0], Item.id <= after[1]),
+                        ),
+                    )
+                    .order_by(*order)
+                )
+            )
+    cursor = (rows[-1].updated_at, rows[-1].id) if rows else after
+    return [_item(r) for r in late + rows], cursor
+
+
+async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -> None:
+    """Шаг разбора для ленты дашборда; храним последние STEP_LIMIT, чтобы строка не росла."""
+    now = utc_naive_now()
+    async with get_session() as s:
+        row = await s.get(Item, item_id, with_for_update=True)
+        if row is None:
+            raise LookupError(f"inbox item {item_id} not found")
+        entry = {
+            "step": step,
+            "state": state,
+            "at": now.isoformat(timespec="milliseconds") + "Z",
+            "ms": ms,
+        }
+        row.steps = [*(row.steps or []), entry][-STEP_LIMIT:]
+        row.updated_at = now
+        await s.commit()

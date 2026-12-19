@@ -93,7 +93,8 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
         if not rollover and result["scope"] == "all" and result.get("total_usd") is not None:
             saved = await _snapshot(result["total_usd"], errors)
         report = {"configured": result["configured"], "last_sync": st.clock(), "scope": result["scope"],
-                  "counts": counts, "errors": errors, "snapshot_saved": saved}
+                  "counts": counts, "errors": errors, "snapshot_saved": saved,
+                  "refusals": result.get("refusals", {})}
         if not rollover:
             await st.put(STORE, scope, report)
         return report

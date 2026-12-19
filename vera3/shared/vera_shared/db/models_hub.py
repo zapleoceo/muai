@@ -34,8 +34,24 @@ class HubUpstreamRow(Base):
     health_error: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     health_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     tool_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    category_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    summary: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    direct_for: Mapped[list[str]] = mapped_column(JsonType, nullable=False, default=list)
+    cache_ttl_s: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class HubCategoryRow(Base):
+    """Категория коннекторов (миграция 102): добавляется из пульта без выката."""
+    __tablename__ = "hub_categories"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    title: Mapped[str] = mapped_column(String(64), nullable=False)
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class HubAgentRow(Base):
@@ -48,6 +64,7 @@ class HubAgentRow(Base):
     token_prefix: Mapped[str] = mapped_column(String(12), nullable=False, default="")
     allow: Mapped[list[str]] = mapped_column(JsonType, nullable=False, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    tools_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="full")
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -80,4 +97,7 @@ def upstream_dict(row: HubUpstreamRow) -> dict[str, Any]:
         "timeout_s": row.timeout_s, "max_concurrency": row.max_concurrency,
         "health": row.health, "health_error": row.health_error, "health_at": row.health_at,
         "tool_count": row.tool_count, "updated_at": row.updated_at,
+        "category_id": row.category_id, "summary": row.summary,
+        "direct_for": list(row.direct_for or []), "cache_ttl_s": row.cache_ttl_s,
+        "last_ok_at": row.last_ok_at, "latency_ms": row.latency_ms,
     }

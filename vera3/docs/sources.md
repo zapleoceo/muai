@@ -80,6 +80,13 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
 ## gmail
 
 - Container: `vera3-ingestor-gmail`
+- Thread keys (2026-12-18): `metadata.thread_id` (Gmail `threadId`),
+  `metadata.message_id` (`Message-ID`) and `metadata.in_reply_to`
+  (`In-Reply-To`), parsed by `vera_shared.ingest.gmail_thread.thread_fields`.
+  `/context/event` and search neighbours rebuild a mail thread from
+  `thread_id` (index `ix_events_gmail_thread_time`, migration 097). Older
+  messages are backfilled by `scripts/gmail_thread_backfill.py`
+  (`deploy-ops.md`).
 - The poller checks each active mailbox every 10 seconds by default
   (`GMAIL_POLL_S`, minimum 5). A slow mailbox skips its own overlapping ticks.
   OAuth access is cached in memory until one minute before expiry, discarded
@@ -437,7 +444,8 @@ FROM sample
   не двоит событие.
 - `nature` для источника задан детерминированно — `conversation_with_me`
   (`brain_triage/postprocess.py`): разговор у ноутбука ничем другим быть
-  не может, гадать модели не о чем.
+  не может, гадать модели не о чем. Поиск при этом voice не отбрасывает
+  (созвоны ищутся, `kind=call`) — см. `brain.md` → «API контекста».
 
 ## claude_chat (транскрипты Claude Code)
 

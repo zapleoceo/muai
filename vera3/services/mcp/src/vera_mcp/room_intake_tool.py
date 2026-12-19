@@ -14,6 +14,7 @@ from pydantic import Field
 from vera_shared.office import intake
 from vera_shared.office.acl import DASHBOARD_UPLOAD_PRINCIPAL, OfficePrincipal
 from vera_shared.office.intake_input import MAX_BODY, MAX_TITLE, InvalidInput
+from vera_shared.office.task_intake import submit
 
 from vera_mcp.auth import client_of, load_office_registry
 from vera_mcp.room_common import Project, _room
@@ -43,8 +44,8 @@ async def room_task_intake(
     principal = room_principal(client_of(ctx), project)
     _room(intake.office_room())
     try:
-        return await intake.create_task(principal, client_task_id, title, body, origin,
-                                        result_recipient)
+        return await submit(principal, key=client_task_id, title=title, body=body,
+                            origin=origin, result_recipient=result_recipient)
     except intake.IntakeConflict as e:
         raise ValueError(f"{e.code}: {e}") from e
     except intake.IntakeBusy as e:

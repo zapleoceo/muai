@@ -178,7 +178,9 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
 | `POST /console/api/guards/{key}/rollback` | `RollbackBody` | `rollback_guard` → `rollback` |
-| `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change` / `resync`, пульс | `get_stream` → `change_stream` → `last_event_id`, `events_after` |
+| `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change {topic, cursor}` / `resync`, пульс ([console-live-store.md](console-live-store.md)) | `get_stream` → `change_stream` → `last_event_id`, `events_after`, `live_topics.probe_all` |
+| `GET /console/api/queue/changes?since=N` | `QueueChanges`: задачи с событиями после `N` или `full` | `queue_changes` → `live_repo.changed_tasks`, `tasks_service.load_items` |
+| `GET /console/api/prefs`, `PUT /console/api/prefs/{key}` | настройки владельца (`console_prefs`, миграция 100) | `prefs.py` → `prefs_repo` |
 | `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 Студия Веры (профили E9, права, процессы, запуски, Брокер) — те же `/console/api/studio/...`
@@ -345,8 +347,9 @@ PR с теми же путями под `/console/api/studio/`. Ключ раз�
 Канбан «Задачи» — пять колонок: «Ждёт тебя» (группа `me`: вопрос владельцу, проверка,
 решение после recover) → «Новые» (`unassigned` — никто не взял) → «В работе» (группа `work`)
 → «Застряло» (`blocked`, `stale_progress`, `lease_expired`) → «Готово за 24 ч» (`done` за последние 24 ч, как в
-сводке). Данные — тот же `snapshot()` из `store.js`, что у «Сводки», через `liveView`:
-живые обновления доходят сами. Карточка — название, проект простым текстом (без цвета по
+сводке). Данные — ресурс `tasks` хранилища `store.js` (тот же, что у «Сводки» и значка Офиса):
+доска подписана на него, сигнал потока меняет только карточки с другой подписью
+([console-live-store.md](console-live-store.md)). Карточка — название, проект простым текстом (без цвета по
 проекту), статус, держатель, ответственный, возраст задачи. Щелчок открывает карточку задачи, действия — там.
 В заголовке колонки — число, пустая колонка — бледный прочерк. Над доской — переключатель
 «Все / Работа / Личное» (по `QueueItem.area`) и выбор проекта (проекты выбранной области,
@@ -474,6 +477,10 @@ SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу
 
 ## Живые обновления
 
+Контракт хранилища, тем потока и точечной правки — [console-live-store.md](console-live-store.md)
+(часть K1). Доска и входящие подписаны на ресурсы `tasks` и `inbox`; сводка, SLA и открытая
+карточка пока перечитываются по теме `tasks` как раньше.
+
 Клиент объединяет сигналы `api/stream` за 350 мс. На скрытой вкладке он
 откладывает чтение до её показа. При обрыве он возобновляет поток с `after`
 и сверяет текущее состояние при первом `hello`. Повторное значение курсора у
@@ -496,8 +503,9 @@ SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу
 ключ вопроса также учитывает `qid`. Видимая доска и открытая карточка синхронизируются
 независимо. События задач не перезагружают настройки и сайты.
 
-Сервер (`console/live.py`, SQL — `live_repo.py`) раз в 2 с делает один индексный запрос по
-`id` журнала и отдаёт только курсор — сигнал «обновись», без адресов и текста задач
+Сервер (`console/live.py`, SQL — `live_repo.py`) просыпается по `LISTEN console_live`
+(`live_hub.py`, триггеры миграции 100) или раз в 2 с, делает индексный запрос по
+`id` журнала и пробы остальных тем и отдаёт только курсоры — сигнал «в теме новое», без адресов и текста задач
 (кадр собирает `sse_frame`). События вида `heartbeat` (продление аренды, ≈86% журнала)
 кадр `change` не рождают: курсор и список виденных id двигаются, экран не перечитывается
 (`live.QUIET_KINDS`). Сдвинутый ими курсор уходит браузеру кадром `lease` (только `{"cursor"}`)
@@ -515,11 +523,11 @@ SQL — `secrets_repo`: `read`, `generation`, `write_if`, `clear`). Наружу
 retry: 3000
 id: 41
 event: hello
-data: {"cursor":41}
+data: {"cursor":41,"topics":{"tasks":"41","inbox":"90211","prefs":""}}
 
 id: 43
 event: change
-data: {"cursor":43}
+data: {"topic":"tasks","cursor":43}
 
 : ping
 ```

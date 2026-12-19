@@ -114,6 +114,8 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     dates.extend(date.fromisoformat(point["day"]) for doc in settings for point in doc.get("snapshots", []))
     initial = min([today, *dates])
     chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    for group in chart["currencies"].values():
+        group["lines"] = balances.lines(group)
     operations.sort(key=lambda x: (x["movement_day"], x["id"]), reverse=True)
     seen = {(a["account"].casefold(), a["currency"]) for a in connections}
     for currency, group in chart["currencies"].items():

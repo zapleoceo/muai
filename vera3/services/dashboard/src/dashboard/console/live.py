@@ -1,6 +1,9 @@
-"""Живые обновления пульта: Server-Sent Events по журналу `room_task_events`.
+"""Живые обновления пульта: Server-Sent Events с темами (docs/console-live-store.md).
 
-Кадр несёт только курсор — сигнал «обновись»; экран сам перечитывает то, что видно.
+Кадр `change` несёт `{topic, cursor}` — сигнал «в теме новое»; клиентское хранилище само
+запрашивает изменения темы с этого курсора. `id:` кадра — всегда курсор темы `tasks`
+(журнал `room_task_events`): по нему переподключение продолжает без пропусков.
+Поток будит LISTEN `console_live` (`live_hub`), резерв — проба раз в `POLL_S`.
 """
 from __future__ import annotations
 
@@ -14,14 +17,20 @@ from dataclasses import dataclass, field
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 
-from dashboard.console import live_repo
+from dashboard.console import live_hub, live_repo, live_topics
 
 POLL_S = 2.0
+# пачка NOTIFY (много событий подряд) не должна превращаться в пачку проб
+MIN_TICK_S = 0.2
 HEARTBEAT_S = 15.0
 RETRY_MS = 3000
 # id журнала выдаётся до коммита: транзакция с меньшим id может стать видна позже большей,
 # поэтому окно ниже курсора перечитывается, а уже отданные id помнятся
 LOOKBACK = 64
+# Ниже окна LOOKBACK поздний коммит ищется счётом событий в хвосте (TAIL id) раз в TAIL_EVERY
+# тиков: число выросло — кадр `resync`, клиент перечитывает всё, что видно.
+TAIL = 1024
+TAIL_EVERY = 5
 RESYNC_AFTER = 200
 MAX_STREAMS = 8
 # поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
@@ -55,6 +64,7 @@ def sse_frame(kind: str, cursor: int, payload: dict[str, object]) -> str:
 class _Cursor:
     at: int
     seen: set[int] = field(default_factory=set)
+    tail: tuple[int, int, int] | None = None
 
     def remember(self, ids: list[int]) -> None:
         self.seen.update(ids)
@@ -71,7 +81,7 @@ async def _known(cursor: int) -> _Cursor:
 async def _resync() -> tuple[_Cursor, str]:
     async with get_session() as s:
         top = await live_repo.last_event_id(s)
-    return await _known(top), sse_frame("resync", top, {"cursor": top})
+    return await _known(top), sse_frame("resync", top, {"topic": "tasks", "cursor": top})
 
 
 async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
@@ -86,15 +96,34 @@ async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
     cursor.remember([i for i, _ in fresh])
     if all(k in QUIET_KINDS for _, k in fresh):
         return cursor, None
-    return cursor, sse_frame("change", cursor.at, {"cursor": cursor.at})
+    return cursor, sse_frame("change", cursor.at, {"topic": "tasks", "cursor": cursor.at})
 
 
-async def _first(after: int | None) -> tuple[_Cursor, str]:
+async def _late_commit(cursor: _Cursor) -> bool:
+    """Хвост (at-TAIL, at-LOOKBACK]: пересчитать прошлое окно и запомнить текущее."""
+    high = max(cursor.at - LOOKBACK, 0)
+    low = max(high - TAIL, 0)
+    async with get_session() as s:
+        late = False
+        if cursor.tail is not None:
+            old_low, old_high, count = cursor.tail
+            late = await live_repo.events_between(s, old_low, old_high) != count
+        cursor.tail = (low, high, await live_repo.events_between(s, low, high))
+    return late
+
+
+async def _first(after: int | None) -> _Cursor:
     async with get_session() as s:
         top = await live_repo.last_event_id(s)
-    if after is None or after > top:
-        return await _known(top), sse_frame("hello", top, {"cursor": top})
-    return await _known(after), sse_frame("hello", after, {"cursor": after})
+    return await _known(top if after is None or after > top else after)
+
+
+def _topic_frames(at: int, seen: dict[str, str], fresh: dict[str, str],
+                  notified: dict[str, int], versions: dict[str, int]) -> str:
+    """Тема меняется, если сдвинулся её курсор или о ней пришёл NOTIFY (правка без нового id)."""
+    return "".join(sse_frame("change", at, {"topic": topic, "cursor": value})
+                   for topic, value in fresh.items()
+                   if value != seen.get(topic) or versions.get(topic) != notified.get(topic))
 
 
 async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]],
@@ -106,24 +135,42 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
     _open_streams += 1
     started = time.monotonic()
     try:
-        cursor, hello = await _first(after)
+        cursor = await _first(after)
+        woke, notified = live_hub.version(), live_hub.topic_versions()
+        reconnects, ticks = live_hub.reconnects(), 0
+        topics = await live_topics.probe_all()
+        hello = sse_frame("hello", cursor.at, {"cursor": cursor.at,
+                                               "topics": {"tasks": str(cursor.at), **topics}})
         yield f"retry: {RETRY_MS}\n{hello}"
         sent = cursor.at
-        quiet = 0.0
+        last_frame = time.monotonic()
         while not await disconnected():
             if not await allowed() or time.monotonic() - started >= max_s:
                 break
+            versions = live_hub.topic_versions()
             cursor, frame = await _tick(cursor)
-            if frame is not None:
-                quiet, sent = 0.0, cursor.at
-                yield frame
-            elif quiet >= heartbeat_s:
-                quiet = 0.0
+            ticks += 1
+            lost = live_hub.reconnects() != reconnects
+            if lost or (ticks % TAIL_EVERY == 1 and await _late_commit(cursor)):
+                # NOTIFY за обрыв LISTEN или коммит ниже окна могли потеряться: перечитать всё
+                reconnects = live_hub.reconnects()
+                cursor = await _known(cursor.at)
+                frame = sse_frame("resync", cursor.at, {"topic": "*", "cursor": cursor.at})
+            fresh = await live_topics.probe_all()
+            frames = (frame or "") + _topic_frames(cursor.at, topics, fresh, notified, versions)
+            topics, notified = fresh, versions
+            if frames:
+                last_frame, sent = time.monotonic(), cursor.at
+                yield frames
+            elif time.monotonic() - last_frame >= heartbeat_s:
+                last_frame = time.monotonic()
                 yield sse_frame("lease", cursor.at, {"cursor": cursor.at}) if cursor.at > sent else ": ping\n\n"
                 sent = cursor.at
-            # LISTEN/NOTIFY нет на SQLite и в пуле asyncpg: один индексный запрос раз в 2 с дешевле
-            await asyncio.sleep(poll_s)
-            quiet += poll_s
+            tick = time.monotonic()
+            woke = await live_hub.wait_since(woke, poll_s)
+            rest = MIN_TICK_S - (time.monotonic() - tick)
+            if rest > 0 and poll_s > MIN_TICK_S:
+                await asyncio.sleep(rest)
     except (SQLAlchemyError, OSError) as error:
         _log.warning("console stream stopped: %s", type(error).__name__)
     finally:

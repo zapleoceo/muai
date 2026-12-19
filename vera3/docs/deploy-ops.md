@@ -1641,6 +1641,32 @@ Short version:
 - Вопросы владельца на своих данных: `eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic <тема>
   [--start ISO --end ISO]`; период по умолчанию — сентябрь 2026.
 
+## Дозаполнение цепочек писем Gmail (`gmail_thread_backfill.py`, 18.12.2026)
+
+Зачем: до 18.12.2026 приёмник Gmail не сохранял `threadId` и `Message-ID`, и
+`/context/event` не мог собрать цепочку письма (T0). Живой поллер пишет ключи сам
+(`sources.md` → gmail), скрипт дописывает их старым событиям.
+Код: `ingestor_gmail/thread_backfill.py` (`run`, `Report`), `thread_store.py`
+(`accounts_missing`, `load_missing`, `apply_fields`), CLI — `scripts/gmail_thread_backfill.py`.
+
+Что делает: по каждому ящику с событиями без `metadata.thread_id` запрашивает у Gmail
+`messages.get format=metadata` только `threadId`, `Message-ID`, `In-Reply-To` (5 единиц
+квоты, 20 запросов/с на ящик), тело письма не скачивает. `--apply` дописывает ключи
+(`CAST(:fields AS jsonb) || metadata` — существующие ключи сильнее) и только там, где
+`thread_id` ещё нет: повторный запуск продолжает с недоделанного. Удалённое из Gmail
+письмо считается в `not_found` и остаётся без ключей. LLM не вызывается. Откат не нужен:
+меняется только добавление ключей, остальные поля не трогаются.
+
+```bash
+cd /var/www/vera3/infra
+RUN="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail \
+  python /scripts/gmail_thread_backfill.py"
+$RUN --dry-run --limit 20     # по 20 писем на ящик, БД не пишет
+$RUN --apply                  # все ящики; ~18 тыс. писем ≈ 15–20 мин
+```
+
+Перед дозаполнением накатить миграцию 097 (индексы цепочки и чата WhatsApp).
+
 ## Переразбор старых писем Jira по diff-разметке (`reingest_jira_diff.py`)
 
 Зачем: до 2026-10-09 письма об изменении описания задач Jira сохранялись из `text/plain`, где
