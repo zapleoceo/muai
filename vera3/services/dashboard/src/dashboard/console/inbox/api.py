@@ -24,7 +24,7 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     wa: str | None = Query(None, pattern=whatsapp.SLOT),
                     since: str = Query("", max_length=64)) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
-    if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
+    if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
     if wa and source != "whatsapp":
         raise HTTPException(422, "Выберите WhatsApp")
