@@ -13,6 +13,7 @@
 | `HUB_CATALOG_MODE` | три инструмента `hub_catalog`, `hub_tools`, `hub_call` для агентов `tools_mode=catalog` | хаб |
 | `HUB_RESPONSE_CACHE` | кеш ответов коннекторов на чтение | хаб |
 | `HUB_SOURCE_STATS` | счёт целей вызовов и подсказку `helps_with` (миграция 104) | хаб и библиотека |
+| `CONTEXT_CACHE` | кеш `/context/event`, `/context/transaction` (5 мин) и вектора запроса (сутки) | `brain-search`, см. [brain.md](brain.md) |
 
 ## Широкий промпт (`prompt.py`)
 
