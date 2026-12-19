@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
-from dashboard.console import prefs, window_prefs
+from dashboard.console import prefs, prefs_repo, window_prefs
 
 served = browser.served
 chromium = browser.chromium
@@ -61,6 +61,7 @@ async def test_idempotent_save_repeat_changes_nothing_and_stale_never_overwrites
         again = (await put(c, windows(at=200))).json()
         assert again["prefs"] == first["prefs"]
         assert again["cursor"] == first["cursor"], "повтор не должен будить другие устройства"
+        assert again["prefs"]["windows"]["rev"] == first["prefs"]["windows"]["rev"] == 1
         # повтор с опозданием (старая отметка) не затирает более позднее решение
         stale = (await put(c, windows(at=150, office={"rect": [0, 0, 300, 300], "max": True}))).json()
         assert stale["prefs"]["windows"] == first["prefs"]["windows"]
@@ -72,14 +73,74 @@ async def test_reset_to_defaults_is_the_exact_rollback(sqlite_db):
     async with client(console_app()) as c:
         before = (await c.get("/console/api/prefs")).json()["prefs"]
         await put(c, windows(at=1))
-        await put(c, windows(at=2, team={"rect": [5, 5, 700, 500], "max": True}))
+        saved = (await put(c, windows(at=2, team={"rect": [5, 5, 700, 500], "max": True}))).json()["prefs"]["windows"]
         await put_board(c)
         gone = (await put(c, None)).json()["prefs"]
-        # остаётся ровно то, что было до окон (плюс чужая настройка, её сброс не касается)
-        assert gone == {**before, "board": {"column": "work"}}
+        # раскладка пуста (окна по умолчанию), чужая настройка на месте, остальное как до окон
+        assert gone["windows"]["wins"] == {} and gone["board"] == {"column": "work"}
+        assert {k: v for k, v in gone.items() if k not in ("windows", "board")} == before
+        # сброс виден другим устройствам как обычная правка: rev вырос, отметка не раньше прежней
+        assert gone["windows"]["rev"] == saved["rev"] + 1 and gone["windows"]["at"] > saved["at"]
         assert (await c.get("/console/api/prefs")).json()["prefs"] == gone
-        # повторный сброс безопасен
+        # повторный сброс ничего не меняет
         assert (await put(c, None)).json()["prefs"] == gone
+        # клиентский сброс (явно пустая раскладка) после более ранней правки тоже проходит
+        again = (await put(c, windows(at=gone["windows"]["at"] + 5))).json()["prefs"]["windows"]
+        assert again["rev"] == gone["windows"]["rev"] + 1
+        cleared = (await put(c, windows(at=again["at"] + 1, **{}) | {"wins": {}})).json()["prefs"]["windows"]
+        assert cleared["wins"] == {} and cleared["rev"] == again["rev"] + 1
+
+
+async def test_reset_with_nothing_saved_writes_nothing(sqlite_db):
+    async with client(console_app()) as c:
+        assert (await put(c, None)).json() == {"prefs": {}, "cursor": ""}
+
+
+async def race(first, second, at_a: int, at_b: int):
+    """Две вкладки читают одну версию; вторая успевает записать до записи первой."""
+    real = prefs_repo._snapshot
+    calls = {"n": 0}
+
+    async def snapshot(s, key):
+        seen = await real(s, key)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            async with client(console_app()) as other:
+                assert (await put(other, windows(at=at_b, **second))).status_code == 200
+        return seen
+
+    prefs_repo._snapshot = snapshot
+    try:
+        async with client(console_app()) as c:
+            return (await put(c, windows(at=at_a, **first))).json()["prefs"]["windows"]
+    finally:
+        prefs_repo._snapshot = real
+
+
+async def test_two_tabs_race_stale_write_does_not_overwrite_the_later_decision(sqlite_db):
+    first = {"office": {"rect": [1, 1, 700, 500], "max": False}}
+    second = {"office": {"rect": [9, 9, 800, 600], "max": True}}
+    # вкладка A (at=200) прочитала пусто, B (at=300) записала раньше: A обязана увидеть чужое и отступить
+    final = await race(first, second, at_a=200, at_b=300)
+    assert final["wins"] == second and final["at"] == 300 and final["rev"] == 1
+    async with client(console_app()) as c:
+        assert (await c.get("/console/api/prefs")).json()["prefs"]["windows"] == final
+
+
+async def test_two_tabs_race_later_write_wins_after_retry_and_rev_counts_both(sqlite_db):
+    first = {"office": {"rect": [1, 1, 700, 500], "max": False}}
+    second = {"office": {"rect": [9, 9, 800, 600], "max": True}}
+    final = await race(first, second, at_a=400, at_b=300)
+    assert final["wins"] == first and final["at"] == 400 and final["rev"] == 2
+
+
+async def test_update_pref_gives_up_with_409_when_every_attempt_loses_the_race(sqlite_db, monkeypatch):
+    async def never(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(prefs_repo, "update_pref", never)
+    async with client(console_app()) as c:
+        assert (await put(c, windows())).status_code == 409
 
 
 async def put_board(c) -> None:
@@ -102,7 +163,7 @@ async def test_no_secrets_stored_value_is_allowlisted_and_size_limited(sqlite_db
         big = await put(c, {**windows(), "pad": "x" * (prefs.MAX_BYTES + 1)})
         assert big.status_code == 413
     stored = window_prefs.parse(windows()).model_dump()
-    assert set(stored) == {"v", "at", "wins"} and set(stored["wins"]["office"]) == {"rect", "max"}
+    assert set(stored) == {"v", "rev", "at", "wins"} and set(stored["wins"]["office"]) == {"rect", "max"}
 
 
 async def test_nothing_breaks_without_saved_prefs_server_side(sqlite_db):
@@ -178,7 +239,7 @@ async def test_windows_geometry_saved_on_server_and_restored_after_reload(served
     assert problems == []
 
 
-async def test_reset_sizes_deletes_server_state_and_windows_return_to_defaults(served, chromium):
+async def test_reset_sizes_writes_empty_layout_and_windows_return_to_defaults(served, chromium):
     page, _ = await browser.open_console(chromium, served, 1280)
     await browser.go(page, "office", "tasks")
     default = await browser.window(page, "office").bounding_box()
@@ -187,7 +248,8 @@ async def test_reset_sizes_deletes_server_state_and_windows_return_to_defaults(s
     await page.locator("#bar").get_by_role("button", name=re.compile("Окна")).click()
     async with page.expect_response(lambda r: r.request.method == "PUT" and "api/prefs/windows" in r.url):
         await page.locator("#popover").get_by_role("button", name="Сбросить размеры").click()
-    assert await saved(page) is None
+    after_reset = await saved(page)
+    assert after_reset["wins"] == {} and after_reset["rev"] >= 2
     after = await browser.window(page, "office").bounding_box()
     assert abs(after["x"] - default["x"]) < 2 and abs(after["y"] - default["y"]) < 2
 
@@ -215,3 +277,101 @@ async def test_nothing_breaks_without_saved_prefs_or_when_they_cannot_be_read(se
     await browser.go(page, "office", "tasks")
     assert await browser.window(page, "office").is_visible()
     assert not [p for p in problems if "pageerror" in p]
+
+
+# --- клиентский модуль layout.js без сети: подтверждено ровно то, что вернул сервер ---------
+
+HARNESS = """
+async ({script, wins}) => {
+  const {createLayout} = await import("./static/js/shell/layout.js");
+  const log = {reverts: 0, remotes: 0, fails: [], writes: []};
+  let t = 1000;
+  const server = {value: null};
+  const io = {
+    read: async () => ({prefs: server.value ? {windows: server.value} : {}}),
+    write: async (value) => { log.writes.push(value); return script(value, server); },
+    onRevert: () => { log.reverts += 1; }, onRemote: () => { log.remotes += 1; },
+    fail: (text) => log.fails.push(text), delay: 1, now: () => (t += 10),
+  };
+  const layout = createLayout(io);
+  await layout.load();
+  return await wins(layout, log, server);
+}
+"""
+
+
+async def run_layout(chromium, served, script: str, scenario: str):
+    page, problems = await browser.open_console(chromium, served, 1280)
+    result = await page.evaluate(
+        "async ([script, wins]) => { const s = eval(script), w = eval(wins);"
+        f" return ({HARNESS.strip()})({{script: s, wins: w}}); }}", [script, scenario])
+    assert not problems
+    return result
+
+
+async def test_client_rejected_stale_put_is_not_confirmed_and_takes_the_server_layout(served, chromium):
+    # сервер отвечает 200, но хранит чужое (rev 7): своё положение не «подтверждено», берём серверное
+    result = await run_layout(
+        chromium, served,
+        """(value, server) => { server.value = {v: 1, rev: 7, at: 99999, wins: {team: {rect: [5, 6, 7, 8], max: true}}};
+             return {prefs: {windows: server.value}}; }""",
+        """async (layout, log) => {
+             layout.set("office", {rect: [1, 2, 3, 4], max: false});
+             await layout.flush();
+             return {local: layout.state().wins, confirmed: layout.confirmed(), remotes: log.remotes, reverts: log.reverts};
+           }""")
+    assert result["confirmed"]["rev"] == 7 and result["confirmed"]["wins"] == {"team": {"rect": [5, 6, 7, 8], "max": True}}
+    assert result["local"] == result["confirmed"]["wins"] and result["remotes"] == 1 and result["reverts"] == 0
+
+
+async def test_client_unsent_changes_are_not_confirmed_by_an_earlier_answer(served, chromium):
+    # пока первая запись в пути, владелец двигает окно ещё раз: ответ на первую не должен стереть вторую
+    result = await run_layout(
+        chromium, served,
+        """async (value, server) => { await new Promise(r => setTimeout(r, 30));
+             server.value = {...value, rev: (server.value?.rev ?? 0) + 1}; return {prefs: {windows: server.value}}; }""",
+        """async (layout, log, server) => {
+             layout.set("office", {rect: [1, 2, 3, 4], max: false});
+             const first = layout.flush();
+             layout.set("office", {rect: [9, 9, 9, 9], max: true});
+             await first;
+             const during = {local: layout.state().wins.office, confirmed: layout.confirmed().wins.office};
+             await layout.flush();
+             await new Promise(r => setTimeout(r, 60));
+             return {during, final: layout.confirmed().wins.office, server: server.value.wins.office, writes: log.writes.length};
+           }""")
+    assert result["during"]["local"] == {"rect": [9, 9, 9, 9], "max": True}
+    assert result["during"]["confirmed"] == {"rect": [1, 2, 3, 4], "max": False}
+    assert result["final"] == result["server"] == {"rect": [9, 9, 9, 9], "max": True} and result["writes"] == 2
+
+
+async def test_client_error_on_second_save_returns_to_the_first_confirmed_layout(served, chromium):
+    result = await run_layout(
+        chromium, served,
+        """(value, server) => { if (value.wins.office.rect[0] === 50) throw new Error("сбой");
+             server.value = {...value, rev: (server.value?.rev ?? 0) + 1}; return {prefs: {windows: server.value}}; }""",
+        """async (layout, log) => {
+             layout.set("office", {rect: [10, 10, 300, 300], max: false});
+             await layout.flush();
+             layout.set("office", {rect: [50, 50, 300, 300], max: false});
+             await layout.flush();
+             return {local: layout.state().wins.office, reverts: log.reverts, fails: log.fails};
+           }""")
+    assert result["local"]["rect"] == [10, 10, 300, 300], "возврат к первому подтверждённому, не к исходному"
+    assert result["reverts"] == 1 and result["fails"] == ["Положение окон не сохранилось, вернул прежнее."]
+
+
+async def test_client_reset_after_saved_edit_reaches_another_device(served, chromium):
+    # устройство Б сохранило правку (rev 3), устройство А сбросило (rev 4, пусто): Б видит сброс по rev
+    result = await run_layout(
+        chromium, served,
+        "(value, server) => ({prefs: {windows: server.value}})",
+        """async (layout, log, server) => {
+             server.value = {v: 1, rev: 3, at: 5000, wins: {office: {rect: [1, 2, 3, 4], max: false}}};
+             await layout.load();
+             const before = layout.state().wins;
+             server.value = {v: 1, rev: 4, at: 5001, wins: {}};
+             await layout.remote();
+             return {before, after: layout.state().wins, remotes: log.remotes, rev: layout.confirmed().rev};
+           }""")
+    assert "office" in result["before"] and result["after"] == {} and result["remotes"] == 1 and result["rev"] == 4

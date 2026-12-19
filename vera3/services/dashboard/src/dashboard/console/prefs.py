@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -38,17 +39,27 @@ async def put_pref(key: Annotated[str, Path(pattern=KEY)], body: PrefValue) -> d
     if len(json.dumps(body.value, ensure_ascii=False).encode()) > MAX_BYTES:
         raise HTTPException(413, "Настройка больше 16 КБ")
     value = body.value
-    if key == window_prefs.KEY and value is not None:
-        try:
-            parsed = window_prefs.parse(value)
-        except (ValidationError, ValueError) as error:
-            raise HTTPException(422, "Окна: неверная форма настройки") from error
-        value = parsed.model_dump()
+    if key == window_prefs.KEY:
+        return await put_windows(value)
     async with get_session() as s:
         if value is None:
             await prefs_repo.delete_pref(s, key)
-        elif key != window_prefs.KEY or window_prefs.is_newer_or_same(
-                parsed, (await prefs_repo.get_pref(s, key))):
+        else:
             await prefs_repo.put_pref(s, key, value)
         await s.commit()
+    return await read_prefs()
+
+
+async def put_windows(value: Any) -> dict[str, Any]:
+    """`null` — сброс; форму проверяет `window_prefs`, запись — условная (`update_pref`)."""
+    try:
+        parsed = None if value is None else window_prefs.parse(value)
+    except (ValidationError, ValueError) as error:
+        raise HTTPException(422, "Окна: неверная форма настройки") from error
+    now_ms = int(time.time() * 1000)
+    async with get_session() as s:
+        saved = await prefs_repo.update_pref(
+            s, window_prefs.KEY, lambda stored: window_prefs.merge(parsed, stored, now_ms))
+    if not saved:
+        raise HTTPException(409, "Настройка занята другой записью, повторите")
     return await read_prefs()
