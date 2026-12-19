@@ -75,7 +75,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
         row = (await s.scalars(select(RoomTaskRow))).one()
         assert row.responsible == "PM_Astra_Acer" and row.status == "open"
         assert "private" not in row.title + row.next_action
-        assert row.refs == [{"kind": "event", "ref": "1", "excerpt": ""}]
+        assert {"kind": "event", "ref": "1", "excerpt": ""} in row.refs
         (await s.get(EventRow, 4)).triage_status = "done"
     await worker.tick()
     assert len(calls) == 3

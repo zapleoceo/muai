@@ -7,13 +7,21 @@ import time
 from contextlib import suppress
 from datetime import timedelta
 
-from dashboard.console.finance import bybit, bybit_setup, bybit_sync, ledger
+from dashboard.console.finance import (
+    bybit,
+    bybit_ledger,
+    bybit_setup,
+    bybit_sync,
+    ledger,
+)
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 STORE = "finance_bybit_schedule"
 HOUR = 3600
 RETRY = 300
+LEDGER_EVERY = 900
+LEDGER_BUDGET = 240
 
 
 async def _run(scope: str, month: str, interval: int) -> int:
@@ -52,7 +60,14 @@ async def tick() -> int:
         return delay
 
 
-async def loop(wake: asyncio.Event) -> None:
+async def ledger_tick() -> None:
+    async with bybit_setup.active(), asyncio.timeout(LEDGER_BUDGET):
+        await bybit_ledger.sync()
+
+
+async def loop(wake: asyncio.Event, ledger: bool = False) -> None:
+    """ledger=True only in vera3-finance: the new history reads start with the service, not with the console."""
+    ledger_at = -float(LEDGER_EVERY)
     while True:
         wake.clear()
         try:
@@ -60,5 +75,12 @@ async def loop(wake: asyncio.Event) -> None:
         except Exception as exc:
             log.warning("Bybit refresh: %s", type(exc).__name__)
             delay = RETRY
+        if ledger and time.monotonic() - ledger_at >= LEDGER_EVERY:
+            ledger_at = time.monotonic()
+            try:
+                await ledger_tick()
+            except Exception as exc:
+                log.warning("Bybit ledger: %s", type(exc).__name__)
+            delay = min(delay, LEDGER_EVERY)
         with suppress(TimeoutError):
             await asyncio.wait_for(wake.wait(), timeout=delay)

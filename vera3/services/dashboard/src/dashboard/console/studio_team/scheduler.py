@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from dashboard.console import studio_broker
 from dashboard.console.department import worker
+from dashboard.console.finance.calendar_api import nightly_tick
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
 
@@ -100,6 +101,7 @@ def schedule_enabled() -> bool:
 
 
 async def tick(*, schedule: bool | None = None) -> None:
+    await nightly_tick()  # independent flag: does not enable Studio agent schedules
     enabled = schedule_enabled() if schedule is None else schedule
     if enabled:
         await due()

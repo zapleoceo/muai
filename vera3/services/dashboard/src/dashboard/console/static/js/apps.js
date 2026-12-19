@@ -51,7 +51,7 @@ const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
-const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "connectors");
+const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
   const [mod] = await Promise.all([import("../studio/staff.js"), style("agents")]);
@@ -128,7 +128,7 @@ const legacyTeam = [
 ];
 const studioOnly = new Set(["schedule", "approvals", "access", "policy", "log"]);
 export const menuSections = (id, enabled) => APPS[id].sections.filter(
-  ([key]) => id !== "team" || enabled || !studioOnly.has(key));
+  ([key]) => key !== "sla" && (id !== "team" || enabled || !studioOnly.has(key)));
 
 export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key === section)
   ?? (id === "team" ? legacyTeam.find(([key]) => key === section) : undefined);

@@ -11,15 +11,20 @@ from dashboard.console.finance import (
     balances,
     bybit_setup,
     bybit_sync,
+    calendar_api,
+    fx_api,
     history,
     ledger,
     mono_api,
+    overview,
     sources,
 )
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
 router.include_router(mono_api.router)
+router.include_router(calendar_api.router)
+router.include_router(fx_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
 Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 
@@ -27,6 +32,12 @@ Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
     return ledger.dashboard(await st.rows(ledger.STORE), month)
+
+
+@router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
+async def get_overview(before_day: str = Query("", pattern=r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?$"),
+                       before_id: str = Query("", max_length=128)) -> dict:
+    return await overview.read(before_day, before_id)
 
 
 @router.get("/balances")

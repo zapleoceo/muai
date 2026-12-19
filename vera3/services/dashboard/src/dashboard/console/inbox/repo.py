@@ -24,6 +24,7 @@ from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox.policy import CHANNELS, Row
 from dashboard.console.inbox.selection import presence
+from dashboard.console.inbox.store import direct_receipts, job_holds_event, receipt_join
 
 RECEIPT = "inbox_receipt"
 
@@ -46,17 +47,16 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None) -> list[Row]:
+    receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
-            E.triage_metadata.label("triage"), Item.body.label("receipt")]
+            E.triage_metadata.label("triage"), receipt.body.label("receipt")]
     if detail and ident is not None:
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
-    stmt = select(*cols).select_from(E).outerjoin(
-        Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String))
-    ).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
     if wa:
         # Pre-multi-account history belongs to the original slot.
         slot = func.coalesce(E.metadata_["whatsapp_slot"].as_string(), "primary")
@@ -72,23 +72,20 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.id == ident)
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
-                              Item.body["decision"].as_string() == "pending"))
+                              receipt.body["decision"].as_string() == "pending"))
     if dispatch:
         # Linked-device history is for context, even when triage detects a request.
         stmt = stmt.where(or_(E.source != "whatsapp", E.metadata_["history"].as_boolean().is_not(True)))
         # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
         # A fast job owns the event until it delegates to a specialist or finishes.
-        job = aliased(Item)
         cfg = aliased(Item)
         active = select(cfg.id).where(cfg.kind == "inbox", cfg.id == "config",
                                       cfg.body["fast_dispatch"].as_boolean().is_(True)).exists()
-        stmt = stmt.where(~active | ~select(job.id).where(
-            job.kind == "inbox_job", job.id == cast(E.id, String),
-            job.body["state"].as_string().notin_(("specialist", "fallback"))).exists())
+        stmt = stmt.where(~active | ~job_holds_event(("specialist", "fallback")))
         candidate = E.triage_metadata["needs_action"].as_boolean().is_(True)
         if unified_since:
             candidate = or_(candidate, E.occurred_at >= unified_since)
-        stmt = stmt.where(or_(Item.id.is_(None), Item.body["decision"].as_string() == "pending"),
+        stmt = stmt.where(or_(receipt.body.is_(None), receipt.body["decision"].as_string() == "pending"),
                           E.triage_status == "done", candidate)
     async with get_session() as s:
         result = await s.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(limit))
@@ -118,8 +115,7 @@ async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict
 
 async def direct_decisions() -> dict[str, str]:
     async with get_session() as s:
-        rows = await s.execute(select(Item.id, Item.body).where(
-            Item.kind == RECEIPT, Item.id.startswith("studio-")))
+        rows = await s.execute(direct_receipts())
         decisions = {key: body["reason"] for key, body in rows}
         updates = await s.scalars(select(Item.body).where(
             Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room()
@@ -170,10 +166,11 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
     if not terms:
         return []
     start = min(r["at"] for r in rows) - timedelta(days=days)
+    receipt = receipt_join()
     stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
                    E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
-                   Item.body.label("receipt"))
-            .select_from(E).outerjoin(Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String)))
+                   receipt.body.label("receipt"))
+            .select_from(E).outerjoin(receipt.target, receipt.on)
             .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
                    E.id.not_in([r["id"] for r in rows]), or_(*terms))
             .order_by(E.occurred_at.desc()).limit(1000))

@@ -6,11 +6,12 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from vera_shared.redact_view import redact_view
 
+log = logging.getLogger(__name__)
 _HOST = "https://api.bybit.com"
 _TOTAL = "/v5/asset/total-members-assets"
 _WALLET = "/v5/account/wallet-balance"
@@ -29,6 +31,16 @@ _CARD = "/v5/card/transaction/query-asset-records"
 _TYPES = {"purchases": "SIDE_QUERY_FINANCIAL_ALL", "refunds": "SIDE_QUERY_FINANCIAL_REFUND",
           "authorizations": "SIDE_QUERY_AUTH_ALL"}
 _FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, InvalidOperation)
+_RATE_LIMITED = 10006
+_RATE_RETRIES = 3
+
+
+class BybitError(ValueError):
+    """Bybit answered with retCode != 0; the code and message carry no key material."""
+
+    def __init__(self, path: str, code: int, message: str):
+        super().__init__(f"{path}: retCode={code} retMsg={message}")
+        self.path, self.code, self.message = path, code, message
 
 
 _credentials: ContextVar[tuple[str, str] | None] = ContextVar("bybit_credentials", default=None)
@@ -68,6 +80,8 @@ class _Reader:
         self.client = client
         self.key, self.secret, encoded, path = _options()
         self.scope = account_scope()
+        # Codes only: the console shows this report, and provider messages stay in the log.
+        self.refusals: dict[str, int] = {}
         self.private: rsa.RSAPrivateKey | None = None
         if not self.secret:
             pem = base64.b64decode(encoded, validate=True) if encoded else Path(path).read_bytes()
@@ -89,22 +103,27 @@ class _Reader:
                 "X-BAPI-RECV-WINDOW": window, "Content-Type": "application/json"}
 
     async def query(self, path: str, **params: int | str) -> dict:
-        if path == _CARD:
-            # Card docs show POST with query parameters and an empty JSON object.
-            # V5 signs the exact POST body. Some deployments require body parameters.
-            response = await self.client.post(_CARD, params=params, content="{}", headers=self.headers("{}"))
-            if response.status_code == 200 and _dict(response.json()).get("retCode") == 10001:
+        """GET signs the query string, POST (card history) signs the JSON body it sends."""
+        for attempt in range(_RATE_RETRIES):
+            if path == _CARD:
+                # Query parameters with an empty body are refused as param_illegal (120110001).
                 body = json.dumps(params, separators=(",", ":"))
-                response = await self.client.post(_CARD, content=body, headers=self.headers(body))
-        elif path in (_TOTAL, _WALLET):
-            response = await self.client.get(path, params=params, headers=self.headers(urlencode(params)))
-        else:
-            raise ValueError
-        response.raise_for_status()
-        data = _dict(response.json())
-        if data["retCode"] != 0:
-            raise ValueError
-        return _dict(data["result"])
+                response = await self.client.post(path, content=body, headers=self.headers(body))
+            elif path.startswith("/v5/"):
+                response = await self.client.get(path, params=params, headers=self.headers(urlencode(params)))
+            else:
+                raise ValueError
+            response.raise_for_status()
+            data = _dict(response.json())
+            code, message = int(data["retCode"]), str(data.get("retMsg", ""))[:200]
+            if code == 0:
+                return _dict(data["result"])
+            log.warning("Bybit %s: retCode=%s retMsg=%s", path, code, message)
+            if code != _RATE_LIMITED or attempt == _RATE_RETRIES - 1:
+                self.refusals[path] = code
+                raise BybitError(path, code, message)
+            await asyncio.sleep(2 ** (attempt + 1))
+        raise AssertionError
 
     async def portfolio(self, result: dict) -> None:
         try:
@@ -139,7 +158,9 @@ class _Reader:
                 if not batch or int(data.get("page", page)) != page:
                     raise ValueError
                 page += 1
-        except _FAILURES:
+        except _FAILURES as exc:
+            if not isinstance(exc, BybitError):
+                log.warning("Bybit card %s: %s", kind, type(exc).__name__)
             # Never present a truncated series as complete.
             return None
 
@@ -215,6 +236,12 @@ def _collect(result: dict, scope: str, groups: list[list[dict] | None], start: i
     result["transactions"].sort(key=lambda item: item["at"], reverse=True)
 
 
+@asynccontextmanager
+async def reader() -> AsyncIterator[_Reader]:
+    async with httpx.AsyncClient(base_url=_HOST, trust_env=False, follow_redirects=False, timeout=10) as client:
+        yield _Reader(client)
+
+
 async def snapshot(start_ms: int, end_ms: int) -> dict:
     """Current USD equity and proposals for [start_ms, end_ms). No raw provider errors or IDs."""
     result: dict = {"configured": configured(), "total_usd": None, "scope": None, "transactions": [],
@@ -232,7 +259,9 @@ async def snapshot(start_ms: int, end_ms: int) -> dict:
         if start_ms >= end_ms:
             await reader.portfolio(result)
             return result
-        pages = asyncio.gather(*(reader.history(kind, start_ms, end_ms) for kind in _TYPES))
-        groups, _ = await asyncio.gather(pages, reader.portfolio(result))
+        # The card endpoint rate-limits parallel requests (10006), so the three kinds go one by one.
+        await reader.portfolio(result)
+        groups = [await reader.history(kind, start_ms, end_ms) for kind in _TYPES]
         _collect(result, reader.scope, groups, start_ms, end_ms)
+        result["refusals"] = reader.refusals
     return result

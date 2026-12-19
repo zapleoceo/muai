@@ -200,11 +200,6 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
-    elif not details.get("reminded"):
-        await issue(db, task, 1)
-        jobs.finish(
-            item, "reminded", due=now + CHECK, reminded=True, deadline=jobs.stamp(now + ACK)
-        )
     else:
         await issue(db, task, 2, reserve=True)
         jobs.finish(

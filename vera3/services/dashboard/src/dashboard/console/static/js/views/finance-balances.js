@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 const palette = ["#209d8b","#6791e6","#eba44d","#9e7bd4","#d57390","#64b7cc","#879a46","#ae816c"];
 const amount = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:8});
 const short = new Intl.NumberFormat("ru-RU",{notation:"compact",maximumFractionDigits:1});
-const date = iso => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",{day:"numeric",month:"long",timeZone:"UTC"});
+const date = iso => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
 const selected = new WeakMap();
 const box = (cls,...children) => h("div",{class:"fin-centres-"+cls},...children);
 const note = text => h("small",{},text);
@@ -29,15 +29,17 @@ function plot(days,accounts,totals,initial,show) {
       bands.push([d,i,start,stack[d]]);
     });
   });
-  const high=Math.max(...pos),low=Math.min(...neg);
+  const high=pos.reduce((a,b)=>Math.max(a,b),0),low=neg.reduce((a,b)=>Math.min(a,b),0);
   const y=v=>8+(height-16)*(high-v)/(high-low||1);
   const x=d=>width*(d+.5)/n;
   const graph=svg("svg",{viewBox:"0 0 1000 180",preserveAspectRatio:"none","aria-hidden":"true"});
   for (const value of [low,(low+high)/2,high]) {
     graph.append(svg("line",{x1:0,x2:width,y1:y(value),y2:y(value),stroke:"var(--line)","stroke-dasharray":"6 6"}));
   }
+  const stride=Math.ceil(n/450);
   for(const [d,i,a,b] of bands){
-    graph.append(svg("rect",{x:d*width/n+.8,width:width/n-1.6,y:y(Math.max(a,b)),height:Math.abs(y(a)-y(b)),
+    if (d%stride && d!==n-1) continue;
+    graph.append(svg("rect",{x:d*width/n,width:Math.max(.6,stride*width/n-.2),y:y(Math.max(a,b)),height:Math.abs(y(a)-y(b)),
       fill:palette[i%palette.length],opacity:accounts[i].estimated?.[d] ? .35 : .8}));
   }
   graph.append(svg("line",{x1:0,x2:width,y1:y(0),y2:y(0),stroke:"var(--line-strong)"}));
@@ -86,7 +88,7 @@ function plot(days,accounts,totals,initial,show) {
   const labels=box("ticks");
   days.forEach((iso,i)=>{
     if(i===0||i===n-1||(i%Math.ceil(n/5)===0&&n-1-i>=Math.ceil(n/8))){
-      const tick=note(String(Number(iso.slice(-2))));
+      const tick=note(n>45?iso.slice(0,7):String(Number(iso.slice(-2))));
       tick.style.left=x(i)/width*100+"%";
       labels.append(tick);
     }
@@ -106,7 +108,8 @@ export function balanceChart({data,code,finance,onChange}){
   const {accounts=[],totals=[],rev=0}=currencies[code]||{};
   const total=box("total"),stamp=note(""),hint=note("");
   const active=accounts.filter(a=>!a.excluded);
-  let day=Math.min(selected.get(data)??days.length-1,days.length-1);
+  const previous=selected.get(data);
+  let day=previous>=0?previous:Math.max(0,days.length-1);
   const error=h("div",{class:"fin-warning",role:"alert"});
   root.append(box("top",title,stamp),total);
   async function save(path,body){

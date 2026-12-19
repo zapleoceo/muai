@@ -53,7 +53,7 @@ class MessageFetcher:
     def __init__(self) -> None:
         self._tokens: dict[str, str | None] = {}
 
-    async def _token(self, email: str) -> str | None:
+    async def token(self, email: str) -> str | None:
         if email not in self._tokens:
             async with get_session() as s:
                 acc = (await s.execute(select(GmailAccountRow).where(
@@ -65,7 +65,7 @@ class MessageFetcher:
         return self._tokens[email]
 
     async def get(self, email: str, message_id: str) -> dict | None:
-        token = await self._token(email)
+        token = await self.token(email)
         if token is None:
             return None
         msgs = await fetch_full_messages(token, [message_id])

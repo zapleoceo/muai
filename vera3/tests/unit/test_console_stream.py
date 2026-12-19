@@ -65,16 +65,18 @@ async def test_hello_then_change_after_a_task_changes(sqlite_db):
         hello = await stream.__anext__()
         assert hello.startswith(f"retry: {live.RETRY_MS}\n")
         kind, start, data = parse(hello)
-        assert kind == "hello" and data == {"cursor": start} and start > 0
+        assert kind == "hello" and data["cursor"] == start and start > 0
+        assert set(data["topics"]) == {"tasks", "inbox", "prefs", "hub"}
         await questions.ask(room="main", task_id="T-1", agent="claude",
                             fencing_token=token, question="Какой домен?")
         kind, cursor, data = parse(await stream.__anext__())
-    assert kind == "change" and cursor > start and data == {"cursor": cursor}
+    assert kind == "change" and cursor > start and data == {"topic": "tasks", "cursor": cursor}
 
 
 async def test_frames_carry_neither_text_nor_addresses(sqlite_db):
     await claim("T-1")
-    stream = "".join(await frames(0, 2))
+    # имя темы `tasks` — часть протокола, не данные задачи
+    stream = "".join(await frames(0, 2)).replace('"tasks"', "")
     for leak in ("abcdef123456", "секретный", "T-1", "main", "task"):
         assert leak not in stream
 
@@ -87,7 +89,7 @@ async def test_resume_sends_what_was_missed_since_last_event_id(sqlite_db):
     hello, change = await frames(seen, 2)
     assert parse(hello)[1] == seen
     kind, cursor, data = parse(change)
-    assert kind == "change" and cursor > seen and data == {"cursor": cursor}
+    assert kind == "change" and cursor > seen and data == {"topic": "tasks", "cursor": cursor}
 
 
 async def test_too_far_behind_gets_resync(sqlite_db, monkeypatch):
@@ -96,7 +98,7 @@ async def test_too_far_behind_gets_resync(sqlite_db, monkeypatch):
         await claim(f"T-{n}")
     hello, resync = await frames(1, 2)
     kind, cursor, data = parse(resync)
-    assert kind == "resync" and data == {"cursor": cursor} and cursor > 1
+    assert kind == "resync" and data == {"topic": "tasks", "cursor": cursor} and cursor > 1
 
 
 async def test_cursor_from_another_database_starts_from_the_top(sqlite_db):

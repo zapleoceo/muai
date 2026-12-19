@@ -44,13 +44,15 @@ class AccountDays:
     closing: dict[date, Decimal | None] = field(default_factory=dict)
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
 
-    def series(self, days: list[date], excluded: bool) -> dict:
+    def series(self, days: list[date], excluded: bool, confirmed: bool = False) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
         current = None
         values = []
         estimated = []
         uncertain = False
-        for day in sorted(set(days) | anchors | self.movements.keys()):
+        requested = set(days)
+        through = max(anchors | self.movements.keys())
+        for day in sorted(requested | anchors | self.movements.keys()):
             if day in self.opening:
                 current = self.opening[day]
                 uncertain = False
@@ -59,9 +61,10 @@ class AccountDays:
             if day in self.closing:
                 current = self.closing[day]
                 uncertain = day in self.approximate
-            if day in days:
+            if day in requested:
                 estimated.append(uncertain)
-                values.append(None if current is None else format(current, "f"))
+                values.append(None if current is None or (confirmed and day > through)
+                              else format(current, "f"))
         return {"account": self.name, "excluded": excluded, "values": values,
                 "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
 
@@ -75,8 +78,32 @@ def _total(accounts: list[dict], index: int) -> str | None:
     return format(sum(Decimal(v) for v in items), "f")
 
 
-def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
-    start, end = ledger.period(month)
+def _runs(values: list[str | None], estimated: list[bool]) -> list[dict]:
+    """Contiguous known values. A missing day always breaks the line; nothing is interpolated."""
+    runs: list[dict] = []
+    for i, value in enumerate(values):
+        flag = bool(estimated[i])
+        if value is None:
+            continue
+        last = runs[-1] if runs else None
+        if last and last["start"] + len(last["values"]) == i and last["estimated"] == flag:
+            last["values"].append(value)
+        else:
+            runs.append({"start": i, "values": [value], "estimated": flag})
+    return runs
+
+
+def lines(group: dict) -> dict:
+    """Line series of one currency: one per account plus the personal total of included accounts."""
+    accounts = [{"account": a["account"], "in_total": not a["excluded"], "runs": _runs(a["values"], a["estimated"])}
+                for a in group["accounts"]]
+    totals = group["totals"]
+    return {"accounts": accounts, "total": _runs(totals, [False] * len(totals))}
+
+
+def timeline(rows: list[dict], settings: list[dict], month: str, *,
+             bounds: tuple[date, date] | None = None, confirmed: bool = False) -> dict:
+    start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
     days = [start + timedelta(days=n) for n in range((end-start).days)]
@@ -122,7 +149,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
     for cur in sorted(docs.keys() | groups.keys()):
         config = docs.get(cur, {})
         excluded = set(config.get("excluded", []))
-        accounts = [a.series(days, key in excluded) for key, a in sorted(groups[cur].items())]
+        accounts = [a.series(days, key in excluded, confirmed) for key, a in sorted(groups[cur].items())]
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
                            "totals": [_total(accounts, i) for i in range(len(days))]}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),

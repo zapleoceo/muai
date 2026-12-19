@@ -57,6 +57,10 @@ export const api = {
       clearTimeout(timer);
     }
   },
+  queueChanges: (since) => request(`api/queue/changes?since=${enc(since)}`),
+  prefs: () => request("api/prefs"),
+  setPref: (key, value) => request(`api/prefs/${enc(key)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) }),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   closeQuestion: (room, id, qid, reason, version) =>

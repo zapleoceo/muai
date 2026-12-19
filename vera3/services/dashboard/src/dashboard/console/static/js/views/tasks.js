@@ -1,38 +1,45 @@
-/** Все задачи доской: ждёт тебя → новые → в работе → застряло → готово за 24 ч. */
-import { api } from "../api.js";
-import { inArea, loadArea } from "../area.js";
-import { snapshot } from "../store.js";
-import { liveView } from "../view.js";
-import { kanbanBoard, selectedProject } from "./kanban.js";
+/** Канбан и краткий SLA. Подписан на ресурс `tasks` хранилища: в сеть сам не ходит,
+ * сигнал потока меняет только изменившиеся карточки. */
+import { h } from "../dom.js";
+import { whenFree } from "../keyed.js";
+import { daySla, groupTasks, store } from "../store.js";
+import { kanbanBoard } from "./kanban.js";
 
 export function tasksView(root, ctx) {
-  const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null });
-  // Сервер фильтрует до лимита. Второй запрос нужен, только когда выбранный
-  // проект или область частично (или целиком) вытеснены из общего списка.
-  async function loadBoard() {
-    const { groups, doneDay, doneProjects } = await snapshot();
-    const area = loadArea();
-    const project = selectedProject();
-    const projects = doneProjects?.[area] ?? {};
-    const doneCount = project === null ? doneDay?.[area]
-      : Object.hasOwn(projects, project) ? projects[project] : 0;
-    const base = { area, project, groups, projects, doneCount };
-    if (!doneCount || (area === "all" && project === null)) return base;
-    const listed = groups.done.filter((item) => inArea(item, area)
-      && (project === null || (item.project || "") === project)).length;
-    if (listed >= doneCount) return base;
-    const page = await api.queue("done", area === "all" ? null : area, project);
-    const done = page.items.filter((item) => item.closed_24h);
-    return { ...base, groups: { ...groups, done }, doneCount: page.done_day[area] };
+  const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open });
+  let waiting = false;
+  let shown = false;
+
+  function draw(state) {
+    if (state.error && !state.ready) {
+      root.querySelector(":scope > .load-error")?.remove();
+      root.prepend(h("p", { class: "error load-error", role: "alert" }, state.error.message));
+      return;
+    }
+    if (!state.ready) return;
+    root.querySelector(":scope > .load-error")?.remove();
+    if (!shown) {
+      root.replaceChildren(board.root);
+      shown = true;
+    }
+    const held = board.update(groupTasks(state.items.values(), { archive: true }));
+    if (held && !waiting) {
+      waiting = true;
+      whenFree(root, () => { waiting = false; draw(store.get("tasks")); });
+    }
   }
-  const view = liveView(root, loadBoard, ({ groups, doneCount, projects }, reload, mounted) =>
-    board.draw(groups, ctx.open, reload, doneCount, projects, mounted));
+
+  async function sla() {
+    board.setSla(await daySla().catch(() => null));
+    return true;
+  }
+
+  root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
+  store.subscribe("tasks", (state) => draw(state));
+  sla();
   return {
-    ...view,
-    aim: (params) => {
-      if (!params?.group) return;
-      board.aim(params.group);
-      view.refresh();
-    },
+    /** Фоновый сигнал уже обработало хранилище; явный вызов (кнопка, смена раздела) перечитывает. */
+    refresh: ({ keepInput = false } = {}) => (keepInput ? sla() : store.refresh("tasks").then(sla)),
+    aim: (params) => { if (params?.group) board.aim(params.group); },
   };
 }
