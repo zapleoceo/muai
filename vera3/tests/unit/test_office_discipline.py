@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
-from vera_shared.db import models_office_discipline  # noqa: F401 — таблица для sqlite_db
+from vera_shared.db import (
+    models_office_discipline,  # noqa: F401 — таблица для sqlite_db
+)
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_discipline import OfficeDisciplineLogRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow

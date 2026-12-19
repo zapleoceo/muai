@@ -20,7 +20,7 @@ WATCHED = or_(RoomTaskRow.status.in_(("in_progress", "blocked")),
 
 async def candidate_ids(s: AsyncSession) -> list[tuple[str, str]]:
     rows = await s.execute(select(RoomTaskRow.room, RoomTaskRow.task_id).where(WATCHED))
-    return [(room, task_id) for room, task_id in rows]
+    return [(r.room, r.task_id) for r in rows]
 
 
 async def last_attempt_at(s: AsyncSession, room: str, task_id: str) -> datetime | None:
