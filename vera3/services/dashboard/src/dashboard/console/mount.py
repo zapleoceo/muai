@@ -29,7 +29,6 @@ from dashboard.console.pages import STATIC_DIR
 from dashboard.console.studio_team import api as studio_team
 from dashboard.console.vera.routes import ROUTERS as vera_routers
 
-
 # Вкладки, открытые до переезда static/studio, подгружают модули по старым адресам.
 moved = APIRouter()
 _SHARED = {"ui.js": "js/kit.js", "dusk.webp": "img/dusk.webp", "mark.svg": "img/mark.svg"}

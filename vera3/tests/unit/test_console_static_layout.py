@@ -1,9 +1,8 @@
 """U1: интерфейс пульта в одном месте — каталога `static/studio` нет, все ссылки файлов целы."""
 import re
-
-import pytest
 from pathlib import Path
 
+import pytest
 from dashboard.console.pages import STATIC_DIR
 
 LINK = re.compile(r"""(?:from\s*|import\(\s*|import\s+|href=|src=|url\()["']?(\.{1,2}/[^"')\s]+|static/[^"')\s]+)""")
