@@ -341,3 +341,10 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
   (`icacls %USERPROFILE%\.vera`). Автозапуск (хук сессии или
 планировщик) — отдельное решение владельца машины. Тесты —
 `tests/unit/test_office_executor_client.py`.
+
+## Самоотчёт сессий Claude Code (A2)
+
+Сессия при входе и не реже раза в 30 минут зовёт `get_usage` и `office_report` с аргументами
+из `scripts/office_usage_report.py` (чистая функция: окна `5h|week|week_fable`, ярлык аккаунта —
+email из `OFFICE_ACCOUNT_EMAIL`, без токенов и `extraUsage`). Навык — `.claude/skills/office-self-report`.
+Откат: удалить скрипт и навык, миграций нет.
