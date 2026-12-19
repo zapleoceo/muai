@@ -109,3 +109,4 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт только число операций.
 Функции репозитория: `inbox.repo.last_cursor` (наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
 Тесты: `tests/unit/test_inbox_finance.py`.
+Функции контура: `finance.scope.mono_docs` (документы `finance_mono` для подсчёта ссылок), `finance.scope.confirmed_refs`.
