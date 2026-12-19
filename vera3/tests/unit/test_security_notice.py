@@ -1,9 +1,12 @@
 """D2: разбор письма безопасности и решение живого маршрута (без PostgreSQL)."""
+import importlib
+
 import pytest
 from dashboard.console.inbox import rapid, security
-from vera_shared.db import models_office_registry  # noqa: F401  (FK office_offers → office_executors)
 from vera_shared.inbox import owner_actions as oa
 from vera_shared.timeutil import utc_naive_now
+
+importlib.import_module("vera_shared.db.models_office_registry")  # FK office_offers → office_executors
 
 pytestmark = pytest.mark.asyncio
 
