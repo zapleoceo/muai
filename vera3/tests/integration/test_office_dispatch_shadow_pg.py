@@ -314,3 +314,46 @@ async def test_later_decision_cannot_hide_an_earlier_due_round(pg_db, monkeypatc
     assert await _rounds(pg_db, "gap") == [(1, None), (2, None)]
     now = later
     assert await shadow.shadow_pass(router) == 0
+
+
+async def test_shadow_with_pick_router_writes_only_the_shadow_table(pg_db):
+    """O1: теневой проход на agents.pick не трогает задачи, аренды, офферы и сообщения; в
+    ответе только исполнитель с доказанным доступом к проекту задачи."""
+    from vera_shared.office.dispatch import shadow
+    from vera_shared.office.pick.rank import PickCandidate
+    from vera_shared.office.pick.router import PickRouter
+    from vera_shared.office.routing.policy import RoutingRule
+    from vera_shared.timeutil import utc_naive_now
+
+    class Rules:
+        async def rules(self, task_type):
+            return (RoutingRule("default", 5, ("opus",)),)
+
+    class Directory:
+        async def candidates(self, now):
+            ready = utc_naive_now() + timedelta(seconds=30)
+            return tuple(PickCandidate(eid, "opus", "ready", ready, "ok", "claude-code", 0, 2,
+                                       projects)
+                         for eid, projects in (("li_other", frozenset({"sim"})),
+                                               ("li_vera", frozenset({"vera"}))))
+
+    await _task(pg_db, "picked")
+    async with pg_db() as s:
+        before = (await s.execute(text(
+            "SELECT status, lease_holder, lease_until, fencing_token, updated_at, "
+            "pending_handoff_to FROM room_tasks WHERE task_id = 'picked'"))).one()
+    router = PickRouter(room="main", rules=Rules(), directory=Directory())
+    assert await shadow.shadow_pass(router) == 1
+    async with pg_db() as s:
+        after = (await s.execute(text(
+            "SELECT status, lease_holder, lease_until, fencing_token, updated_at, "
+            "pending_handoff_to FROM room_tasks WHERE task_id = 'picked'"))).one()
+        rows = dict((await s.execute(text(
+            "SELECT task_id, reason || ':' || executor_ids::text "
+            "FROM office_dispatch_shadow"))).all())
+        side = (await s.execute(text(
+            "SELECT (SELECT count(*) FROM office_task_dispatch) + (SELECT count(*) FROM "
+            "office_offers) + (SELECT count(*) FROM room_messages) + (SELECT count(*) FROM "
+            "room_task_events)"))).scalar_one()
+    assert rows == {"picked": 'picked:["li_vera"]'}
+    assert tuple(after) == tuple(before) and side == 0
