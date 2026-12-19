@@ -30,7 +30,7 @@ def _canon(doc: Any) -> str:
     return json.dumps(doc, sort_keys=True, default=str, ensure_ascii=False)
 
 
-def differences(kv: list[dict], pg: list[dict]) -> int:
+def _differences(kv: list[dict], pg: list[dict]) -> int:
     """Число документов, которые есть только с одной стороны или разошлись."""
     a = {d.get("id"): _canon(d) for d in kv}
     b = {d.get("id"): _canon(d) for d in pg}
@@ -50,7 +50,7 @@ async def rows(kind: str) -> list[dict]:
     kv = await st.rows(kind)
     try:
         pg = await repo.records()
-        log.info("finance_read shadow store=%s kv=%d pg=%d differ=%d", kind, len(kv), len(pg), differences(kv, pg))
+        log.info("finance_read shadow store=%s kv=%d pg=%d differ=%d", kind, len(kv), len(pg), _differences(kv, pg))
     except Exception as error:
         log.warning("finance_read shadow store=%s pg_error=%s", kind, type(error).__name__)
     return kv
