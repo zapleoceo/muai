@@ -12,10 +12,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.agent_runtime.sources import clean_purpose
 from vera_shared.hub.names import allowed, split_tool_name
 
 from vera_hub.auth import AgentCtx
-from vera_hub.calls import record_call
+from vera_hub.calls import record_call, record_source
 from vera_hub.catalog import Catalog
 from vera_hub.errors import UpstreamError
 from vera_hub.lazy import CALL, CATALOG, META_NAMES, META_TOOLS, TOOLS, catalog_mode_on
@@ -130,7 +131,8 @@ class HubRpc:
             return error(rid, INVALID_PARAMS, f"unknown tool: {name}")
         if name == CALL:
             inner = {"name": args.get("name"), "arguments": args.get("arguments")}
-            return await self._call(fresh, rid, inner, cached=True)
+            return await self._call(fresh, rid, inner, cached=True,
+                                    purpose=clean_purpose(args.get("purpose")))
         if result is None:
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=TOOLS)
             return error(rid, INVALID_PARAMS, f"unknown connector: {str(args.get('connector'))[:40]}")
@@ -157,7 +159,7 @@ class HubRpc:
         return key, True
 
     async def _call(self, agent: AgentCtx, rid: Any, params: dict[str, Any], *,
-                    cached: bool = False) -> dict[str, Any]:
+                    cached: bool = False, purpose: str = "") -> dict[str, Any]:
         started = time.monotonic()
         name = params.get("name") if isinstance(params.get("name"), str) else ""
         parts = split_tool_name(name)
@@ -175,6 +177,7 @@ class HubRpc:
             self.cache.drop_upstream(up.id)
         if key is not None and (hit := self.cache.get(key)) is not None:
             record_call(agent.name, "tools/call", "cache_hit", _ms(started), **log)
+            record_source(agent.name, f"{project}/{slug}", purpose, _ms(started))
             return _ok(rid, _marked(hit, "hit", started))
         generation = self.cache.generation(up.id)
         try:
@@ -187,6 +190,7 @@ class HubRpc:
             return error(rid, code, f"{project}/{slug}: {exc}")
         status = "tool_error" if result.get("isError") else "ok"
         record_call(agent.name, "tools/call", status, _ms(started), **log)
+        record_source(agent.name, f"{project}/{slug}", purpose, _ms(started))
         if not reading:
             self.cache.drop_upstream(up.id)
         if not cached:

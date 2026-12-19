@@ -191,8 +191,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   коннектора: `id`, `summary`, `direct_for`, `state`, `tools`, `helps_with`. При 20
   коннекторах ответ укладывается в 1500 токенов (приёмка H1 п.2). Обработчики —
   `MetaTools` (`vera_hub/meta.py`, `fresh`, `hub_catalog`, `hub_tools`;
-  `tool_result` упаковывает ответ, `no_helps` — пустые подсказки до статистики
-  источников). Права и `enabled` агента режим каталога читает из БД на каждом вызове
+  `tool_result` упаковывает ответ; подсказки `helps_with` — `helps_for`, см. ниже). Права и `enabled` агента режим каталога читает из БД на каждом вызове
   (`agent_rights` в `repo_agents.py`): снятое право, выключение агента или перевод в
   `full` действуют со следующего вызова, без 30 с кэша входа. Так же и обычный
   `tools/call` по полному имени от такого агента (`_direct`): права свежие на обоих путях. Если права из БД
@@ -217,6 +216,16 @@ stateless, JSON-ответы), за которым стоят все серве�
   256 КБ на ответ; ошибки не кешируются. Кеш только в памяти процесса хаба: в БД,
   логи и журнал ответы не попадают. Описание инструмента берётся из каталога
   (`Catalog.tool_spec`, `Catalog.ensure`, `prefixed`).
+- **Подсказки источников** — `HUB_SOURCE_STATS=on` (миграция `104_hub_source_stats.sql`;
+  до её применения флаг не включать). `purpose` из `hub_call` (через `clean_purpose`:
+  одна строка, до 64 символов) уходит фоновой задачей `record_source` → `note_call` →
+  `record_source_call` в `hub_source_stats` (`HubSourceStatRow`): вызовы и средняя
+  длительность на агента, цель и коннектор. Отметки «пригодился» агент сдаёт после
+  прогона (`report_sources`, [agent-runtime.md](agent-runtime.md)). В `hub_catalog`
+  поле `helps_with` (`helps_for` → `helps_with`) — до трёх целей, для которых
+  коннектор чаще всего пригождался **этому** агенту; чужая статистика в каталог не
+  попадает. Это подсказка, не ограничение. Без флага, без таблицы или при ошибке
+  БД `helps_with` пуст, а вызов агента проходит как обычно.
 
 ### Статус для пульта
 
@@ -445,10 +454,11 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
 | `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
-| `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result`, `no_helps` |
+| `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result` |
+| `shared/vera_shared/hub/repo_sources.py` | `record_source_call`, `report_useful`, `helps_with` (миграция 104) |
 | `services/mcp-hub/src/vera_hub/response_cache.py` | `ResponseCache` (`get`, `put`, `generation`, `drop_upstream`), `response_cache_on`, `read_only`, `cache_key` |
 | `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
-| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `drain_calls` |
+| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
