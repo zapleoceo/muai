@@ -40,7 +40,6 @@ from vera_shared.room.source_kind import AGENT
 from vera_mcp.auth import load_room_tokens, match_token
 from vera_mcp.oauth_models import RoomOAuthClient, RoomOAuthGrant
 from vera_mcp.oauth_realms import (
-    HUB,
     MEMORY,
     RESOURCES,
     ROOM,
@@ -205,8 +204,6 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                                    source_kind=static_source_kind(legacy_actor))
         grant = await self.load_realm_token(token, ROOM)
         # The SDK also calls this loader for RFC 7009 access-token revocation.
-        if grant is None:
-            grant = await self.load_realm_token(token, HUB)
         if grant is None and duet.pinned_client():
             return await self.load_telegram_token(token)
         return grant

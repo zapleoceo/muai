@@ -70,28 +70,21 @@ stateless, JSON-ответы), за которым стоят все серве�
 - `tools_mode` (миграция 102): `full` — `tools/list` отдаёт все инструменты (как
   раньше, для Claude Code и Codex со своим поиском); `catalog` — три инструмента
   каталога для серверных агентов (ленивая загрузка, T1 §18.2 п.4).
-- Вход по OAuth Веры (`vera_shared/hub/oauth.py`, миграция `103_hub_full_agents.sql`):
-  Duet и DOT — клиенты claude.ai и ChatGPT, у которых только OAuth. OAuth-сервер
-  `vera3-mcp` выпускает грант мира `hub` (ресурс `HUB_RESOURCE` =
-  `https://dima.veranda.my/hub/mcp`, область `hub:use`, discovery
-  `HUB_METADATA_PATH`); кому можно — `hub_actors()` (`HUB_OAUTH_ACTORS`, по умолчанию
-  `claude-duet,dot`), владелец подтверждает на обычной странице согласия. Хаб
-  (`agent_for_bearer`) принимает токен `vhub_…` как раньше, а иначе ищет живой
-  грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, субъект из
-  `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба несёт
-  `hub_challenge()` — клиент сам находит OAuth-сервер. Грант должен нести область
-  `hub:use` и ресурс хаба; гранты комнаты, памяти и Telegram хаб не принимает.
-  Записи `claude-duet` и `dot` с правом `*` заводит миграция 103 (их токен хаба
-  случайный и никому не выдан). Существующую запись с тем же именем миграция не
-  меняет: выключенный владельцем агент остаётся выключенным, его права — прежними.
-  Откат (строка `Rollback:` в файле) удаляет только созданное миграцией
-  (`test_hub_agents_migration_pg.py`).
+- Права Duet и DOT (миграция `103_hub_full_agents.sql`, решение владельца #13026:
+  «2 да полные»): записям `claude-duet` и `dot` явно ставится `allow = ["*"]` — все
+  коннекторы хаба, сегодняшние и будущие. Других записей миграция не касается.
+  Если запись с таким именем уже была, её прежний токен хаба заменяется случайным,
+  никому не выданным: старый `vhub_…` не получает `*` (права токена не расширяются),
+  `enabled` и `tools_mode` не меняются — выключенный владельцем агент остаётся
+  выключенным. Прежнее состояние записей сохраняется в `hub_agents_pre103`; откат
+  (строка `Rollback:` в файле) возвращает его в точности и удаляет только созданное
+  миграцией (`test_hub_agents_migration_pg.py`). Вход Duet и DOT по OAuth Веры —
+  отдельный PR, эта миграция его не включает.
 - Объём `*` для Duet и DOT: все коннекторы хаба, сейчас и будущие (память Веры с
   записью, комната и Офис, Сниффер, видео Брокера, IT STEP после секрета, затем
   Telegram, Брокер, Финансы, SIM), все их инструменты — и чтение, и запись. Платные
   и внешние действия подтверждаются так же, как у самого коннектора (например
   `confirm_paid_generation` у видео Брокера); новых проверок хаб не добавляет.
-  Грант хаба не открывает ни комнату, ни память напрямую: только `/hub/mcp`.
 - Вход (`AgentAuth.resolve`): поиск по хешу (`agent_by_token`), кэш 30 с на
   найденного и на неверный токен; кэши раздельные, поток мусорных токенов не
   вытесняет настоящих агентов (`CACHE_LIMIT`). Отключение агента или ротация токена
@@ -339,7 +332,6 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 |---|---|
 | `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubCategoryRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
 | `shared/vera_shared/hub/repo_categories.py` | `list_categories`, `save_category` |
-| `shared/vera_shared/hub/oauth.py` | `HUB`, `HUB_RESOURCE`, `HUB_SCOPES`, `HUB_METADATA_PATH`, `hub_actors`, `hub_challenge`, `agent_by_grant` |
 | `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view`, `public_error` |
 | `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
 | `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
@@ -349,7 +341,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
-| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer` |
+| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
@@ -368,6 +360,6 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_upstreams.py` (таймаут и лимит апстрима, сессии, SSE, stdio,
 здоровье), `test_hub_store.py` (имена, проверка настроек, шифрование,
 репозитории, CLI), `test_hub_catalog_status.py` (категории, поля каталога,
-`/hub/status` и тема `hub`), `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту,
-право `*`), `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
+`/hub/status` и тема `hub`), `test_hub_star.py` (право `*` видит все коннекторы),
+`test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью).

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from starlette.responses import JSONResponse
 from vera_shared import telegram_duet as duet
-from vera_shared.hub.oauth import HUB_METADATA_PATH, HUB_RESOURCE, HUB_SCOPES
 
 from vera_mcp.oauth_realms import MEMORY_PATH, MEMORY_RESOURCE, MEMORY_SCOPES
 from vera_mcp.room_oauth_config import PUBLIC_ORIGIN, settings
@@ -52,11 +51,6 @@ def discovery_response(path: str) -> JSONResponse | None:
                              "bearer_methods_supported": ["header"]}, headers=_HEADERS)
     if path == MEMORY_METADATA_PATH:
         return JSONResponse(memory_resource_metadata(), headers=_HEADERS)
-    if path == HUB_METADATA_PATH:
-        return JSONResponse({"resource": HUB_RESOURCE, "resource_name": "Vera MCP hub",
-                             "authorization_servers": [str(settings().issuer_url)],
-                             "scopes_supported": HUB_SCOPES,
-                             "bearer_methods_supported": ["header"]}, headers=_HEADERS)
     return None
 
 

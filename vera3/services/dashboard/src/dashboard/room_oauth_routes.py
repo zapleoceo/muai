@@ -31,18 +31,6 @@ HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
 _NETLOC = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 
 
-_REALM_TEXT = {
-    "memory": ("Allow access to Vera personal memory?",
-               "Permissions: read and write ALL personal memory (mail, chats, calls, facts). "
-               "No room access.", "Allow memory access"),
-    "hub": ("Allow access to the Vera MCP hub?",
-            "Permissions: every connector of the hub this agent is granted in /hub "
-            "(Duet and DOT: all of them, read and write).", "Allow hub access"),
-    "room": ("Allow access to Vera room?",
-             "Permissions: room read and write only. No personal memory.", "Allow room access"),
-}
-
-
 def _callback_origin(redirect_uri: str) -> str | None:
     parsed = urlparse(redirect_uri)
     # netloc уходит в заголовок CSP: только хост[:порт], без ';', пробелов и учётных данных
@@ -116,7 +104,15 @@ async def room_oauth_consent(request: Request) -> Response:
     # Род автора событий (079): сервисы и проверки не попадают в исполнители пульта.
     kinds = "".join(f"<option value='{html.escape(k)}'{' selected' if k == 'agent' else ''}>"
                     f"{html.escape(k)}</option>" for k in data.get("source_kinds", ["agent"]))
-    title, scope_note, button = _REALM_TEXT.get(data.get("realm"), _REALM_TEXT["room"])
+    memory = data.get("realm") == "memory"
+    title, scope_note, button = (
+        ("Allow access to Vera personal memory?",
+         "Permissions: read and write ALL personal memory (mail, chats, calls, facts). "
+         "No room access.", "Allow memory access")
+        if memory else
+        ("Allow access to Vera room?",
+         "Permissions: room read and write only. No personal memory.",
+         "Allow room access"))
     send_box = ""
     kinds_box = f"<label>Writes as <select name='source_kind'>{kinds}</select></label>"
     if data.get("realm") == duet.TELEGRAM:

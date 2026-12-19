@@ -76,13 +76,6 @@ none`, callback `https://claude.ai/api/mcp/auth_callback`, PKCE S256 на каж
 списков). На странице согласия дашборд показывает, какой ресурс просят: для памяти —
 явное «read and write ALL personal memory».
 
-Третий ресурс — MCP-хаб `https://dima.veranda.my/hub/mcp` (мир `hub`, область `hub:use`,
-H1, docs/mcp-hub.md): кому можно — `HUB_OAUTH_ACTORS` (по умолчанию `claude-duet,dot`,
-решение владельца #12805), имена тоже проверяются против статических токенов. Сам хаб —
-отдельный сервис: грант он читает из той же `room_oauth_grants` (`agent_by_grant`).
-Discovery `/.well-known/oauth-protected-resource/hub/mcp` отдаёт `vera3-mcp`
-(location в `infra/nginx/vera3-mcp.location.conf`, reload nginx вручную).
-
 Ограничение SDK 2.3: `/revoke` требует поле `client_secret` даже у публичного клиента
 (пустое значение принимается). Если claude.ai при отключении его не шлёт, отзыв
 вернёт 400, а доступ истечёт сам: access-токен живёт час, refresh — до 30 дней
