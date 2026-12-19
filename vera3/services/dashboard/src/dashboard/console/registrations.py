@@ -17,6 +17,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.passport_view import passport_view
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -94,9 +95,10 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                        and hello.get("epoch") == epoch and reg.account == principal)
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
+            passport = passport_view(reg if current else None)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
-                configured_model=_display((info or {}).get("executor_model")),
+                configured_model=_display((info or {}).get("executor_model")) or passport.declared_model,
                 label=_display(label) or _anonymous(_display(reg.runtime if reg else None) or _display(principal), ident),
                 principal=_display(principal) or "Не указано",
                 account=_display(principal) if checked else None,
@@ -106,7 +108,8 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 last_seen_at=max(seen, reg.last_seen_at) if current else seen,
                 ready_until=reg.ready_until if status == "ready" else None,
                 claimed_projects=[name for key in claimed if isinstance(key, str) and (name := _display(key))],
-                verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None)
+                verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,
+                passport=passport)
         if current and reg.status != "disabled" and project and principal in principals:
             result[ident].verified_projects.append(project)
     return list(result.values())
