@@ -1,7 +1,10 @@
 """Правила владельца для диспетчера (T1, решение после v4): текст, который владелец правит сам.
 
-Порядок: `console_prefs['dispatcher.rules']` (T1) → поле экрана I2 (`console_studio_items`
-kind=inbox, id=rules) → `INBOX_OWNER_RULES` → правило по умолчанию. Читаются заново на каждое
+Порядок тот же, что у действующего диспетчера пульта (`console/inbox/dispatch.py::owner_rules`):
+поле экрана (`console_studio_items` kind=inbox, id=rules) → `INBOX_OWNER_RULES` → правило по
+умолчанию (текст совпадает побайтно). Отличия описаны в docs/server-dispatcher.md: между экраном
+и env читается ключ T1 `console_prefs['dispatcher.rules']` (его пока никто не пишет), пустой
+текст на экране не отменяет правила, текст режется до MAX_CHARS. Читаются заново на каждое
 решение: правка владельца действует без выката.
 """
 from __future__ import annotations
@@ -45,10 +48,10 @@ def _rules(text: str, version: str | None, origin: str) -> OwnerRules:
 
 async def load_owner_rules() -> OwnerRules:
     async with get_session() as s:
-        pref = await s.get(ConsolePrefRow, PREFS_KEY)
         screen = await s.get(ConsoleStudioItemRow, ("inbox", "rules"))
-    for origin, value in (("prefs", pref.value if pref else None),
-                          ("screen", screen.body if screen else None),
+        pref = await s.get(ConsolePrefRow, PREFS_KEY)
+    for origin, value in (("screen", screen.body if screen else None),
+                          ("prefs", pref.value if pref else None),
                           ("env", os.environ.get("INBOX_OWNER_RULES"))):
         if found := _text(value):
             return _rules(found[0], found[1], origin)

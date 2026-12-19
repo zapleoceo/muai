@@ -34,7 +34,10 @@
 | до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error) |
 | до 12 с | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.server-dispatcher`, клиентский дедлайн `min(8,7 с, 12 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
 
-Правила без модели смотрят только на поля входящего, без его текста.
+Правила без модели смотрят только на поля входящего, без его текста. Если модели нечего
+читать — в переписке из контекста нет текста и у входящего нет `summary` (`has_text`), —
+решение принимает правило `rule:no_text` (`needs_owner`, показать владельцу), очередь не
+вызывается.
 
 Выход модели — строгий JSON T1 §4.3; `parse_verdict` превращает его в `Verdict` или бросает
 `BadVerdict` (реакция вне списка, не JSON). Исполнителя модель не выбирает.
@@ -46,12 +49,17 @@
 Три шага разных поставщиков проходит сам Брокер внутри очереди (B1); их след
 (`route.steps`) становится попытками решения.
 
+У Брокера свой HTTP-клиент `broker_http(project_key)`: ключ `X-Project-Key` стоит заголовком по
+умолчанию, поэтому с ним идут и отправка, и опрос `GET /v1/jobs/{id}`. Клиент brain-search
+отдельный, ключ Брокера туда не уходит. Ответ Брокера не JSON-объект, нет `job_id`, опрос
+вернул не JSON — исход `error` с кодом `bad_response`, а не исключение.
+
 `classify_refusal(status, message)` → исход `QueueResult.outcome`:
 
 | Ответ Брокера | Исход | `sla_state` |
 |---|---|---|
 | 403 (`model_not_allowed`, нет права) | `refused_policy` | `breach_queue` |
-| 429 `request_cap_exhausted`, задание с «budget cap» | `refused_budget` | `breach_queue` |
+| `{"error": "request_cap_exhausted"}` или текст задания «daily/monthly budget cap reached» (`cap_message` Брокера) — только эти точные коды | `refused_budget` | `breach_queue` |
 | 404 / 503 «очереди нет / выключены» | `queue_absent` | `breach_queue` |
 | «no step answered», клиентский дедлайн | `timeout` | `breach_model` |
 | прочее | `error` | `breach_model` |
@@ -65,17 +73,27 @@
 ### Правила владельца
 
 `load_owner_rules()` (`owner_rules.py`) читает текст на **каждое** решение, поэтому правка
-владельца действует без выката. Порядок: `console_prefs['dispatcher.rules']` (строка или
-`{text, version}`) → поле экрана I2 (`console_studio_items`, kind `inbox`, id `rules`) →
-`INBOX_OWNER_RULES` → правило по умолчанию про SinOS и IT STEP. Версия — из записи или
-первые 8 знаков SHA-256 текста; она попадает в шаг `owner_rules` и в решение.
+владельца действует без выката. Порядок тот же, что у действующего диспетчера пульта
+(`console/inbox/dispatch.py::owner_rules`): поле экрана (`console_studio_items`, kind `inbox`,
+id `rules`) → `INBOX_OWNER_RULES` → правило по умолчанию про SinOS и IT STEP (`DEFAULT_RULES`
+побайтно совпадает, это проверяет тест). Версия — из записи или первые 8 знаков SHA-256
+текста; она попадает в шаг `owner_rules` и в решение.
+
+Отличия от пульта, все в сторону «правило не теряется»:
+
+| | Пульт | Сервер-диспетчер |
+|---|---|---|
+| ключ T1 `console_prefs['dispatcher.rules']` | не читает | читает после экрана, до env (пока его никто не пишет) |
+| пустой текст на экране | правил нет | идёт дальше по порядку |
+| длина | без предела | до 4000 знаков |
 
 ### Промпт
 
 `build_prompt(rules, item, context)` → `Prompt` (`stable`, `variable`; `messages()` — пара
 system/user). Неизменная часть идёт первой и побайтно одинакова между входящими (цель, что
 есть, хороший результат, правила владельца) — так её кеширует провайдер (T1 §18.3).
-Изменчивое — источник, автор, до 8 сообщений переписки по 600 знаков — в конце.
+Изменчивое — источник, вид, суть входящего (`summary`), автор, до 8 сообщений переписки по 600
+знаков — в конце.
 
 ## SLA и шаги
 

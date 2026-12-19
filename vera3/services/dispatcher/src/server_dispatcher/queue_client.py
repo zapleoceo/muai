@@ -4,9 +4,13 @@
 задание ровно один раз: ни повтора, ни отката на capability или другую очередь. Отказ по
 политике или бюджету — окончательный ответ (сменой маршрута его не обходят). Текст отказа
 и ответ поставщика в журнал не идут — только код исхода.
+
+У клиента свой HTTP-клиент с ключом проекта в заголовке по умолчанию: и отправка, и опрос
+задания (`GET /v1/jobs/{id}`) идут с ключом, а к brain-search ключ Брокера не уходит.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,7 +28,10 @@ from vera_shared.llm.queue_route import is_queue_absent
 DEFAULT_QUEUE = "agent.server-dispatcher"
 MAX_TOKENS = 400
 OUTCOMES = ("ok", "timeout", "refused_policy", "refused_budget", "queue_absent", "error")
-BUDGET_MARKS = ("budget cap", "request_cap_exhausted", "budget")
+# Точные коды и тексты Брокера: 429 {"error": "request_cap_exhausted"} и cap_message()
+# в aibroker/services/llm_service.py. Подстрока «budget» ловила бы чужие ошибки.
+BUDGET_ERROR_CODES = ("request_cap_exhausted",)
+BUDGET_PHRASES = ("daily budget cap reached", "monthly budget cap reached")
 
 
 @dataclass(frozen=True)
@@ -40,26 +47,41 @@ class QueueResult:
         return self.outcome in ("refused_policy", "refused_budget")
 
 
+def _error_code(message: str) -> str | None:
+    """Поле `error` из JSON-тела отказа, если тело — JSON-объект."""
+    start = message.find("{")
+    if start < 0:
+        return None
+    try:
+        body = json.loads(message[start:])
+    except ValueError:
+        return None
+    code = body.get("error") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
+
+
 def classify_refusal(status: int | None, message: str) -> tuple[str, str]:
     """(исход, код ошибки) для отказа Брокера; сам текст дальше не передаётся."""
-    lowered = message.lower()
     if status == 403:
         return "refused_policy", "policy"
-    if any(mark in lowered for mark in BUDGET_MARKS):
+    if _error_code(message) in BUDGET_ERROR_CODES or any(p in message for p in BUDGET_PHRASES):
         return "refused_budget", "budget"
     if is_queue_absent(status, message):
         return "queue_absent", "queue_absent"
-    if "no step answered" in lowered:
+    if "no step answered" in message:
         return "timeout", "queue_deadline"
     return "error", f"http_{status}" if status else "broker"
 
 
+def broker_http(project_key: str, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """HTTP-клиент только для Брокера: ключ проекта стоит в каждом запросе."""
+    return httpx.AsyncClient(headers={"X-Project-Key": project_key}, transport=transport)
+
+
 class QueueClient:
-    def __init__(self, http: httpx.AsyncClient, base_url: str, project_key: str,
-                 queue: str = DEFAULT_QUEUE) -> None:
+    def __init__(self, http: httpx.AsyncClient, base_url: str, queue: str = DEFAULT_QUEUE) -> None:
         self._http = http
         self._base = base_url.rstrip("/")
-        self._key = project_key
         self.queue = queue
 
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult:
@@ -74,8 +96,7 @@ class QueueClient:
         try:
             r = await self._http.post(
                 f"{self._base}/v1/jobs", params={"queue": self.queue}, json=payload,
-                headers={"X-Project-Key": self._key, "Idempotency-Key": idem_key},
-                timeout=max(0.5, deadline_s))
+                headers={"Idempotency-Key": idem_key}, timeout=max(0.5, deadline_s))
         except httpx.TimeoutException:
             return QueueResult("timeout", spent(), error_kind="submit_timeout")
         except httpx.HTTPError as e:
@@ -83,9 +104,13 @@ class QueueClient:
         if r.status_code >= 400:
             outcome, kind = classify_refusal(r.status_code, r.text)
             return QueueResult(outcome, spent(), error_kind=kind)
-        job = r.json()
+        job = _json_object(r)
+        if job is None:
+            return QueueResult("error", spent(), error_kind="bad_response")
         if job.get("status") == "done":
             return self._done(job, spent())
+        if job.get("job_id") is None:
+            return QueueResult("error", spent(), error_kind="bad_response")
         try:
             data = await poll_job(self._http, self._base, job["job_id"],
                                   ceiling=max(0.1, deadline_s - spent() / 1000),
@@ -100,10 +125,24 @@ class QueueClient:
         except BrokerCallFailed as e:
             outcome, kind = classify_refusal(e.status, str(e))
             return QueueResult(outcome, spent(), error_kind=kind)
+        except ValueError:
+            return QueueResult("error", spent(), error_kind="bad_response")
+        if not isinstance(data, dict):
+            return QueueResult("error", spent(), error_kind="bad_response")
         return self._done(data, spent())
 
     @staticmethod
     def _done(data: dict[str, Any], ms: int) -> QueueResult:
-        route = data.get("route") or (data.get("result_meta") or {}).get("route") or {}
-        return QueueResult("ok", ms, text=data.get("text") or data.get("result_text") or "",
+        meta = data.get("result_meta")
+        route = data.get("route") or (meta.get("route") if isinstance(meta, dict) else None) or {}
+        text = data.get("text") or data.get("result_text") or ""
+        return QueueResult("ok", ms, text=text if isinstance(text, str) else "",
                            route=route if isinstance(route, dict) else {})
+
+
+def _json_object(r: httpx.Response) -> dict[str, Any] | None:
+    try:
+        data = r.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None

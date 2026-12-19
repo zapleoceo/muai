@@ -15,7 +15,12 @@ from server_dispatcher.owner_rules import (
     load_owner_rules,
 )
 from server_dispatcher.prompt import build_prompt
-from server_dispatcher.queue_client import QueueClient, QueueResult, classify_refusal
+from server_dispatcher.queue_client import (
+    QueueClient,
+    QueueResult,
+    broker_http,
+    classify_refusal,
+)
 from server_dispatcher.rules import by_rule
 from server_dispatcher.trace import Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, parse_verdict
@@ -192,13 +197,26 @@ def test_classify_refusal():
     assert classify_refusal(404, "unknown route queue 'x'") == ("queue_absent", "queue_absent")
     assert classify_refusal(None, "route queue q: no step answered within 8700 ms")[0] == "timeout"
     assert classify_refusal(500, "boom") == ("error", "http_500")
+    assert classify_refusal(400, "token budget exceeded for model")[0] == "error"
+    assert classify_refusal(429, '{"error": "rate_limited", "note": "budget"}')[0] == "error"
+
+
+def _handler(responses: list[httpx.Response], seen: list[httpx.Request], key: str | None = None):
+    """Поддельный Брокер: при заданном key отвечает 401 на любой запрос без ключа проекта."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if key is not None and request.headers.get("X-Project-Key") != key:
+            return httpx.Response(401, json={"detail": "missing project key"})
+        return responses.pop(0)
+    return httpx.MockTransport(handler)
 
 
 def _broker(responses: list[httpx.Response], seen: list[httpx.Request]) -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return responses.pop(0)
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return httpx.AsyncClient(transport=_handler(responses, seen))
+
+
+def _keyed(responses: list[httpx.Response], seen: list[httpx.Request], key: str = "k") -> httpx.AsyncClient:
+    return broker_http(key, transport=_handler(responses, seen, key))
 
 
 @pytest.mark.parametrize(("status", "body", "outcome"), [
@@ -207,8 +225,8 @@ def _broker(responses: list[httpx.Response], seen: list[httpx.Request]) -> httpx
 @pytest.mark.asyncio
 async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body, outcome):
     seen: list[httpx.Request] = []
-    async with _broker([httpx.Response(status, json=body)], seen) as http:
-        result = await QueueClient(http, "http://broker", "k").ask([], 5.0, "shadow-1")
+    async with _keyed([httpx.Response(status, json=body)], seen) as http:
+        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
     assert result.outcome == outcome and result.refused
     assert len(seen) == 1
     assert seen[0].url.params.get("queue") == "agent.server-dispatcher"
@@ -221,44 +239,69 @@ async def test_budget_refusal_from_job_is_final():
     seen: list[httpx.Request] = []
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "error", "error": "daily budget cap reached"})]
-    async with _broker(responses, seen) as http:
-        result = await QueueClient(http, "http://broker", "k").ask([], 5.0, "shadow-1")
+    async with _keyed(responses, seen) as http:
+        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
     assert result.outcome == "refused_budget"
     assert [r.method for r in seen] == ["POST", "GET"]
 
 
 @pytest.mark.asyncio
-async def test_queue_client_done_after_poll():
+async def test_broker_key_on_submit_and_poll():
     seen: list[httpx.Request] = []
     route = {"queue": "agent.server-dispatcher", "version": 1, "steps": [{"model": "m"}]}
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "route": route})]
-    async with _broker(responses, seen) as http:
-        result = await QueueClient(http, "http://broker", "k").ask([], 5.0, "shadow-1")
+    async with _keyed(responses, seen, key="broker-key") as http:
+        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
+    assert [(r.method, r.headers["X-Project-Key"]) for r in seen] == [
+        ("POST", "broker-key"), ("GET", "broker-key")]
+
+
+@pytest.mark.asyncio
+async def test_broker_without_key_is_an_error_not_a_decision():
+    async with httpx.AsyncClient(transport=_handler([], [], key="k")) as keyless:
+        result = await QueueClient(keyless, "http://broker").ask([], 5.0, "shadow-1")
+    assert (result.outcome, result.error_kind) == ("error", "http_401")
+
+
+@pytest.mark.parametrize("responses", [
+    [httpx.Response(202, text="<html>proxy</html>")],
+    [httpx.Response(202, json=["not", "an", "object"])],
+    [httpx.Response(202, json={"status": "pending"})],
+    [httpx.Response(202, json={"job_id": 9}), httpx.Response(200, text="not json")],
+])
+@pytest.mark.asyncio
+async def test_broker_bad_response_is_queue_error(responses):
+    async with _keyed(list(responses), []) as http:
+        result = await QueueClient(http, "http://broker").ask([], 2.0, "shadow-1")
+    assert (result.outcome, result.error_kind) == ("error", "bad_response")
 
 
 @pytest.mark.asyncio
 async def test_context_client_deadline_and_errors():
     seen: list[httpx.Request] = []
-    responses = [httpx.Response(200, json={"thread": [], "degraded": True}), httpx.Response(500)]
+    responses = [httpx.Response(200, json={"thread": [], "degraded": True}), httpx.Response(500),
+                 httpx.Response(200, text="<html>"), httpx.Response(200, json={"thread": "x"}),
+                 httpx.Response(200, json=[1])]
     async with _broker(responses, seen) as http:
         client = ContextClient(http, "http://search/", "s3cret")
         first = await client.event(5, 9000)
-        second = await client.event(5, 300)
-    assert first.outcome == "degraded" and second == ContextResult(None, "error")
+        rest = [await client.event(5, 300) for _ in range(4)]
+    assert first.outcome == "degraded"
+    assert rest == [ContextResult(None, "error")] * 4
     assert json.loads(seen[0].content)["budget_ms"] == 1500
     assert seen[0].headers["X-Internal-Secret"] == "s3cret"
+    assert "X-Project-Key" not in seen[0].headers
 
 
 @pytest.mark.asyncio
 async def test_no_secrets_or_contents_in_logs(caplog):
     caplog.set_level(logging.DEBUG)
-    responses = [httpx.Response(500, text=SECRET_TEXT),
-                 httpx.Response(403, json={"error": SECRET_TEXT})]
-    async with _broker(responses, []) as http:
+    async with _broker([httpx.Response(500, text=SECRET_TEXT)], []) as http:
         await ContextClient(http, "http://search", "s3cret-key").event(5, 1000)
-        result = await QueueClient(http, "http://broker", "broker-key-123").ask(
+    async with _keyed([httpx.Response(403, json={"error": SECRET_TEXT})], [], key="broker-key-123") as http:
+        result = await QueueClient(http, "http://broker").ask(
             [{"role": "user", "content": SECRET_TEXT}], 5.0, "shadow-1")
     assert result.error_kind == "policy"
     for needle in (SECRET_TEXT, "s3cret-key", "broker-key-123"):
@@ -267,15 +310,38 @@ async def test_no_secrets_or_contents_in_logs(caplog):
 
 
 @pytest.mark.asyncio
+async def test_no_text_goes_to_owner_without_model():
+    class Empty(FakeContext):
+        async def event(self, event_id, budget_ms):
+            return ContextResult({"thread": [{"text": "  "}], "degraded": False}, "ok")
+
+    queue = FakeQueue(ok_result())
+    d = await decide(item(), ports(queue, Clock(T0), Empty()), idem_prefix="s")
+    assert (d.reaction, d.decided_by, d.sla_state) == ("needs_owner", "rule:no_text", "in_time")
+    assert queue.calls == []
+    with_summary = await decide(item(summary="Счёт на оплату"), ports(queue, Clock(T0), Empty()),
+                                idem_prefix="s")
+    assert with_summary.reaction == "reply_needed"
+    assert "Счёт на оплату" in queue.calls[0][0][1]["content"]
+
+
+def test_default_rules_match_live_dispatcher():
+    from dashboard.console.inbox import dispatch
+    assert DEFAULT_RULES == dispatch.DEFAULT_RULES
+
+
+@pytest.mark.asyncio
 async def test_owner_rules_change_without_redeploy(sqlite_db, monkeypatch):
     monkeypatch.delenv("INBOX_OWNER_RULES", raising=False)
     assert (await load_owner_rules()).text == DEFAULT_RULES
+    monkeypatch.setenv("INBOX_OWNER_RULES", "Из окружения")
+    assert (await load_owner_rules()).origin == "env"
     async with sqlite_db() as s:
-        s.add(ConsoleStudioItemRow(kind="inbox", id="rules", body={"text": "С экрана I2"}))
-        await s.commit()
-    assert (await load_owner_rules()).origin == "screen"
-    async with sqlite_db() as s:
-        s.add(ConsolePrefRow(key=PREFS_KEY, value={"text": "Новое правило", "version": 4}))
+        s.add(ConsolePrefRow(key=PREFS_KEY, value={"text": "Ключ T1", "version": 4}))
         await s.commit()
     rules = await load_owner_rules()
-    assert (rules.text, rules.version, rules.origin) == ("Новое правило", "4", "prefs")
+    assert (rules.text, rules.version, rules.origin) == ("Ключ T1", "4", "prefs")
+    async with sqlite_db() as s:
+        s.add(ConsoleStudioItemRow(kind="inbox", id="rules", body={"text": "С экрана"}))
+        await s.commit()
+    assert (await load_owner_rules()).text == "С экрана"

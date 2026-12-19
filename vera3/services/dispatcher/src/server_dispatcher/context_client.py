@@ -44,5 +44,11 @@ class ContextClient:
         if r.status_code != 200:
             log.warning("context event=%s HTTP %s", event_id, r.status_code)
             return ContextResult(None, "error")
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("thread", []), list):
+            log.warning("context event=%s: unexpected response shape", event_id)
+            return ContextResult(None, "error")
         return ContextResult(data, "degraded" if data.get("degraded") else "ok")

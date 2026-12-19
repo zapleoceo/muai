@@ -15,9 +15,9 @@ from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.context_client import ContextResult
 from server_dispatcher.owner_rules import OwnerRules
-from server_dispatcher.prompt import build_prompt
+from server_dispatcher.prompt import build_prompt, has_text
 from server_dispatcher.queue_client import QueueResult
-from server_dispatcher.rules import FALLBACK, by_rule
+from server_dispatcher.rules import FALLBACK, NO_TEXT, by_rule
 from server_dispatcher.trace import Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, Verdict, parse_verdict
 
@@ -107,6 +107,9 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision
     rules = await ports.owner_rules()
     trace.add("owner_rules", "ok", f"{rules.origin}:{rules.version}")
     context = await _context(item, trace, ports)
+    if not has_text(item, context):
+        trace.add("model", "skip", "no_text")
+        return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
     deadline = min(QUEUE_DEADLINE_S, trace.left_s(MODEL_UNTIL_MS))
     queue = ports.queue.queue
     if deadline < MIN_MODEL_S:
