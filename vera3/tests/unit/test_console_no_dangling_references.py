@@ -104,3 +104,36 @@ def test_app_mounts_only_existing_routers():
 
     paths = {getattr(route, "path", "") for route in app_module.app.routes}
     assert "/console/static" in paths or any(p.startswith("/console") for p in paths)
+
+
+#: Файлы `static/studio/*` до слияния U1. Вкладки, открытые до переезда, зовут их по старым адресам.
+LEGACY_STUDIO_FILES = (
+    "activity.js", "agent-data.js", "agent-fields.js", "agents.js", "apps.css", "broker-usage.js",
+    "broker.css", "broker.js", "center.css", "center.js", "context.js", "department-journal.js",
+    "department-library.js", "department.css", "department.js", "desk.css", "dusk.webp",
+    "event-names.js", "flows.js", "hub-status.js", "mark.svg", "office.js", "owner-usage.js",
+    "roles.js", "roster.js", "staff.js", "team-map.js", "ui.js", "vera.js", "workspace.css",
+)
+
+
+def test_old_studio_addresses_still_land_on_existing_files():
+    from dashboard.console.mount import moved_studio_file
+
+    missing = []
+    for name in LEGACY_STUDIO_FILES:
+        location = moved_studio_file(name).headers["location"]
+        assert location.startswith(STATIC_URL), name
+        if not (STATIC / location[len(STATIC_URL):]).is_file():
+            missing.append(f"{name} -> {location}")
+    assert not missing, missing
+
+
+def test_static_tree_no_longer_refers_to_the_old_studio_folder():
+    """Живые файлы пульта грузят модули по новым путям: `static/studio/` осталась только как алиас."""
+    assert not (STATIC / "studio").exists()
+    found = []
+    for path in _static_files():
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"""["'`(/](?:\.\./)?(?:static/)?studio/[\w.-]+\.(?:js|css|webp|svg)""", text):
+            found.append(str(path.relative_to(STATIC)))
+    assert not found, found
