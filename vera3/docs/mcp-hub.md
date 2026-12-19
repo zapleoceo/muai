@@ -260,6 +260,33 @@ stateless, JSON-ответы), за которым стоят все серве�
 `ROOM_ATTEST_ACTORS` и `ROOM_OAUTH_ACTORS` его не содержат. Адресовать такому
 агенту сообщение в комнате — `to_agent="hub/dot"`.
 
+## Google (Gmail) в хабе
+
+Токены Gmail уже у Веры (`gmail_accounts`, refresh-токен зашифрован `TOKEN_SECRET`, область
+`gmail.readonly`), поэтому апстрим `personal/google` — обычный HTTP: `http://mcp:8000/mcp/google-hub`
+(внутренний хост `mcp`, значит заголовок `X-Vera-Hub-Agent` уходит), bearer — сервисный токен `hub`.
+Снаружи путь закрыт в nginx (`location = /mcp/google-hub` → 404). Новых OAuth-областей нет.
+
+- Вход (`BearerAuthMiddleware._google_hub`): как у Telegram. `initialize` и `tools/list` идут без
+  агента, вызов без `claude-duet` или `dot` отклоняет `google_hub_tools._authorize`; названный агент
+  проверяется `hub.google.hub_agent_may` (выключатель — `connector_on`) на каждом запросе (строка `personal/google` включена и
+  указывает на `/mcp/google-hub` — это и есть выключатель; агент включён; его `allow` покрывает
+  `personal/google`). Кэша нет. Остальные агенты — 403, токен комнаты и OAuth-грант — 401.
+- Инструменты (`register_google_hub_tools`, отдельный сервер): ровно три, все `readOnlyHint` —
+  `gmail_accounts`, `gmail_search`, `gmail_read`. Только GET к Gmail и обмен refresh-токена.
+  Каждый вызов заново читает выключатель внутри инструмента (отзыв действует и на открытой сессии),
+  ходит в Google через `google_client` (в тестах его подменяет мок) и пишет в `mcp_audit` только агента и инструмент (`target_kind=google_hub`, без запроса и текста).
+- Ошибки обобщённые: `Google operation declined (HTTP n)` / `Google unavailable`, без тела ответа
+  Google, токенов и текста писем. Письмо отдаётся как данные: заголовки From/To/Cc/Subject/Date,
+  текст до 8000 знаков.
+- Календаря нет: у сохранённых токенов нет области Calendar, а новых областей этот шаг не
+  запрашивает. Для календаря нужно решение Димы о повторном согласии с `calendar.readonly`.
+- Отправки и записи нет вовсе (ни `send`, ни черновиков, ни меток): письмо наружу пойдёт только
+  отдельным шагом через согласование владельцем, как отправка Telegram.
+- Включение после выката: в `/hub` у `personal/google` задать URL `http://mcp:8000/mcp/google-hub`,
+  секретом — сервисный токен `hub`, включить и добавить `personal/google` в `allow` Duet и DOT.
+  По умолчанию строка выключена, поэтому ничего не работает.
+
 ## Админка `/hub`
 
 Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
@@ -284,7 +311,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
-| Personal | `personal/google` | выключен | решение Димы: собственный OAuth-клиент Google на сервере |
+| Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
 | Personal | `personal/telegram` | выключен | решение Димы: перенос личной MTProto-сессии на сервер |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
