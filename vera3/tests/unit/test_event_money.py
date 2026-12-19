@@ -135,3 +135,68 @@ async def test_saving_facts_writes_only_event_money(sqlite_db):
         after = {t: (await s.execute(select(func.count()).select_from(Base.metadata.tables[t]))).scalar()
                  for t in before}
         assert before == after
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_event_changed_after_select_is_not_downloaded(monkeypatch):
+    """Статус сменился между отбором и чтением: ни скачивания, ни vision, ни записи."""
+    from media_worker import whatsapp as wa
+
+    row = {"id": 7, "source_event_id": "wa:" + "a" * 64, "account": "wa:" + "b" * 24,
+           "occurred_at": AT, "metadata": {"media_kind": "image"}}
+    batches = [[row], []]
+
+    async def select(*a, **k):
+        return batches.pop(0)
+
+    async def not_eligible(event_id):
+        return False
+
+    calls = []
+
+    async def fetch(*a):
+        calls.append("fetch")
+        return b"x"
+
+    async def vision(*a):
+        calls.append("vision")
+        return "t"
+
+    async def save(*a, **k):
+        calls.append("save")
+
+    monkeypatch.setattr(wa, "_select", select)
+    monkeypatch.setattr(wa, "eligible", not_eligible)
+    monkeypatch.setattr(wa, "_save", save)
+    monkeypatch.setattr(wa, "_save_failed", save)
+    report = await wa.run(True, images=True, vision=vision, fetch=fetch, pause=0)
+    assert calls == [] and report.skipped_changed == 1 and report.recognized == 0
+
+
+def test_whatsapp_writes_recheck_scope_and_images_need_flag(monkeypatch):
+    import inspect
+
+    from media_worker import whatsapp as wa
+
+    for stmt in (wa._APPLY, wa._FAILED, wa._CHECK):
+        sql = str(stmt)
+        assert "source = 'whatsapp'" in sql and "project = 'personal'" in sql
+        assert "account = ANY(:accounts)" in sql and "triage_status <> 'hidden'" in sql
+    assert inspect.signature(wa.run).parameters["images"].default is False
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_documents_only_without_vision_flag(monkeypatch):
+    from media_worker import whatsapp as wa
+
+    seen = {}
+
+    async def select(after, start, limit, kinds):
+        seen["kinds"] = kinds
+        return []
+
+    monkeypatch.setattr(wa, "_select", select)
+    await wa.run(False)
+    assert seen["kinds"] == ["document"]
+    await wa.run(False, images=True)
+    assert seen["kinds"] == ["document", "image"]

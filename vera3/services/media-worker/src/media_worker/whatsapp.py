@@ -31,10 +31,29 @@ MAX_BYTES = 8 * 1024 * 1024
 _ID = re.compile(r"wa:[a-f0-9]{64}")
 _ACCOUNT = re.compile(r"wa:[a-f0-9]{24}")
 
+#: Условия допуска события. Проверяются при отборе, перед скачиванием/передачей и в самой
+#: записи: статус, проект или аккаунт могли измениться, пока файл скачивался и читался.
+_ELIGIBLE = (f"source = 'whatsapp' AND project = '{PERSONAL_PROJECT}' AND {NOT_HIDDEN_SQL} "
+             "AND account = ANY(:accounts) AND NOT (metadata ? 'media_text')")
+
 _APPLY = text(
     "UPDATE events SET content_text = content_text || :block, "
-    "metadata = CAST(:meta AS jsonb) || metadata "
-    "WHERE id = :id AND NOT (metadata ? 'media_text') RETURNING content_text")
+    f"metadata = CAST(:meta AS jsonb) || metadata WHERE id = :id AND {_ELIGIBLE} "
+    "RETURNING content_text")
+_FAILED = text(
+    "UPDATE events SET metadata = CAST(:meta AS jsonb) || metadata "
+    f"WHERE id = :id AND {_ELIGIBLE}")
+_CHECK = text(f"SELECT 1 FROM events WHERE id = :id AND {_ELIGIBLE}")
+
+
+def _accounts() -> list[str]:
+    return sorted(a for src, a in finance_scope() if src == "whatsapp")
+
+
+async def eligible(event_id: int) -> bool:
+    """Событие всё ещё личное, видимое и без метки — проверка прямо перед скачиванием."""
+    async with get_session() as s:
+        return (await s.execute(_CHECK, {"id": event_id, "accounts": _accounts()})).first() is not None
 
 
 @dataclass
@@ -44,6 +63,7 @@ class Report:
     recognized: int = 0
     no_text: int = 0
     skipped_download: int = 0
+    skipped_changed: int = 0
     failed: int = 0
     facts_added: int = 0
     kinds: dict[str, int] = field(default_factory=dict)
@@ -109,7 +129,7 @@ async def _select(after: int, start: datetime, limit: int, kinds: list[str]) -> 
 async def _save(row: dict, block: str, report: Report) -> None:
     meta = {"media_text": "ok" if block else "none"}
     async with get_session() as s:
-        res = (await s.execute(_APPLY, {"id": row["id"], "block": block,
+        res = (await s.execute(_APPLY, {"id": row["id"], "block": block, "accounts": _accounts(),
                                         "meta": json.dumps(meta)})).first()
         if res is not None and block:
             report.facts_added += await save_facts(s, row["id"], row["occurred_at"],
@@ -118,10 +138,13 @@ async def _save(row: dict, block: str, report: Report) -> None:
 
 
 async def run(apply: bool, months: int = 12, limit: int | None = None, pause: float = 1.0,
-              images: bool = True, vision=None, fetch=download) -> Report:
-    """Медиа WhatsApp личных аккаунтов за `months` месяцев без `media_text`."""
+              images: bool = False, vision=None, fetch=download) -> Report:
+    """Медиа WhatsApp личных аккаунтов за `months` месяцев без `media_text`.
+
+    `images=False` по умолчанию: картинки уходят на внешнюю модель (vision) только по
+    явному положительному флагу `--vision`; без него обрабатываются одни документы."""
     report = Report(apply=apply)
-    kinds = ["document", "image"] if images else ["document"]
+    kinds = ["document", "image"] if images else ["document"]  # image — только с --vision
     if vision is None:
         from media_worker.recognize import _recognize_photo
 
@@ -139,6 +162,9 @@ async def run(apply: bool, months: int = 12, limit: int | None = None, pause: fl
             kind = (row["metadata"] or {}).get("media_kind", "?")
             report.kinds[kind] = report.kinds.get(kind, 0) + 1
             if not apply:  # пробный прогон ничего не скачивает и не гоняет vision
+                continue
+            if not await eligible(row["id"]):  # статус сменился после отбора
+                report.skipped_changed += 1
                 continue
             try:
                 data = await fetch(row["source_event_id"], row["account"])
@@ -162,9 +188,6 @@ async def run(apply: bool, months: int = 12, limit: int | None = None, pause: fl
 
 async def _save_failed(row: dict, reason: str) -> None:
     async with get_session() as s:
-        await s.execute(text(
-            "UPDATE events SET metadata = CAST(:meta AS jsonb) || metadata "
-            "WHERE id = :id AND NOT (metadata ? 'media_text')"),
-            {"id": row["id"], "meta": json.dumps({"media_text": "unavailable",
+        await s.execute(_FAILED, {"id": row["id"], "accounts": _accounts(), "meta": json.dumps({"media_text": "unavailable",
                                                   "media_text_error": reason})})
         await s.commit()

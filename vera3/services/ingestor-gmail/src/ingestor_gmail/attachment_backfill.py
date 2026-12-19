@@ -34,7 +34,9 @@ _SELECT = text("SELECT id, source_event_id, occurred_at FROM events WHERE source
 #: WHERE повторяет условие выбора: второй прогон или живой приёмник не удвоят текст.
 _APPLY = text("UPDATE events SET content_text = content_text || :blocks, "
               "metadata = CAST(:meta AS jsonb) || metadata "
-              "WHERE id = :id AND NOT (metadata ? 'attachments_done') RETURNING content_text")
+              "WHERE id = :id AND source = 'gmail' AND project = 'personal' "
+              "AND triage_status <> 'hidden' AND NOT (metadata ? 'attachments_done') "
+              "RETURNING content_text")
 
 
 @dataclass
