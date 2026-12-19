@@ -18,6 +18,7 @@ DDL = (
     " direction TEXT, currency TEXT, archived BOOLEAN NOT NULL DEFAULT 0)",
 )
 REFS = {"mono:k1", "bybit:S"}
+PAIR = frozenset({frozenset({1, 2})})  # подтверждённый перевод 1 ↔ 2
 
 
 async def _seed(db, rows):
@@ -47,7 +48,7 @@ ROWS = [(1, 1, "statement", 60, "-100", None), (2, 2, "deposit", 30, "100", None
 async def test_rules_pass_explains_only_personal_postings(sqlite_db):
     await _seed(sqlite_db, ROWS)
     await explain_repo.add_rule("silpo", "Продукты", direction="out")
-    assert await explain_repo.run_rules(REFS) == 3
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 3
     assert (await explain_repo.explanation_of(1))["rule"] == "own_transfer"
     assert (await explain_repo.explanation_of(2))["linked_tx_id"] == 1
     assert (await explain_repo.explanation_of(4))["explained_by"] == "owner"
@@ -56,17 +57,23 @@ async def test_rules_pass_explains_only_personal_postings(sqlite_db):
 
 async def test_own_transfer_needs_both_sides_in_scope(sqlite_db):
     await _seed(sqlite_db, ROWS)
-    assert await explain_repo.run_rules({"mono:k1"}) == 0  # вторая половина (Bybit) вне контура
+    assert await explain_repo.run_rules({"mono:k1"}, confirmed=PAIR) == 0  # вторая половина (Bybit) вне контура
     assert await explain_repo.run_rules(set()) == 0  # нет контура — нет объяснений
+
+
+async def test_unconfirmed_matching_pair_is_not_explained(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    assert await explain_repo.run_rules(REFS) == 0  # сумма и время совпали, но перевод не подтверждён
+    assert [await explain_repo.explanation_of(n) for n in (1, 2)] == [None, None]
 
 
 async def test_repeat_is_idempotent_and_first_explanation_stays(sqlite_db):
     await _seed(sqlite_db, ROWS)
-    assert await explain_repo.run_rules(REFS) == 2
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 2
     before = await _count(sqlite_db, "fin_explanations")
-    assert await explain_repo.run_rules(REFS) == 0
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 0
     await explain_repo.add_rule("silpo", "Другое", direction="out")
-    assert await explain_repo.run_rules(REFS) == 1  # новое правило берёт только ещё не объяснённую
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 1  # новое правило берёт только ещё не объяснённую
     assert (await explain_repo.explanation_of(1))["rule"] == "own_transfer"
     assert await _count(sqlite_db, "fin_explanations") == before + 1
 
@@ -74,7 +81,7 @@ async def test_repeat_is_idempotent_and_first_explanation_stays(sqlite_db):
 async def test_fin_transactions_untouched_and_rollback_exact(sqlite_db):
     await _seed(sqlite_db, ROWS)
     rule = await explain_repo.add_rule("silpo", "Продукты")
-    await explain_repo.run_rules(REFS)
+    await explain_repo.run_rules(REFS, confirmed=PAIR)
     txs = await _count(sqlite_db, "fin_transactions")
     assert await explain_repo.rollback() == 3
     assert await _count(sqlite_db, "fin_explanations") == 0
@@ -97,4 +104,4 @@ async def test_archived_rule_is_ignored(sqlite_db):
     async with sqlite_db() as s:
         await s.execute(text("UPDATE fin_explain_rules SET archived = 1 WHERE id = :i"), {"i": rule})
         await s.commit()
-    assert await explain_repo.run_rules(REFS) == 2  # только свой перевод
+    assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 2  # только подтверждённый перевод

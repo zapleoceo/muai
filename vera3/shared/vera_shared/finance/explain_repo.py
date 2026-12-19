@@ -66,8 +66,11 @@ async def _save(tx_id: int, found: Explained) -> bool:
     return bool(result.rowcount)
 
 
-async def run_rules(refs: set[str], limit: int = 100) -> int:
+async def run_rules(refs: set[str], limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset()) -> int:
     """Правила по ещё не объяснённым проводкам личного контура. Возвращает число новых объяснений.
+
+    `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
+    объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
@@ -90,7 +93,7 @@ async def run_rules(refs: set[str], limit: int = 100) -> int:
     owner_rules = await rules()
     created = 0
     for row in todo:
-        found = explain(_tx(row), others, owner_rules)
+        found = explain(_tx(row), others, owner_rules, confirmed)
         if found and await _save(row.id, found):
             created += 1
     return created
