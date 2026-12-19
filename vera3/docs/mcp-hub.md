@@ -271,7 +271,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
   заголовка и проходят (они лишь открывают сессию и показывают пять инструментов), а вызов
   без `claude-duet` или `dot` отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
-  запросе `hub_agent_may` читает базу: строка `personal/telegram` включена и указывает на
+  запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
   `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
   `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со
   следующего вызова; кэша нет. Остальные агенты — 403, OAuth-грант и токен комнаты — 401.
@@ -288,7 +288,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 - Идемпотентность: `request_id` обязателен у `telegram_send_prepare`; ключ строки —
   `prepare_key(семейство, request_id)`, повтор возвращает первую отправку и ничего не добавляет,
   тот же `request_id` с другим текстом — `409 request_id_reused` (`RequestIdReused`).
-  Повтор находится до `usage.reserve`: квоту не тратит и в Telegram не ходит.
+  Повтор находится до `usage.reserve` (`same_request` сверяет получателя и текст): квоту не тратит и в Telegram не ходит.
 
 ## Админка `/hub`
 
