@@ -46,6 +46,15 @@ async def checked_registration(s: AsyncSession, executor_id: str) -> bool:
     return (data or {}).get("account_checked") is True
 
 
+async def registration_version(s: AsyncSession, executor_id: str) -> int:
+    """Версия последнего hello/reconnect: 3 пишется явно, v1/v2 — по account_checked."""
+    event = OfficeExecutorEventRow
+    data = await s.scalar(select(event.data).where(
+        event.executor_id == executor_id, event.kind.in_(("hello", "reconnect"))
+    ).order_by(event.id.desc()).limit(1)) or {}
+    return int(data.get("registration_version") or (2 if data.get("account_checked") else 1))
+
+
 async def probe_for_update(s: AsyncSession, probe_id: str) -> OfficeProbeRow | None:
     return (await s.execute(select(OfficeProbeRow).where(
         OfficeProbeRow.probe_id == probe_id).with_for_update())).scalar_one_or_none()

@@ -192,29 +192,41 @@ email и провайдер. Без паспорта группа строитс
 
 #### Контракт регистрации v3
 
-Готовность (`ready`) даёт только засчитанная проба текущей эпохи, как в v2. Паспорт
-на готовность, статус и маршрутизацию не влияет: ни одно его поле не обязательно,
-отказов и новых проверок нет (решение владельца «никаких новых фильтров»).
+Решение владельца (#13076 → #13143, дословно «3 да» на вопрос «Агентам с пустой
+анкетой (без модели и аккаунта) задачи не давать — да или нет?»): исполнитель v3 без
+заявленной модели и аккаунта не становится `ready` и не получает назначений, пока
+паспорт не заполнен. Для v3 `ready` = засчитанная проба текущей эпохи + полный паспорт.
 
-| Поле `office_hello` v3 | Для `ready` | Если не передано |
+| Поле `office_hello` v3 / `office_report` | Для `ready` | Если не передано |
 |---|---|---|
 | `account` (= принципал) | обязательно, как в v2 | отказ `executor account unavailable`, как в v2 |
 | `runtime`, `machine` | обязательны, как в v1/v2 | схема MCP не примет вызов, как раньше |
-| `model{declared,effort}` | не нужно | поле пустое, на столе нет строки модели |
-| `plan` | не нужно | поле пустое, в шапке группы тариф не показан |
-| `provider_account{provider,label}` | не нужно | группа строится по учётке Офиса (`account`), а не по email |
+| `model.declared` | **обязательно** | регистрация принята, `passport_complete=false`; `office_wait` не выдаёт проб и оферов (`passport_incomplete=true`), статус `enrolling`, маршрутизатор исполнителя не видит |
+| `provider_account.label` (email) | **обязательно** | то же, что без модели |
+| `provider_account.provider` | не нужно | группа на столе `unknown:email` |
+| `plan`, `model.effort` | не нужно | на столе нет строки |
 | `hardware{name,os,cpu,ram_gb,gpu,npu}` | не нужно | строки «Железо» нет |
-| `limits` (в `office_report`) | не нужно | `limits=null`, `limits_source=unknown`, `limits_measured_at` пуст; строк лимитов на столе нет, замером это не считается |
+| `limits` | не нужно | `limits=null`, `limits_source=unknown`, строк лимитов нет, замером это не считается |
 
-Пустой паспорт v3 принимается так же, как v2. Пометки «неполный паспорт» сейчас нет:
-стол просто не показывает отсутствующие строки. Если пометка нужна, это только
-отображение, без отказа.
+Неполный v3 дополняет паспорт через `office_report` (или новый `office_hello` v3), и
+следующий `office_wait` выдаёт пробу как обычно. Если `ready` исполнитель того же
+экземпляра присылает v3 с неполным паспортом, он снимается из `ready` (`enrolling`), а
+открытая проба не засчитывается (`passport incomplete`). Версию берём из последнего
+события `hello`/`reconnect` (`registration_version` у v3).
 
-v1 и v2 не меняются: тот же ответ `office_hello`, то же событие `hello` в
-`office_executor_events` (поле `registration_version` пишется только у v3), колонки
-паспорта остаются пустыми. Откат с v2/v3 на v1 у того же экземпляра по-прежнему
-отклоняется (`executor registration downgrade`). Тесты:
-`test_v1_and_v2_clients_unchanged`, `test_v3_empty_passport_is_accepted_without_marker`.
+v1 и v2 не меняются: тот же ответ `office_hello` и `office_wait` (новые ключи
+`passport_complete` и `passport_incomplete` есть только у v3), то же событие `hello` в
+`office_executor_events`, колонки паспорта пустые, проба делает их `ready`, как на
+master. Откат с v2/v3 на v1 у того же экземпляра по-прежнему отклоняется
+(`executor registration downgrade`).
+
+Тесты: `tests/unit/test_office_passport_gate.py` (пустой v3 без проб и назначений,
+полный v3 в маршрутизации, дозаполнение через `office_report`, снятие из `ready`,
+v1/v2 как на master), `test_v1_and_v2_clients_unchanged`,
+`test_v3_empty_passport_is_accepted_but_incomplete`.
+
+Код паспорта (готовность): `passport_complete`, `passport_missing`, `hold_not_ready` в
+`passport.py`; `registration_version` в `registry_repo.py`.
 
 Код паспорта:
 - `vera_shared/office/registry/passport.py`: `Profile`, `UsageReport`, `apply_profile`,

@@ -1,7 +1,11 @@
 """Паспорт исполнителя v3: профиль из office_hello v3 и самоотчёт office_report.
 
 Всё заявлено самой сессией: модель, тариф, аккаунт (ярлык — email из самоотчёта, решение
-владельца #12715), железо и окна лимитов. На статус, готовность и маршрутизацию не влияет."""
+владельца #12715), железо и окна лимитов.
+
+Решение владельца (#13076 → #13143, «3 да»): исполнитель v3 без заявленной модели и
+аккаунта не становится ready и не получает назначений, пока паспорт не заполнен.
+v1 и v2 этим не затронуты. Остальные поля паспорта на готовность не влияют."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -46,6 +50,25 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
             setattr(row, name, value)
     if profile.account_label is not None:
         row.account_label, row.account_provider = profile.account_label, profile.account_provider
+
+
+def passport_complete(row: OfficeExecutorRow) -> bool:
+    """Для готовности v3 нужны заявленная модель и ярлык аккаунта (email)."""
+    model = row.model if isinstance(row.model, dict) else {}
+    return bool(model.get("declared")) and bool(row.account_label)
+
+
+async def passport_missing(s: Any, row: OfficeExecutorRow) -> bool:
+    """True только для v3 с неполным паспортом; v1/v2 всегда False."""
+    if passport_complete(row):
+        return False
+    return await repo.registration_version(s, row.executor_id) >= 3
+
+
+def hold_not_ready(row: OfficeExecutorRow) -> None:
+    """Неполный v3 не держим в ready: снимаем окно, проба выдаётся после заполнения."""
+    if row.status == "ready":
+        row.status, row.ready_until = "enrolling", None
 
 
 def _aware(at: datetime) -> datetime:

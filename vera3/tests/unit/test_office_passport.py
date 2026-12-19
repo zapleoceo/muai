@@ -133,14 +133,14 @@ async def test_v1_and_v2_clients_unchanged(sqlite_db, monkeypatch):
         assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)
 
 
-async def test_v3_empty_passport_is_accepted_without_marker(sqlite_db, monkeypatch):
-    """Фактическое поведение: v3 без паспорта принимается как v2, полей нет, пометки
-    «неполный паспорт» нет, готовность по-прежнему даёт только проба (#12688)."""
+async def test_v3_empty_passport_is_accepted_but_incomplete(sqlite_db, monkeypatch):
+    """v3 без паспорта принимается, но помечен неполным; не ready — test_office_passport_gate."""
     monkeypatch.setenv(tools.ENV, "claude")
     issued = await register_instance(principal="claude", label="E")
     reply = await tools.office_hello(_ctx("claude"), issued["instance"], "claude-code", "acer",
                                      account="claude", registration_version=3)
-    assert set(reply) == HELLO_KEYS and reply["account_checked"] and reply["status"] == "enrolling"
+    assert set(reply) == HELLO_KEYS | {"passport_complete"} and reply["account_checked"]
+    assert reply["passport_complete"] is False and reply["status"] == "enrolling"
     got = await _hello_event(sqlite_db, issued["instance_id"])
     assert got["event"].data["registration_version"] == 3
     assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)

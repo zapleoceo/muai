@@ -64,7 +64,7 @@ async def office_hello(
     model: ModelClaim | None = None, plan: Plan | None = None,
     provider_account: AccountClaim | None = None, hardware: Hardware | None = None,
 ) -> dict[str, Any]:
-    """Регистрация исполнителя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
+    """Регистрация исполнителя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Без model и provider_account v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
     profile = (profile_of(model, plan, provider_account, hardware)
                if registration_version >= 3 else None)
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
