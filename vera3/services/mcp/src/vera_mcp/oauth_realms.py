@@ -5,6 +5,7 @@ import os
 
 from mcp.server.auth.provider import AuthorizeError
 from vera_shared import telegram_duet as duet
+from vera_shared.hub.oauth import HUB, HUB_RESOURCE, HUB_SCOPES, hub_actors
 
 from vera_mcp.room_oauth_config import (
     MEMORY_SCOPE_NAMES,
@@ -19,9 +20,10 @@ MEMORY = "memory"
 MEMORY_PATH = "/mcp/memory"
 MEMORY_RESOURCE = f"{PUBLIC_ORIGIN}{MEMORY_PATH}"
 MEMORY_SCOPES = MEMORY_SCOPE_NAMES
-RESOURCES = {ROOM: RESOURCE, MEMORY: MEMORY_RESOURCE, duet.TELEGRAM: duet.RESOURCE}
-REALM_SCOPES = {ROOM: SCOPES, MEMORY: MEMORY_SCOPES, duet.TELEGRAM: duet.SCOPES}
-ALL_SCOPES = [*SCOPES, *MEMORY_SCOPES, *duet.SCOPES]
+RESOURCES = {ROOM: RESOURCE, MEMORY: MEMORY_RESOURCE, duet.TELEGRAM: duet.RESOURCE,
+             HUB: HUB_RESOURCE}
+REALM_SCOPES = {ROOM: SCOPES, MEMORY: MEMORY_SCOPES, duet.TELEGRAM: duet.SCOPES, HUB: HUB_SCOPES}
+ALL_SCOPES = [*SCOPES, *MEMORY_SCOPES, *duet.SCOPES, *HUB_SCOPES]
 
 
 def _names(variable: str, default: str = "") -> frozenset[str]:
@@ -39,6 +41,8 @@ def actors_for(realm: str) -> frozenset[str]:
         return frozenset({duet.ACTOR}) if duet.pinned_client() else frozenset()
     if realm == MEMORY:
         return memory_actors()
+    if realm == HUB:
+        return hub_actors()
     return allowed_actors() if realm == ROOM else frozenset()
 
 
@@ -68,6 +72,8 @@ def requested_realm(resource: str | None,
             raise AuthorizeError("invalid_request", "Unknown resource")
     elif scopes and set(scopes) <= set(MEMORY_SCOPES):
         realm = MEMORY
+    elif scopes and set(scopes) <= set(HUB_SCOPES):
+        realm = HUB
     elif not scopes or set(scopes) <= set(SCOPES):
         realm = ROOM
     else:
