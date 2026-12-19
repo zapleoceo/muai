@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
+from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.messages import add_message
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.room.source_kind import SERVICE
@@ -89,7 +90,8 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         att = (await attention_map(s, [row], now))[(room, task_id)]
         claimed, expired, notices = await _context(s, row)
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
-                         notices=notices, mode=single_executor_mode())
+                         notices=notices, mode=single_executor_mode(),
+                         checkpoints=discipline_mode() != "on")
         for a in actions:
             await _apply(s, row, a, now)
         return actions

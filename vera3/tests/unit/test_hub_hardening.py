@@ -103,16 +103,16 @@ async def test_miss_flood_does_not_evict_real_agents():
 
     async def lookup(token):
         lookups.append(token)
-        return Row() if token == "good" else None
+        return Row() if token == "vhub_good" else None
 
     async def touch(_id):
         return None
     auth = AgentAuth(lookup, touch)
-    await auth.resolve("Bearer good")
+    await auth.resolve("Bearer vhub_good")
     for i in range(CACHE_LIMIT + 10):
         await auth.resolve(f"Bearer junk{i}")
-    await auth.resolve("Bearer good")
-    assert lookups.count("good") == 1
+    await auth.resolve("Bearer vhub_good")
+    assert lookups.count("vhub_good") == 1
 
 
 _PINGY = textwrap.dedent("""

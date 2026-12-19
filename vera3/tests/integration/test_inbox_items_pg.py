@@ -151,3 +151,28 @@ async def _concurrent_attempts(item_id: int) -> None:
         for k in range(6)))
     assert sorted(numbers) == [1, 2, 3, 4, 5, 6]
     assert [a["n"] for a in await inbox_attempts.attempts(item_id)] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.asyncio
+async def test_migration_092_owner_actions_idempotent(pg_schema_reset):
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
+        await conn.execute(_sql("090_inbox_items.sql"))
+        await conn.execute(_sql("091_inbox_items_mirror.sql"))
+        await conn.execute(_sql("092_owner_actions.sql"))
+        await conn.execute(_sql("092_owner_actions.sql"))
+        await conn.execute(
+            "INSERT INTO owner_actions (system, account, action, params, source) "
+            "VALUES ('bybit', 'main', 'api_settings_changed', '{\"key_suffix\": \"ab12\"}', 'duet')")
+        row = await conn.fetchrow("SELECT * FROM owner_actions")
+        assert (row["confirmed"], row["at"] is not None) == (True, True)
+    finally:
+        await conn.close()
+        await close_engine()

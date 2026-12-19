@@ -9,6 +9,8 @@ Code layout (one responsibility per file):
 - `repository.py` — claim/lease, success/failure bookkeeping, retry policy
 - `__main__.py` — the poll loop gluing the two
 
+Текст медиа WhatsApp (документы и картинки) — отдельный прогон `media_worker.wa_media_run`, см. `event-money.md`.
+
 ## Flow
 
 1. ingestor-telegram saves a photo/voice/audio message with placeholder text

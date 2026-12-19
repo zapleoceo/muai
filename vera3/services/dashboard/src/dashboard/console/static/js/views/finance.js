@@ -518,7 +518,7 @@ export function financeView(root,ctx) {
     page.replaceChildren(...[div("head fin-head-unified",pair(h("h1",{},"Финансы"),btn(icon("refresh",15),()=>refresh(),"",
       {"aria-label":"Обновить финансы"}))),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
-      primary==="history"?balanceLines(unified):null,
+      primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit(drafts?.find(item=>item.id===row.id)||row,true),redraw:()=>preserve(page,draw),
         async loadOlder() {

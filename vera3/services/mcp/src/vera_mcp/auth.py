@@ -206,6 +206,7 @@ class BearerAuthMiddleware:
                 "/.well-known/oauth-protected-resource/mcp",
                 "/.well-known/oauth-protected-resource/mcp/memory",
                 "/.well-known/oauth-protected-resource/mcp/telegram",
+                "/.well-known/oauth-protected-resource/hub/mcp",
                 "/authorize", "/token", "/register", "/revoke",
                 "/oauth/internal/consent"}):
             from vera_mcp.oauth_discovery import discovery_response

@@ -587,7 +587,7 @@ processing is paused/paced.
   даты + 0,2 контрагент (слова из `counterparty_raw` без банковского шума в тексте или
   авторе). Отрывок ±120 знаков вокруг суммы, через тот же `redact_view`, что у выдачи поиска;
   новых фильтров и масок API не добавляет (правило владельца 18.12, комната #12688).
-  Когда появится `event_money` (часть V2), выборка перейдёт на неё.
+  Кандидатов по сумме отдаёт `event_money` (098, часть V2, `event-money.md`) по индексу, регулярка по тексту добирает остальное.
 
 Код по файлам: маршруты `context_event`, `context_transaction` (`app.py`); формы
 `EventContextQuery`, `EventContext`, `ThreadItem`, `Author`, `Related`, `TransactionQuery`,

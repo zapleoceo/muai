@@ -1,0 +1,44 @@
+"""Общий вид остатков в USD: итог выбранных счетов каждой валюты по сегодняшнему курсу.
+
+Истории курсов нет (F2), поэтому все дни пересчитываются одним текущим курсом, и это подписано.
+Нет курса валюты — её вклад неизвестен, линия итога на всех днях разорвана; подстановок нет.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from dashboard.console.finance import fx_repo
+
+BASE = "USD"
+
+
+def combine(report: dict, rates: dict[str, dict]) -> dict:
+    """report — ответ `balances.timeline`; rates — ответы `fx_repo.lookup(<валюта>, USD)`."""
+    days = report["days"]
+    parts, gaps = [], []
+    for code, group in sorted(report["currencies"].items()):
+        if all(a["excluded"] for a in group["accounts"]):
+            continue
+        rate = rates[code]
+        if rate["gap"] or rate["rate"] is None:
+            gaps.append({"currency": code, "reason": rate["reason"]})
+            continue
+        parts.append((Decimal(rate["rate"]), group["totals"]))
+    totals: list[str | None] = []
+    for i in range(len(days)):
+        items = [t[i] for _, t in parts]
+        broken = gaps or not items or None in items
+        totals.append(None if broken else format(sum(Decimal(v) * r for (r, _), v in zip(parts, items)).quantize(Decimal("0.01")), "f"))
+    since = {}
+    for code in rates:
+        known = [d for d, v in zip(days, report["currencies"][code]["totals"], strict=True) if v is not None]
+        since[code] = known[0] if known else None  # первый день, на который остаток валюты известен
+    return {"currency": BASE, "days": days, "totals": totals, "gaps": gaps, "since": since,
+            "rates": {c: {k: r[k] for k in ("rate", "source", "quoted_at", "stale", "approximate", "gap", "reason")}
+                      for c, r in rates.items()}}
+
+
+async def build(report: dict) -> dict:
+    """Общий вид по тому же отчёту, что рисует «Финансы → История»: те же подтверждённые личные счета."""
+    codes = [c for c, g in report["currencies"].items() if not all(a["excluded"] for a in g["accounts"])]
+    return combine(report, {c: await fx_repo.lookup(c, BASE) for c in codes})

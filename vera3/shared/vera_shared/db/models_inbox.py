@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -76,3 +77,19 @@ class InboxAttemptRow(Base):
     outcome: Mapped[str] = mapped_column(String(24), nullable=False)
     error_kind: Mapped[str | None] = mapped_column(String(64))
     at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class OwnerActionRow(Base):
+    """Действие владельца в чужой системе (миграция 092); по нему закрываются ожидаемые уведомления."""
+
+    __tablename__ = "owner_actions"
+
+    id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    system: Mapped[str] = mapped_column(String(64), nullable=False)
+    account: Mapped[str] = mapped_column(String(255), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    params: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False, default=dict)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    recorded_by: Mapped[str | None] = mapped_column(String(128))
+    confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
