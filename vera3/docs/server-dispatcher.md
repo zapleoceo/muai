@@ -112,6 +112,65 @@ system/user). Неизменная часть идёт первой и поба�
 входящего. Текст сообщения, тела ответов Брокера и Веры, ключи (`X-Project-Key`,
 `X-Internal-Secret`) не пишутся нигде; `QueueResult` хранит только код ошибки.
 
+## Служба и тень
+
+Контейнер `vera3-dispatcher` (`services/dispatcher/Dockerfile`, `python -m
+server_dispatcher.service`). В `infra/docker-compose.yml` он выключен дважды: без
+`COMPOSE_PROFILES=dispatcher` не стартует вовсе, а с профилем при `DISPATCHER_MODE=off`
+только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу.
+
+| Переменная | Значение |
+|---|---|
+| `DISPATCHER_MODE` | `off` (по умолчанию) или `shadow` |
+| `DISPATCHER_QUEUE` | имя очереди Брокера, по умолчанию `agent.server-dispatcher` |
+| `BROKER_URL`, `BROKER_PROJECT_KEY` | Брокер и ключ проекта Веры (новых прав не добавляется) |
+| `SEARCH_URL`, `INTERNAL_SECRET` | brain-search для `/context/event` |
+
+`missing_config()` возвращает имена незаданных переменных; в режиме `shadow` без них служба
+пишет в журнал только эти имена и остаётся в простое. `build_ports()` собирает зависимости
+решения из окружения.
+
+`run_shadow(ports, stop)` раз в секунду вызывает `shadow.pass_once(ports, cursor)`:
+`vera_shared.inbox.repo.after(id, since=…)` читает новые `inbox_items` за последние 10 минут
+(старое после простоя задним числом не разбирается; строки без `received_at` не берутся),
+`shadow_store.seen()` отсекает уже решённые, до 4 решений идут параллельно, каждое
+записывается `shadow_store.record()`. Раз в 10 минут в журнал уходит сводка
+`shadow_store.sla_summary()` → `SlaSummary` за час: число решений, доля ≤ 15 с, p95, доля
+запасного правила.
+
+### Что пишет тень
+
+Только таблицу `dispatcher_shadow` (миграция 105, модель `DispatcherShadowRow`): одна строка на
+входящее, ключ — `item_id`. `record()` — `INSERT … ON CONFLICT DO NOTHING`: первое решение
+побеждает, повтор (перезапуск, второй проход) ничего не перезаписывает, а `seen()` не даёт
+второй раз звать модель. Поля: реакция, `decided_by`, `decision_ms`, `sla_state`, версия
+правил, суть и причина модели до 300 знаков, предложение (`needs_reply`, `task`,
+`same_task_id`, `confidence`), попытки шагов очереди и шаги. Текста сообщения нет. Внешнего
+ключа на `inbox_items` нет намеренно: тень не берёт блокировок на чужих строках.
+
+`inbox_items`, `inbox_attempts`, карточки Комнаты, отправители сообщений служба не трогает;
+`agents.pick` не вызывается.
+
+### Включение тени и замер
+
+1. Накатить `infra/migrations/105_dispatcher_shadow.sql` (`scripts/apply_migration.sh`, после
+   бэкапа).
+2. В `.env` сервера: `COMPOSE_PROFILES=…,dispatcher`, `DISPATCHER_MODE=shadow`; `docker compose
+   up -d dispatcher`.
+3. Через сутки:
+
+```sql
+SELECT count(*) AS decided,
+       round(100.0 * count(*) FILTER (WHERE decision_ms <= 15000) / count(*), 1) AS in_time_pct,
+       percentile_disc(0.95) WITHIN GROUP (ORDER BY decision_ms) AS p95_ms,
+       round(100.0 * count(*) FILTER (WHERE decided_by = 'rule:model_unavailable') / count(*), 1)
+         AS fallback_pct
+FROM dispatcher_shadow WHERE decided_at >= now() AT TIME ZONE 'UTC' - interval '1 day';
+```
+
+Откат: `DISPATCHER_MODE=off` или убрать профиль — таблица перестаёт пополняться; данные
+остаются для разбора.
+
 ## Тесты
 
 `tests/unit/test_server_dispatcher_core.py`: `test_off_by_default`,
@@ -119,3 +178,12 @@ system/user). Неизменная часть идёт первой и поба�
 `test_policy_or_budget_refusal_is_never_retried_elsewhere`,
 `test_budget_refusal_from_job_is_final`, `test_no_secrets_or_contents_in_logs`,
 `test_owner_rules_change_without_redeploy` и остальные проверки правил, промпта и разбора.
+
+`tests/unit/test_server_dispatcher_shadow.py`: `test_shadow_writes_only_its_own_table` (снимок
+всех таблиц, кроме тени, до и после прохода), `test_shadow_idempotent_per_item`,
+`test_service_off_by_default_stays_idle`, `test_shadow_without_config_stays_idle`,
+`test_shadow_log_has_no_contents`, `test_sla_summary`.
+
+`tests/integration/test_dispatcher_shadow_pg.py` (живой Postgres): миграция 105 идемпотентна и
+проверяет `sla_state`; `test_shadow_writes_only_its_own_table_pg` — md5 всех строк каждой
+таблицы схемы, кроме тени, до и после двух проходов совпадают.
