@@ -38,6 +38,14 @@ class OwnerRule:
 
 
 @dataclass(frozen=True)
+class Candidate:
+    """Кандидат на проверку, не объяснение: в журнал объяснений не пишется."""
+
+    rule: str
+    linked_tx_id: int
+
+
+@dataclass(frozen=True)
 class Explained:
     explanation: str
     explained_by: str  # rule | owner
@@ -46,19 +54,27 @@ class Explained:
     linked_tx_id: int | None = None
 
 
-def own_transfer(tx: Tx, others: Iterable[Tx]) -> Explained | None:
-    """Перевод между своими счетами: та же сумма и валюта, обратный знак, другой счёт, ±2 ч.
+def transfer_candidate(tx: Tx, others: Iterable[Tx]) -> Candidate | None:
+    """Кандидат на перевод между своими счетами: та же сумма и валюта, обратный знак, другой счёт, ±2 ч.
 
-    Если подходит больше одной операции — это не однозначный перевод, правило молчит.
+    Это только признак для проверки: независимые приход и расход могут совпасть. Объяснением он не является.
+    Если подходит больше одной операции, кандидата нет.
     """
     if tx.amount == 0:
         return None
     pairs = [o for o in others
              if o.id != tx.id and o.account_id != tx.account_id and o.amount == -tx.amount
              and (o.currency or "") == (tx.currency or "") and abs(o.at - tx.at) <= OWN_TRANSFER_WINDOW]
-    if len(pairs) != 1:
+    return Candidate("own_transfer", pairs[0].id) if len(pairs) == 1 else None
+
+
+def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
+    """Перевод между своими счетами — только для подтверждённой пары (общий идентификатор или иной признак,
+    который устанавливает вызывающий). Совпавшая по сумме и времени пара без подтверждения — лишь кандидат."""
+    found = transfer_candidate(tx, others)
+    if found is None or frozenset((tx.id, found.linked_tx_id)) not in set(confirmed):
         return None
-    return Explained("Перевод между своими счетами", "rule", 0.95, "own_transfer", pairs[0].id)
+    return Explained("Перевод между своими счетами", "rule", 0.95, "own_transfer", found.linked_tx_id)
 
 
 def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
@@ -73,6 +89,7 @@ def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
     return Explained(best.explanation, "owner", 1.0, f"owner_rule:{best.id}")
 
 
-def explain(tx: Tx, others: Iterable[Tx], rules: Iterable[OwnerRule]) -> Explained | None:
-    """Порядок: свой перевод, затем правила владельца. Остальное — не здесь."""
-    return own_transfer(tx, others) or owner_rule(tx, rules)
+def explain(tx: Tx, others: Iterable[Tx], rules: Iterable[OwnerRule],
+            confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
+    """Порядок: правило владельца, затем подтверждённый перевод. Кандидат на перевод правило владельца не перекрывает."""
+    return owner_rule(tx, rules) or own_transfer(tx, others, confirmed)
