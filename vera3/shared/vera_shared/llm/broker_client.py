@@ -144,6 +144,9 @@ def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
         "latency_ms": data.get("latency_ms", 0),
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
+        # подмножество tokens_in, прочитанное из кеша провайдера и записанное в него (B1)
+        "cache_read_tokens": int(data.get("cache_read_tokens") or 0),
+        "cache_write_tokens": int(data.get("cache_write_tokens") or 0),
     }
 
 

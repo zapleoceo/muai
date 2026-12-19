@@ -40,6 +40,12 @@ reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
 `AnswerResponse.cost_usd: float`, and every `vera_recall` failed with 500
 "brain-search error" (Room #7895).
 
+`_chat_meta` also carries `cache_read_tokens` and `cache_write_tokens` from the
+broker response (the subset of `tokens_in` read from / written to the provider's
+prompt cache, B1; missing or null → `0`). They are not written to Vera's
+`usage_log`; server agents read them per call for the H2 cache share
+(`cache_share`, [agent-runtime.md](agent-runtime.md)).
+
 If broker returns non-2xx or network error → `BrokerCallFailed` →
 re-raised as `LLMCallFailed`. Caller decides:
 - **brain-triage** worker: returns event to `pending` status; next tick
