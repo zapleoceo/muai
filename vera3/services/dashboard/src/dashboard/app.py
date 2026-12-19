@@ -20,6 +20,7 @@ from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.finance import service as finance_service
+from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
+    finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
     app.state.bybit_wake = asyncio.Event()
     bybit_task: asyncio.Task[None] | None = None
     mono_task: asyncio.Task[None] | None = None
@@ -73,6 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
         await stop_scheduler(bybit_task)
+        await stop_scheduler(finance_inbox_task)
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)

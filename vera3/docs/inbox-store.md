@@ -93,3 +93,13 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 собирает ключ диалога из `chat_id` / `thread_id` / `meeting_id` /
 `session_id`). `FinanceSource` (F4) и `SystemSource` добавятся отдельными
 реализациями; диспетчер от них не зависит.
+
+## FinanceSource (F4)
+`vera_shared.inbox.finance_source.FinanceSource` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
+`deposit`, `withdrawal`) личных счетов Mono и Bybit за последние двое суток; счета матери (`owner=mother`), журналы
+биржи и ручные счета не идут. `finance_intake.run_once` кладёт их в `inbox_items` (`source_kind=transaction`,
+`source_ref`=`fin_transactions.id`, `tx_id`, `summary`) через `admit`: повтор ничего не создаёт и не перетирает решение
+диспетчера; финансовые таблицы не пишутся. Воркер `console/inbox/finance_worker.py` раз в минуту, только при
+`FINANCE_INBOX=on` (по умолчанию `off`). Лента показывает строки `tx:<id>` с действием «Транзакция» (переход в Финансы).
+Откат: `FINANCE_INBOX=off` и `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт
+только число принятых операций. Тесты: `tests/unit/test_inbox_finance.py`.

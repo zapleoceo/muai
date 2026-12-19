@@ -9,7 +9,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, repo
+from dashboard.console.inbox import ci, finance_rows, repo
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
@@ -206,6 +206,8 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     cursor = _key(items[PAGE - 1]) if len(items) > PAGE else scanned
     items = items[:PAGE]
     await _enrich(items, lookup)
+    if not before and source in ("", "mono", "bybit"):
+        items = sorted([*items, *await finance_rows.rows(source, decision, q)], key=_key, reverse=True)[:PAGE]
     config = await st.find("inbox", "config") or {}
     return {"items": items, "next": cursor, "owners": dict(owners), "sources": await tiles(last, counts),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)},
