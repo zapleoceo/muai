@@ -11,12 +11,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.dispatcher_names import dispatcher_name
 from vera_shared.office.intake_common import auto_pickup
 from vera_shared.office.intake_create import create_task
 
 #: Первичный разбор: общий выбор исполнителя (T1 §6.3) подхватывает карточку отсюда.
-TRIAGE = DISPATCHER
 MANUAL = "Автоподбор внешних задач отключён, требуется разбор диспетчером"
 ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 
@@ -33,7 +32,7 @@ def route_for(assignee: str | None = None) -> Route:
     if assignee:
         return Route(assignee, False, ASSIGNED)
     pickup = auto_pickup()
-    return Route(TRIAGE, pickup, None if pickup else MANUAL)
+    return Route(dispatcher_name(), pickup, None if pickup else MANUAL)
 
 
 async def submit(principal: OfficePrincipal, *, key: str, title: str, body: str,

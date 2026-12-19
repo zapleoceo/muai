@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.dispatcher_names import dispatcher_name
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
 from vera_shared.room.source_kind import SERVICE
@@ -20,7 +20,6 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
-_DISPATCHER = DISPATCHER
 _GRACE = timedelta(minutes=1)
 _CONTROL = timedelta(minutes=15)
 _RESET = ("claimed", "unblocked", "resumed")
@@ -67,19 +66,20 @@ async def _send(room: str, key: str, now: datetime) -> bool:
         if await attestation_for(db, room, key):
             return False
         due = now + _CONTROL
+        name = dispatcher_name()
         if not (row.responsible or "").strip():
-            row.responsible = _DISPATCHER
+            row.responsible = name
         if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
             row.next_checkpoint_at = due
         else:
             due = min(due, row.next_checkpoint_at)
         row.updated_at = now
-        body = (f"{_DISPATCHER}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
+        body = (f"{name}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
                 "помоги ответственному или передай задачу свободному исполнителю. "
                 "Запиши результат и следующий шаг в этой карточке.")
         await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                            fencing_token=row.fencing_token, source_kind=SERVICE, text=body,
-                           data={"action": "blocked_dispatch", "dispatcher": _DISPATCHER,
+                           data={"action": "blocked_dispatch", "dispatcher": name,
                                  "due": due.isoformat(), "responsible": row.responsible})
         # dot is the Room agent. Acer uses status=blocked to deliver to its dispatcher.
         digest = sha256(f"{key}|{row.fencing_token}|{episode[0]}".encode()).hexdigest()[:32]

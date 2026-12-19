@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from vera_shared.llm.client import LLMJobPending
+from vera_shared.office import dispatcher_names
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import ci, context, dispatch, repo, selection
@@ -16,6 +17,7 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 BATCH = 20
+LEGACY_RECHECK_S = 5
 OFF = frozenset({"off", "0", "false", "no"})
 
 
@@ -123,6 +125,9 @@ async def tick() -> int:
 
 async def _legacy() -> None:
     while True:
+        if not dispatcher_names.legacy_may_run():
+            await asyncio.sleep(LEGACY_RECHECK_S)
+            continue
         try:
             delay = await tick()
         except Exception as exc:

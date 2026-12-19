@@ -113,7 +113,7 @@ async def test_same_input_from_every_channel_gives_same_card_and_route():
     # Проект принципала у Telegram-бота свой (Veranda); остальное, включая маршрут, общее.
     comparable = {k: v[1:] for k, v in shapes.items()}
     assert len(set(map(repr, comparable.values()))) == 1, comparable
-    assert all(v[3] == task_intake.TRIAGE for v in shapes.values())
+    assert all(v[3] == "Acer_Dispatcher" for v in shapes.values())
 
 
 @pytest.mark.parametrize("origin", [
@@ -128,7 +128,7 @@ async def test_origin_never_changes_route(origin):
                                     title=TITLE, body=BODY, origin=origin,
                                     result_recipient=recipient)
     task = await _card(made["task_id"])
-    assert (task.responsible, task.auto_pickup) == (task_intake.TRIAGE, False)
+    assert (task.responsible, task.auto_pickup) == ("Acer_Dispatcher", False)
     assert not any(r["ref"].startswith(("owner_dispatch:", "owner_claim:")) for r in task.refs)
 
 
@@ -186,7 +186,7 @@ async def test_trusted_telegram_http_path_is_addressed_and_acceptable(monkeypatc
     task_id = r.json()["task_id"]
     task = await _card(task_id)
     assert (task.responsible, task.auto_pickup, task.waiting_reason) == (
-        task_intake.TRIAGE, True, None)
+        "Acer_Dispatcher", True, None)
     async with get_session() as s:
         msgs = (await s.execute(select(RoomMessageRow).where(
             RoomMessageRow.task_id == task_id))).scalars().all()
