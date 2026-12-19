@@ -3,9 +3,11 @@
 Чек — сумма с валютой в `event_money` (письмо, вложение, чат), операция — проводка
 `fin_postings`. Совпадение по сумме и валюте обязательно; дальше вклад даёт близость по
 времени, источник суммы (вложение или распознанный документ надёжнее упоминания в тексте) и
-слова контрагента. Уверенное совпадение — запись `fin_tx_links` с `decided_by='d3:auto'`.
-Сомнительное только предлагается: запись `d3:review` и показ в списке разбора, без
-автослияния. Решение владельца (`decide_review`) сильнее автомата и не перезаписывается.
+слова контрагента. По умолчанию любое совпадение только предлагается: запись `d3:review` и
+показ в списке разбора. Автосвязь (`d3:auto`) — лишь при подтверждённом контуре счёта
+(владелец `self`) И независимом идентификаторе операции, который есть с обеих сторон
+(банковский идентификатор операции встречается в тексте чека), и только если чек ещё не связан
+с другой операцией. Решение владельца (`decide_review`) сильнее автомата и не перезаписывается.
 
 Выключено по умолчанию: запись только при `D3_RECEIPTS=on`; пробный прогон флага не требует.
 Откат — `rollback`: удаляет только собственные записи (`d3:*`), данные и решения владельца
@@ -30,11 +32,11 @@ OWNER, OWNER_REJECTED = "owner", "owner:rejected"
 KIND_RECEIPT, KIND_CANDIDATE, KIND_REJECTED = "receipt", "receipt_candidate", "receipt_rejected"
 
 WINDOW_DAYS = 3
-AUTO_MIN = 0.8        # уверенно: автосвязь
-REVIEW_MIN = 0.55     # сомнительно: в список разбора
-AUTO_GAP = 0.15       # у лучшего должен быть запас над вторым, иначе только разбор
+REVIEW_MIN = 0.55     # предложение в список разбора
 REVIEW_PER_TX = 3
-STRONG_ORIGINS = ("attachment", "media")
+CONFIRMED_OWNER = "self"   # подтверждённый контур счёта (fin_accounts.owner)
+_ID_KEYS = ("reference", "receiptid", "invoiceid", "rrn", "transaction_id", "txid")
+MIN_ID_LEN = 8
 _WEIGHTS = {"base": 0.4, "date": 0.25, "counterparty": 0.2}
 _ORIGIN_SCORE = {"attachment": 0.15, "media": 0.15, "text": 0.05}
 _NOISE = frozenset({"payment", "transfer", "card", "purchase", "online", "visa", "mastercard", "ltd",
@@ -53,6 +55,22 @@ class Tx:
     amount: Decimal
     currency: str
     counterparty: str = ""
+    ids: tuple[str, ...] = ()   # независимые идентификаторы операции из банка
+    confirmed: bool = False     # счёт из подтверждённого контура
+
+
+def operation_ids(raw: dict | None) -> tuple[str, ...]:
+    """Банковские идентификаторы операции из полей провайдера (не хеш и не наша нумерация)."""
+    out = []
+    for key, value in (raw or {}).items():
+        if key.lower() in _ID_KEYS and isinstance(value, (str, int)) and len(str(value)) >= MIN_ID_LEN:
+            out.append(str(value).casefold())
+    return tuple(out)
+
+
+def id_matches(tx: Tx, cand: Cand) -> bool:
+    haystack = cand.text.casefold()
+    return any(i in haystack for i in tx.ids)
 
 
 @dataclass(frozen=True)
@@ -88,19 +106,18 @@ def score(tx: Tx, cand: Cand, window_days: int = WINDOW_DAYS) -> float | None:
     return round(min(value, 1.0), 3)
 
 
-def decide(tx: Tx, cands: list[Cand], window_days: int = WINDOW_DAYS) -> Decision:
-    """Лучший кандидат автосвязывается только при высокой оценке, сильном источнике суммы и
-    явном отрыве от второго; всё остальное выше порога идёт в разбор."""
+def decide(tx: Tx, cands: list[Cand], window_days: int = WINDOW_DAYS,
+           claimed: frozenset[int] = frozenset()) -> Decision:
+    """Автосвязь только для подтверждённого счёта и общего независимого идентификатора операции,
+    если чек не занят другой операцией (`claimed`). Всё остальное выше порога — предложения."""
     scored = sorted(((c, s) for c in cands if (s := score(tx, c, window_days)) is not None),
                     key=lambda p: (-p[1], p[0].event_id))
     out = Decision(tx.id)
-    if not scored:
-        return out
-    best, best_score = scored[0]
-    runner_up = scored[1][1] if len(scored) > 1 else 0.0
-    if best_score >= AUTO_MIN and best.origin in STRONG_ORIGINS and best_score - runner_up >= AUTO_GAP:
-        out.auto = (best, best_score)
-        return out
+    if tx.confirmed and tx.ids:
+        by_id = [(c, 1.0) for c, _ in scored if id_matches(tx, c) and c.event_id not in claimed]
+        if len(by_id) == 1:
+            out.auto = by_id[0]
+            return out
     out.review = [(c, s) for c, s in scored if s >= REVIEW_MIN][:REVIEW_PER_TX]
     return out
 
@@ -117,8 +134,8 @@ class Report:
 
 _TX_PAGE = text(
     "SELECT t.id, (t.at AT TIME ZONE 'UTC') AS at, t.amount, t.currency, "
-    "COALESCE(t.counterparty_raw, '') || ' ' || COALESCE(t.description, '') AS who "
-    "FROM fin_postings t WHERE t.id > :after AND t.at >= :start AND t.currency IS NOT NULL "
+    "COALESCE(t.counterparty_raw, '') || ' ' || COALESCE(t.description, '') AS who, "
+    "a.owner, t.raw FROM fin_postings t JOIN fin_accounts a ON a.id = t.account_id WHERE t.id > :after AND t.at >= :start AND t.currency IS NOT NULL "
     "AND NOT EXISTS (SELECT 1 FROM fin_tx_links l WHERE l.tx_id = t.id "
     "AND (l.decided_by LIKE 'owner%' OR l.decided_by = :auto)) ORDER BY t.id LIMIT :lim")
 _CANDS = text(
@@ -132,6 +149,14 @@ _CANDS = text(
 _PUT = text(
     "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by) "
     "VALUES (:tx, :ev, :kind, :conf, :by) ON CONFLICT (tx_id, event_id) DO NOTHING")
+#: Автосвязь одним оператором: чек, уже связанный с любой операцией как `receipt`, не берётся.
+_PUT_AUTO = text(
+    "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by) "
+    "SELECT CAST(:tx AS BIGINT), CAST(:ev AS BIGINT), 'receipt', CAST(:conf AS REAL), "
+    "CAST(:by AS VARCHAR) WHERE NOT EXISTS ("
+    "SELECT 1 FROM fin_tx_links WHERE event_id = :ev AND kind = 'receipt') "
+    "ON CONFLICT (tx_id, event_id) DO NOTHING")
+_CLAIMED = text("SELECT DISTINCT event_id FROM fin_tx_links WHERE kind = 'receipt'")
 _DROP_REVIEW = text("DELETE FROM fin_tx_links WHERE tx_id = :tx AND decided_by = :by")
 
 
@@ -148,21 +173,24 @@ async def run(s: AsyncSession, apply: bool, months: int = 12, window_days: int =
                                           "lim": size})).all()
         if not txs:
             break
-        by_id = {r[0]: Tx(r[0], r[1], Decimal(r[2]), r[3], r[4]) for r in txs}
+        by_id = {r[0]: Tx(r[0], r[1], Decimal(r[2]), r[3], r[4], operation_ids(r[6]),
+                          r[5] == CONFIRMED_OWNER) for r in txs}
         cands: dict[int, list[Cand]] = {i: [] for i in by_id}
         for r in (await s.execute(_CANDS, {"ids": list(by_id), "w": window_days})).all():
             cands[r[0]].append(Cand(r[1], r[2], r[3], r[4], r[5]))
+        claimed = {r[0] for r in (await s.execute(_CLAIMED)).all()}
         for tx_id, tx in by_id.items():
             report.transactions += 1
             after = max(after, tx_id)
-            d = decide(tx, cands[tx_id], window_days)
+            d = decide(tx, cands[tx_id], window_days, frozenset(claimed))
             if d.auto:
                 report.with_candidates += 1
                 report.auto += 1
+                claimed.add(d.auto[0].event_id)
                 if apply:
                     await s.execute(_DROP_REVIEW, {"tx": tx_id, "by": REVIEW})
-                    res = await s.execute(_PUT, {"tx": tx_id, "ev": d.auto[0].event_id,
-                                                 "kind": KIND_RECEIPT, "conf": d.auto[1], "by": AUTO})
+                    res = await s.execute(_PUT_AUTO, {"tx": tx_id, "ev": d.auto[0].event_id,
+                                                      "conf": d.auto[1], "by": AUTO})
                     report.written += res.rowcount or 0
             elif d.review:
                 report.with_candidates += 1
