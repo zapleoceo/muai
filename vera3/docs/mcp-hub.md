@@ -174,6 +174,50 @@ stateless, JSON-ответы), за которым стоят все серве�
 проверки, пишет `set_health`). Имена инструментов `проект__апстрим__инструмент` не
 меняются: категория — группировка в каталоге, а не часть имени.
 
+### Режим каталога и кеш ответов (H2)
+
+Часть H2 «Логика агентов» (T1 §18.3). Оба переключателя по умолчанию выключены и
+меняют поведение только своих агентов.
+
+- **Режим каталога** — `HUB_CATALOG_MODE=on` (`catalog_mode_on`, `vera_hub/lazy.py`).
+  Агент с `tools_mode = catalog` получает в `tools/list` три инструмента
+  (`META_TOOLS`): `hub_catalog` — коннекторы по категориям, `hub_tools(connector)` —
+  описания инструментов одного коннектора, `hub_call(name, arguments, purpose?)` —
+  вызов по полному имени. Флаг выключен — такой агент видит полный список, как
+  раньше; агенты `full` (Claude Code, Codex, Duet, DOT) не меняются и `hub_*` не
+  вызывают. Ответ `hub_catalog` (`catalog_view`) содержит только разрешённые агенту
+  и пригодные к вызову коннекторы (`ok`/`down`), без адресов, секретов, задержек и
+  времени проверки — он входит в неизменную часть промпта и побайтно стабилен. Поля
+  коннектора: `id`, `summary`, `direct_for`, `state`, `tools`, `helps_with`. При 20
+  коннекторах ответ укладывается в 1500 токенов (приёмка H1 п.2). Обработчики —
+  `MetaTools` (`vera_hub/meta.py`, `fresh`, `hub_catalog`, `hub_tools`;
+  `tool_result` упаковывает ответ, `no_helps` — пустые подсказки до статистики
+  источников). Права и `enabled` агента режим каталога читает из БД на каждом вызове
+  (`agent_rights` в `repo_agents.py`): снятое право, выключение агента или перевод в
+  `full` действуют со следующего вызова, без 30 с кэша входа. Так же и обычный
+  `tools/call` по полному имени от такого агента (`_direct`): права свежие на обоих путях. Если права из БД
+  прочитать не удалось, режим каталога отказывает («hub catalog is unavailable»), а не
+  отвечает по старым правам. Чужой и несуществующий коннектор дают одну ошибку.
+- **Кеш ответов на чтение** — `HUB_RESPONSE_CACHE=on` (`response_cache_on`,
+  `ResponseCache` в `vera_hub/response_cache.py`). Работает только для `hub_call`.
+  Кешируется успешный ответ инструмента с явной отметкой `annotations.readOnlyHint
+  = true` (`read_only`; без отметки вызов считается записью) у коннектора с
+  `cache_ttl_s > 0` на `cache_ttl_s` секунд. Ответы личных и своих коннекторов Веры не
+  кешируются никогда (`PRIVATE_PROJECTS`: проекты `vera` и `personal` — память, комната,
+  Telegram, Google, финансы; а также любой адрес из `HUB_INTERNAL_HOSTS`): они зависят от
+  агента и от скрытого владельцем, а кеш хаба скрытие не видит. Ключ (`cache_key`): агент, коннектор,
+  версия настроек коннектора (`updated_at`), инструмент, аргументы — ответ одному
+  агенту другому не отдаётся (внутренние коннекторы отвечают по имени агента), а
+  правка коннектора в пульте сама обнуляет его записи. Любой вызов не-чтения
+  через хаб (и `hub_call`, и обычный `tools/call` любого агента) сбрасывает кеш
+  коннектора у всех агентов; чтение, начатое до записи, в кеш уже не кладётся
+  (номер поколения коннектора). Права проверяются до кеша. Ответ `hub_call` несёт
+  `_meta["vera.hub"] = {"cache": "hit"|"miss", "ms": …}`, попадание пишется в
+  `hub_calls` со статусом `cache_hit` (приёмка H2 п.3). Предел — 512 записей и
+  256 КБ на ответ; ошибки не кешируются. Кеш только в памяти процесса хаба: в БД,
+  логи и журнал ответы не попадают. Описание инструмента берётся из каталога
+  (`Catalog.tool_spec`, `Catalog.ensure`, `prefixed`).
+
 ### Статус для пульта
 
 `hub_status()` (`vera_shared/hub/status.py`, `build_status`, `connector_state`,
@@ -392,14 +436,17 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
-| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
+| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `agent_rights`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
 | `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer`, `cacheable` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
-| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tools_for`) |
+| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
+| `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
+| `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result`, `no_helps` |
+| `services/mcp-hub/src/vera_hub/response_cache.py` | `ResponseCache` (`get`, `put`, `generation`, `drop_upstream`), `response_cache_on`, `read_only`, `cache_key` |
 | `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
 | `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
@@ -415,6 +462,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 здоровье), `test_hub_store.py` (имена, проверка настроек, шифрование,
 репозитории, CLI), `test_hub_catalog_status.py` (категории, поля каталога,
 `/hub/status` и тема `hub`), `test_hub_star.py` (право `*` видит все коннекторы),
+`test_hub_lazy.py` (режим каталога H2), `test_hub_response_cache.py` (кеш ответов H2),
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью).

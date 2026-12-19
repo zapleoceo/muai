@@ -2,19 +2,33 @@
 
 Права агента проверяются на каждом вызове. Инструмент вне прав и инструмент,
 которого нет, дают одну и ту же ошибку: агент не узнаёт, что есть за хабом.
+Режим каталога (`lazy.py`, флаг `HUB_CATALOG_MODE`) и кеш ответов на чтение
+(`response_cache.py`, флаг `HUB_RESPONSE_CACHE`) — H2, оба по умолчанию выключены.
 """
 from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.names import allowed, split_tool_name
 
 from vera_hub.auth import AgentCtx
 from vera_hub.calls import record_call
 from vera_hub.catalog import Catalog
 from vera_hub.errors import UpstreamError
-from vera_hub.upstreams import Registry
+from vera_hub.lazy import CALL, CATALOG, META_NAMES, META_TOOLS, TOOLS, catalog_mode_on
+from vera_hub.meta import MetaTools
+from vera_hub.response_cache import (
+    PRIVATE_PROJECTS,
+    Key,
+    ResponseCache,
+    cache_key,
+    read_only,
+    response_cache_on,
+)
+from vera_hub.upstreams import Registry, Upstream, internal_hosts
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 LATEST = "2025-06-18"
@@ -43,9 +57,16 @@ def _initialize(params: dict[str, Any]) -> dict[str, Any]:
             "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
 
 
+def _lazy(agent: AgentCtx) -> bool:
+    return agent.tools_mode == "catalog" and catalog_mode_on()
+
+
 class HubRpc:
-    def __init__(self, registry: Registry, catalog: Catalog) -> None:
+    def __init__(self, registry: Registry, catalog: Catalog, meta: MetaTools | None = None,
+                 cache: ResponseCache | None = None) -> None:
         self.registry, self.catalog = registry, catalog
+        self.meta = meta or MetaTools(registry, catalog)
+        self.cache = cache or ResponseCache()
 
     async def handle(self, agent: AgentCtx, msg: Any) -> dict[str, Any] | None:
         """Ответ на запрос или None для уведомления."""
@@ -65,14 +86,78 @@ class HubRpc:
             return _ok(rid, {})
         if method == "tools/list":
             started = time.monotonic()
-            tools = await self.catalog.tools_for(agent.allow)
+            tools = list(META_TOOLS) if _lazy(agent) else await self.catalog.tools_for(agent.allow)
             record_call(agent.name, method, "ok", _ms(started))
             return _ok(rid, {"tools": tools})
         if method == "tools/call":
+            if params.get("name") in META_NAMES:
+                return await self._meta(agent, rid, params)
+            if _lazy(agent):
+                return await self._direct(agent, rid, params)
             return await self._call(agent, rid, params)
         return error(rid, METHOD_NOT_FOUND, f"method not supported: {method[:64]}")
 
-    async def _call(self, agent: AgentCtx, rid: Any, params: dict[str, Any]) -> dict[str, Any]:
+    async def _direct(self, agent: AgentCtx, rid: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Агент каталога зовёт инструмент по полному имени: права тоже свежие, не из кэша входа."""
+        try:
+            fresh = await self.meta.fresh(agent)
+        except SQLAlchemyError as exc:
+            record_call(agent.name, "tools/call", "error", 0, error=type(exc).__name__)
+            return error(rid, UPSTREAM_FAILED, "hub catalog is unavailable, retry later")
+        if fresh is None:
+            name = params.get("name") if isinstance(params.get("name"), str) else ""
+            record_call(agent.name, "tools/call", "denied", 0, tool=name)
+            return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
+        return await self._call(fresh, rid, params)
+
+    async def _meta(self, agent: AgentCtx, rid: Any, params: dict[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        name = params["name"]
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        result: dict[str, Any] | None = None
+        try:
+            fresh = await self.meta.fresh(agent) if _lazy(agent) else None
+            if fresh is not None and fresh.tools_mode == "catalog" and name != CALL:
+                result = (await self.meta.hub_catalog(fresh) if name == CATALOG
+                          else await self.meta.hub_tools(fresh, args.get("connector")))
+        except SQLAlchemyError as exc:
+            # без прав из БД режим каталога закрыт: отказ, а не ответ по старым правам
+            record_call(agent.name, "tools/call", "error", _ms(started), tool=name,
+                        error=type(exc).__name__)
+            return error(rid, UPSTREAM_FAILED, "hub catalog is unavailable, retry later")
+        if fresh is None or fresh.tools_mode != "catalog":
+            record_call(agent.name, "tools/call", "denied", _ms(started), tool=name)
+            return error(rid, INVALID_PARAMS, f"unknown tool: {name}")
+        if name == CALL:
+            inner = {"name": args.get("name"), "arguments": args.get("arguments")}
+            return await self._call(fresh, rid, inner, cached=True)
+        if result is None:
+            record_call(agent.name, "tools/call", "denied", _ms(started), tool=TOOLS)
+            return error(rid, INVALID_PARAMS, f"unknown connector: {str(args.get('connector'))[:40]}")
+        record_call(agent.name, "tools/call", "ok", _ms(started), tool=name)
+        return _ok(rid, result)
+
+    async def _cached(self, agent: AgentCtx, up: Upstream, tool: str,
+                      arguments: dict[str, Any]) -> tuple[Key | None, bool]:
+        """(ключ кеша или None, вызов — чтение). Без флага кеш не трогается вовсе."""
+        if not response_cache_on():
+            return None, True
+        spec = self.catalog.tool_spec(up, tool)
+        if spec is None:
+            await self.catalog.ensure(up)
+            spec = self.catalog.tool_spec(up, tool)
+        if not read_only(spec):
+            return None, False
+        # Личные и свои коннекторы Веры (память, комната, Telegram, почта, финансы) отвечают с
+        # учётом скрытого владельцем и агента: кеш хаба этого не видит — их ответы не кешируются.
+        if up.cache_ttl_s <= 0 or up.project in PRIVATE_PROJECTS \
+                or urlsplit(up.url).hostname in internal_hosts():
+            return None, True
+        key = cache_key(agent.name, up.id, up.updated_at, tool, arguments)
+        return key, True
+
+    async def _call(self, agent: AgentCtx, rid: Any, params: dict[str, Any], *,
+                    cached: bool = False) -> dict[str, Any]:
         started = time.monotonic()
         name = params.get("name") if isinstance(params.get("name"), str) else ""
         parts = split_tool_name(name)
@@ -84,6 +169,14 @@ class HubRpc:
         project, slug, tool = parts
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         log = {"tool": name, "project": project, "upstream": slug}
+        key, reading = await self._cached(agent, up, tool, arguments)
+        key = key if cached else None
+        if not reading:
+            self.cache.drop_upstream(up.id)
+        if key is not None and (hit := self.cache.get(key)) is not None:
+            record_call(agent.name, "tools/call", "cache_hit", _ms(started), **log)
+            return _ok(rid, _marked(hit, "hit", started))
+        generation = self.cache.generation(up.id)
         try:
             result = await self.registry.call(up, "tools/call",
                                               {"name": tool, "arguments": arguments}, agent.name)
@@ -94,7 +187,20 @@ class HubRpc:
             return error(rid, code, f"{project}/{slug}: {exc}")
         status = "tool_error" if result.get("isError") else "ok"
         record_call(agent.name, "tools/call", status, _ms(started), **log)
-        return _ok(rid, result)
+        if not reading:
+            self.cache.drop_upstream(up.id)
+        if not cached:
+            return _ok(rid, result)
+        if key is not None:
+            self.cache.put(key, up.cache_ttl_s, result, generation)
+        return _ok(rid, _marked(result, "miss", started))
+
+
+def _marked(result: dict[str, Any], cache: str, started: float) -> dict[str, Any]:
+    """Отметка `hub_call` по контракту T1 §18.3: попал ли ответ в кеш и сколько шёл."""
+    meta = dict(result.get("_meta") or {}) if isinstance(result.get("_meta"), dict) else {}
+    meta["vera.hub"] = {"cache": cache, "ms": _ms(started)}
+    return {**result, "_meta": meta}
 
 
 def _ms(started: float) -> int:
