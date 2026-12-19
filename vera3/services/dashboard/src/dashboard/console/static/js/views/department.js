@@ -1,6 +1,6 @@
 /** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
-import {api, box, button, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "./ui.js";
-import {touched} from "../js/preserve.js";
+import {api, box, button, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "../kit.js";
+import {touched} from "../preserve.js";
 import {dispatch} from "./department-journal.js";
 import {libraryView} from "./department-library.js";
 export {toolPanel} from "./department-library.js";

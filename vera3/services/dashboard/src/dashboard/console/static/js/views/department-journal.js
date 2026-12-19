@@ -1,5 +1,5 @@
 /** Полный журнал с данными и результатами запрашивается только при раскрытии события. */
-import {api, box, button, empty, errorPanel, h, icon, select, span, stamp, sub, toast} from "./ui.js";
+import {api, box, button, empty, errorPanel, h, icon, select, span, stamp, sub, toast} from "../kit.js";
 
 import {eventName} from "./event-names.js";
 

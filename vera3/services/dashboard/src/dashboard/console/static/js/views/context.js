@@ -1,9 +1,9 @@
 /** Связка модулей Vera Studio со столом: кэш запросов `api/studio/*`, штат, карточка запуска,
  * черновик задачи и тихое обновление окон Брокера, Веры и Агентов (Офис обновляет поток `live.js`). */
-import { style } from "../js/apps.js";
-import { invalidate } from "../js/store.js";
+import { style } from "../apps.js";
+import { invalidate } from "../store.js";
 import { inputSummary, splitAgent, titles } from "./agent-fields.js";
-import { api, toast } from "./ui.js";
+import { api, toast } from "../kit.js";
 
 const POLL_MS = 4000;
 const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department", "disconnected"];
@@ -73,10 +73,10 @@ export function studioContext(desk, { task }) {
       ctx.directory = { term: typeof person === "string" ? person : person.label || person.session || person.agent };
       ctx.open("team", "people");
       if (typeof person !== "string" && person.reference) {
-        return show(import("../js/views/executors.js"), m => m.registrationPassport(person));
+        return show(import("./executors.js"), m => m.registrationPassport(person));
       }
       if (typeof person !== "string" && person.tasks) {
-        return show(import("../js/views/executors.js"), m => m.passport(ctx, person));
+        return show(import("./executors.js"), m => m.passport(ctx, person));
       }
     },
     reload: async () => {
