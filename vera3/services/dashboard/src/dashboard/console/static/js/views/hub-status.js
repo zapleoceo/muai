@@ -1,6 +1,6 @@
 /** Коды хаба MCP по-русски. Сам код остаётся в подсказке: по нему ищут в журнале mcp-hub. */
-import {parseUtc} from "../js/format.js";
-import {span} from "./ui.js";
+import {parseUtc} from "../format.js";
+import {span} from "../kit.js";
 
 const SERVER = {
   ok: ["Доступен", "ok"], healthy: ["Доступен", "ok"], down: ["Не отвечает", "warn"],

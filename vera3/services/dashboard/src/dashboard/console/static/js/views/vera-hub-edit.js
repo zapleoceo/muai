@@ -1,5 +1,5 @@
 /** Хаб MCP: правка апстримов и агентов. Секрет апстрима не читается, токен агента показывается один раз. */
-import { api, box, button, form, h, hide, input, label, modal, select, sub, toast } from "../../studio/ui.js";
+import { api, box, button, form, h, hide, input, label, modal, select, sub, toast } from "../kit.js";
 
 const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"]];
 

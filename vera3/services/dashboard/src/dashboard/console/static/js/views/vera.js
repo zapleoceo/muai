@@ -1,6 +1,6 @@
 /** Вера: источники и загрузка истории, параметры обработки, хаб MCP, его вызовы, подключённые проекты. */
-import {h,box,span,sub,button,icon,modal,api,form,toast,input,label,select,stamp,empty} from "./ui.js";
-import {connectorLabel,connectorTone} from "../js/connector-states.js";
+import {h,box,span,sub,button,icon,modal,api,form,toast,input,label,select,stamp,empty} from "../kit.js";
+import {connectorLabel,connectorTone} from "../connector-states.js";
 import {callStatus,lastCallNote,serverStatus as connectionStatus} from "./hub-status.js";
 
 function connectedProjects(endpoints){

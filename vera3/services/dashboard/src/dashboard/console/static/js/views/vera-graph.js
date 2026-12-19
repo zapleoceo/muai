@@ -1,5 +1,5 @@
 /** Граф людей: раскладка по силам и рисунок в SVG. Узлы — кнопки, пользоваться можно с клавиатуры. */
-import { svg } from "../../studio/ui.js";
+import { svg } from "../kit.js";
 
 const W = 900;
 const H = 600;

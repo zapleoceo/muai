@@ -1,5 +1,5 @@
 /** Project or owner usage. AIbroker reports calendar days in UTC and excludes the end date. */
-import {h, sub, box, span, button, number, usd, input, label, tabs, modal, form} from "./ui.js";
+import {h, sub, box, span, button, number, usd, input, label, tabs, modal, form} from "../kit.js";
 
 import {ownerUsage, measured, coveragePanel, ownerDetails} from "./owner-usage.js";
 
