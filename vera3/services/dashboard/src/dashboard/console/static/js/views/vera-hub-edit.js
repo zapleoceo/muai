@@ -15,16 +15,19 @@ function upstreamForm(item, projects, done) {
   const f = { project: select(projects.map((p) => [p.key, p.title]), item?.project ?? "vera"), slug: input("slug: a-z, 2–16", { value: item?.slug ?? "", maxLength: 16, required: true }),
     title: input("Название", { value: item?.title ?? "", maxLength: 128 }), transport: select([["http", "http"], ["stdio", "stdio"]], item?.transport ?? "http"),
     url: input("https://…", { value: item?.url ?? "", maxLength: 2000 }),
-    command: h("textarea", { rows: 3, maxLength: 2000, placeholder: "команда, по одному аргументу в строке" }, (item?.command ?? []).join("\n")),
-    auth_kind: select(AUTH, item?.auth_kind ?? "none"), auth_header: input("заголовок или переменная", { value: item?.auth_header ?? "", maxLength: 64 }),
+    command: h("textarea", { rows: 3, maxLength: 2000, placeholder: item?.has_command ? "Задана. Оставьте пустым, чтобы не менять" : "команда, по одному аргументу в строке" }),
+    auth_kind: select(AUTH, item?.auth_kind ?? "none"), auth_header: input(item?.has_auth_header ? "Задан. Оставьте пустым, чтобы не менять" : "заголовок или переменная", { maxLength: 64 }),
     secret: input(item?.has_secret ? "Секрет задан. Новый — только если меняете" : "Секрет", { type: "password", autocomplete: "off", maxLength: 2000 }),
     clear: h("input", { type: "checkbox" }), enabled: h("input", { type: "checkbox", checked: item?.enabled ?? true }),
-    hint: input("Подсказка агентам", { value: item?.hint ?? "", maxLength: 2000 }),
+    hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам", { maxLength: 2000 }),
     timeout: input("30", { type: "number", min: 1, max: 120, value: item?.timeout_s ?? 30 }), max: input("4", { type: "number", min: 1, max: 16, value: item?.max_concurrency ?? 4 }) };
   modal(item ? `Сервер ${item.project}/${item.slug}` : "Новый сервер", form("Сохранить", async (close) => {
     await api("vera/hub/upstream", { ...(item ? { id: item.id } : {}), project: f.project.value, slug: f.slug.value.trim().toLowerCase(), title: f.title.value.trim(),
-      transport: f.transport.value, url: f.url.value.trim(), command: f.command.value, auth_kind: f.auth_kind.value, auth_header: f.auth_header.value.trim(),
-      enabled: f.enabled.checked, hint: f.hint.value.trim(), timeout_s: Number(f.timeout.value) || 30, max_concurrency: Number(f.max.value) || 4,
+      transport: f.transport.value, url: f.url.value.trim(), auth_kind: f.auth_kind.value,
+      ...(f.command.value.trim() ? { command: f.command.value } : item ? {} : { command: "" }),
+      ...(f.auth_header.value.trim() ? { auth_header: f.auth_header.value.trim() } : item ? {} : { auth_header: "" }),
+      ...(f.hint.value.trim() ? { hint: f.hint.value.trim() } : item ? {} : { hint: "" }),
+      enabled: f.enabled.checked, timeout_s: Number(f.timeout.value) || 30, max_concurrency: Number(f.max.value) || 4,
       secret: f.secret.value, clear_secret: f.clear.checked });
     if (close()) { toast("Сохранено"); done(); }
   }, label("Проект", f.project), label("Короткое имя", f.slug), label("Название", f.title), label("Протокол", f.transport),
@@ -36,11 +39,11 @@ function upstreamForm(item, projects, done) {
 function agentForm(item, done) {
   const name = input("Имя: a-z, 2–32", { value: item?.name ?? "", maxLength: 32, required: true, disabled: Boolean(item) });
   const allow = input("vera, aib/video", { value: (item?.allow ?? []).join(", "), maxLength: 2000 });
-  const note = input("Заметка", { value: item?.note ?? "", maxLength: 500 });
+  const note = input(item?.has_note ? "Заметка задана. Оставьте пустой, чтобы не менять" : "Заметка", { maxLength: 500 });
   const enabled = h("input", { type: "checkbox", checked: item?.enabled ?? true });
   modal(item ? `Агент ${item.name}` : "Новый агент", form("Сохранить", async (close) => {
     const grants = allow.value.split(",").map((s) => s.trim()).filter(Boolean);
-    const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), allow: grants, note: note.value.trim() });
+    const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), allow: grants, ...(note.value.trim() ? { note: note.value.trim() } : {}) });
     if (close()) { done(); if (result.token) tokenWindow(name.value.trim(), result.token); else toast("Сохранено"); }
   }, label("Имя", name), label("Разрешённые серверы через запятую", allow), item && label("Включён", enabled), label("Заметка", note)));
 }

@@ -276,3 +276,69 @@ async def test_missing_data_every_progress_source_failure_is_an_honest_503(sqlit
                     assert reply.status_code == 503 and "secret-detail" not in reply.text, target
         with patch("dashboard.console.vera.progress.get_stats", AsyncMock(return_value={})):
             assert (await owner.get(f"{PREFIX}/progress")).status_code == 503
+
+
+PLANTED = {name: f"planted-{name}-9f3a1c77d2" for name in
+           ("command", "env", "note", "query", "header", "hint", "secret", "host", "slack")}
+
+
+async def test_no_secrets_hub_fields_never_leave_the_server_and_survive_an_edit(hub_key, sqlite_db):
+    stdio = {"project": "aib", "slug": "local", "title": "Локальный", "transport": "stdio", "auth_kind": "env",
+             "auth_header": PLANTED["env"].upper().replace("-", "_"),
+             "command": f"run\n--token={PLANTED['command']}", "hint": PLANTED["hint"],
+             "secret": PLANTED["secret"]}
+    http = {"project": "aib", "slug": "remote", "title": "Удалённый", "transport": "http", "auth_kind": "header",
+            "auth_header": f"X-{PLANTED['header']}", "url": f"https://aib.example/mcp?key={PLANTED['query']}",
+            "secret": PLANTED["secret"]}
+    async with client(console_app()) as owner:
+        seen = []
+        for body in (stdio, http):
+            seen.append(await owner.post(f"{PREFIX}/hub/upstream", json=body))
+        seen.append(await owner.post(f"{PREFIX}/hub/agent", json={"name": "duet", "allow": ["aib"],
+                                                                  "note": PLANTED["note"]}))
+        listing = await owner.get(f"{PREFIX}/hub/admin")
+        seen.append(listing)
+        data = listing.json()
+        stdio_row = next(u for u in data["upstreams"] if u["slug"] == "local")
+        assert stdio_row["has_command"] and stdio_row["has_hint"] and "command" not in stdio_row
+        assert next(a for a in data["agents"])["has_note"] is True
+        # правка без этих полей оставляет прежние значения на сервере
+        edit = {"id": stdio_row["id"], "project": "aib", "slug": "local", "title": "Новое имя",
+                "transport": "stdio", "auth_kind": "env"}
+        seen.append(await owner.post(f"{PREFIX}/hub/upstream", json=edit))
+        agent_id = data["agents"][0]["id"]
+        seen.append(await owner.post(f"{PREFIX}/hub/agent", json={"id": agent_id, "allow": ["aib"]}))
+        from vera_shared.hub.repo_agents import list_agents
+        from vera_shared.hub.repo_upstreams import list_upstreams
+        kept = next(u for u in await list_upstreams() if u.slug == "local")
+        assert kept.title == "Новое имя" and PLANTED["command"] in "".join(kept.command)
+        assert kept.hint == PLANTED["hint"] and kept.auth_header
+        assert (await list_agents())[0].note == PLANTED["note"]
+        # ошибки не повторяют ни присланное, ни хранимое
+        seen.append(await owner.post(f"{PREFIX}/hub/upstream", json={**stdio, "project": PLANTED["secret"][:15]}))
+        seen.append(await owner.post(f"{PREFIX}/hub/upstream", json={**stdio, "id": 999}))
+        seen.append(await owner.post(f"{PREFIX}/hub/agent", json={"name": "x", "allow": [PLANTED["secret"][:20]]}))
+        seen.append(await owner.post(f"{PREFIX}/hub/agent", json={"id": 999, "allow": []}))
+    for reply in seen:
+        flat = reply.text.lower().replace("_", "-")
+        for name, value in PLANTED.items():
+            assert value.lower() not in flat and value[:15].lower() not in flat, (name, reply.text)
+    assert [r.status_code for r in seen[-4:]] == [422, 404, 422, 404]
+
+
+async def test_no_secrets_connection_errors_are_generic(sqlite_db, monkeypatch):
+    class Down:
+        def __init__(self, *a, **k): ...
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, *a, **k): raise httpx.ConnectError(f"https://{PLANTED['host']}.internal:8000 {PLANTED['slack']}")
+
+    monkeypatch.setattr("dashboard.console.vera.search._client", Down)
+    monkeypatch.setattr("dashboard.console.vera.connect.verify",
+                        AsyncMock(return_value=({}, f"Slack ответил: {PLANTED['slack']} {PLANTED['host']}")))
+    async with client(console_app()) as owner:
+        replies = [await owner.post(f"{PREFIX}/search", json={"q": "привет"}),
+                   await owner.post(f"{PREFIX}/connect/slack", json={"token": TOKEN})]
+    assert [r.status_code for r in replies] == [502, 400]
+    for reply in replies:
+        assert PLANTED["host"] not in reply.text and PLANTED["slack"] not in reply.text and TOKEN not in reply.text

@@ -26,6 +26,6 @@ async def vera_connect_slack(body: SlackToken) -> dict[str, str]:
     who, reason = await verify(token)
     if reason is not None:
         log.warning("slack connect отклонён: %s", reason)
-        raise HTTPException(400, reason)
+        raise HTTPException(400, "Slack не принял токен или не ответил. Проверьте, что токен скопирован целиком")
     await save_token(token, who)
     return {"team": str(who.get("team") or ""), "user": str(who.get("user") or "")}
