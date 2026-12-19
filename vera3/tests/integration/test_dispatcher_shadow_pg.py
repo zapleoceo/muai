@@ -130,7 +130,7 @@ def _broker() -> httpx.MockTransport:
         if request.method == "POST":
             return httpx.Response(202, json={"job_id": 7, "status": "pending"})
         return httpx.Response(200, json={"status": "done", "text": VERDICT, "route": {
-            "queue": "agent.server-dispatcher", "version": 1, "steps": [{"model": "m"}]}})
+            "queue": "agent.office", "version": 1, "steps": [{"model": "m"}]}})
     return httpx.MockTransport(handler)
 
 
@@ -148,7 +148,7 @@ async def test_shadow_real_path_writes_only_its_own_table_pg(pg_db, monkeypatch)
     from vera_shared.db.models_inbox import InboxItemRow
     from vera_shared.timeutil import utc_naive_now
 
-    for name, value in (("BROKER_URL", "http://broker"), ("DISPATCHER_BROKER_KEY", BROKER_KEY),
+    for name, value in (("BROKER_URL", "http://broker"), ("BROKER_PROJECT_KEY", BROKER_KEY),
                         ("SEARCH_URL", "http://search"), ("INTERNAL_SECRET", "s")):
         monkeypatch.setenv(name, value)
     now = utc_naive_now()
@@ -168,7 +168,7 @@ async def test_shadow_real_path_writes_only_its_own_table_pg(pg_db, monkeypatch)
         rows = (await s.execute(sa_text(
             "SELECT reaction, sla_state, decided_by FROM dispatcher_shadow ORDER BY item_id"))).all()
     assert [tuple(r) for r in rows] == [
-        ("reply_needed", "in_time", "queue:agent.server-dispatcher@1/1")] * 2
+        ("reply_needed", "in_time", "queue:agent.office@1/1")] * 2
 
 
 async def test_shadow_writes_only_its_own_table_pg(pg_db):
@@ -185,7 +185,7 @@ async def test_shadow_writes_only_its_own_table_pg(pg_db):
             return ContextResult({"thread": [{"text": "x"}], "degraded": False}, "ok")
 
     class Queue:
-        queue = "agent.server-dispatcher"
+        queue = "agent.office"
 
         async def ask(self, messages, deadline_s, idem_key):
             raise RuntimeError("broker client bug")

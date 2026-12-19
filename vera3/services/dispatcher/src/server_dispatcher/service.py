@@ -26,9 +26,8 @@ HEARTBEAT_EVERY_S = 60
 # честно входит в замер SLA, он считается от received_at.
 POLL_S = 1.0
 REPORT_EVERY = timedelta(minutes=10)
-# Отдельный проект Брокера с собственным дневным лимитом: тень тратит деньги и не должна есть
-# бюджет проекта Веры, на котором работает действующий диспетчер пульта.
-REQUIRED = ("BROKER_URL", "DISPATCHER_BROKER_KEY", "SEARCH_URL", "INTERNAL_SECRET")
+# Решение владельца #13630: ключ проекта Веры и общий лимит Веры, отдельного проекта Брокера нет.
+REQUIRED = ("BROKER_URL", "BROKER_PROJECT_KEY", "SEARCH_URL", "INTERNAL_SECRET")
 
 
 def missing_config() -> list[str]:
@@ -86,7 +85,7 @@ async def main() -> None:
         return
     await init_engine()
     try:
-        async with httpx.AsyncClient() as search, broker_http(os.environ["DISPATCHER_BROKER_KEY"]) as broker:
+        async with httpx.AsyncClient() as search, broker_http(os.environ["BROKER_PROJECT_KEY"]) as broker:
             log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
             await run_shadow(build_ports(search, broker), asyncio.Event())
     finally:

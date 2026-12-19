@@ -32,7 +32,7 @@
 | сразу | `by_rule` (`rules.py`, `RuleHit`): операция банка → `to_finance`; уже связано с карточкой → `assign`; уведомление → `no_action`; старше 7 дней → `no_action` | — |
 | сразу | правила владельца `load_owner_rules()` → `OwnerRules` | — |
 | до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error) |
-| до 57 с (`MODEL_UNTIL_MS = SLA_MS − 3 с`) | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.server-dispatcher`, клиентский дедлайн `min(8,7 с, 57 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
+| до 57 с (`MODEL_UNTIL_MS = SLA_MS − 3 с`) | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.office`, клиентский дедлайн `min(8,7 с, 57 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
 
 Правила без модели смотрят только на поля входящего, без его текста. Если модели нечего
 читать — в переписке из контекста нет текста и у входящего нет `summary` (`has_text`), —
@@ -67,7 +67,7 @@
 Отказ по политике или бюджету (`QueueResult.refused`) — окончательный: ни повтора, ни
 отката на capability или другую очередь. Клиент B3 (`queue_route.py`) при «очереди нет»
 переходит на capability; диспетчер этот путь не использует, потому что T1 требует ходить в
-модели только через именованную очередь. Пока очереди `agent.server-dispatcher` на Брокере
+модели только через именованную очередь. Пока очереди `agent.office` на Брокере
 нет, тень честно пишет `queue_absent`.
 
 ### Правила владельца
@@ -121,23 +121,24 @@ server_dispatcher.service`). В `infra/docker-compose.yml` он выключен
 отмечается только после удачного прохода: зависшая или падающая тень видна по healthcheck.
 
 **Тень тратит деньги**: на каждое входящее с текстом — один вызов очереди Брокера (до трёх
-шагов поставщиков). Поэтому у неё свой проект Брокера и свой ключ `DISPATCHER_BROKER_KEY` с
-дневным лимитом бюджета на этом проекте (или лимит на очереди `agent.server-dispatcher`): тень
-не может съесть бюджет проекта Веры, на котором работает действующий диспетчер пульта. Ключ
-Веры (`BROKER_PROJECT_KEY`) служба не читает; без своего ключа тень остаётся в простое.
+шагов поставщиков). По решению владельца #13630 отдельного проекта Брокера и отдельного лимита
+нет: служба работает на ключе проекта Веры `BROKER_PROJECT_KEY` в общем лимите Веры, а модели
+берёт из единой очереди Офиса `agent.office`, которую строит B2. Пока `agent.office` на Брокере
+нет, диспетчер остаётся выключенным (`DISPATCHER_MODE=off`, профиль не включён); если включить
+раньше, каждое решение честно запишется как `queue_absent`.
 
 | Переменная | Значение |
 |---|---|
 | `DISPATCHER_MODE` | `off` (по умолчанию) или `shadow` |
-| `DISPATCHER_QUEUE` | имя очереди Брокера, по умолчанию `agent.server-dispatcher` |
+| `DISPATCHER_QUEUE` | имя очереди Брокера, по умолчанию `agent.office` — единая очередь Офиса (B2, #13630) |
 | `BROKER_URL` | Брокер |
-| `DISPATCHER_BROKER_KEY` | ключ **отдельного** проекта Брокера с дневным лимитом (см. выше) |
+| `BROKER_PROJECT_KEY` | ключ проекта Веры, общий лимит Веры (#13630) |
 | `SEARCH_URL`, `INTERNAL_SECRET` | brain-search для `/context/event` |
 
 `missing_config()` возвращает имена незаданных переменных; в режиме `shadow` без них служба
 пишет в журнал только эти имена и остаётся в простое. `build_ports()` собирает зависимости
 решения из окружения: `build_ports(search, broker)` — клиент brain-search без ключа Брокера и
-клиент `broker_http(DISPATCHER_BROKER_KEY)`.
+клиент `broker_http(BROKER_PROJECT_KEY)`.
 
 `run_shadow(ports, stop)` раз в секунду вызывает `shadow.pass_once(ports, cursor)`:
 `vera_shared.inbox.repo.after(id, since=…)` читает новые `inbox_items` за последние 10 минут
@@ -150,7 +151,7 @@ server_dispatcher.service`). В `infra/docker-compose.yml` он выключен
 `error` с именем типа ошибки. Если не удалась сама запись, курсор останавливается перед первым
 незаписанным входящим и следующий проход берёт его снова (повтор безопасен: `seen()` и
 `Idempotency-Key`). Раз в 10 минут в журнал уходит сводка
-`shadow_store.sla_summary()` → `SlaSummary` за час: число решений, доля ≤ 15 с, p95, доля
+`shadow_store.sla_summary()` → `SlaSummary` за час: число решений, доля ≤ 1 мин (SLA_MS), p95, доля
 запасного правила.
 
 ### Что пишет тень
@@ -176,7 +177,7 @@ server_dispatcher.service`). В `infra/docker-compose.yml` он выключен
 
 ```sql
 SELECT count(*) AS decided,
-       round(100.0 * count(*) FILTER (WHERE decision_ms <= 15000) / count(*), 1) AS in_time_pct,
+       round(100.0 * count(*) FILTER (WHERE decision_ms <= 60000) / count(*), 1) AS in_time_pct,
        percentile_disc(0.95) WITHIN GROUP (ORDER BY decision_ms) AS p95_ms,
        round(100.0 * count(*) FILTER (WHERE decided_by = 'rule:model_unavailable') / count(*), 1)
          AS fallback_pct

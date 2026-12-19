@@ -59,7 +59,7 @@ async def test_shadow_writes_only_its_own_table(sqlite_db):
         rows = list(await s.scalars(select(DispatcherShadowRow).order_by(DispatcherShadowRow.item_id)))
         assert await s.scalar(select(RoomTaskRow.task_id)) is None
     assert [(r.reaction, r.decided_by) for r in rows] == [
-        ("reply_needed", "queue:agent.server-dispatcher@3/2"), ("to_finance", "rule:transaction")]
+        ("reply_needed", "queue:agent.office@3/2"), ("to_finance", "rule:transaction")]
     assert rows[0].decision_ms == 2000 and rows[0].sla_state == "in_time"
     assert rows[0].proposal["needs_reply"] is True and rows[0].steps[-1]["step"] == "decided"
 
@@ -102,11 +102,11 @@ async def test_shadow_log_has_no_contents(sqlite_db, caplog):
 
 async def test_sla_summary(sqlite_db):
     now = utc_naive_now()
-    await _items(sqlite_db, ("event", "1", now), ("event", "2", now - timedelta(seconds=20)))
+    await _items(sqlite_db, ("event", "1", now), ("event", "2", now - timedelta(seconds=70)))
     await shadow.pass_once(_ports(FakeQueue(ok_result()), now + timedelta(seconds=1)), 0)
     summary = await shadow_store.sla_summary(now - timedelta(hours=1))
     assert summary.total == 2 and summary.in_time_share == 0.5
-    assert summary.fallback_share == 0.5 and summary.p95_ms == 21_000
+    assert summary.fallback_share == 0.5 and summary.p95_ms == 71_000
     assert (await shadow_store.sla_summary(now + timedelta(hours=1))).total == 0
 
 
@@ -185,7 +185,7 @@ async def test_cursor_held_at_first_unrecorded_item(sqlite_db, monkeypatch):
 async def test_shadow_real_path_with_keyed_broker(sqlite_db, monkeypatch):
     """inbox_items → настоящие QueueClient и ContextClient против HTTP-моков → строка тени."""
     key = "shadow-project-key"
-    for name, value in (("BROKER_URL", "http://broker"), ("DISPATCHER_BROKER_KEY", key),
+    for name, value in (("BROKER_URL", "http://broker"), ("BROKER_PROJECT_KEY", key),
                         ("SEARCH_URL", "http://search"), ("INTERNAL_SECRET", "s")):
         monkeypatch.setenv(name, value)
     seen: list[httpx.Request] = []
@@ -212,7 +212,7 @@ async def test_shadow_real_path_with_keyed_broker(sqlite_db, monkeypatch):
     async with sqlite_db() as s:
         row = await s.scalar(select(DispatcherShadowRow))
     assert (row.item_id, row.reaction, row.decided_by) == (
-        ident, "reply_needed", "queue:agent.server-dispatcher@3/2")
+        ident, "reply_needed", "queue:agent.office@3/2")
     assert [r.method for r in seen] == ["POST", "GET"]
 
 
@@ -237,7 +237,7 @@ async def test_shadow_without_config_stays_idle(monkeypatch, caplog):
     monkeypatch.setenv("DISPATCHER_MODE", "shadow")
     for name in service.REQUIRED:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("BROKER_PROJECT_KEY", "secret-broker-key")  # ключ Веры не подменяет свой
+    monkeypatch.setenv("BROKER_PROJECT_KEY", "secret-broker-key")  # есть ключ, но нет BROKER_URL
 
     async def no_db(*_a, **_k):
         raise AssertionError("unconfigured shadow must not start")
@@ -248,7 +248,7 @@ async def test_shadow_without_config_stays_idle(monkeypatch, caplog):
     monkeypatch.setattr(service, "init_engine", no_db)
     monkeypatch.setattr(service, "_heartbeat", beat)
     await service.main()
-    assert "DISPATCHER_BROKER_KEY" in caplog.text and "secret-broker-key" not in caplog.text
+    assert "BROKER_URL" in caplog.text and "secret-broker-key" not in caplog.text
 
 
 async def test_build_ports_reads_queue_name(monkeypatch):
@@ -258,5 +258,5 @@ async def test_build_ports_reads_queue_name(monkeypatch):
     ports = service.build_ports(None, None)
     assert ports.queue.queue == "chat-fast"
     monkeypatch.delenv("DISPATCHER_QUEUE")
-    assert service.build_ports(None, None).queue.queue == "agent.server-dispatcher"
+    assert service.build_ports(None, None).queue.queue == "agent.office"
     assert json.dumps(service.missing_config()) == "[]"
