@@ -2,6 +2,7 @@
 import { unifiedHistory, unifiedSources } from "./finance-unified.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { balanceChart } from "./finance-balances.js";
+import { balanceLines } from "./finance-lines.js";
 import { monoPanel } from "./finance-mono.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
@@ -232,7 +233,6 @@ export function financeView(root,ctx) {
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false;
   const filters={account:"",direction:"",visible:50};
-  const cursor={};
   let primary="history";
   async function history(){
     const seq=generation;
@@ -509,10 +509,6 @@ export function financeView(root,ctx) {
         btn("Повторить",()=>refresh(),"ghost"),btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"));
       return;
     }
-    const available=Object.keys(unified.balances.currencies);
-    if (available.length && !available.includes(code)) code=available[0];
-    const currency=choose(Object.fromEntries(available.map(k=>[k,k])),code,{"aria-label":"Валюта графика",
-      onchange:ev=>{code=ev.target.value;draw();}});
     filters.unresolved=primary==="unresolved";
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
@@ -522,8 +518,7 @@ export function financeView(root,ctx) {
     page.replaceChildren(...[div("head fin-head-unified",pair(h("h1",{},"Финансы"),btn(icon("refresh",15),()=>refresh(),"",
       {"aria-label":"Обновить финансы"}))),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
-      primary==="history"?div("period",available.length>0?currency:null,note("Итог отдельно в каждой валюте")):null,
-      primary==="history"?balanceChart({data:unified,code,readOnly:true,cursor}):null,
+      primary==="history"?balanceLines(unified):null,
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit(drafts?.find(item=>item.id===row.id)||row,true),redraw:()=>preserve(page,draw),
         async loadOlder() {
@@ -570,7 +565,7 @@ export function financeView(root,ctx) {
   function repaint() {
     if (editing || ["plan","budget","history"].includes(tab)) return;
     if (tab==="book") {updateReviewLink();return;}
-    if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus")) return;
+    if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus,.fin-lines-plot:focus")) return;
     preserve(page,draw);
   }
   async function loadSources(seq){
