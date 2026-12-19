@@ -49,7 +49,7 @@ def test_access_and_project_boundaries_not_in_report():
 
 
 def test_idempotent_same_input_same_body():
-    hw = {"name": "acer"}
+    hw = {"os": "Windows 11"}
     assert our.build_report(USAGE, hardware=hw, **KW) == our.build_report(USAGE, hardware=hw, **KW)
 
 
@@ -69,3 +69,40 @@ def test_no_secrets_in_body():
 def test_label_must_be_email(label):
     with pytest.raises(ValueError):
         our.build_report(USAGE, **{**KW, "email": label})
+
+
+def test_unknown_windows_and_bad_numbers_dropped():
+    usage = {"plan": {"status": "ok", "plan": "Max", "windows": [
+        {"label": "Surprise", "percentUsed": 5}, {"label": "5-hour limit", "percentUsed": True},
+        {"label": "Weekly · all models", "percentUsed": 140}, {"label": "Weekly · Fable", "percentUsed": "9"},
+        {"label": "Weekly · Fable", "percentUsed": float("nan")}, "junk", None]}}
+    body = our.build_report(usage, **KW)
+    assert body["limits"] is None and body["limits_source"] == "unknown"
+
+
+def test_valid_window_survives_among_bad_and_naive_time_is_unknown():
+    usage = {"plan": {"status": "ok", "windows": [
+        {"label": "5-hour limit", "percentUsed": 0, "resetsAt": "2026-12-19T08:50:00"},
+        {"label": "Weekly · all models", "percentUsed": -1}]}}
+    body = our.build_report(usage, **KW)
+    assert body["limits"] == [{"window": "5h", "percent_used": 0, "resets_at": None,
+                               "measured_at": NOW.isoformat()}]
+    assert body["limits_source"] == "get_usage"
+
+
+@pytest.mark.parametrize("usage", [None, "x", 5, [], {"plan": "x"}, {"plan": {"status": "ok", "windows": "x"}}])
+def test_malformed_payload_is_no_data_not_crash(usage):
+    body = our.build_report(usage, **KW)
+    assert body["limits"] is None and body["limits_source"] == "unknown" and body["plan"] is None
+
+
+def test_hardware_allow_list_no_hostname_no_extras():
+    raw = {"name": "AcerDZ", "hostname": "h", "os": "Windows 11", "cpu": "x" * 129, "gpu": "RTX",
+           "ram_gb": True, "extra": "secret", "npu": 7}
+    assert our.build_report(USAGE, hardware=raw, **KW)["hardware"] == {"os": "Windows 11", "gpu": "RTX"}
+    assert "name" not in our.local_hardware() and "hostname" not in our.local_hardware()
+
+
+def test_unexpected_plan_name_not_passed():
+    usage = {"plan": {"status": "ok", "plan": "sk-leak", "windows": []}}
+    assert our.build_report(usage, **KW)["plan"] is None
