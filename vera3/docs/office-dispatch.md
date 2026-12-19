@@ -2,7 +2,8 @@
 
 Статус: тень; боевые оферы (E4) — только для проектов `OFFICE_DISPATCH_CANARY`, флаг в проде пуст. Контракт — [office-ports.md](./office-ports.md),
 аренда экземпляров — [office-lease-identity.md](./office-lease-identity.md),
-маршрутизация — поток SOL A (`office/routing`, PR #134).
+маршрутизация — поток SOL A (`office/routing`, PR #134); с O1 тень и оферы идут на
+`agents.pick` v2 (`pick_router()`) — [office-pick-discipline.md](./office-pick-discipline.md).
 
 ## Режим `OFFICE_DISPATCH`
 
