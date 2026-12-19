@@ -51,7 +51,9 @@ async def _prepare(conn: asyncpg.Connection) -> None:
 @pytest.mark.asyncio
 async def test_two_concurrent_auto_links_one_wins_other_gets_review():
     url = _url()
-    a, b, admin = (await asyncpg.connect(url) for _ in range(3))
+    a = await asyncpg.connect(url)
+    b = await asyncpg.connect(url)
+    admin = await asyncpg.connect(url)
     try:
         await _prepare(admin)
         for c in (a, b):
