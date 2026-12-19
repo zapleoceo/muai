@@ -2,7 +2,13 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from vera_shared.finance.explain_rules import OwnerRule, Tx, explain, own_transfer, owner_rule
+from vera_shared.finance.explain_rules import (
+    OwnerRule,
+    Tx,
+    explain,
+    own_transfer,
+    owner_rule,
+)
 
 T0 = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
 
