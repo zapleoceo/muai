@@ -105,6 +105,58 @@ async def parity() -> list[dict[str, Any]]:
         return [{"check": r.check_name, "kv": int(r.kv), "tables": int(r.tables)} for r in rows]
 
 
+# --- Чтение в форме KV (переключатель FINANCE_READ, docs/finance-store.md) ---
+
+def _doc(value: Any) -> dict[str, Any]:
+    return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+# Один оператор — один снимок: сверка с KV и чтение таблицы не могут увидеть разные состояния.
+_FRESH_READ = (
+    "WITH k AS (SELECT id, body::jsonb AS body FROM console_studio_items WHERE kind = 'finance'),"
+    " stale AS (SELECT count(*) AS n FROM k FULL JOIN fin_records r ON r.id = k.id"
+    "           WHERE k.id IS NULL OR r.id IS NULL OR k.body IS DISTINCT FROM r.kv)"
+    " SELECT (SELECT n FROM stale) AS stale,"
+    " coalesce(jsonb_agg(r.kv ORDER BY r.kv->>'at' DESC, r.id DESC), '[]'::jsonb) AS docs FROM fin_records r"
+)
+
+
+async def records_if_fresh() -> list[dict[str, Any]] | None:
+    """Ручные записи из таблиц, если зеркало совпадает с KV (те же id и документы); иначе None — читать KV.
+    Сверка и чтение — один SQL-оператор (общий снимок). Документ `fin_records.kv` лежит как в KV; порядок
+    как у KV (`body->>'at'` по убыванию, затем id)."""
+    async with get_session() as s:
+        row = (await s.execute(text(_FRESH_READ))).one()
+    if row.stale:
+        return None
+    docs = json.loads(row.docs) if isinstance(row.docs, str) else row.docs
+    return [dict(d) for d in docs]
+
+
+async def record_if_fresh(record_id: str) -> tuple[bool, dict[str, Any] | None]:
+    """(зеркало совпадает, документ). Для одной записи сверяется только она: нет с одной стороны или разные документы — не свежо."""
+    async with get_session() as s:
+        row = (await s.execute(text(
+            "SELECT (SELECT body::jsonb FROM console_studio_items WHERE kind = 'finance' AND id = :id) AS kv,"
+            " (SELECT kv FROM fin_records WHERE id = :id) AS pg"), {"id": record_id})).one()
+    kv = None if row.kv is None else _doc(row.kv)
+    pg = None if row.pg is None else _doc(row.pg)
+    return kv == pg, pg
+
+
+async def records_all() -> list[dict[str, Any]]:
+    """Без проверки свежести: для сверки в режиме shadow."""
+    async with get_session() as s:
+        rows = await s.execute(text("SELECT kv FROM fin_records ORDER BY kv->>'at' DESC, id DESC"))
+        return [_doc(r.kv) for r in rows]
+
+
+async def record_all(record_id: str) -> dict[str, Any] | None:
+    async with get_session() as s:
+        row = (await s.execute(text("SELECT kv FROM fin_records WHERE id = :id"), {"id": record_id})).first()
+    return _doc(row.kv) if row else None
+
+
 async def account_refs() -> dict[str, str | None]:
     """Имя счёта без учёта регистра → provider_ref (None — ручной счёт): для личного контура переноса F7."""
     async with get_session() as s:
