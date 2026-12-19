@@ -86,7 +86,11 @@ async def test_balance_lines_per_account(served, chromium, width):
         await usd.get_by_role("button", name="Сбережения").click()
         assert await browser.no_sideways_scroll(page)
         await page.wait_for_load_state("networkidle")  # переключение счёта сохраняется и перерисовывает график
-        await usd.locator(".fin-lines-plot").press("ArrowLeft")
+        for _ in range(5):  # перерисовка после сохранения может прийти позже: повторяем, пока подсказка не останется
+            await usd.locator(".fin-lines-plot").press("ArrowLeft")
+            if await tip.is_visible():
+                break
+            await page.wait_for_timeout(500)
         await tip.wait_for()
         await browser.shot(page, f"fin-lines-{width}")
         assert not errors
