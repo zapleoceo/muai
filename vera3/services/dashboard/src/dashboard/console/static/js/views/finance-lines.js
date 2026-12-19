@@ -163,27 +163,37 @@ function chart(code, days, group, ctx = {}) {
     error.textContent = "";
     try {
       await ctx.finance("/balances/"+path, {month:ctx.month, currency:code, rev:group.rev || 0, ...body});
-      await ctx.reload();
-    } catch (err) { error.textContent = err.message; }
+    } catch (err) {
+      error.textContent = err.message;
+      return false;  // not saved: the caller restores the confirmed state
+    }
+    try { await ctx.reload(); } catch (err) { error.textContent = err.message; }
+    return true;
   };
   legend.append(...series.map((s, i) => {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
       "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
     mark(s.slot, s.color), h("span", {}, s.name+(s.inTotal || s.slot < 0 ? "" : " ∉")), h("strong", {}));
-    button.onclick = () => {
+    const sync = () => { button.setAttribute("aria-pressed", String(!isOff(s))); draw(); };
+    button.onclick = async () => {
       if (s.slot < 0) {
         if (hidden.has(id(s))) hidden.delete(id(s)); else hidden.add(id(s));
-      } else if (ctx.finance) {
-        s.off = !s.off;
-        saving("shown", {account:s.name, shown:!s.off});
-      } else s.off = !s.off;
-      button.setAttribute("aria-pressed", String(!isOff(s)));
-      draw();
+      } else {
+        const before = s.off;
+        s.off = !before;
+        if (ctx.finance) {
+          sync();
+          if (!await saving("shown", {account:s.name, shown:!s.off})) { s.off = before; sync(); }
+          return;
+        }
+      }
+      sync();
     };
     if (s.slot < 0 || !ctx.finance) return button;
     const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name,
       value:s.color || getComputedStyle(document.documentElement).getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim().replace(/^(#[0-9a-f]{3})$/i, (m, c) => "#"+[...c.slice(1)].map(x => x+x).join("")) || "#209d8b"});
-    pick.onchange = () => saving("color", {account:s.name, color:pick.value});
+    const was = pick.value;
+    pick.onchange = async () => { if (!await saving("color", {account:s.name, color:pick.value})) pick.value = was; };
     return h("span", {class:"fin-lines-keywrap"}, button, pick);
   }), error);
   const at = e => {

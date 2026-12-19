@@ -243,3 +243,37 @@ async def test_main_screen_picked_day_and_filters_survive_total_round_trip(serve
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
+    """Сбой сохранения показа счёта: линия и aria-pressed возвращаются, выбранный день не сбрасывается."""
+    await seed()
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        usd = browser.window(page, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await page.route("**/balances/shown", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"detail":"Не удалось сохранить"}'))
+        key = usd.get_by_role("button", name="Сбережения")
+        lines = usd.locator('.fin-lines-path[data-slot="2"]')
+        before = await lines.count()
+        assert before
+        await key.click()
+        await usd.get_by_role("alert").filter(has_text="Не удалось сохранить").wait_for()
+        assert await key.get_attribute("aria-pressed") == "true"
+        assert await lines.count() == before
+        assert await head.inner_text() == picked
+        await page.unroute("**/balances/shown")
+        await key.click()
+        await usd.locator('.fin-lines-key[aria-pressed="false"]', has_text="Сбережения").wait_for()
+        assert await usd.locator('.fin-lines-path[data-slot="2"]').count() == 0
+        assert all("500" in str(e) for e in errors)
+    finally:
+        await page.context.close()
