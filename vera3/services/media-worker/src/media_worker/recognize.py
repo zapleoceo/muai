@@ -13,6 +13,7 @@ import os
 
 import httpx
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
+from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
 
 log = logging.getLogger("media-worker")
 
@@ -114,7 +115,7 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
     }]
     try:
         txt, _meta = await chat_async(
-            messages=messages, capability="vision", max_tokens=400,
+            messages=messages, capability="vision", queue=MEDIA_VISION_QUEUE, max_tokens=400,
             temperature=0.1, workflow="media_vision", event_id=event_id,
             poll_deadline_s=VISION_DEADLINE_S, resume_job_id=resume_job_id,
         )

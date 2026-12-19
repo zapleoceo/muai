@@ -1,7 +1,7 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
-import { api, h, icon, usd } from "../../studio/ui.js";
-import { spending } from "../../studio/owner-usage.js";
-import { openSpending } from "../../studio/broker-usage.js";
+import { api, h, icon, usd } from "../kit.js";
+import { spending } from "../views/owner-usage.js";
+import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
