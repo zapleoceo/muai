@@ -128,3 +128,25 @@ JSON-теле: вариант «параметры в адресе + пусто�
 не трогает. Служба в compose под профилем `finance` и по выкатке не стартует:
 включение после наката 094/095 и сверки — `COMPOSE_PROFILES=finance` и
 `FINANCE_SYNC=service` в `.env`, затем `docker compose up -d`.
+
+## Лента транзакций и разбор (F6)
+
+Вкладка «Транзакции» в Финансах, за флагом `FINANCE_FEED=off|on` (по умолчанию `off`; неверное значение
+показывается как `off`). Новых таблиц и миграций нет: лента читает `fin_postings`-типы из `fin_transactions`
+личного контура (`scope.confirmed_refs`, как обзор и Входящие), статус и объяснение — колонки 094.
+
+- `GET /console/api/finance/feed/state` — `{enabled, review, presets}`; вкладка появляется только при `enabled`.
+- `GET /console/api/finance/feed?account=&sign=in|out&status=explained|unknown|pending&before=&limit=` —
+  страница, новые сверху, курсор `before` из `next`. `unknown` — вся очередь разбора (`unknown` и `needs_owner`),
+  `pending` — ещё не разбиралась (`status IS NULL`).
+- `POST /console/api/finance/feed/{id}/classify {explanation}` — «Разобрать» и готовый ответ для одной записи:
+  `status=explained`, `explained_by=owner`, `confidence=1`. Личный контур и статус `unknown|needs_owner` проверяет
+  сам UPDATE в той же транзакции: уже разобранная запись — 409 (`feed.AlreadyDecided`), ничего не меняется;
+  вне контура — 404. Пакетный разбор «похожих» вернётся отдельным PR по идентификатору контрагента с
+  зафиксированными проверенными id, а не по имени и знаку.
+
+Связь с F5 тонкая: F6 только читает и пишет колонки `status/explanation/explained_by/confidence`. Когда F5 хранит
+правила владельца (`fin_explanations`), пакет «для похожих» можно строить на `explain_rules.owner_rule`.
+
+Код: `vera_shared.finance.feed` (`page`, `review_count`, `classify`, исключение `NotFound` — операции нет или она вне
+контура) и `dashboard.console.finance.feed_api` (`get_feed`, тело запроса `Classify`).
