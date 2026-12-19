@@ -518,7 +518,7 @@ export function financeView(root,ctx) {
     page.replaceChildren(...[div("head fin-head-unified",pair(h("h1",{},"Финансы"),btn(icon("refresh",15),()=>refresh(),"",
       {"aria-label":"Обновить финансы"}))),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
-      primary==="history"?balanceLines(unified):null,
+      primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit(drafts?.find(item=>item.id===row.id)||row,true),redraw:()=>preserve(page,draw),
         async loadOlder() {
@@ -554,7 +554,7 @@ export function financeView(root,ctx) {
       div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
       div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
       tab==="legacy"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
-        data.balances=resp;data.usd=null;code=newCode;draw();
+        data.balances=resp;code=newCode;draw();
       }}),
       tab==="review"&&monoPanel({finance,month,today:data.today,refresh}),
       tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),

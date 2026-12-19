@@ -54,3 +54,13 @@ def test_color_is_part_of_timeline():
 def test_color_must_be_hex():
     with pytest.raises(ValueError):
         balances.Color(month="2026-01", currency="USD", rev=0, account="Карта", color="red")
+
+
+def test_hidden_and_color_reach_lines():
+    cfg = [{"id": "USD", "colors": {"карта": "#aabbcc"}, "hidden": ["карта"]}]
+    account = balances.lines(report(cfg)["currencies"]["USD"])["accounts"][0]
+    assert (account["color"], account["hidden"], account["in_total"]) == ("#aabbcc", True, True)
+
+
+def test_shown_model():
+    assert balances.Shown(month="2026-01", currency="USD", rev=0, account="Карта", shown=False).shown is False

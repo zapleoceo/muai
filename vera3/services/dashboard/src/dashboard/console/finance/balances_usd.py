@@ -31,11 +31,10 @@ def combine(report: dict, rates: dict[str, dict]) -> dict:
         totals.append(None if broken else format(sum(Decimal(v) * r for (r, _), v in zip(parts, items)).quantize(Decimal("0.01")), "f"))
     return {"currency": BASE, "days": days, "totals": totals, "gaps": gaps,
             "rates": {c: {k: r[k] for k in ("rate", "source", "quoted_at", "stale", "approximate", "gap", "reason")}
-                      for c, r in rates.items() if any(c == p for p in report["currencies"])}}
+                      for c, r in rates.items()}}
 
 
-async def read(month: str) -> dict:
-    report = await balances.read(month)
+async def build(report: dict) -> dict:
+    """Общий вид по тому же отчёту, что рисует «Финансы → История»: те же подтверждённые личные счета."""
     codes = [c for c, g in report["currencies"].items() if not all(a["excluded"] for a in g["accounts"])]
-    rates = {c: (await fx_repo.lookup(c, BASE)) for c in codes}
-    return combine(report, rates)
+    return combine(report, {c: await fx_repo.lookup(c, BASE) for c in codes})

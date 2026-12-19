@@ -261,3 +261,5 @@ body.dark .fin-page {
 .fin-centres-color::-moz-color-swatch { border: 0; border-radius: 50%; }
 .fin-centres-mode { display: flex; gap: 6px; flex-wrap: wrap; }
 .fin-centres-mode button[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
+.fin-lines-keywrap { display: inline-flex; align-items: center; gap: 4px; }
+.fin-lines-rate { display: block; }
