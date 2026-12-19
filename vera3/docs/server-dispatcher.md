@@ -1,0 +1,103 @@
+# Сервер-диспетчер (D1, «Офис с нуля»)
+
+Карточка `office-redesign-d1-server-dispatcher`. Основа — T1 §4.3 (бюджет 15 с, три шага
+очереди Брокера), §13.3 (шаги для ленты), решение владельца после v4 (правила владельца),
+§17.5 (финансовые входящие — Финансисту), §18.3 (порядок частей промпта).
+
+Код: `services/dispatcher/src/server_dispatcher/`. Отдельная служба, не процесс пульта.
+Прежний разбор Входящих в пульте (`console/inbox/rapid.py`, агент-диспетчер #261) не
+меняется и продолжает работать как раньше.
+
+## Статус и режимы
+
+`DISPATCHER_MODE` (`mode.py`, `dispatcher_mode()`): `off` | `shadow`. **По умолчанию `off`**,
+незнакомое значение тоже считается `off` — опечатка службу не включит.
+
+| Режим | Что делает |
+|---|---|
+| `off` | ничего: не читает входящие, не зовёт модели |
+| `shadow` | решает каждое новое входящее и пишет решение, шаги и замер SLA **только в свою таблицу**. Карточек не создаёт, сообщений не шлёт, `inbox_items` и `inbox_attempts` не меняет |
+
+Боевого режима (запись в `inbox_items.steps`, карточки, предложение исполнителю) в коде
+нет. Он появится отдельным выкатом после суток замера SLA в тени (приёмка D1 в T1 §11).
+
+## Решение по одному входящему
+
+`decide(item, ports, idem_prefix=…)` в `decide.py` возвращает `Decision` и ничего не пишет.
+Зависимости приходят через `Ports` (`ContextPort`, `QueuePort`, загрузчик правил, часы), в
+тестах их заменяют подделками.
+
+| Отметка от `received_at` | Шаг | При срыве |
+|---|---|---|
+| сразу | `by_rule` (`rules.py`, `RuleHit`): операция банка → `to_finance`; уже связано с карточкой → `assign`; уведомление → `no_action`; старше 7 дней → `no_action` | — |
+| сразу | правила владельца `load_owner_rules()` → `OwnerRules` | — |
+| до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error) |
+| до 12 с | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.server-dispatcher`, клиентский дедлайн `min(8,7 с, 12 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
+
+Правила без модели смотрят только на поля входящего, без его текста.
+
+Выход модели — строгий JSON T1 §4.3; `parse_verdict` превращает его в `Verdict` или бросает
+`BadVerdict` (реакция вне списка, не JSON). Исполнителя модель не выбирает.
+
+### Очередь Брокера: один вызов, без обходов
+
+`QueueClient.ask` отправляет задание **ровно один раз**, с `Idempotency-Key =
+<префикс>-<id входящего>`: повтор того же входящего не создаёт второго задания у Брокера.
+Три шага разных поставщиков проходит сам Брокер внутри очереди (B1); их след
+(`route.steps`) становится попытками решения.
+
+`classify_refusal(status, message)` → исход `QueueResult.outcome`:
+
+| Ответ Брокера | Исход | `sla_state` |
+|---|---|---|
+| 403 (`model_not_allowed`, нет права) | `refused_policy` | `breach_queue` |
+| 429 `request_cap_exhausted`, задание с «budget cap» | `refused_budget` | `breach_queue` |
+| 404 / 503 «очереди нет / выключены» | `queue_absent` | `breach_queue` |
+| «no step answered», клиентский дедлайн | `timeout` | `breach_model` |
+| прочее | `error` | `breach_model` |
+
+Отказ по политике или бюджету (`QueueResult.refused`) — окончательный: ни повтора, ни
+отката на capability или другую очередь. Клиент B3 (`queue_route.py`) при «очереди нет»
+переходит на capability; диспетчер этот путь не использует, потому что T1 требует ходить в
+модели только через именованную очередь. Пока очереди `agent.server-dispatcher` на Брокере
+нет, тень честно пишет `queue_absent`.
+
+### Правила владельца
+
+`load_owner_rules()` (`owner_rules.py`) читает текст на **каждое** решение, поэтому правка
+владельца действует без выката. Порядок: `console_prefs['dispatcher.rules']` (строка или
+`{text, version}`) → поле экрана I2 (`console_studio_items`, kind `inbox`, id `rules`) →
+`INBOX_OWNER_RULES` → правило по умолчанию про SinOS и IT STEP. Версия — из записи или
+первые 8 знаков SHA-256 текста; она попадает в шаг `owner_rules` и в решение.
+
+### Промпт
+
+`build_prompt(rules, item, context)` → `Prompt` (`stable`, `variable`; `messages()` — пара
+system/user). Неизменная часть идёт первой и побайтно одинакова между входящими (цель, что
+есть, хороший результат, правила владельца) — так её кеширует провайдер (T1 §18.3).
+Изменчивое — источник, автор, до 8 сообщений переписки по 600 знаков — в конце.
+
+## SLA и шаги
+
+Часы идут от `inbox_items.received_at` (если его нет — от `occurred_at`), а не от момента,
+когда служба взяла входящее: задержка доставки до службы входит в SLA. `Trace`
+(`trace.py`) считает `elapsed_ms()` и `left_s(отметка)`; `Trace.add` пишет шаг
+`{at, step, state, ms, detail}` — тот же вид, что у `inbox_items.steps` (I1), плюс короткий
+код в `detail`. Шаги: `picked`, `rule`, `owner_rules`, `context`, `model`, `decided`.
+
+`sla_state(decision_ms, breach)`: срыв очереди или модели называется прямо
+(`breach_queue`, `breach_model`), иначе `in_time` (≤ 15 с) или `late`.
+
+## Что не попадает в журнал
+
+В журнал службы и в `detail` шагов идут только коды исхода, имена очередей и моделей, номер
+входящего. Текст сообщения, тела ответов Брокера и Веры, ключи (`X-Project-Key`,
+`X-Internal-Secret`) не пишутся нигде; `QueueResult` хранит только код ошибки.
+
+## Тесты
+
+`tests/unit/test_server_dispatcher_core.py`: `test_off_by_default`,
+`test_sla_measured_from_receipt`, `test_sla_counts_delay_before_pickup`,
+`test_policy_or_budget_refusal_is_never_retried_elsewhere`,
+`test_budget_refusal_from_job_is_final`, `test_no_secrets_or_contents_in_logs`,
+`test_owner_rules_change_without_redeploy` и остальные проверки правил, промпта и разбора.
