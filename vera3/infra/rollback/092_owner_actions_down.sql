@@ -1,6 +1,6 @@
 -- 092 (откат): вернуть inbox_items_derive из 091 и удалить журнал действий владельца.
 -- Строки inbox_items не трогаются; их kind/reaction пересчитаются при следующей записи документа.
--- Накат: docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 < 092_owner_actions_down.sql
+-- Накат: docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 < infra/rollback/092_owner_actions_down.sql
 -- Затем: DELETE FROM schema_migrations WHERE version = '092_owner_actions';
 
 \set ON_ERROR_STOP on

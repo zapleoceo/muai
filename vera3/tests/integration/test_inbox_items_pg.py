@@ -18,9 +18,9 @@ from vera_shared.timeutil import utc_naive_now
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 
 
-def _sql(name: str) -> str:
+def _sql(name: str, folder: str = "infra/migrations") -> str:
     # psql-команды (\set) asyncpg не понимает; остальное — тот же файл, что катится на прод.
-    text = (MIGRATIONS / name).read_text(encoding="utf8")
+    text = (MIGRATIONS.parents[1] / folder / name).read_text(encoding="utf8")
     return "\n".join(line for line in text.splitlines() if not line.startswith("\\"))
 
 
@@ -201,12 +201,12 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
         await put(str(e1), marked.replace("login_new_device", "again"))
         assert await state(str(e1)) == ("security", "expected", action)
 
-        await conn.execute(_sql("092_owner_actions_down.sql"))
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
         assert await conn.fetchval(derive) == before
         assert await conn.fetchval("SELECT to_regclass('public.owner_actions')") is None
         await put(str(e2), marked.replace("login_new_device", "x"))
         assert await state(str(e2)) == ("message", "no_action", None)
-        await conn.execute(_sql("092_owner_actions_down.sql"))      # повтор отката безопасен
+        await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))      # повтор отката безопасен
         await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
     finally:
         await conn.close()
