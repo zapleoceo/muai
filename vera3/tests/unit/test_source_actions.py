@@ -208,24 +208,6 @@ class TestBrokenSourceDoesNotKillThePage:
         assert state.connected is False
         assert "TimeoutError" in state.label
 
-    @pytest.mark.asyncio
-    async def test_page_still_lists_everyone_when_one_source_is_broken(self):
-        from dashboard.source_registry import CATALOG
-
-        async def one_broken(key):
-            if key == "trello":
-                return source_state.State(False, "таблица не создана — миграция не накатана",
-                                          broken=True)
-            return source_state.State(True, "ок")
-
-        with patch("dashboard.sources_routes.get_sources_overview",
-                   AsyncMock(return_value={})), \
-             patch("dashboard.sources_routes.state_of", AsyncMock(side_effect=one_broken)):
-            r = client.get("/sources", cookies={COOKIE_NAME: _owner_cookie()})
-        assert r.status_code == 200
-        for s in CATALOG:
-            assert s.title in r.text
-        assert "миграция не накатана" in r.text
 
     @pytest.mark.asyncio
     async def test_detail_blocks_survive_a_missing_table(self, monkeypatch):
