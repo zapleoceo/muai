@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_console_browser as browser
+from playwright.async_api import expect
+from test_console_live_state_browser import STREAM
 
 served = browser.served
 chromium = browser.chromium
@@ -92,7 +94,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await view.get_by_text("Правила диспетчера", exact=True).click()
     box = view.get_by_label("Правила диспетчера")
     await box.wait_for()
-    await page.wait_for_function("document.querySelector('.inbox-rules textarea').value === 'Рассылки в шум'")
+    await expect(box).to_have_value("Рассылки в шум")
     await box.fill("Рассылки в шум; банк важно")
     await view.get_by_role("button", name="Сохранить правила").click()
     await view.get_by_text("Сохранено").wait_for()
@@ -147,6 +149,7 @@ async def test_i2_refresh_keeps_filter_focus_and_scroll(served, chromium):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
+    await context.add_init_script(STREAM)
     rows = [row(str(n), "needs_owner", True) for n in range(1, 41)]
 
     async def inbox(route):
@@ -162,6 +165,7 @@ async def test_i2_refresh_keeps_filter_focus_and_scroll(served, chromium):
     await page.goto(f"{served}/console/#inbox")
     view = browser.view(page, "inbox")
     await view.get_by_role("button", name="Лента", exact=True).click()
+    await page.evaluate("emit('hello', 1)")
     await view.get_by_role("button", name="Ждёт меня").click()
     await view.locator('[data-id="40"]').wait_for()
     search = view.get_by_role("searchbox")
@@ -172,7 +176,7 @@ async def test_i2_refresh_keeps_filter_focus_and_scroll(served, chromium):
     assert before > 0
     await search.evaluate("el => el.focus({preventScroll:true})")
     async with page.expect_response(re.compile(r"/api/inbox")):
-        await page.get_by_role("button", name="Обновить раздел").click()
+        await page.evaluate("emit('change', 2)")
     assert await search.input_value() == "письмо"
     assert await search.evaluate("el => el === document.activeElement")
     assert await view.get_by_role("button", name="Ждёт меня").get_attribute("aria-pressed") == "true"
