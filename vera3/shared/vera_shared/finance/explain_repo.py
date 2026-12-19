@@ -6,12 +6,14 @@ import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain
 from vera_shared.finance.scope import POSTING_KINDS
+from vera_shared.timeutil import utc_naive_now
 
 LOOKBACK_LIMIT = 500
 RefsProvider = Callable[[], Awaitable[set[str]]]
@@ -84,7 +86,7 @@ async def visible_explanations(tx_ids: list[int], refs: set[str]) -> dict[int, d
                       "linked_tx_id": r.linked_tx_id if r.linked_tx_id in inside else None} for r in rows}
 
 
-async def _save(tx_id: int, found: Explained, refs: set[str]) -> bool:
+async def _save(tx_id: int, found: Explained, refs: set[str], run_id: str | None = None) -> bool:
     """Первое объяснение остаётся: повтор прохода ничего не меняет. True — запись создана.
 
     Контур проверяется в самой вставке (INSERT … SELECT): если счёт операции или связанной операции уже вне
@@ -93,8 +95,8 @@ async def _save(tx_id: int, found: Explained, refs: set[str]) -> bool:
     if not refs:
         return False
     stmt = text(
-        "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id)"
-        " SELECT t.id, 'explained', :e, :by, :r, :c, :l FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+        "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence, linked_tx_id, run_id)"
+        " SELECT t.id, 'explained', :e, :by, :r, :c, :l, :run FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
         " WHERE t.id = :t AND a.provider_ref IN :refs"
         " AND (CAST(:l AS BIGINT) IS NULL OR EXISTS (SELECT 1 FROM fin_transactions lt JOIN fin_accounts la"
         " ON la.id = lt.account_id WHERE lt.id = :l AND la.provider_ref IN :refs))"
@@ -102,20 +104,22 @@ async def _save(tx_id: int, found: Explained, refs: set[str]) -> bool:
     ).bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
         result = await s.execute(stmt, {"t": tx_id, "e": found.explanation, "by": found.explained_by, "r": found.rule,
-                                        "c": found.confidence, "l": found.linked_tx_id, "refs": sorted(refs)})
+                                        "c": found.confidence, "l": found.linked_tx_id, "run": run_id, "refs": sorted(refs)})
         await s.commit()
     return bool(result.rowcount)
 
 
-async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset()) -> int:
+async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset(),
+                    run_id: str | None = None) -> int:
     """Правила по ещё не объяснённым проводкам личного контура. Возвращает число новых объяснений.
 
-    `refs` — функция, отдающая текущий контур (`dashboard…finance.scope.confirmed_refs`): читается в начале и
+    `run_id` — метка прохода (по умолчанию новая): `rollback(run_id)` убирает только его строки. `refs` — функция, отдающая текущий контур (`dashboard…finance.scope.confirmed_refs`): читается в начале и
     заново перед каждой записью. `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
     объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
+    run_id = run_id or uuid4().hex
     start = await refs()
     if not start:
         return 0
@@ -137,14 +141,32 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     created = 0
     for row in todo:
         found = explain(_tx(row), others, owner_rules, confirmed)
-        if found and await _save(row.id, found, await refs()):  # контур перечитывается перед каждой записью
+        if found and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
             created += 1
     return created
 
 
-async def rollback() -> int:
-    """Откат F5: убирает только объяснения; правила владельца и fin_* остаются."""
+async def owner_edit(tx_id: int, explanation: str) -> None:
+    """Ручное объяснение владельца: заменяет автоматическое и больше не откатывается откатом прохода."""
     async with get_session() as s:
-        result = await s.execute(text("DELETE FROM fin_explanations"))
+        await s.execute(text(
+            "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, confidence, edited_by_owner)"
+            " VALUES (:t, 'explained', :e, 'owner', 1, true)"
+            " ON CONFLICT (tx_id) DO UPDATE SET status = 'explained', explanation = EXCLUDED.explanation,"
+            " explained_by = 'owner', rule = NULL, confidence = 1, run_id = NULL, edited_by_owner = true,"
+            " explained_at = :at"), {"t": tx_id, "e": explanation, "at": utc_naive_now()})
+        await s.commit()
+
+
+async def rollback(run_id: str) -> int:
+    """Откат прохода: убирает только строки этого `run_id`, которые владелец не правил руками.
+
+    Правила владельца, ручные объяснения, строки других проходов и `fin_*` остаются.
+    """
+    if not run_id:
+        raise ValueError("run_id обязателен: откат всех объяснений не поддерживается")
+    async with get_session() as s:
+        result = await s.execute(text("DELETE FROM fin_explanations WHERE run_id = :r AND NOT edited_by_owner"),
+                                 {"r": run_id})
         await s.commit()
     return result.rowcount or 0

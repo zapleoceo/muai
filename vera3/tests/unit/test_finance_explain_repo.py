@@ -13,7 +13,7 @@ DDL = (
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
     " amount NUMERIC, currency TEXT, counterparty_raw TEXT, description TEXT)",
     "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT NOT NULL, explanation TEXT,"
-    " explained_by TEXT NOT NULL, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+    " explained_by TEXT NOT NULL, rule TEXT, confidence REAL, linked_tx_id INTEGER, run_id TEXT, edited_by_owner BOOLEAN NOT NULL DEFAULT 0, explained_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
     "CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, explanation TEXT NOT NULL,"
     " direction TEXT, currency TEXT, archived BOOLEAN NOT NULL DEFAULT 0)",
 )
@@ -89,9 +89,9 @@ async def test_repeat_is_idempotent_and_first_explanation_stays(sqlite_db):
 async def test_fin_transactions_untouched_and_rollback_exact(sqlite_db):
     await _seed(sqlite_db, ROWS)
     rule = await explain_repo.add_rule("silpo", "Продукты")
-    await explain_repo.run_rules(fixed(REFS), confirmed=PAIR)
+    await explain_repo.run_rules(fixed(REFS), confirmed=PAIR, run_id="r1")
     txs = await _count(sqlite_db, "fin_transactions")
-    assert await explain_repo.rollback() == 3
+    assert await explain_repo.rollback("r1") == 3
     assert await _count(sqlite_db, "fin_explanations") == 0
     assert await _count(sqlite_db, "fin_transactions") == txs and [r.id for r in await explain_repo.rules()] == [rule]
 
@@ -149,3 +149,17 @@ async def test_save_itself_rejects_out_of_scope_even_with_stale_refs(sqlite_db):
     assert await explain_repo._save(1, found, set()) is False
     assert await explain_repo._save(1, Explained("x", "rule", 0.9, "r", 2), {"mono:k1"}) is False  # связанная вне контура
     assert await explain_repo._save(1, found, REFS) is True
+
+
+async def test_rollback_takes_only_its_run_and_keeps_owner_edits(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    await explain_repo.add_rule("silpo", "Продукты")
+    assert await explain_repo.run_rules(fixed(REFS), confirmed=frozenset(), run_id="r1") == 1  # tx 4
+    assert await explain_repo.run_rules(fixed(REFS), confirmed=PAIR, run_id="r2") == 2  # tx 1, 2
+    await explain_repo.owner_edit(1, "Мой перевод на Bybit")  # владелец поправил руками строку прохода r2
+    assert await explain_repo.rollback("r2") == 1  # только tx 2: ручная правка осталась
+    assert (await explain_repo.explanation_of(1))["explanation"] == "Мой перевод на Bybit"
+    assert await explain_repo.explanation_of(2) is None and await explain_repo.explanation_of(4) is not None  # r1 цел
+    assert await explain_repo.rollback("r2") == 0  # повтор ничего не трогает
+    with pytest.raises(ValueError, match="run_id"):
+        await explain_repo.rollback("")

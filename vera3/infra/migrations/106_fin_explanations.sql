@@ -15,10 +15,13 @@ CREATE TABLE IF NOT EXISTS fin_explanations (
     rule          VARCHAR(64),                      -- own_transfer | owner_rule:<id> | …
     confidence    REAL,
     linked_tx_id  BIGINT,                           -- вторая половина перевода между своими счетами
+    run_id        VARCHAR(36),                      -- проход, создавший строку: откат берёт только его строки
+    edited_by_owner BOOLEAN    NOT NULL DEFAULT false,  -- владелец правил руками: откат прохода такую строку не трогает
     explained_at  TIMESTAMP    NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
     CONSTRAINT ck_fin_explanations_status CHECK (status IN ('explained', 'unknown', 'needs_owner'))
 );
 CREATE INDEX IF NOT EXISTS ix_fin_explanations_status ON fin_explanations (status, explained_at DESC);
+CREATE INDEX IF NOT EXISTS ix_fin_explanations_run ON fin_explanations (run_id) WHERE run_id IS NOT NULL;
 
 -- Ответ владельца на разбор «неизвестной» становится правилом для похожих операций.
 CREATE TABLE IF NOT EXISTS fin_explain_rules (
