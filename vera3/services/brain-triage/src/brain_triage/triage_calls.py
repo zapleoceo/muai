@@ -14,6 +14,7 @@ from typing import Any
 from vera_shared.db.models import EventRow
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.llm.client import chat_async, embed
+from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.timeutil import utc_naive_now
 
@@ -71,6 +72,7 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],
         capability=await resolve_triage_capability() or "chat:fast",
+        queue=TRIAGE_QUEUE,
         response_format=TRIAGE_JSON_SCHEMA,
         max_tokens=1500,
         temperature=0.3,
@@ -108,6 +110,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],
         capability=await resolve_triage_capability() or "chat:fast",
+        queue=TRIAGE_QUEUE,
         response_format=TRIAGE_BATCH_JSON_SCHEMA,
         max_tokens=350 * len(rows) + 500,
         temperature=0.3,

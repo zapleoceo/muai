@@ -321,3 +321,18 @@ ssh hetzner-root "docker exec vera3-postgres psql -U vera -d vera -c \"
   FROM usage_log WHERE created_at > now() - interval '1 hour'
   GROUP BY 1,2 ORDER BY 3 DESC\""
 ```
+
+## Agent route queues (Office redesign B3, 2026-12-19)
+
+Triage, media vision and the Claude-session parser call the broker with
+`queue=` (`vera_shared/llm/queue_route.py`: `agent.triage`,
+`agent.media-vision`, `agent.session-parser`; the merge phase uses the system
+queue `chat-smart`). Each call falls back to its old `capability=` when the
+broker answers 404 (no such queue) or 503 (`ROUTE_QUEUES_ENABLED` off); the
+absence is remembered for 60 s. Any other error is not retried on another
+route, so no job is submitted twice. `AGENT_QUEUES=off` in the service env
+forces the capability route everywhere (exact rollback, no deploy of code).
+With no queues defined on the broker nothing changes. A queue is defined in
+the broker (`/management/queues`, part B2), not here; a non-system queue has at
+most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
+`chat:fast` — measure before activating.
