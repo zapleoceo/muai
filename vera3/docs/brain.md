@@ -1094,6 +1094,53 @@ staging». В `_TRIAGE_RULES` (brain-triage) одно предложение: `s
 `/search` с `use_agent=false`, фикстуры uk/ru/en, «варианты, решение за X», «MR on staging» и
 контрольный merged+deployed случай; проверка по разделам «Что сделано» / «Открыто».
 
+### Бенчмарк памяти «агент без контекста» (`scripts/bench_memory`, 13.12.2026)
+
+Первый прогон (ревью памяти 12.12.2026) был ручным: 13 задач из 16, ~26 вопросов, лимит
+вызовов. Скрипт прогоняет **весь** тест-набор и оценивает каждый ответ. Только чтение.
+
+- **Вход** — markdown со строками `N. [event_id | source/category] вопрос`
+  (`testset.parse_testset`). `event_id` — эталон: агенту не показывается, его текст
+  получает только оценщик. Файл содержит деловые данные владельца и **в git не кладётся**:
+  путь передаётся аргументом. JSONL результатов (там ответы) — тоже вне репозитория.
+- **Агент** — `claude-haiku-5-5`, системный промпт одной фразой «ответь по этой памяти,
+  ссылайся на id событий», инструменты — только чтение памяти: `search`, `get_event`,
+  `entity_find`, `entity_context`, `recent_events`, `timeline`, `graph_neighbours`,
+  `event_participants`, `co_occurrence` (`--tools` меняет набор; `sql_query` не входит —
+  это лазейка мимо поиска, а меряем поиск). Не больше `--max-tool-rounds` (10) раундов,
+  потом последний вызов с `tool_choice: none` и просьбой ответить по найденному
+  (`hit_limit` в строке). Выдача инструмента обрезается до `--max-tool-chars` (12 000).
+- **Инструменты** — по внешнему MCP `https://dima.veranda.my/mcp` с bearer-токеном
+  (`mcp_http.McpSession`, Streamable HTTP), как у любого внешнего агента: меряется то, что
+  видит клиент, включая nginx/Cloudflare. 429/502/503/504 и обрыв — повтор через
+  `vera_shared.backoff.exp_backoff` (5 попыток).
+- **Оценщик** — тот же Haiku, на входе вопрос, ответ и текст эталона (`get_event`), выход —
+  JSON по схеме (`output_config.format`) `{label, reason}`; метки CLOSED / PARTIAL /
+  NOT_FOUND / WRONG как в ревью 12.12. Вне LLM считаются `gold_seen` (id эталона был в
+  выдаче инструментов) и `gold_cited` (агент его назвал).
+- **Почему не брокер.** Брокер отдаёт только текстовый chat без `tool_use`, а бенчмарк
+  меряет агента с настоящими вызовами инструментов. Поэтому Anthropic SDK напрямую, ключ —
+  `ANTHROPIC_API_KEY` из окружения (у Веры своих ключей нет, см. `llm-broker.md`). SDK сам
+  повторяет 429 с учётом `retry-after` (`max_retries=8`).
+- **Выход** — строка JSONL на вопрос (ответ, метка, причина, задержка, вызовы с аргументами
+  и мс, токены, цена) и `<out>.summary.json`: метки числом и %, разбивка по
+  source/category, p50/p95 задержки агента, вызовы на вопрос и по инструментам, токены и
+  цена (`pricing.call_cost_usd`, тариф Haiku 5.5 с порогом 100K промпта). Повторный
+  запуск с тем же `--out` пропускает оценённые номера; упавший вопрос строки не пишет и
+  переспрашивается; `--summary-only` пересчитывает сводку.
+
+```bash
+pip install anthropic httpx
+export ANTHROPIC_API_KEY=… VERA_MCP_TOKEN=…        # VERA_MCP_URL — по умолчанию прод
+PYTHONPATH=vera3/shared:vera3/scripts python -m bench_memory.run \
+    ~/vera-bench/vera-memory-testset-20261212.md --out ~/vera-bench/run-YYYYMMDD.jsonl \
+    --concurrency 3                                  # --only 1,2 / --limit 2 — частичный
+```
+
+Оценка полного прогона (48 вопросов): ~$0,3–1 и 10–25 минут при `--concurrency 3`
+(в основном — ожидание `search`). Тесты: `test_bench_memory_parse.py`,
+`test_bench_memory_agent.py` (LLM и HTTP подставные).
+
 ### Fresh events before embedding
 
 For an unscoped query with a query vector but no usable text terms, the
