@@ -70,16 +70,20 @@ BEGIN
             ALTER TABLE owner_actions RENAME TO owner_actions_092_saved;
             ALTER INDEX IF EXISTS ix_owner_actions_match RENAME TO ix_owner_actions_092_saved;
         ELSE
-            -- Строки с новыми id переносятся как есть; строка, чей id уже занят в сохранённой таблице,
-            -- получает новый id (живая запись не теряется).
-            INSERT INTO owner_actions_092_saved (id, at, system, account, action, params, source,
-                                                 recorded_by, confirmed, used_event_id)
-                SELECT id, at, system, account, action, params, source, recorded_by, confirmed, used_event_id
-                FROM owner_actions WHERE id NOT IN (SELECT id FROM owner_actions_092_saved);
+            -- Нумерация сохранённой таблицы (старая последовательность) уходит за максимум обеих таблиц.
+            PERFORM setval(pg_get_serial_sequence('owner_actions_092_saved', 'id'),
+                           GREATEST((SELECT max(id) FROM owner_actions_092_saved),
+                                    (SELECT max(id) FROM owner_actions), 1));
+            -- Строка, чей id уже занят в сохранённой таблице, получает новый id: живая запись не теряется.
             INSERT INTO owner_actions_092_saved (at, system, account, action, params, source,
                                                  recorded_by, confirmed, used_event_id)
                 SELECT at, system, account, action, params, source, recorded_by, confirmed, used_event_id
                 FROM owner_actions WHERE id IN (SELECT id FROM owner_actions_092_saved);
+            -- Остальные строки переносятся с прежними id.
+            INSERT INTO owner_actions_092_saved (id, at, system, account, action, params, source,
+                                                 recorded_by, confirmed, used_event_id)
+                SELECT id, at, system, account, action, params, source, recorded_by, confirmed, used_event_id
+                FROM owner_actions WHERE id NOT IN (SELECT id FROM owner_actions_092_saved);
             DROP TABLE owner_actions;
         END IF;
     END IF;
