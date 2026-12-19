@@ -1,5 +1,5 @@
 /** «Согласования»: разрушительные правки агентов и факты агента поиска ждут решения владельца. */
-import { api, box, button, h, stamp, sub, toast } from "../../studio/ui.js";
+import { api, box, button, h, stamp, sub, toast } from "../kit.js";
 
 function previewText(item) {
   const p = item.preview ?? {};

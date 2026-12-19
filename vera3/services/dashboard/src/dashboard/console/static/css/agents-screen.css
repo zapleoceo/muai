@@ -1,0 +1,14 @@
+/* Экран «Агенты» (A3). Оформление минимальное: тему ведёт DOT. */
+.ag-screen { display:grid; gap:14px; overflow-wrap:anywhere }
+.ag-counters { display:flex; flex-wrap:wrap; gap:14px; margin:0 }
+.ag-count strong { font-size:19px; font-variant-numeric:tabular-nums }
+.ag-state[data-alive=true] { color:var(--ok, inherit) }
+.ag-state[data-alive=false] { color:var(--bad, inherit); font-weight:600 }
+.ag-facts { display:grid; grid-template-columns:max-content 1fr; gap:4px 12px; margin:0 }
+.ag-facts dd { margin:0 }
+.ag-window { display:grid; grid-template-columns:minmax(0,9em) minmax(0,1fr) auto; gap:8px; align-items:center }
+.ag-window progress { width:100% }
+.ag-window[data-mismatch="1"] small { color:var(--bad, inherit) }
+.ag-session { display:grid; gap:2px; padding:6px 0; border-top:1px solid var(--line) }
+.ag-session[data-alive=false], .ag-session[data-stale="1"] { opacity:.6 }
+.ag-incomplete { color:var(--bad, inherit) }

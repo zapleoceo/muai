@@ -2,7 +2,7 @@
  * (закрыть, свернуть, развернуть) и боковой панелью разделов. От 851 px окно двигается за
  * заголовок и тянется за угол, место помнит браузер; уже — окно во весь стол, разделы строкой.
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
-import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../../studio/ui.js";
+import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../kit.js";
 import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";

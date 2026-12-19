@@ -13,7 +13,7 @@ TARGET_S = 15
 TARGET_PCT = 90
 
 
-def _percentile(ordered: list[float], pct: int) -> float | None:
+def percentile(ordered: list[float], pct: int) -> float | None:
     """Nearest-rank: без интерполяции, значение всегда из выборки."""
     if not ordered:
         return None
@@ -31,7 +31,7 @@ def summarize(pairs: list[tuple[datetime, datetime | None]], now: datetime,
         window_days=window_days, target_s=TARGET_S, target_pct=TARGET_PCT,
         measured="first_claim", total=len(due), claimed=len(waits), within=within,
         share_pct=round(100 * within / len(due), 1) if due else None,
-        median_s=_percentile(waits, 50), p95_s=_percentile(waits, 95))
+        median_s=percentile(waits, 50), p95_s=percentile(waits, 95))
 
 
 async def sla_view(window_days: int) -> SlaView:

@@ -37,7 +37,10 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         await history.get_by_text("Уточнить:", exact=False).wait_for()
         assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")
-        filters = await view.get_by_label("Направление", exact=True).bounding_box()
+        # График остатков стоит выше фильтров: на низком окне до них доходят прокруткой окна.
+        direction = view.get_by_label("Направление", exact=True)
+        await direction.scroll_into_view_if_needed()
+        filters = await direction.bounding_box()
         window = await browser.window(page, "finance").bounding_box()
         assert filters and window and filters["y"] + filters["height"] <= window["y"] + window["height"]
         await browser.shot(page, f"synthetic-finance-history-{width}")

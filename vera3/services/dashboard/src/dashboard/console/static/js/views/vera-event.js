@@ -1,5 +1,5 @@
 /** Окно события: заголовки, текст и дословная стенограмма. Секреты скрывает сервер. */
-import { api, box, button, h, modal, stamp, sub } from "../../studio/ui.js";
+import { api, box, button, h, modal, stamp, sub } from "../kit.js";
 
 const HEADER_NAMES = { From: "От", Author: "Автор", To: "Кому", Cc: "Копия", Subject: "Тема", Chat: "Чат",
   Where: "Где", Direction: "Направление" };

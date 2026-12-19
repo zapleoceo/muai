@@ -1,5 +1,5 @@
 /** «События»: всё, что Вера приняла, с фильтрами по источнику, состоянию и тексту. */
-import { api, box, button, h, sub, stamp } from "../../studio/ui.js";
+import { api, box, button, h, sub, stamp } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 
 export function eventsView(root, { open } = {}) {
