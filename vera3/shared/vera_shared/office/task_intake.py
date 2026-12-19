@@ -11,11 +11,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import auto_pickup
 from vera_shared.office.intake_create import create_task
 
 #: Первичный разбор: общий выбор исполнителя (T1 §6.3) подхватывает карточку отсюда.
-TRIAGE = "Acer_Dispatcher"
+TRIAGE = DISPATCHER
 MANUAL = "Автоподбор внешних задач отключён, требуется разбор диспетчером"
 ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 
