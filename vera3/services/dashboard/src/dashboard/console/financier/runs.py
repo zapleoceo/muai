@@ -5,36 +5,13 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import (
-    BigInteger,
-    Column,
-    DateTime,
-    Integer,
-    MetaData,
-    String,
-    Table,
-    insert,
-    select,
-)
+from sqlalchemy import insert, select
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import JsonType
 
 from dashboard.console.financier.deps import Unavailable, has_table
+from dashboard.console.financier.tables import runs_table
 
 log = logging.getLogger(__name__)
-
-metadata = MetaData()
-runs_table = Table(
-    "financier_runs", metadata,
-    Column("id", BigInteger().with_variant(Integer(), "sqlite"), primary_key=True, autoincrement=True),
-    Column("kind", String(16), nullable=False),
-    Column("started_at", DateTime, nullable=False),
-    Column("finished_at", DateTime, nullable=False),
-    Column("status", String(16), nullable=False),
-    Column("summary", JsonType, nullable=False),
-    Column("model", String(120)),
-    Column("error_kind", String(64)),
-)
 
 
 async def record(kind: str, started_at: datetime, finished_at: datetime, status: str,
@@ -62,9 +39,9 @@ async def recent(kind: str | None = None, limit: int = 10) -> list[dict[str, Any
         return [dict(r) for r in (await s.execute(query)).mappings()]
 
 
-async def daily_cursor() -> int:
-    """Последняя разобранная операция: курсор из итога прошлого дневного разбора."""
-    last = await recent("daily", 20)
+async def last_value(kind: str, key: str) -> int:
+    """Курсор из итога последнего прогона, где он есть (прогон с ошибкой курсора не несёт)."""
+    last = await recent(kind, 20)
     if isinstance(last, Unavailable):
         return 0
-    return next((int(r["summary"]["cursor"]) for r in last if (r["summary"] or {}).get("cursor")), 0)
+    return next((int(r["summary"][key]) for r in last if (r["summary"] or {}).get(key)), 0)
