@@ -182,6 +182,11 @@ def test_ttl_cache_expires_and_evicts():
     assert cache.get("b") is None
 
 
+def _empty(eid: int) -> ec.EventContext:
+    return ec.EventContext(event_id=eid, source="whatsapp", thread=[], author=None,
+                           related=[], open_tasks=[], degraded=False)
+
+
 async def test_compute_gets_only_the_remaining_budget(sqlite_db, monkeypatch):
     import asyncio
     monkeypatch.setenv("CONTEXT_CACHE", "on")
@@ -195,14 +200,52 @@ async def test_compute_gets_only_the_remaining_budget(sqlite_db, monkeypatch):
 
     async def spy(q):
         seen.append(q.budget_ms)
-        return ec.EventContext(event_id=3, source="whatsapp", thread=[], author=None,
-                               related=[], open_tasks=[], degraded=False)
+        return _empty(q.event_id)
     monkeypatch.setattr(cached, "_event_key", slow_key)
     monkeypatch.setattr(cached, "event_context", spy)
     await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=1500))
-    assert 100 <= seen[0] <= 1310
-    await cached.cached_event_context(EventContextQuery(event_id=4, budget_ms=100))
-    assert seen[1] == cached.MIN_BUDGET_MS
+    assert len(seen) == 1 and seen[0] <= 1300
+
+
+async def test_exhausted_budget_returns_degraded_without_new_call(sqlite_db, monkeypatch):
+    monkeypatch.setenv("CONTEXT_CACHE", "on")
+    clock = [0.0]
+    monkeypatch.setattr("brain_search.context.deadline.monotonic", lambda: clock[0])
+    computed = AsyncMock(side_effect=lambda q: _empty(q.event_id))
+    tx = AsyncMock()
+
+    async def slow_key(_q):
+        clock[0] += 0.26  # 260 из 300 мс ушли на ключ: на расчёт меньше MIN_STATEMENT_MS
+        return ("k",)
+    monkeypatch.setattr(cached, "_event_key", slow_key)
+    monkeypatch.setattr(cached, "_tx_key", slow_key)
+    monkeypatch.setattr(cached, "event_context", computed)
+    monkeypatch.setattr(cached, "transaction_context", tx)
+    got = await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=300))
+    assert got.degraded and got.event_id == 3 and got.thread == []
+    q = TransactionQuery(amount=Decimal("1"), currency="USD", at=T0, direction="in", budget_ms=300)
+    got_tx = await cached.cached_transaction_context(q)
+    assert got_tx.degraded and got_tx.candidates == []
+    assert computed.await_count == 0 and tx.await_count == 0, "ни одного нового вызова"
+
+
+async def test_hidden_check_after_hit_is_bounded_by_the_same_deadline(sqlite_db, monkeypatch):
+    import asyncio
+    monkeypatch.setenv("CONTEXT_CACHE", "on")
+    await add(event(3, 0))
+    computed = AsyncMock(side_effect=lambda q: _empty(q.event_id))
+    monkeypatch.setattr(cached, "event_context", computed)
+    await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=300))
+    assert computed.await_count == 1
+
+    async def stuck_hidden(_ids):
+        await asyncio.sleep(5)
+        return False
+    monkeypatch.setattr(cached, "_hidden", stuck_hidden)
+    started = asyncio.get_running_loop().time()
+    got = await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=300))
+    assert asyncio.get_running_loop().time() - started < 0.6, "проверка скрытых не выходит за бюджет"
+    assert got.degraded and computed.await_count == 1, "непроверенный кеш не отдаётся, расчёта нет"
 
 
 async def test_query_vector_cache_is_keyed_by_embedding_model(monkeypatch):

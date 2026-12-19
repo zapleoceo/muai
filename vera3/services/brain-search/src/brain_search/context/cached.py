@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from time import monotonic
 
 from vera_shared.db.engine import get_session
 
 from brain_search.context import event_repo as repo
 from brain_search.context.cache import CONTEXT_TTL_S, TtlCache, context_cache_on
-from brain_search.context.deadline import Deadline
+from brain_search.context.deadline import MIN_STATEMENT_MS, Deadline
 from brain_search.context.event_context import event_context
 from brain_search.context.models import (
     EventContext,
@@ -18,8 +17,6 @@ from brain_search.context.models import (
 )
 from brain_search.context.tx_context import transaction_context
 
-#: нижняя граница схемы запроса (`budget_ms ge=100`): меньше остаток не бывает
-MIN_BUDGET_MS = 100
 #: на ключ кеша — не больше четверти бюджета ответа: опоздали — считаем без кеша
 _KEY_SHARE = 4
 _events: TtlCache[EventContext] = TtlCache(CONTEXT_TTL_S, 512)
@@ -50,14 +47,24 @@ async def _hidden(ids: list[int]) -> bool:
 
 async def _through(budget_ms: int, key_of: Callable[[], Awaitable[tuple | None]],
                    cache: TtlCache, ids_of: Callable[[object], list[int]],
-                   compute: Callable[[int], Awaitable[object]]) -> object:
-    """Ключ и проверка скрытых идут из того же бюджета: расчёт получает остаток, а не весь."""
-    started = monotonic()
+                   compute: Callable[[int], Awaitable[object]],
+                   exhausted: Callable[[], object]) -> object:
+    """Одна граница на всё: ключ, проверку скрытых после попадания и расчёт.
+
+    Ключ — не дольше четверти бюджета. Проверка скрытых идёт из общего остатка; не успела —
+    ответ из кеша не отдаётся. Если на расчёт осталось меньше `MIN_STATEMENT_MS` (запрос в базу
+    всё равно не успеет), расчёт не начинается: ответ сразу `degraded`. Расчёт получает ровно
+    остаток (`model_copy` не проверяет нижнюю границу схемы 100 мс — она для вызывающих).
+    """
+    total = Deadline(budget_ms)
     key = await Deadline(budget_ms // _KEY_SHARE).run("cache_key", key_of, None)
-    if key is not None and (got := cache.get(key)) is not None and not await _hidden(ids_of(got)):
+    got = cache.get(key) if key is not None else None
+    if got is not None and await total.run("hidden", lambda: _hidden(ids_of(got)), True) is False:
         return got
-    left = budget_ms - int((monotonic() - started) * 1000)
-    fresh = await compute(max(MIN_BUDGET_MS, left))
+    left = total.remaining_ms()
+    if left < MIN_STATEMENT_MS:
+        return exhausted()
+    fresh = await compute(left)
     if key is not None and not fresh.degraded:
         cache.put(key, fresh)
     return fresh
@@ -71,7 +78,10 @@ async def cached_event_context(q: EventContextQuery) -> EventContext:
     if not context_cache_on():
         return await event_context(q)
     return await _through(q.budget_ms, lambda: _event_key(q), _events, _event_ids,
-                          lambda ms: event_context(q.model_copy(update={"budget_ms": ms})))
+                          lambda ms: event_context(q.model_copy(update={"budget_ms": ms})),
+                          lambda: EventContext(event_id=q.event_id, source="", thread=[],
+                                               author=None, related=[], open_tasks=[],
+                                               degraded=True))
 
 
 async def cached_transaction_context(q: TransactionQuery) -> TransactionContext:
@@ -79,4 +89,5 @@ async def cached_transaction_context(q: TransactionQuery) -> TransactionContext:
         return await transaction_context(q)
     return await _through(q.budget_ms, lambda: _tx_key(q), _txs,
                           lambda ctx: [c.event_id for c in ctx.candidates],
-                          lambda ms: transaction_context(q.model_copy(update={"budget_ms": ms})))
+                          lambda ms: transaction_context(q.model_copy(update={"budget_ms": ms})),
+                          lambda: TransactionContext(candidates=[], degraded=True))
