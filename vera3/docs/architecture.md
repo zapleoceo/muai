@@ -99,9 +99,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 
 Функции этого слоя, чтобы не искать глазами: каталог — `resolve_source()` и
 `unlisted()` (источник без записи в каталоге всё равно показывается строкой);
-подключение Slack — `verify()`, затем `save_token()`; страница одного источника
-— `source_page()`; кнопки выбирает `actions()` по состоянию подключения, пилюлю — `connection_pill()`, «сколько молчит» форматирует `ago()` — минуты для двух
-месяцев тишины ничего не сообщают. На стороне ингестора токен достаёт `load_token()`, а
+подключение Slack — `verify()`, затем `save_token()`. На стороне ингестора токен достаёт `load_token()`, а
 `mark_ok()` / `mark_dead()` пишут в `SlackAuthRow`, живой он или отозван.
 | `gmail_accounts_repo.py` | `list_gmail_poll_status()` - email и `last_polled_at` Gmail-ящиков для фрагмента `/_progress` (SQL вынесен из `progress_routes.py`) |
 | `entities_routes.py` | Машинные адреса «Дублей»: `/entities/merge-email-dupes`, `/entities/merge-collisions` (заглушки), `/entities/roster-sync`. Экраны переехали в пульт (R3) |

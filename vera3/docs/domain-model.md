@@ -196,7 +196,7 @@ ORM-модели графа: `db/models_graph.py` — фасад, реэкспо
   (`EntityAvatarRow`: `entity_id` PK, `image` BYTEA, `mime`, `missing`,
   `fetched_at`). Kept out of the hot `entities` table. Written lazily+throttled
   by the ingestor-telegram avatar backfill; read by the dashboard
-  `/entities/{id}/avatar` route (`entity_avatar`), which falls back to an
+  console `vera_avatar` route, which falls back to an
   `initials_avatar_svg` when no photo is stored. Read/write primitives live in
   `vera_shared/graph/avatars.py` (`get_avatar`, `upsert_avatar`,
   `list_entities_needing_avatar`).

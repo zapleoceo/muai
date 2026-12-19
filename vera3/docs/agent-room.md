@@ -457,9 +457,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 Дашборд, только чтение, только владелец (`owner_or_redirect`; фрагмент — `owner_or_blank_401`).
 Слои: `tasks_repo` (SQL: `all_tasks`, `one_task`, `task_events`), `tasks_service` (`TaskItem`,
 `classify`, `split_tabs`, `load_tabs`, `load_detail`, `group_tasks`, `Group`, `Block`, `project_name`,
-`PERSONAL_PROJECTS`, `NO_PROJECT`, `WORK_BLOCK`, `PERSONAL_BLOCK`), `tasks_groups_view` (`grouped_rows`,
-`GROUP_CSS`), `tasks_view` (`tasks_body`, `tabs_nav`, `task_row`,
-`task_detail`), `tasks_routes` (`tasks_page`, `task_fragment`). Внимание считает
+`PERSONAL_PROJECTS`, `NO_PROJECT`, `WORK_BLOCK`, `PERSONAL_BLOCK`); HTML-страницы `/tasks` удалены (R3), данные читает пульт. Внимание считает
 `task_attention.attention_map` — тот же `attention`, что у MCP.
 В истории карточки у каждого события видно, кто и через что: `data.actor` (иначе `agent`)
 и канал `data.via` подписью из `VIA_LABELS` (`telegram` — «Telegram-бот», `dashboard` — «дашборд»),
@@ -517,7 +515,7 @@ refs=None)`, `room_task_answer_ack(task_id, fencing_token, qid, withdraw=False)`
 `room_task_questions(task_id)` — вопросы с историей ответов, только чтение.
 
 **Дашборд.** Карточка `/tasks/{room}/{task_id}` показывает вопросы с историей (`questions_block`);
-у `open`/`answered` — форма (`answer_url`) `POST /tasks/{room}/{task_id}/answer` (`task_answer`,
+у `open`/`answered` — форма (`answer_url`) `POST /console/api/tasks/{room}/{task_id}/answer` (старый `/tasks/.../answer` удалён в R3,
 поля `qid`, `text`; сервис `submit_answer`). Защита как у остальных правок владельца —
 `csrf.owner_post_gate`: не владелец — 401, чужой Origin или без `Sec-Fetch-Site: same-origin` — 403.
 После записи возвращается обновлённая карточка (htmx, `#task-detail`). `QuestionNotFound` → 404,
@@ -623,7 +621,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 - `POST /tasks/{room}/{task_id}/pause` и `.../resume` — за `owner_post_gate` (сессия владельца +
   same-origin, как у `/answer`); форма с обязательным `reason` (1..2000 символов, иначе 422).
-  Обработчики `task_pause`/`task_resume`. Аренда и fencing-токен не нужны. Коды: 404 задачи нет, 409 задача `done`/`cancelled`.
+  Адреса `/tasks/.../pause|resume` удалены в R3, то же делают `POST /console/api/tasks/{room}/{id}/actions/{pause|resume}`. Аренда и fencing-токен не нужны. Коды: 404 задачи нет, 409 задача `done`/`cancelled`.
 - `pause_by_owner` / `resume_by_owner` пишут существующие виды `paused`/`resumed` с
   `agent="owner"`, `text=reason`, `data={by:"owner", actor, reason, via:"dashboard"}`; `status`
   задачи не меняется. Повтор при уже стоящей (снятой) паузе владельца записи не делает.
@@ -714,10 +712,10 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 | Маршрут | Поля | Действие |
 |---|---|---|
-| `POST /tasks/{room}/{task_id}/wait/resolve` (`task_wait_resolve`) | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
-| `POST …/questions/{qid}/close` (`task_question_close`) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
-| `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
-| `POST …/start` (`task_start`) | `expected_fencing_token`, `status` keep/open, `clear_wait`, `auto_pickup` keep/on/off, `reason?` | `recovery.start`: снимает `recovery_hold`, меняет только отмеченное; события `start_approved` (+`wait_resolved` при `clear_wait` и наличии ожидания); `status=open` при вопросе `open`/`answered` — 422 `unresolved_question` (`UnresolvedQuestion`) |
+| `POST /tasks/{room}/{task_id}/wait/resolve` (удалён в R3, теперь `actions/wait_resolve`) | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
+| `POST …/questions/{qid}/close` (удалён в R3, теперь `close-question`) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
+| `POST …/recover` (удалён в R3) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
+| `POST …/start` (удалён в R3) | `expected_fencing_token`, `status` keep/open, `clear_wait`, `auto_pickup` keep/on/off, `reason?` | `recovery.start`: снимает `recovery_hold`, меняет только отмеченное; события `start_approved` (+`wait_resolved` при `clear_wait` и наличии ожидания); `status=open` при вопросе `open`/`answered` — 422 `unresolved_question` (`UnresolvedQuestion`) |
 
 Сервис дашборда (`tasks_service`): `owner_resolve_wait`, `owner_close_question`, `owner_recover`,
 `owner_start` — тонкие обёртки над функциями выше; `clear_all_wait` (`owner_block.py`) обнуляет
@@ -809,9 +807,7 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 `run_once` каждый раз пишет `watchdog_state('room', last_run_at, last_error)`
 (`write_state`, имя — `STATE_NAME`). Ошибка по задаче пишется в `last_error`, логируется
 на WARNING с идентификатором задачи, остальные задачи обрабатываются; сбой самой записи
-состояния (`save_state`) тоже пишется на WARNING и не обрывает цикл. Шапка `/tasks` показывает «сторож: N с назад»
-(`watchdog_badge`, `load_watchdog` в `dashboard/watchdog_view.py`); красным — если прошло
-больше `STALE_AFTER_S` (180 с, три интервала) или есть `last_error`.
+состояния (`save_state`) тоже пишется на WARNING и не обрывает цикл. Индикатор «сторож: N с назад» вместе со страницей `/tasks` удалён (R3); состояние сторожа читается из `watchdog_state`.
 
 Тесты: `tests/unit/test_room_watchdog.py`, `tests/integration/test_room_pg.py`.
 
