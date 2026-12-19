@@ -1,7 +1,7 @@
 """Паспорт v3 в сводке: самоотчёт сессии о модели, тарифе, аккаунте, железе и лимитах."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.db.models_office_registry import OfficeExecutorRow
@@ -24,9 +24,11 @@ def _at(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value)
+        at = datetime.fromisoformat(value)
     except ValueError:
         return None
+    # В БД и в сравнениях везде наивный UTC: смесь с aware роняла экран «Агенты».
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
 def _limits(raw: Any) -> list[LimitView] | None:

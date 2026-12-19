@@ -8,6 +8,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
 from dashboard.console.activity import ActivityView, activity_view
+from dashboard.console.agents_contracts import AgentsScreen
+from dashboard.console.agents_screen import agents_screen
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
@@ -96,6 +98,11 @@ async def get_sites(
         return await analytics.report(host, days)
     except AnalyticsError as e:
         raise HTTPException(502, str(e)) from e
+
+
+@api.get("/agents", response_model=AgentsScreen)
+async def get_agents() -> AgentsScreen:
+    return await agents_screen()
 
 
 @api.get("/overview", response_model=Overview)
