@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -44,6 +44,7 @@ def _item(row: Item) -> InboxItem:
         job_state=row.job_state,
         updated_at=row.updated_at,
         steps=list(row.steps or []),
+        tx_id=row.tx_id,
     )
 
 
@@ -57,6 +58,9 @@ async def admit(candidate: InboxCandidate) -> int:
         "received_at": candidate.received_at,
         "occurred_at": candidate.occurred_at,
         "thread_key": candidate.thread_key,
+        "kind": candidate.kind,
+        "summary": candidate.summary,
+        "tx_id": candidate.tx_id,
         "status": "new",
         "steps": [],
         "updated_at": utc_naive_now(),
@@ -87,9 +91,11 @@ async def get(source_kind: str, source_ref: str) -> InboxItem | None:
         return _item(row) if row else None
 
 
-async def recent(*, limit: int = 50, statuses: tuple[str, ...] = ()) -> list[InboxItem]:
+async def recent(*, limit: int = 50, statuses: tuple[str, ...] = (), kind: str | None = None) -> list[InboxItem]:
     """Первая страница ленты: новые входящие сверху."""
     stmt = select(Item)
+    if kind:
+        stmt = stmt.where(Item.source_kind == kind)
     if statuses:
         stmt = stmt.where(Item.status.in_(statuses))
     stmt = stmt.order_by(Item.received_at.desc().nulls_last(), Item.id.desc()).limit(limit)
@@ -144,3 +150,18 @@ async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -
         row.steps = [*(row.steps or []), entry][-STEP_LIMIT:]
         row.updated_at = now
         await s.commit()
+
+
+async def last_cursor(source_kind: str) -> int:
+    """Наибольший source_ref числового вида у источника: с него продолжается pull."""
+    async with get_session() as s:
+        refs = await s.scalars(select(Item.source_ref).where(Item.source_kind == source_kind))
+        return max((int(r) for r in refs if r.isdecimal()), default=0)
+
+
+async def forget_kind(source_kind: str) -> int:
+    """Откат источника: убирает только его строки; остальные входящие не затрагиваются."""
+    async with get_session() as s:
+        result = await s.execute(delete(Item).where(Item.source_kind == source_kind))
+        await s.commit()
+    return result.rowcount or 0

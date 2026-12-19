@@ -22,7 +22,7 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     wa: str | None = Query(None, pattern=whatsapp.SLOT),
                     since: str = Query("", max_length=64)) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
-    if (source and source not in NAMES) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
+    if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
     if wa and source != "whatsapp":
         raise HTTPException(422, "Выберите WhatsApp")
@@ -51,44 +51,3 @@ async def put_rules(body: dict) -> dict:
 async def create(event_id: int) -> dict:
     from dashboard.console.inbox.dispatch import enqueue
     return await enqueue(event_id)
-
-
-@router.get("/owner-actions")
-async def get_owner_actions(limit: int = Query(50, ge=1, le=200)) -> dict:
-    from vera_shared.inbox import owner_actions
-    return {"items": [{**a.__dict__, "at": a.at.isoformat()} for a in await owner_actions.recent(limit)]}
-
-
-@router.post("/owner-actions", dependencies=[Depends(actions.require_same_origin)])
-async def post_owner_action(body: dict) -> dict:
-    """Записать действие владельца (пульт; Дуэт и Dot пишут через vera_shared.inbox.owner_actions)."""
-    from vera_shared.inbox import owner_actions
-    fields = _action_fields(body)
-    made = await owner_actions.record(**fields, source="console", recorded_by="owner")
-    return {"id": made.id}
-
-
-@router.post("/items/{item_id}/expected", dependencies=[Depends(actions.require_same_origin)])
-async def mark_expected(item_id: int, body: dict) -> dict:
-    """«Это ожидаемо»: записать действие задним числом и закрыть уведомление."""
-    from vera_shared.inbox import owner_actions
-    try:
-        made = await owner_actions.mark_expected(item_id, **_action_fields(body), recorded_by="owner")
-    except LookupError:
-        raise HTTPException(404, "Нет такого входящего") from None
-    except owner_actions.NotSecurityAlert as exc:
-        raise HTTPException(409, str(exc)) from None
-    return {"owner_action_id": made.id}
-
-
-def _action_fields(body: dict) -> dict:
-    fields = {k: body.get(k) for k in ("system", "account", "action")}
-    params = body.get("params") or {}
-    if not all(isinstance(v, str) and 0 < len(v.strip()) <= 255 for v in fields.values()):
-        raise HTTPException(422, "Нужны system, account, action")
-    from vera_shared.inbox import owner_actions
-    try:
-        params = owner_actions.clean_params(params)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
-    return {**fields, "params": params}
