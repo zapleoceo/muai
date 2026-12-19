@@ -44,7 +44,9 @@ reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
 broker response (the subset of `tokens_in` read from / written to the provider's
 prompt cache, B1; missing, null or non-numeric → `0`, via `_count`). They are not written to Vera's
 `usage_log`; server agents read them per call for the H2 cache share
-(`cache_share`, [agent-runtime.md](agent-runtime.md)).
+(`cache_share`, [agent-runtime.md](agent-runtime.md)). `embed_via_broker` remembers the
+model of the last embedding answer in the process (`last_embed_model`); brain-search keys
+its query-vector cache by it.
 
 If broker returns non-2xx or network error → `BrokerCallFailed` →
 re-raised as `LLMCallFailed`. Caller decides:
