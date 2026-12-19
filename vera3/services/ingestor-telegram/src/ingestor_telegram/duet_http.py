@@ -29,6 +29,9 @@ Operation = Literal["chats", "history", "search", "prepare", "status"]
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
+_NEXT = "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."
+
+
 class _Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -97,7 +100,7 @@ async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
     if isinstance(args, _Prepare):
         return await telegram.preview(client, args.chat_id)
     if isinstance(args, _Status):
-        return await _status(args.pending_id)
+        return await _status(args.pending_id, grant)
     raise ValueError("unknown operation")
 
 
@@ -109,9 +112,13 @@ def _view(item: pending.Pending) -> dict[str, Any]:
             "expires_at": item.expires_at.isoformat() + "Z", "message_id": item.message_id}
 
 
-async def _status(pending_id: str) -> dict[str, Any]:
+async def _status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
     item = await pending.get(pending_id)
     if item is None or item.client_id != duet.pinned_client():
+        raise usage.Denied(404, "pending_not_found")
+    # A hub send is visible only to the hub agent that prepared it, and never to the OAuth connector.
+    via_hub = item.grant_family.startswith(duet.HUB_FAMILY) or grant.family_id.startswith(duet.HUB_FAMILY)
+    if via_hub and item.grant_family != grant.family_id:
         raise usage.Denied(404, "pending_not_found")
     return _view(item)
 
@@ -126,7 +133,25 @@ async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[
     except pending.RequestIdReused:
         raise usage.Denied(409, "request_id_reused") from None
     return {**_view(item), "preview": {**preview, "reply_to": args.reply_to, "text": args.text},
-            "next": "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."}
+            "next": _NEXT}
+
+
+async def _replayed(args: _Prepare, family: str) -> dict[str, Any] | None:
+    """The first answer to this request_id, found before any quota is spent."""
+    if args.request_id is None:
+        return None
+    try:
+        item = await pending.get(pending.prepare_key(family, args.request_id))
+        if item is None:
+            return None
+        pending.same_request(item, args.chat_id, args.reply_to, args.text)
+    except pending.SecretMissing:
+        raise usage.Denied(503, "owner_approval_unconfigured") from None
+    except pending.RequestIdReused:
+        raise usage.Denied(409, "request_id_reused") from None
+    preview = {"chat_id": item.chat_id, "chat_title": item.chat_title, "reply_to": item.reply_to,
+               "text": args.text}
+    return {**_view(item), "preview": preview, "next": _NEXT}
 
 
 class _Voided(usage.Denied):
@@ -205,6 +230,8 @@ def router(client: TelegramClient) -> APIRouter:
             if isinstance(args, _Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
                 # Hub sends must carry a request_id; the OAuth connector never has one.
                 raise usage.Denied(422, "invalid_arguments")
+            if isinstance(args, _Prepare) and (seen := await _replayed(args, initial.family_id)):
+                return seen  # a retry costs no quota and never touches Telegram
             audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None))
             try:
                 async with asyncio.timeout(25):

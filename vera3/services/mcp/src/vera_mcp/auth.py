@@ -289,16 +289,23 @@ class BearerAuthMiddleware:
                                headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
             return
         agent = delegated_client(service, headers).removeprefix("hub/")
-        if agent == service or agent not in duet.HUB_AGENTS:
-            await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
-            return
-        async with get_session() as db:
-            allowed = await hub_agent_may(db, agent)
-        if not allowed:
-            await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
-            return
+        if agent == service:
+            # The hub names an agent only on tools/call. initialize, notifications/initialized and
+            # the catalog's tools/list come without one: they only open a session and list the
+            # five tools. A call without an agent is refused in telegram_hub_tools._call.
+            scope = {**scope, CLIENT_SCOPE_KEY: service}
+        else:
+            if agent not in duet.HUB_AGENTS:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            async with get_session() as db:
+                allowed = await hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
-                        CLIENT_SCOPE_KEY: f"hub/{agent}", REALM_SCOPE_KEY: duet.HUB_REALM}, receive, send)
+                        REALM_SCOPE_KEY: duet.HUB_REALM}, receive, send)
 
     async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
         """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.

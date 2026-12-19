@@ -18,10 +18,10 @@ from test_telegram_duet_userbot import CHAT, TEXT, TelegramDouble
 from test_telegram_duet_userbot import SECRET as APPROVAL
 from vera_mcp import telegram_hub_tools
 from vera_shared import telegram_duet as duet
-from vera_shared.db import duet_pending
+from vera_shared.db import duet_pending, duet_usage
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
-from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.office.policy.action import Decision
 
@@ -40,6 +40,10 @@ def headers(agent="dot", token=HUB_TOKEN):
 
 async def add_agent(name, allow=("*",), enabled=True):
     async with get_session() as db:
+        if await db.scalar(select(func.count(HubUpstreamRow.id))) == 0:
+            db.add(HubUpstreamRow(project="personal", slug="telegram", title="tg", transport="http",
+                                  url="http://mcp:8000" + duet.HUB_PATH, auth_kind="bearer",
+                                  enabled=True))
         db.add(HubAgentRow(name=name, token_hash=name.ljust(64, "0"), token_prefix="t",
                            allow=list(allow), enabled=enabled))
 
@@ -92,8 +96,11 @@ async def test_only_the_five_tools_and_only_for_duet_and_dot(monkeypatch, sqlite
         prepare = next(t for t in listed if t["name"] == "telegram_send_prepare")
         assert "request_id" in prepare["inputSchema"]["required"]
         assert (await rpc(a, agent="other")).status_code == 403
-        assert (await rpc(a, agent=None)).status_code == 403
-        assert (await rpc(a, agent="hub")).status_code == 403
+        # the hub names no agent on initialize and tools/list: they work, calls do not
+        assert (await rpc(a, agent=None)).status_code == 200
+        for agent in (None, "hub"):
+            denied = (await call(a, "telegram_chats", agent=agent)).json()["result"]
+            assert denied["isError"] is True and not a.telegram.account_checks
         assert (await rpc(a, token="x" * 40)).status_code == 401
         assert (await rpc(a, token="r" * 40)).status_code == 401, "a room token is not the hub's"
         assert (await call(a, "telegram_chats", agent="other")).status_code == 403
@@ -171,6 +178,90 @@ async def test_revoking_hub_rights_acts_on_the_next_call_and_voids_pending(monke
         await set_hub(enabled=True, allow=["personal/telegram"])
         assert payload(await call(a, "telegram_chats", limit=1))["dialogs"]
         assert not a.telegram.sends
+
+
+async def set_row(**values):
+    async with get_session() as db:
+        await db.execute(update(HubUpstreamRow).where(HubUpstreamRow.slug == "telegram").values(**values))
+
+
+async def test_the_connector_row_is_the_real_switch(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        pending_id = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                        request_id=REQ))["pending_id"]
+        await duet_pending.announced(pending_id, 777)
+        for n, values in enumerate(({"enabled": False}, {"url": "http://mcp:8000/mcp"})):
+            await set_row(**values)
+            assert (await call(a, "telegram_chats")).status_code == 403
+            assert (await a.private.post("/hub/chats", json={}, headers={
+                "X-Internal-Secret": INTERNAL, "X-Vera-Hub-Agent": "dot"})).status_code == 401
+            assert await duet_pending.decide(pending_id, 777, approve=True) == "revoked"
+            await set_row(enabled=True, url="http://mcp:8000" + duet.HUB_PATH)
+            pending_id = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                            request_id=f"{REQ}-{n}"))["pending_id"]
+            await duet_pending.announced(pending_id, 777)
+        await set_row(enabled=False)
+        await duet_pending.announced(pending_id, 777)
+        assert await duet_pending.decide(pending_id, 777, approve=True) == "revoked"
+        assert not a.telegram.sends
+
+
+async def test_status_belongs_to_the_agent_that_prepared(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        await add_agent("claude-duet")
+        pending_id = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT,
+                                        request_id=REQ))["pending_id"]
+        assert payload(await call(a, "telegram_send_status", pending_id=pending_id))["status"] == "pending"
+        theirs = (await call(a, "telegram_send_status", agent="claude-duet",
+                             pending_id=pending_id)).json()["result"]
+        assert theirs["isError"] and "pending_not_found" in theirs["content"][0]["text"]
+
+
+async def test_a_retry_costs_no_quota_and_never_touches_telegram(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        args = {"chat_id": CHAT, "text": TEXT, "request_id": REQ}
+        first = payload(await call(a, "telegram_send_prepare", **args))
+        checks = a.telegram.account_checks
+        for _ in range(duet_usage.SEND_PER_MINUTE + 2):
+            assert payload(await call(a, "telegram_send_prepare", **args))["pending_id"] == first["pending_id"]
+        assert a.telegram.account_checks == checks
+        async with get_session() as db:
+            used = await db.scalar(select(func.count(McpAuditRow.id)).where(
+                McpAuditRow.target_kind == "telegram_duet", McpAuditRow.tool == "prepare"))
+        assert used == 1
+
+
+async def test_hub_client_reaches_the_connector_end_to_end(monkeypatch, sqlite_db):
+    """The real path: hub Registry/HttpUpstream/Catalog -> /mcp/telegram-hub -> /hub/{op} -> Telegram."""
+    from vera_hub.catalog import Catalog
+    from vera_hub.upstreams import Registry
+    from vera_shared.hub.secrets import seal
+
+    monkeypatch.setenv("HUB_SECRET_KEY", "k" * 64)
+    async with apps(monkeypatch) as a:
+        await add_agent("dot")
+        async with get_session() as db:
+            await db.execute(update(HubUpstreamRow).where(HubUpstreamRow.slug == "telegram").values(
+                secret_enc=seal(HUB_TOKEN)))
+            rows = list((await db.scalars(select(HubUpstreamRow))).all())
+
+        async def loader():
+            return rows
+
+        registry = Registry(loader=loader, http=httpx.AsyncClient(
+            transport=a.public._transport, base_url="http://mcp:8000"))
+        up = (await registry.upstreams())[0]
+        tools = await Catalog(registry).refresh(up)
+        assert sorted(t["name"] for t in tools) == sorted(telegram_hub_tools.TOOLS)
+        result = await registry.call(up, "tools/call", {"name": "telegram_chats",
+                                                        "arguments": {"limit": 1}}, agent="dot")
+        assert not result.get("isError") and result["structuredContent"]["dialogs"][0]["chat_id"] == 11
+        refused = await registry.call(up, "tools/call", {"name": "telegram_chats", "arguments": {}})
+        assert refused["isError"] is True
+        await registry.close()
 
 
 async def test_approved_hub_send_goes_out_only_after_owner_and_logs_stay_clean(
