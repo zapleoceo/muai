@@ -50,13 +50,14 @@ function board(groups, closed, open, area, stuck) {
   ];
   function lane([group, title]) {
     const cards = groups[group];
-    const total = group === "done" ? closed : cards.length;
-    const waiting = group === "stuck" && stuck ? waitingNote(stuck) : null;
+    const unknown = group === "stuck" && !stuck;
+    const total = group === "done" ? closed : group === "stuck" && stuck ? stuck.areas[area].count : cards.length;
+    const waiting = group === "stuck" && stuck ? waitingNote(stuck.areas[area]) : null;
     const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
     const go = () => { saveArea(loadArea()); open("tasks", { group }); };
     return h("section", { class: "lane", "data-key": group, "data-lane": group },
       h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
-        h("span", {}, title), h("b", {}, String(total))),
+        h("span", {}, title), h("b", {}, unknown ? "—" : String(total))),
       waiting && h("small", { class: "lane-note", title: "Эти карточки не застряли: у каждой есть причина ждать" }, waiting),
       ...cards.slice(0, 2).map(item => {
         const owner = item.holder ? actorName(item.holder) : item.responsible;
@@ -67,7 +68,8 @@ function board(groups, closed, open, area, stuck) {
           h("span", {}, item.title || item.task_id));
       }),
       total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
-      total === 0 && h("span", { class: "lane-empty" }, "Свободно"));
+      unknown && h("span", { class: "lane-empty" }, "Нет данных"),
+      !unknown && total === 0 && h("span", { class: "lane-empty" }, "Свободно"));
   }
   return h("section", { class: "desk-kanban" },
     h("div", { class: "desk-toolbar" },
@@ -114,8 +116,9 @@ export function homeView(root, ctx) {
       snapshot(), overviewData().catch(() => null), stuckData().catch(() => null)]);
     const area = loadArea();
     const groups = only(data.groups, area);
-    // «Застряли» считает сервер по честному правилу (1 ч, без ждущих); без ответа — прежняя колонка
-    if (stuck) groups.stuck = stuck.items.filter((i) => inArea(i, area));
+    // «Застряли» считает сервер по честному правилу (1 ч, без ждущих), числа и список — по области.
+    // Без ответа сервера прежнее правило не подставляем: колонка пишет «Нет данных».
+    groups.stuck = stuck ? stuck.areas[area].items : [];
     return { ...data, overview, area, groups, stuck, asks: await questions(groups.me) };
   }, ({ groups, overview, asks, area, doneDay, stuck }, reload) => {
     const closed = doneDay?.[area] ?? groups.done.length;

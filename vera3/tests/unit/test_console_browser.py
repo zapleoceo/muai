@@ -1096,9 +1096,10 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
 
     async def stuck(route):
         # честное «Застряли» (K3): заблокированные названы отдельно и в колонку не входят
-        await route.fulfill(json={"after_s": 3600, "count": 0, "items": [], "groups": [
+        area = {"count": 0, "items": [], "groups": [
             {"key": "stuck", "label": "застряли", "count": 0},
-            {"key": "blocked", "label": "заблокированы", "count": 9}]})
+            {"key": "blocked", "label": "заблокированы", "count": 9}]}
+        await route.fulfill(json={"after_s": 3600, "areas": {k: area for k in ("all", "work", "personal")}})
 
     await context.route("**/api/queue?*", queue)
     await context.route("**/api/stuck", stuck)

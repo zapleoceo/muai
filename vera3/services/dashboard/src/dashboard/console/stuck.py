@@ -72,17 +72,22 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
     return STUCK if last is not None and now - last >= STUCK_AFTER else "fresh"
 
 
+def assign(items: list[TaskItem], now: datetime) -> list[tuple[TaskItem, str]]:
+    """Открытые карточки с группой. Зависимости считаются по всем карточкам сразу,
+    поэтому разбивать по областям нужно после, а не до."""
+    open_cards = open_ids(items)
+    pairs = [(item, bucket(item, open_cards, now)) for item in items]
+    return [(item, group) for item, group in pairs if group is not None]
+
+
+def last_event(item: TaskItem) -> datetime | None:
+    return _last_event(item)
+
+
 def classify(items: list[TaskItem], now: datetime) -> tuple[dict[str, int], list[TaskItem]]:
     """(число карточек по группам, застрявшие — давно без событий первыми)."""
-    open_cards = open_ids(items)
-    counts: Counter[str] = Counter()
-    stuck: list[TaskItem] = []
-    for item in items:
-        group = bucket(item, open_cards, now)
-        if group is None:
-            continue
-        counts[group] += 1
-        if group == STUCK:
-            stuck.append(item)
+    pairs = assign(items, now)
+    counts = Counter(group for _, group in pairs)
+    stuck = [item for item, group in pairs if group == STUCK]
     stuck.sort(key=lambda i: _last_event(i) or now)
     return {key: counts[key] for key, _ in GROUPS}, stuck

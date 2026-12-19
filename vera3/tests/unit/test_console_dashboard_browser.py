@@ -108,3 +108,18 @@ async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite
     })""")
     assert elapsed <= FILTER_BUDGET_MS
     assert problems == []
+
+
+async def test_stuck_lane_says_no_data_instead_of_the_old_rule(served, chromium, sqlite_db):
+    await seed_cards(sqlite_db)
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE,
+                                "value": browser.console_token(), "url": served}])
+    await context.route("**/api/stuck", lambda route: route.fulfill(status=500, body="boom"))
+    page = await context.new_page()
+    await page.goto(f"{served}/console/#summary")
+    lane = view(page, "summary").locator("[data-lane=stuck]")
+    await lane.get_by_text("Нет данных", exact=True).wait_for()
+    assert await lane.locator(".lane-head b").inner_text() == "—"
+    assert await lane.locator(".ticket").count() == 0
+    await context.close()

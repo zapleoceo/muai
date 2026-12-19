@@ -115,8 +115,10 @@ async def test_dashboard_works_with_missing_data(sqlite_db):
         stuck_body = (await c.get("/console/api/stuck")).json()
         hub = (await c.get("/console/api/hub/status")).json()
         overview = (await c.get("/console/api/overview")).json()
-    assert (stuck_body["count"], stuck_body["items"]) == (0, [])
-    assert sum(g["count"] for g in stuck_body["groups"]) == 0
+    assert set(stuck_body["areas"]) == {"all", "work", "personal"}
+    for area in stuck_body["areas"].values():
+        assert (area["count"], area["items"]) == (0, [])
+        assert sum(g["count"] for g in area["groups"]) == 0
     assert (hub["ok"], hub["total"], hub["categories"]) == (0, 0, [])
     assert overview["registrations"] == [] and overview["executors"] == []
 
@@ -152,11 +154,12 @@ async def test_stuck_endpoint_end_to_end_from_real_cards(sqlite_db):
     await seed_tasks()
     async with client(console_app()) as c:
         body = (await c.get("/console/api/stuck")).json()
-    groups = {g["key"]: g["count"] for g in body["groups"]}
+    area = body["areas"]["all"]
+    groups = {g["key"]: g["count"] for g in area["groups"]}
     # T-held держит аренду и ждёт ответа владельца — «ждёт владельца», а не «застряла»;
     # T-free только что отпустили — свежая
     assert groups["owner"] == 1 and groups["fresh"] == 1
-    assert body["count"] == groups["stuck"] == 0 and body["after_s"] == 3600
+    assert area["count"] == groups["stuck"] == 0 and body["after_s"] == 3600
 
 
 @pytest.mark.asyncio
@@ -177,5 +180,36 @@ async def test_stuck_endpoint_lists_a_silent_card_and_not_a_waiting_one(sqlite_d
         await s.commit()
     async with client(console_app()) as c:
         body = (await c.get("/console/api/stuck")).json()
-    assert [i["task_id"] for i in body["items"]] == ["T-silent"] and body["count"] == 1
-    assert {g["key"]: g["count"] for g in body["groups"]}["until"] == 1
+    area = body["areas"]["all"]
+    assert [i["task_id"] for i in area["items"]] == ["T-silent"] and area["count"] == 1
+    assert {g["key"]: g["count"] for g in area["groups"]}["until"] == 1
+
+
+@pytest.mark.asyncio
+async def test_stuck_counts_are_exact_per_area_beyond_the_list_limit(sqlite_db):
+    from dashboard.console.stuck_view import LIST_LIMIT
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.timeutil import utc_naive_now
+    personal, work = LIST_LIMIT + 5, LIST_LIMIT + 2
+    names = [(f"P-{n}", None) for n in range(personal)] + [
+        (f"W-{n}", ["D:/Projects/SintOS/api"]) for n in range(work)]
+    for name, paths in names:
+        await tasks.claim(room="main", task_id=name, agent="codex", lease_seconds=36000,
+                          session="s-9", title=name, paths=paths)
+    long_ago = utc_naive_now() - timedelta(hours=3)
+    async with get_session() as s:
+        for name, _ in names:
+            card = await s.get(RoomTaskRow, ("main", name))
+            card.last_progress_at = long_ago
+        await s.commit()
+    async with client(console_app()) as c:
+        body = (await c.get("/console/api/stuck")).json()["areas"]
+    assert [body[a]["count"] for a in ("all", "work", "personal")] == [personal + work, work, personal]
+    # список обрезан, но обрезка идёт после фильтра области: «Работа» не пуста из-за чужих карточек
+    assert [len(body[a]["items"]) for a in ("all", "work", "personal")] == [LIST_LIMIT] * 3
+    assert {i["area"] for i in body["work"]["items"]} == {"work"}
+    assert {i["area"] for i in body["personal"]["items"]} == {"personal"}
+    for area in body.values():
+        assert sum(g["count"] for g in area["groups"]) == area["count"]
