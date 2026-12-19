@@ -17,8 +17,13 @@ async def _inbox(s: AsyncSession) -> str:
     return str(await live_repo.last_inbox_event_id(s))
 
 
+async def _inbox_feed(s: AsyncSession) -> str:
+    return await live_repo.inbox_items_version(s)
+
+
 PROBES: dict[str, Callable[[AsyncSession], Awaitable[str]]] = {
     "inbox": _inbox,
+    "inbox_feed": _inbox_feed,
     "prefs": live_repo.prefs_version,
     "hub": live_repo.hub_version,
 }

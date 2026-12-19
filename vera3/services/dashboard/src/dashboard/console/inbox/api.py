@@ -7,7 +7,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dashboard.console import actions, session, whatsapp
-from dashboard.console.inbox import feed, message
+from dashboard.console.inbox import feed, live_feed, message
 from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
@@ -29,6 +29,13 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
     page = await feed.inbox(source, decision, q.strip(), before, owner, wa)
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
+
+
+@router.get("/feed")
+async def get_feed(since: str = Query("", max_length=64)) -> dict:
+    """Лента входящих дашборда: шаги разбора каждого. `since` — etag прошлого ответа."""
+    page = await live_feed.feed()
+    return {"unchanged": True, "etag": page["etag"]} if since == page["etag"] else page
 
 
 @router.get("/rules")

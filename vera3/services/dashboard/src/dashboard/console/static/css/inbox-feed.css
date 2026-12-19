@@ -1,0 +1,16 @@
+/* Лента входящих дашборда: размеры заданы, содержимое не прыгает. */
+.inbox-feed { display: flex; flex-direction: column; gap: 8px; min-height: 260px; }
+.inbox-feed .feed-list { list-style: none; margin: 0; padding: 0; max-height: 360px; min-height: 200px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; }
+.feed-row { flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--pane); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-height: 66px; }
+.feed-title { margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-title small { margin-right: 8px; }
+.feed-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.feed-step b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-step[data-state=done] { color: var(--green); border-color: var(--green); }
+.feed-step[data-state=active] { color: var(--accent); border-color: var(--accent); background: var(--tint); }
+.feed-step[data-state=failed] { color: var(--red); border-color: var(--red); }
+.feed-step[data-state=skipped] { border-style: dashed; }
+.feed-newer { align-self: flex-start; color: var(--accent); }
+.feed-empty { margin: 0; min-height: 200px; }
+.feed-empty[hidden] { display: none; }
