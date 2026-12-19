@@ -27,6 +27,7 @@ from vera_mcp.auth import (
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
+from vera_mcp.google_hub_tools import register_google_hub_tools
 from vera_mcp.office_access_tools import ACCESS_TOOLS
 from vera_mcp.office_access_tools import enabled as access_tools_enabled
 from vera_mcp.office_executor_tools import EXECUTOR_TOOLS
@@ -43,7 +44,6 @@ from vera_mcp.room_inbox_wait import WAIT_TOOLS
 from vera_mcp.room_instance_tools import INSTANCE_TOOLS
 from vera_mcp.room_intake_tool import INTAKE_TOOLS
 from vera_mcp.room_oauth import RoomOAuthProvider
-from vera_mcp.google_hub_tools import register_google_hub_tools
 from vera_mcp.room_oauth import enabled as room_oauth_enabled
 from vera_mcp.room_oauth import settings as room_oauth_settings
 from vera_mcp.room_question_tools import QUESTION_TOOLS

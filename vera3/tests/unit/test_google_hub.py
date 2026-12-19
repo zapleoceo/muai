@@ -8,11 +8,11 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from ingestor_gmail import hub_http
 from sqlalchemy import func, select, update
 from telegram_duet_support import MCP_HEADERS, synthetic_app
 from telegram_duet_support import SECRET as INTERNAL
-from fastapi import FastAPI
-from ingestor_gmail import hub_http
 from vera_mcp import google_hub_tools
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
