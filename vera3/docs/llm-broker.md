@@ -331,10 +331,12 @@ queue of its `merge_capability`, which exists in the broker already). It is
 **opt-in**: only `AGENT_QUEUES=on` in the service env turns it on; unset or
 anything else means the capability route everywhere (exact rollback, no code
 deploy). A call falls back to its old `capability=` only on the broker's structured
-refusal `error.type` = `queue_absent` (404) or `queues_off` (503) with
-`stage=before_job`; only an older broker without `error.type` is matched by its
-text (`unknown route queue`, `route queues are switched off`). The absence is
-remembered for 60 s. Any other refusal or error is raised and never retried
+refusal sent before any job exists: HTTP 404 with `error.type=queue_absent` or
+HTTP 503 with `error.type=queues_off`, and `error.stage=before_job`. Crossed
+pairs, another or missing stage, or any other type: raised, no second POST, no
+text matching. Only an older broker with no `error` object is matched by its
+text, as a pair (404 `unknown route queue`, 503 `route queues are switched off`).
+The absence is remembered for 60 s. Any other refusal or error is raised and never retried
 on another route, so no job is submitted twice. Step 1 ships the client only;
 step 2, after B2, defines the queues with measured steps. A queue is defined in
 the broker (`/management/queues`, part B2), not here; a non-system queue has at
@@ -346,3 +348,7 @@ switch; `is_queue_absent(status, message, refusal)` is the only fallback test;
 `system_queue_for(capability)` names the built-in queue of a capability; `queue_usable(queue)` is false while the queue is switched off or
 remembered absent; `mark_absent(queue)` starts the 60 s memory;
 `reset_absent()` clears it (tests).
+
+The decision tables are `STRUCTURED_ABSENT` (404 `queue_absent`, 503
+`queues_off`, stage `STAGE_BEFORE_JOB`) and `LEGACY_ABSENT` (older broker text
+pairs) in `queue_route.py`.

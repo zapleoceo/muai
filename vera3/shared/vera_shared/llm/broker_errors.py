@@ -8,7 +8,7 @@ class BrokerCallFailed(Exception):
     """Broker returned non-2xx or all providers exhausted."""
 
     def __init__(self, message: str = "", status: int | None = None,
-                 refusal: str | None = None) -> None:
+                 refusal: dict | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.refusal = refusal

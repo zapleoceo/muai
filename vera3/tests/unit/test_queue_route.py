@@ -143,12 +143,24 @@ def test_system_queue_follows_capability():
     assert qr.system_queue_for("structured") is None
 
 
+def _err(kind, stage="before_job"):
+    return {"type": kind, "stage": stage}
+
+
 @pytest.mark.parametrize("status,message,refusal,absent", [
-    (404, "broker 404: x", "queue_absent", True),
-    (503, "broker 503: x", "queues_off", True),
-    (404, "broker 404: unknown route queue 'q'", "something_else", False),  # структура главнее текста
-    (400, "broker 400: x", "queue_absent", False),
-    (404, "broker 404: unknown route queue 'q'", None, True),     # старый Брокер без поля
+    (404, "broker 404: x", _err("queue_absent"), True),
+    (503, "broker 503: x", _err("queues_off"), True),
+    (503, "x", _err("queue_absent"), False),             # перекрёстные пары
+    (404, "x", _err("queues_off"), False),
+    (400, "x", _err("queue_absent"), False),
+    (404, "x", _err("queue_absent", "mid_job"), False),  # другая стадия
+    (404, "x", {"type": "queue_absent"}, False),         # стадии нет
+    (404, "x", _err("queue_absent", None), False),
+    (404, "broker 404: unknown route queue 'q'", _err("other"), False),  # текст не спасает
+    (404, "broker 404: unknown route queue 'q'", {}, False),
+    (404, "broker 404: unknown route queue 'q'", None, True),            # старый Брокер
+    (503, "broker 503: route queues are switched off", None, True),
+    (404, "broker 404: route queues are switched off", None, False),     # чужая пара
     (503, "broker 503: proxy down", None, False),
     (500, "broker 500: unknown route queue", None, False),
 ])
@@ -174,7 +186,7 @@ async def test_post_reads_error_type_from_the_body():
                                                            "stage": "before_job"}}
     with pytest.raises(BrokerCallFailed) as e:
         await bc._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"}, {})
-    assert (e.value.status, e.value.refusal) == (404, "queue_absent")
+    assert (e.value.status, e.value.refusal) == (404, body["error"])
     for other in ({"error": "request_cap_exhausted"}, {"detail": "x"}, ["not", "a", "dict"]):
         with pytest.raises(BrokerCallFailed) as e:
             await bc._post(C(_resp(429, other)), "/v1/jobs", {}, {})
@@ -183,8 +195,23 @@ async def test_post_reads_error_type_from_the_body():
 
 @pytest.mark.asyncio
 async def test_structured_queue_absent_falls_back_without_the_old_text(monkeypatch):
-    err = BrokerCallFailed("broker 404: gone", 404, "queue_absent")
+    err = BrokerCallFailed("broker 404: gone", 404, _err("queue_absent"))
     post = AsyncMock(side_effect=[err, {"job_id": 2}])
     monkeypatch.setattr(bc, "_post", post)
     await bc._submit_job(object(), "vision", "agent.media-vision", {})
     assert _paths(post)[-1] == {"capability": "vision"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("err", [
+    BrokerCallFailed("broker 404: unknown route queue 'q'", 404, _err("queue_absent", "mid_job")),
+    BrokerCallFailed("broker 404: unknown route queue 'q'", 404, {"type": "queue_absent"}),
+    BrokerCallFailed("broker 503: x", 503, _err("queue_absent")),
+    BrokerCallFailed("broker 404: unknown route queue 'q'", 404, _err("something")),
+])
+async def test_other_structured_answers_make_no_second_post(monkeypatch, err):
+    post = AsyncMock(side_effect=err)
+    monkeypatch.setattr(bc, "_post", post)
+    with pytest.raises(BrokerCallFailed):
+        await bc._submit_job(object(), "vision", "agent.media-vision", {})
+    assert post.await_count == 1

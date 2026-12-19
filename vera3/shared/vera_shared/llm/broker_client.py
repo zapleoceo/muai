@@ -107,14 +107,13 @@ async def _log_usage(meta: dict[str, Any], workflow: str | None,
         log.warning("usage_log write failed: %s", e)
 
 
-def _refusal_type(r: httpx.Response) -> str | None:
-    """`error.type` of a structured broker refusal (`queue_absent`, `queues_off`) or None."""
+def _refusal(r: httpx.Response) -> dict | None:
+    """The `error` object of a structured broker refusal, or None when the body has none."""
     try:
         error = r.json().get("error")
     except (ValueError, AttributeError):
         return None
-    kind = error.get("type") if isinstance(error, dict) else None
-    return kind if isinstance(kind, str) else None
+    return error if isinstance(error, dict) else None
 
 
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
@@ -125,7 +124,7 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
         raise BrokerCallFailed(f"broker network: {e}") from e
     if r.status_code >= 400:
         raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code,
-                               _refusal_type(r))
+                               _refusal(r))
     return r.json()
 
 
