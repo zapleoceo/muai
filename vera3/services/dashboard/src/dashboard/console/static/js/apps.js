@@ -49,6 +49,7 @@ const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsVi
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
+const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
@@ -79,6 +80,7 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
+      ["agents-live", "Исполнители", "team", agentsScreenView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
       ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
