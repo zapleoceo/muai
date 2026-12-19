@@ -136,6 +136,8 @@ data: {"topic":"inbox","cursor":"90212"}
 | `inbox` | `GET /console/api/inbox?…` (поле `etag`) | тот же адрес с `since=<etag>` → `{unchanged: true, etag}`; построчная дельта — часть I2 на `inbox_items` |
 | `inbox_feed` | `GET /console/api/inbox/feed` (поле `etag`; шаги из `inbox_items` и `inbox_attempts`, лента дашборда `views/inbox-feed.js`) | `since=<etag>` → `{unchanged: true, etag}`; курсор темы — `max(updated_at)\|max(id)` из `inbox_items` |
 
+Лента входящих (K4): ручка `get_feed` (`inbox/api.py`) отдаёт `live_feed.feed()` — по строке на входящее с шагами `timeline` (получено, разбор, диспетчер, решение); попытки очереди берёт `attempts_for` (`vera_shared/inbox/attempts.py`), курсор темы — `live_repo.inbox_items_version`. Шаг диспетчера необязателен: пока попыток нет, он показан как «нет».
+
 ## Настройки владельца: `console_prefs`
 
 Миграция 100. `GET /console/api/prefs` → `{prefs: {key: value}, cursor}`;
