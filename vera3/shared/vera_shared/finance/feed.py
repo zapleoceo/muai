@@ -158,39 +158,11 @@ _SCOPE = ("op_type IN (" + KINDS + ") AND account_id IN (SELECT id FROM fin_acco
 _OPEN = "status IN ('unknown', 'needs_owner')"
 
 
-async def _similar_ids(s, refs: set[str], tx_id: int) -> tuple[bool, list[int]]:
-    """(операция найдена в контуре, id других неразобранных с тем же контрагентом и знаком)."""
-    row = (await s.execute(text(
-        f"SELECT t.id, t.amount, t.counterparty_raw FROM fin_transactions t WHERE t.id = :id AND {_SCOPE}"
-    ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).first()
-    if row is None:
-        return False, []
-    who = (row.counterparty_raw or "").strip().casefold()
-    if not who:
-        return True, []
-    op = ">" if row.amount > 0 else "<"
-    found = (await s.execute(text(
-        f"SELECT t.id, t.counterparty_raw FROM fin_transactions t WHERE t.id <> :id AND {_SCOPE}"
-        f" AND {_OPEN} AND amount {op} 0"
-    ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).all()
-    return True, [r.id for r in found if (r.counterparty_raw or "").strip().casefold() == who]
-
-
-async def similar_count(refs: set[str], tx_id: int) -> int:
-    if not refs:
-        raise NotFound(tx_id)
-    async with get_session() as s:
-        ok, ids = await _similar_ids(s, refs, tx_id)
-    if not ok:
-        raise NotFound(tx_id)
-    return len(ids)
-
-
-async def classify(refs: set[str], tx_id: int, explanation: str, similar: bool = False) -> list[int]:
-    """Владелец разобрал операцию: explained/owner/1.0. По умолчанию — только эта запись; `similar=True` —
-    ещё и другие неразобранные с тем же контрагентом и знаком (отдельное подтверждённое действие).
-    Границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE: ответ из устаревшей вкладки
-    не затирает уже подтверждённую запись. Возвращает id, изменённые на самом деле."""
+async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
+    """Владелец разобрал одну операцию: explained/owner/1.0. Проверка состояния и UPDATE — в одной транзакции:
+    границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
+    не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
+    (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""
     explanation = " ".join(explanation.split())[:MAX_EXPLANATION]
     if not explanation:
         raise ValueError("Пустое объяснение")
@@ -198,16 +170,15 @@ async def classify(refs: set[str], tx_id: int, explanation: str, similar: bool =
         raise NotFound(tx_id)
     now = utc_naive_now()
     async with get_session() as s:
-        ok, others = await _similar_ids(s, refs, tx_id)
-        if not ok:
-            raise NotFound(tx_id)
-        ids = [tx_id, *(others if similar else [])]
         done = (await s.execute(text(
             "UPDATE fin_transactions SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
-            f" WHERE id IN :ids AND {_SCOPE} AND {_OPEN} RETURNING id"
-        ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True)),
-            {"text": explanation, "now": now, "ids": ids, "refs": sorted(refs)})).scalars().all()
-    if tx_id not in done:
-        raise AlreadyDecided(tx_id)
-    return sorted(done)
+            f" WHERE id = :id AND {_SCOPE} AND {_OPEN} RETURNING id"
+        ).bindparams(bindparam("refs", expanding=True)),
+            {"text": explanation, "now": now, "id": tx_id, "refs": sorted(refs)})).scalars().all()
+        if done:
+            return
+        known = await s.scalar(text(f"SELECT count(*) FROM fin_transactions WHERE id = :id AND {_SCOPE}"
+                                    ).bindparams(bindparam("refs", expanding=True)),
+                               {"id": tx_id, "refs": sorted(refs)})
+    raise AlreadyDecided(tx_id) if known else NotFound(tx_id)

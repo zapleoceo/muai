@@ -139,17 +139,14 @@ JSON-теле: вариант «параметры в адресе + пусто�
 - `GET /console/api/finance/feed?account=&sign=in|out&status=explained|unknown|pending&before=&limit=` —
   страница, новые сверху, курсор `before` из `next`. `unknown` — вся очередь разбора (`unknown` и `needs_owner`),
   `pending` — ещё не разбиралась (`status IS NULL`).
-- `GET /console/api/finance/feed/{id}/similar` (`similar`, `feed.similar_count`) — сколько других неразобранных
-  операций того же контрагента и знака.
-- `POST /console/api/finance/feed/{id}/classify {explanation, similar=false}` — «Разобрать» и готовый ответ:
-  `status=explained`, `explained_by=owner`, `confidence=1`. По умолчанию меняется только эта запись;
-  `similar=true` — пакет по контрагенту и знаку, в интерфейсе отдельной кнопкой с числом записей и
-  подтверждением. Личный контур и статус `unknown|needs_owner` проверяет сам UPDATE: ответ из устаревшей
-  вкладки не затирает подтверждённую запись, вернутся только реально изменённые id; если эта запись уже
-  разобрана — 409 (`feed.AlreadyDecided`). Операция вне контура — 404.
+- `POST /console/api/finance/feed/{id}/classify {explanation}` — «Разобрать» и готовый ответ для одной записи:
+  `status=explained`, `explained_by=owner`, `confidence=1`. Личный контур и статус `unknown|needs_owner` проверяет
+  сам UPDATE в той же транзакции: уже разобранная запись — 409 (`feed.AlreadyDecided`), ничего не меняется;
+  вне контура — 404. Пакетный разбор «похожих» вернётся отдельным PR по идентификатору контрагента с
+  зафиксированными проверенными id, а не по имени и знаку.
 
 Связь с F5 тонкая: F6 только читает и пишет колонки `status/explanation/explained_by/confidence`. Когда F5 хранит
-правила владельца (`fin_explanations`), «для похожих» можно заменить вызовом `explain_rules.owner_rule`.
+правила владельца (`fin_explanations`), пакет «для похожих» можно строить на `explain_rules.owner_rule`.
 
 Код: `vera_shared.finance.feed` (`page`, `review_count`, `classify`, исключение `NotFound` — операции нет или она вне
 контура) и `dashboard.console.finance.feed_api` (`get_feed`, тело запроса `Classify`).

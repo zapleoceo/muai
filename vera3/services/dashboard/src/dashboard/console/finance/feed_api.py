@@ -20,7 +20,6 @@ def _on() -> None:
 
 class Classify(BaseModel):
     explanation: str = Field(min_length=1, max_length=feed.MAX_EXPLANATION)
-    similar: bool = False  # пакетный разбор — только отдельным подтверждённым действием
 
 
 @router.get("/state")
@@ -41,22 +40,14 @@ async def get_feed(account: Annotated[int, Query(ge=0)] = 0, sign: Annotated[str
     return {**data, "accounts": await feed.accounts(refs), "review": await feed.review_count(refs)}
 
 
-@router.get("/{tx_id}/similar", dependencies=[Depends(_on)])
-async def similar(tx_id: Annotated[int, Path(ge=1)]) -> dict:
-    try:
-        return {"count": await feed.similar_count(await scope.confirmed_refs(), tx_id)}
-    except feed.NotFound:
-        raise HTTPException(404, "Операция не найдена") from None
-
-
 @router.post("/{tx_id}/classify", dependencies=[Depends(_on), Depends(actions.require_same_origin)])
 async def classify(tx_id: Annotated[int, Path(ge=1)], body: Classify) -> dict:
     try:
-        ids = await feed.classify(await scope.confirmed_refs(), tx_id, body.explanation, body.similar)
+        await feed.classify(await scope.confirmed_refs(), tx_id, body.explanation)
     except feed.NotFound:
         raise HTTPException(404, "Операция не найдена") from None
     except feed.AlreadyDecided:
         raise HTTPException(409, "Операция уже разобрана. Обновите список") from None
     except ValueError as err:
         raise HTTPException(422, str(err)) from None
-    return {"updated": ids}
+    return {"updated": [tx_id]}
