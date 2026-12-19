@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 BATCH = 20
+OFF = frozenset({"off", "0", "false", "no"})
 
 
 async def configure(enabled: bool, days: int = 7) -> Row:
@@ -134,4 +136,5 @@ async def loop() -> None:
 
     async with asyncio.TaskGroup() as group:
         group.create_task(serve())
-        group.create_task(_legacy())
+        if os.environ.get("INBOX_LEGACY_TICK", "on").lower() not in OFF:
+            group.create_task(_legacy())
