@@ -42,7 +42,7 @@ reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
 
 `_chat_meta` also carries `cache_read_tokens` and `cache_write_tokens` from the
 broker response (the subset of `tokens_in` read from / written to the provider's
-prompt cache, B1; missing or null → `0`). They are not written to Vera's
+prompt cache, B1; missing, null or non-numeric → `0`, via `_count`). They are not written to Vera's
 `usage_log`; server agents read them per call for the H2 cache share
 (`cache_share`, [agent-runtime.md](agent-runtime.md)).
 

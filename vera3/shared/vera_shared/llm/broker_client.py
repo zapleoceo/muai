@@ -134,6 +134,14 @@ def _chat_payload(messages: list[dict[str, Any]], max_tokens: int, temperature: 
     return payload
 
 
+def _count(value: Any) -> int:
+    """Счётчик токенов из ответа Брокера: мусор или отрицательное — 0, а не падение вызова."""
+    try:
+        return max(0, int(float(value or 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "provider": data.get("provider"),
@@ -145,8 +153,8 @@ def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
         # подмножество tokens_in, прочитанное из кеша провайдера и записанное в него (B1)
-        "cache_read_tokens": int(data.get("cache_read_tokens") or 0),
-        "cache_write_tokens": int(data.get("cache_write_tokens") or 0),
+        "cache_read_tokens": _count(data.get("cache_read_tokens")),
+        "cache_write_tokens": _count(data.get("cache_write_tokens")),
     }
 
 

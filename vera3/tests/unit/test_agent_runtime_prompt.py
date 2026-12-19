@@ -74,3 +74,9 @@ def test_cache_share_from_broker_usage(metas, share):
 def test_broker_meta_carries_cache_tokens():
     meta = bc._chat_meta({"tokens_in": 10, "cache_read_tokens": 7, "cache_write_tokens": None})
     assert (meta["cache_read_tokens"], meta["cache_write_tokens"]) == (7, 0)
+
+
+@pytest.mark.parametrize(("raw", "count"), [("12", 12), (7.9, 7), ("n/a", 0), ([1], 0), (-5, 0),
+                                            (float("inf"), 0)])
+def test_broker_cache_counts_tolerate_garbage(raw, count):
+    assert bc._chat_meta({"cache_read_tokens": raw})["cache_read_tokens"] == count
