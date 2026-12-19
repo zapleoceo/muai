@@ -1,13 +1,10 @@
-"""Адаптеры к F7 (обязательства и план, 101) и F5 (объяснения операций, 106)."""
+"""Адаптеры к F7 (обязательства и план: 101, #311) и F5 (правила объяснений: #312; правила владельца: #322, 106)."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date
 from decimal import Decimal
 from types import ModuleType
 from typing import Any
-
-from sqlalchemy import text
-from vera_shared.db.engine import get_session
 
 from dashboard.console.financier.deps import Unavailable, has_table, module
 
@@ -42,71 +39,29 @@ async def rebuild_plan(obligation_id: int, today: date) -> dict[str, int] | Unav
     return await f7[1].rebuild_plan(obligation_id, today)
 
 
-async def mark_paid(item_id: int, tx_id: int, paid: Decimal) -> bool | Unavailable:
-    f7 = await _f7()
-    if f7 is None:
-        return Unavailable("F7")
-    return await f7[0].mark_paid(item_id, tx_id, paid)
+# --- F5: правила объяснений (#312) и правила владельца (шаг 2, #322, миграция 106) ---------------
 
-
-async def upsert_obligation(fields: dict[str, Any], refs: set[str],
-                            event_id: int | None = None, excerpt: str = "") -> dict[str, Any] | Unavailable:
-    """Завести обязательство (повтор с тем же origin_ref ничего не меняет) и записать основание."""
-    f7 = await _f7()
-    if f7 is None:
-        return Unavailable("F7")
-    ob = f7[0]
-    draft = ob.ObligationDraft(**{"scope_ref": ob.MANUAL_SELF, "source": "agent", **fields})
-    done = await ob.upsert_obligation(draft, refs)
-    if done is None:
-        return {"ok": False, "reason": "вне личного контура"}
-    ident, created = done
-    if event_id is not None:
-        await ob.add_source(ident, event_id, excerpt)
-    return {"ok": True, "id": ident, "created": created}
-
-
-async def mark_overdue(today: date) -> int | Unavailable:
-    """Просрочка — только у строк правила; правку владельца ночной пересчёт не трогает (F7)."""
-    if await _f7() is None:
-        return Unavailable("F7")
-    async with get_session() as s:
-        result = await s.execute(text(
-            "UPDATE fin_plan_items SET status = 'overdue' WHERE status IN ('planned', 'due')"
-            " AND generated_by = 'rule' AND due_on IS NOT NULL AND due_on < :today"), {"today": today})
-    return result.rowcount or 0
-
-
-
-
-# --- F5: объяснения операций (106, #312) ------------------------------------------------------
-
-async def _f5() -> ModuleType | None:
+async def owner_rules() -> list[Any]:
     repo = module("vera_shared.finance.explain_repo")
-    if repo is None or not await has_table("fin_explanations"):
-        return None
-    return repo
+    if repo is None or not await has_table("fin_explain_rules"):
+        return []
+    return await repo.rules()
 
 
-async def run_rules(refs: set[str]) -> int | Unavailable:
-    repo = await _f5()
-    return Unavailable("F5") if repo is None else await repo.run_rules(refs)
-
-
-async def explanation_of(tx_id: int) -> dict[str, Any] | None | Unavailable:
-    repo = await _f5()
-    return Unavailable("F5") if repo is None else await repo.explanation_of(tx_id)
-
-
-async def save_explanation(tx_id: int, status: str, explanation: str, confidence: float | None,
-                           rule: str | None = None) -> bool | Unavailable:
-    """Первое объяснение остаётся (как в F5): повтор ничего не меняет."""
-    if await _f5() is None:
+async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavailable:
+    """Объяснение по коду F5: сначала правило владельца, затем подтверждённый перевод. Ничего не пишет."""
+    rules_mod = module("vera_shared.finance.explain_rules")
+    if rules_mod is None:
         return Unavailable("F5")
-    async with get_session() as s:
-        result = await s.execute(text(
-            "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, rule, confidence)"
-            " VALUES (:tx, :status, :explanation, 'agent', :rule, :confidence) ON CONFLICT (tx_id) DO NOTHING"),
-            {"tx": tx_id, "status": status, "explanation": explanation[:2000], "rule": rule,
-             "confidence": confidence})
-    return bool(result.rowcount)
+    repo = module("vera_shared.finance.explain_repo")
+    if repo is not None and await has_table("fin_explanations"):
+        known = await repo.explanation_of(tx["id"])
+        if known:
+            return dict(known)
+    at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
+    found = rules_mod.explain(
+        rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
+                     tx.get("counterparty_raw"), tx.get("description")), [], await owner_rules())
+    if found is None:
+        return None
+    return {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}

@@ -1,7 +1,9 @@
-"""Разбор одной операции (T1 §17.3, «днём»): платёж плана → основание в переписке → объяснение → модель.
+"""Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
 
-Сначала то, что решается без модели и однозначно; модель — только для оставшихся неизвестными
-и только при FINANCIER=on. Повтор ничего не дублирует: каждая запись в зависимостях идемпотентна.
+Порядок: объяснение по коду F5 (правило владельца первым) → кандидат платежа плана (сумма и окно —
+это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
+модель, если операция осталась неизвестной. Всё найденное — предложения в `financier_suggestions`.
+Тот же вход разбирается один раз: модель снова зовётся, только если появился новый кандидат.
 """
 from __future__ import annotations
 
@@ -9,59 +11,71 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-from dashboard.console.financier import agent, deps, deps_ledger, deps_plan
+from dashboard.console.financier import agent, deps, deps_plan, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.matching import plan_item_for
 from dashboard.console.financier.tools import Ctx, plain
 
 PLAN_HORIZON = timedelta(days=45)
-LINK_CONFIDENCE = 0.6
+PLAN_CONFIDENCE = 0.6
+RECEIPT_CONFIDENCE = 0.5
 
 
-async def _pay_plan(tx: dict[str, Any], ctx: Ctx, out: dict[str, Any]) -> None:
+def tx_print(tx: dict[str, Any]) -> str:
+    return suggestions.fingerprint(tx["id"], tx["amount"], tx.get("currency"), tx.get("counterparty_raw"),
+                                   tx.get("description"))
+
+
+async def _candidates(tx: dict[str, Any], ctx: Ctx, out: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
     feed = await deps_plan.open_plan(ctx.refs, ctx.today - PLAN_HORIZON, ctx.today + PLAN_HORIZON)
-    if isinstance(feed, Unavailable):
-        out["missing"].append(feed.dep)
-        return
-    item = plan_item_for(tx, feed)
-    if item is not None and await deps_plan.mark_paid(item["id"], tx["id"], abs(Decimal(str(tx["amount"])))) is True:
-        out["paid_item"], out["paid_title"] = item["id"], item.get("title")
+    events = await deps.money_near(Decimal(str(tx["amount"])), tx.get("currency"), tx["at"], tx_id=tx["id"])
+    for found in (feed, events):
+        if isinstance(found, Unavailable):
+            out["missing"].append(found.dep)
+    item = None if isinstance(feed, Unavailable) else plan_item_for(tx, feed)
+    return item, [] if isinstance(events, Unavailable) else events
 
 
-async def _link_event(tx: dict[str, Any], out: dict[str, Any]) -> None:
-    events = await deps.money_near(Decimal(str(tx["amount"])), tx.get("currency"), tx["at"])
-    if isinstance(events, Unavailable):
-        out["missing"].append(events.dep)
-        return
+async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], explained: bool) -> int:
+    made = []
+    if item is not None:
+        made.append(await suggestions.suggest(
+            "plan_paid", f"{tx['id']}:{item['id']}", {"title": item.get("title"), "amount": item.get("amount"),
+                                                      "due_on": item.get("due_on")},
+            tx_id=tx["id"], target_id=item["id"], confidence=PLAN_CONFIDENCE))
+        if not explained:
+            made.append(await suggestions.suggest(
+                "explanation", str(tx["id"]), {"explanation": f"Платёж по плану: {item.get('title')}",
+                                               "source": "plan_candidate"},
+                tx_id=tx["id"], confidence=PLAN_CONFIDENCE))
     if len(events) == 1:
-        done = await deps_ledger.link_event(tx["id"], events[0]["event_id"], "money", LINK_CONFIDENCE)
-        out["linked"] = 1 if done is True else 0
-        out["event_id"] = events[0]["event_id"]
-
-
-async def _explained(tx: dict[str, Any], out: dict[str, Any]) -> bool:
-    known = await deps_plan.explanation_of(tx["id"])
-    if isinstance(known, Unavailable):
-        out["missing"].append(known.dep)
-        return False
-    if known:
-        return True
-    if out["paid_item"] is None:
-        return False
-    saved = await deps_plan.save_explanation(tx["id"], "explained", f"Платёж по плану: {out['paid_title']}",
-                                             0.8, rule="plan_match")
-    return not isinstance(saved, Unavailable)  # False от вставки — объяснение уже есть, первое остаётся
+        event = events[0]
+        made.append(await suggestions.suggest(
+            "event_link", f"{tx['id']}:{event['event_id']}", {"origin": event.get("origin"),
+                                                              "excerpt": (event.get("excerpt") or "")[:300]},
+            tx_id=tx["id"], target_id=event["event_id"], confidence=RECEIPT_CONFIDENCE))
+    return sum(1 for m in made if m is True)
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {"tx_id": tx["id"], "paid_item": None, "paid_title": None, "linked": 0,
-                           "event_id": None, "explained": False, "agent": None, "model": None, "missing": []}
-    await _pay_plan(tx, ctx, out)
-    await _link_event(tx, out)
-    out["explained"] = await _explained(tx, out)
+    out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
+                           "agent": None, "model": None, "missing": []}
+    rule = await deps_plan.rule_explanation(tx)
+    if isinstance(rule, Unavailable):
+        out["missing"].append(rule.dep)
+    out["explained"] = isinstance(rule, dict)
+    item, events = await _candidates(tx, ctx, out)
+    full = suggestions.fingerprint(tx_print(tx), item and item["id"], sorted(e["event_id"] for e in events))
+    subject = f"tx:{tx['id']}"
+    if suggestions.settled(await suggestions.seen(subject), full):
+        out["skipped"] = True
+        return out
+    out["suggested"] = await _suggest(tx, item, events, out["explained"])
     if not out["explained"] and ask is not None:
-        event = {"task": "explain_transaction", "transaction": plain(tx), "candidate_event_id": out["event_id"]}
+        event = {"task": "explain_transaction", "transaction": plain(tx),
+                 "candidate_plan_item": plain(item), "candidate_event_ids": [e["event_id"] for e in events]}
         result = await agent.run(event, ctx, ask)
         out["agent"], out["model"] = result.outcome, result.model
-        out["explained"] = result.outcome == "done" and "tx.explain" in result.calls
+        out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
+    await suggestions.remember(subject, full, "done")
     return out

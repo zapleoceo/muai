@@ -1,4 +1,4 @@
-"""Адаптеры к F1 (094): проводки личного контура, остатки, связи с событиями, курс."""
+"""Адаптеры к F1 (094): проводки личного контура, остатки, курс. Только чтение."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -10,7 +10,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.inbox.finance_source import POSTINGS
 
 from dashboard.console.financier.deps import (
-    PRINCIPAL,
     Unavailable,
     has_table,
     module,
@@ -63,18 +62,6 @@ async def balances(refs: set[str]) -> list[dict[str, Any]] | Unavailable:
     ).bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
         return rows(await s.execute(stmt, {"refs": sorted(refs)}))
-
-
-async def link_event(tx_id: int, event_id: int, kind: str, confidence: float) -> bool | Unavailable:
-    """Связь операции с событием (fin_tx_links). Повтор ничего не меняет."""
-    if not await has_table("fin_tx_links"):
-        return Unavailable("F1")
-    async with get_session() as s:
-        result = await s.execute(text(
-            "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by)"
-            " VALUES (:tx, :event, :kind, :confidence, :by) ON CONFLICT DO NOTHING"),
-            {"tx": tx_id, "event": event_id, "kind": kind[:24], "confidence": confidence, "by": PRINCIPAL})
-    return bool(result.rowcount)
 
 
 async def fx_rate(base: str, quote: str) -> dict[str, Any] | Unavailable:

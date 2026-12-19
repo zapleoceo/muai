@@ -1,5 +1,6 @@
-"""PostgreSQL: миграция 108 (журнал Финансиста) идемпотентна; откат без потери строк — пустую таблицу
-удаляет, с данными переносит целиком в отдельную схему и снимает запись учёта."""
+"""PostgreSQL: миграция 108 (таблицы Финансиста) идемпотентна и накатывается снова после отката; откат без
+потери строк — пустые таблицы удаляет, с данными переносит целиком в отдельную схему; частичные индексы
+не дают одной операции закрыть два платежа, а одному чеку — две операции."""
 from __future__ import annotations
 
 import os
@@ -69,5 +70,28 @@ async def test_108_rollback_drops_empty_table(db):
     conn, schema = db
     await _apply(conn, schema)
     await conn.execute(_sql(MIGRATIONS / "rollback/108_financier_runs.down.sql", schema))
-    assert not await _exists(conn, f"{schema}.financier_runs")
+    for table in ("financier_runs", "financier_suggestions", "financier_seen"):
+        assert not await _exists(conn, f"{schema}.{table}")
     assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", f"{schema}_rb")
+    await _apply(conn, schema)  # снова после отката
+    assert await _exists(conn, f"{schema}.financier_suggestions")
+
+
+SUGGEST = ("INSERT INTO financier_suggestions (kind, key, tx_id, target_id, created_at) VALUES ($1, $2, $3, $4, now())"
+           " ON CONFLICT DO NOTHING")
+
+
+@pytest.mark.asyncio
+async def test_108_suggestion_guards(db):
+    conn, schema = db
+    await _apply(conn, schema)
+    assert await conn.execute(SUGGEST, "plan_paid", "1:31", 1, 31) == "INSERT 0 1"
+    assert await conn.execute(SUGGEST, "plan_paid", "1:32", 1, 32) == "INSERT 0 0"  # операция — один платёж
+    assert await conn.execute(SUGGEST, "plan_paid", "2:31", 2, 31) == "INSERT 0 0"  # платёж — одна операция
+    assert await conn.execute(SUGGEST, "event_link", "1:77", 1, 77) == "INSERT 0 1"
+    assert await conn.execute(SUGGEST, "event_link", "2:77", 2, 77) == "INSERT 0 0"  # чек — одна операция
+    await conn.execute("UPDATE financier_suggestions SET status = 'rejected' WHERE key = '1:31'")
+    assert await conn.execute(SUGGEST, "plan_paid", "1:31", 1, 31) == "INSERT 0 0"  # отказ помнится
+    assert await conn.execute(SUGGEST, "plan_paid", "1:32", 1, 32) == "INSERT 0 1"
+    with pytest.raises(asyncpg.CheckViolationError):
+        await conn.execute(SUGGEST, "mark_paid", "x", 1, 1)

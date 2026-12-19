@@ -1,13 +1,13 @@
 """Общее для тестов Финансиста (F8): таблицы на SQLite и подставные модули F7/F5 вместо ещё не слитых PR."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from dashboard.console.financier import runs
+from dashboard.console.financier import tables
 from sqlalchemy import text
 from vera_shared.db import (  # noqa: F401 — как в полном наборе: эти таблицы уже в Base
     models_fx,
@@ -27,50 +27,53 @@ LEDGER_DDL = (
     " PRIMARY KEY (account_id, day))",
     "CREATE TABLE fin_tx_links (tx_id INTEGER, event_id INTEGER, kind TEXT, confidence REAL, decided_by TEXT,"
     " PRIMARY KEY (tx_id, event_id))",
+    "CREATE TABLE events (id INTEGER PRIMARY KEY, triage_status TEXT)",
     "CREATE TABLE event_money (id INTEGER PRIMARY KEY, event_id INTEGER, amount NUMERIC, currency TEXT,"
     " occurred_at TIMESTAMP, origin TEXT, excerpt TEXT)",
 )
-PLAN_DDL = (
-    "CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, status TEXT, generated_by TEXT,"
-    " due_on DATE)",
-    "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT NOT NULL, explanation TEXT,"
-    " explained_by TEXT NOT NULL, rule TEXT, confidence REAL, linked_tx_id INTEGER)",
-)
+PLAN_DDL = ("CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, status TEXT)",)
+F5_DDL = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY)", "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY)")
 
 
 async def ddl(db: Any, statements: tuple[str, ...]) -> None:
     async with db() as s:
         for statement in statements:
-            # Другие тесты набора регистрируют свои модели (event_money, fx_rates…) в Base — схема теста своя.
+            # Другие тесты набора регистрируют свои модели (events, event_money, fx_rates…) в Base — схема теста своя.
             await s.execute(text(f"DROP TABLE IF EXISTS {statement.split()[2]}"))
             await s.execute(text(statement))
         await s.commit()
 
 
-async def drop(db: Any, *names: str) -> None:
+async def sql(db: Any, statement: str, params: dict[str, Any] | None = None) -> Any:
     async with db() as s:
-        for name in names:
-            await s.execute(text(f"DROP TABLE IF EXISTS {name}"))
+        result = await s.execute(text(statement), params or {})
+        rows = result.all() if result.returns_rows else None
         await s.commit()
+    return rows
 
 
-async def create_runs() -> None:
+async def drop(db: Any, *names: str) -> None:
+    for name in names:
+        await sql(db, f"DROP TABLE IF EXISTS {name}")
+
+
+async def create_tables() -> None:
     async with get_engine().begin() as conn:
-        await conn.run_sync(runs.metadata.create_all)
+        await conn.run_sync(tables.metadata.create_all)
 
 
 async def seed_ledger(db: Any) -> None:
     await ddl(db, LEDGER_DDL)
-    async with db() as s:
-        await s.execute(text("INSERT INTO fin_accounts VALUES (1, 'Моя', 'USD', 'mono:k1'), (2, 'Чужая', 'USD', 'mono:k2')"))
-        for n, account, kind, amount, cp in ((1, 1, "statement", "500", "SIM client"), (2, 1, "card", "-20", "Netflix"),
-                                             (3, 2, "statement", "500", "foreign"), (4, 1, "execution", "-1", "x")):
-            await s.execute(text("INSERT INTO fin_transactions VALUES (:n, :a, :k, :at, :day, :m, 'USD', :cp, NULL)"),
-                            {"n": n, "a": account, "k": kind, "at": NOW, "day": TODAY, "m": amount, "cp": cp})
-        await s.execute(text("INSERT INTO fin_balances VALUES (1, '2026-12-18', 100, 0), (1, '2026-12-19', 600, 0)"))
-        await s.execute(text("INSERT INTO event_money VALUES (1, 77, 500, 'USD', :at, 'media', 'скрин перевода')"),
-                        {"at": NOW})
-        await s.commit()
+    await sql(db, "INSERT INTO fin_accounts VALUES (1, 'Моя', 'USD', 'mono:k1'), (2, 'Чужая', 'USD', 'mono:k2')")
+    for n, account, kind, amount, cp in ((1, 1, "statement", "500", "SIM client"), (2, 1, "card", "-20", "Netflix"),
+                                         (3, 2, "statement", "500", "foreign"), (4, 1, "execution", "-1", "x")):
+        await sql(db, "INSERT INTO fin_transactions VALUES (:n, :a, :k, :at, :day, :m, 'USD', :cp, NULL)",
+                  {"n": n, "a": account, "k": kind, "at": NOW, "day": TODAY, "m": amount, "cp": cp})
+    await sql(db, "INSERT INTO fin_balances VALUES (1, '2026-12-18', 100, 0), (1, '2026-12-19', 600, 0)")
+    await sql(db, "INSERT INTO events VALUES (77, 'done'), (78, 'hidden'), (79, 'done')")
+    await sql(db, "INSERT INTO event_money VALUES (1, 77, 500, 'USD', :at, 'media', 'скрин перевода'),"
+                  " (2, 78, 500, 'USD', :at, 'text', 'скрытое'), (3, 79, 20, 'USD', :at, 'text', 'Netflix')",
+              {"at": NOW})
 
 
 @dataclass
@@ -78,7 +81,7 @@ class FakeF7:
     """Поведение F7 (#311) в объёме, который зовёт Финансист; вызовы записываются."""
 
     feed: list[dict[str, Any]]
-    calls: list[tuple[str, Any]]
+    calls: list[tuple[str, Any]] = field(default_factory=list)
 
     def module(self) -> SimpleNamespace:
         async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any]]:
@@ -88,41 +91,54 @@ class FakeF7:
         async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, Any]]:
             return list(self.feed)
 
-        async def mark_paid(item_id: int, tx_id: int, paid: Decimal) -> bool:
-            self.calls.append(("mark_paid", (item_id, tx_id, paid)))
-            return True
-
         async def rebuild_plan(obligation_id: int, today: date) -> dict[str, int]:
             self.calls.append(("rebuild", obligation_id))
             return {"inserted": 2, "updated": 0, "cancelled": 0}
 
-        async def upsert_obligation(draft: Any, refs: set[str]) -> tuple[int, bool] | None:
-            self.calls.append(("upsert", draft))
-            return None if draft.scope_ref == "outside" else (9, True)
-
-        async def add_source(obligation_id: int, event_id: int, excerpt: str) -> bool:
-            self.calls.append(("source", (obligation_id, event_id)))
-            return True
-
-        return SimpleNamespace(list_obligations=list_obligations, plan_feed=plan_feed, mark_paid=mark_paid,
-                               rebuild_plan=rebuild_plan, upsert_obligation=upsert_obligation, add_source=add_source,
-                               ObligationDraft=SimpleNamespace, MANUAL_SELF="manual:self")
+        return SimpleNamespace(list_obligations=list_obligations, plan_feed=plan_feed, rebuild_plan=rebuild_plan)
 
 
-def fake_f5(explained: dict[int, dict[str, Any]]) -> SimpleNamespace:
-    async def run_rules(refs: set[str]) -> int:
-        return 1
+@dataclass(frozen=True)
+class FTx:
+    id: int
+    account_id: int
+    at: datetime
+    amount: Decimal
+    currency: str | None
+    counterparty_raw: str | None
+    description: str | None
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: int
+    pattern: str
+    explanation: str
+
+
+def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """explain_rules (#312) и explain_repo (#322): правило владельца по подстроке, как в F5."""
+    def explain(tx: Any, others: Any, owner: list[Rule]) -> Any:
+        hay = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
+        hit = [r for r in owner if r.pattern.casefold() in hay]
+        return SimpleNamespace(explanation=hit[0].explanation, explained_by="owner", rule=f"owner_rule:{hit[0].id}") \
+            if hit else None
+
+    async def owner_rules() -> list[Rule]:
+        return list(rules or [])
 
     async def explanation_of(tx_id: int) -> dict[str, Any] | None:
-        return explained.get(tx_id)
+        return (known or {}).get(tx_id)
 
-    return SimpleNamespace(run_rules=run_rules, explanation_of=explanation_of)
+    return {"vera_shared.finance.explain_rules": SimpleNamespace(Tx=FTx, explain=explain),
+            "vera_shared.finance.explain_repo": SimpleNamespace(rules=owner_rules, explanation_of=explanation_of)}
 
 
-def install(monkeypatch: Any, f7: FakeF7 | None = None, f5: SimpleNamespace | None = None) -> None:
+def install(monkeypatch: Any, f7: FakeF7 | None = None, f5: dict[str, Any] | None = None) -> None:
     from dashboard.console.financier import deps_plan
-    fakes = {"vera_shared.finance.obligations": f7 and f7.module(), "vera_shared.finance.plan_repo": f7 and f7.module(),
-             "vera_shared.finance.explain_repo": f5}
+    fakes = {**(f5 or {})}
+    if f7 is not None:
+        fakes["vera_shared.finance.obligations"] = fakes["vera_shared.finance.plan_repo"] = f7.module()
     monkeypatch.setattr(deps_plan, "module", lambda path: fakes.get(path))
 
 
