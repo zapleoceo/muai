@@ -277,3 +277,30 @@ async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
         assert all("500" in str(e) for e in errors)
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_total_tab_explains_when_no_common_day(served, chromium):
+    """Нет дня, известного во всех валютах (и курсы есть): вкладка «Общий $» остаётся и объясняет причину, без нулей."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from dashboard.console.finance import fx_repo
+    from dashboard.console.finance import fx_sources as src
+
+    await seed()
+    await rates(3)
+    await fx_repo.upsert([("EUR", "USD", Decimal("1.1"), src.MONOBANK, datetime.now(UTC).replace(tzinfo=None))])
+    await st.put(balances.STORE, "EUR", {"snapshots": [
+        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}]})
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        note = view.get_by_role("status").filter(has_text="нет дня, на который известны остатки")
+        await note.wait_for()
+        assert "EUR: остатка нет" in await note.inner_text()
+        assert await view.locator(".fin-lines-chart").count() == 0
+        assert not errors
+    finally:
+        await page.context.close()

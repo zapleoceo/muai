@@ -64,3 +64,13 @@ def test_hidden_and_color_reach_lines():
 
 def test_shown_model():
     assert balances.Shown(month="2026-01", currency="USD", rev=0, account="Карта", shown=False).shown is False
+
+
+def test_since_names_first_known_day_per_currency():
+    rates = {"USD": rate("USD", "1"), "UAH": rate("UAH", "0.025"), "VND": rate("VND", "0.00004")}
+    out = balances_usd.combine(report(), rates)
+    assert out["since"] == {"USD": "2026-01-01", "UAH": "2026-01-01", "VND": "2026-01-01"}
+    nothing = balances.timeline([row("USD", "100")], [{"id": "EUR", "snapshots": [
+        {"day": "2026-01-01", "account": "Карта", "balance": None}]}], "2026-01")
+    out = balances_usd.combine(nothing, {"USD": rate("USD", "1"), "EUR": rate("EUR", "1.1")})
+    assert out["totals"] == [None, None] and out["since"]["EUR"] is None and out["gaps"] == []
