@@ -588,6 +588,12 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         assert (after.reaction, after.decided_by) == ("expected", "owner:owner")
         rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
         assert rows[str(sec_id)]["security"]["expected"] is True
+        # Откат и повторный накат 092 не возвращают закрытую тревогу: журнал вернулся с теми же id.
+        for folder, name in (("infra/rollback", "092_owner_actions_down.sql"), ("infra/migrations", "092_owner_actions.sql")):
+            body = (migrations.parent.parent / folder / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
         assert await owner_actions.recent() and "security" not in str(await owner_actions.recent())
     finally:
         await conn.execute("""

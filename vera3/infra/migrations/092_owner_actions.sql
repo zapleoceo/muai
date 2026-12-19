@@ -32,14 +32,19 @@ CREATE TABLE IF NOT EXISTS owner_actions (
 
 CREATE INDEX IF NOT EXISTS ix_owner_actions_match ON owner_actions (system, account, action, at DESC);
 
--- После отката и повторного наката нумерация продолжается за сохранённым журналом
--- (owner_actions_092_saved), иначе повторный откат упрётся в одинаковые id.
+-- После отката (infra/rollback/092_owner_actions_down.sql) журнал лежит в owner_actions_092_saved.
+-- Повторный накат возвращает записи с прежними id (закрытые владельцем уведомления остаются закрытыми),
+-- освобождает сохранённую таблицу и продолжает нумерацию за максимальным id.
 DO $$
 DECLARE top bigint;
 BEGIN
     IF to_regclass('public.owner_actions_092_saved') IS NOT NULL THEN
-        SELECT GREATEST(COALESCE((SELECT max(id) FROM owner_actions_092_saved), 0),
-                        COALESCE((SELECT max(id) FROM owner_actions), 0), 1) INTO top;
+        INSERT INTO owner_actions (id, at, system, account, action, params, source, recorded_by,
+                                   confirmed, used_event_id)
+            SELECT id, at, system, account, action, params, source, recorded_by, confirmed, used_event_id
+            FROM owner_actions_092_saved ON CONFLICT (id) DO NOTHING;
+        DELETE FROM owner_actions_092_saved;
+        SELECT GREATEST(COALESCE((SELECT max(id) FROM owner_actions), 0), 1) INTO top;
         PERFORM setval(pg_get_serial_sequence('owner_actions', 'id'), top);
     END IF;
 END $$;

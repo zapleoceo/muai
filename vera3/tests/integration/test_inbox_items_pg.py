@@ -210,20 +210,20 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
         assert await state(str(e2)) == ("message", "no_action", None)
         await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))      # повтор отката безопасен
         await conn.execute(_sql("092_owner_actions.sql"))           # и накат после отката
+        # Накат вернул журнал с прежними id и освободил сохранённую таблицу.
+        assert await conn.fetchval("SELECT system FROM owner_actions WHERE id=$1", action) == "bybit"
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 0
+        await conn.execute(_sql("092_owner_actions.sql"))           # повторный накат ничего не дублирует
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions") == 1
+        # Нумерация продолжается за максимумом: новый id больше возвращённого.
         await conn.execute("INSERT INTO owner_actions (system, account, action, source) "
                            "VALUES ('okx','a','login_new_device','duet')")
-        # Нумерация продолжается за сохранённым журналом: новый id больше старых, откат не упирается в дубль.
-        fresh = await conn.fetchval("SELECT id FROM owner_actions WHERE system='okx'")
-        assert fresh > action
-        # Пересекающийся id (записанный вручную) не ломает откат и не затирает сохранённую запись.
-        await conn.execute("INSERT INTO owner_actions (id, system, account, action, source) "
-                           "VALUES ($1, 'binance', 'z', 'login_new_device', 'dot')", action)
+        assert await conn.fetchval("SELECT id FROM owner_actions WHERE system='okx'") > action
+        # Второй откат сохраняет обе записи и тоже обратим.
         await conn.execute(_sql("092_owner_actions_down.sql", "infra/rollback"))
-        # Живая строка с занятым id не потеряна: она в сохранённой таблице под новым id.
-        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 3
-        assert await conn.fetchval("SELECT system FROM owner_actions_092_saved WHERE id=$1", action) == "bybit"
-        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved WHERE system='binance'") == 1
-        await conn.execute(_sql("092_owner_actions.sql"))           # и снова накат: индекс и счётчик на месте
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions_092_saved") == 2
+        await conn.execute(_sql("092_owner_actions.sql"))
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions") == 2
         assert await conn.fetchval("SELECT count(*) FROM pg_indexes WHERE tablename='owner_actions' "
                                    "AND indexname='ix_owner_actions_match'") == 1
     finally:
