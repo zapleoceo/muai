@@ -106,3 +106,11 @@ def test_hardware_allow_list_no_hostname_no_extras():
 def test_unexpected_plan_name_not_passed():
     usage = {"plan": {"status": "ok", "plan": "sk-leak", "windows": []}}
     assert our.build_report(usage, **KW)["plan"] is None
+
+
+def test_unhashable_label_skipped_neighbour_kept():
+    usage = {"plan": {"status": "ok", "windows": [
+        {"label": ["5-hour limit"], "percentUsed": 1}, {"label": {"a": 1}, "percentUsed": 2},
+        {"label": "5-hour limit", "percentUsed": 3, "resetsAt": ["x"]}]}}
+    body = our.build_report(usage, **KW)
+    assert [(w["window"], w["percent_used"], w["resets_at"]) for w in body["limits"]] == [("5h", 3, None)]

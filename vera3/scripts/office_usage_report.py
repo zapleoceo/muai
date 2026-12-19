@@ -48,7 +48,8 @@ def limits_of(usage: Any, now: datetime) -> list[dict[str, Any]] | None:
     windows = plan.get("windows") if isinstance(plan, dict) and plan.get("status") == "ok" else None
     out = []
     for w in windows if isinstance(windows, list) else ():
-        name = WINDOW_NAMES.get(w.get("label")) if isinstance(w, dict) else None
+        label = w.get("label") if isinstance(w, dict) else None
+        name = WINDOW_NAMES.get(label) if isinstance(label, str) else None
         percent = _percent(w.get("percentUsed")) if name else None
         if percent is not None:
             out.append({"window": name, "percent_used": percent,
