@@ -841,6 +841,36 @@ monthly report; exact-search refusals still apply. SIM uses it for СимДим�
 `shared_buffers` 512 МБ, каждый кортеж ANN под фильтр — случайное чтение. Дальше
 — память Postgres или хранимый tsvector (ранг без пересчёта to_tsvector).
 
+#### Частые слова вне полнотекста (`frequent_terms.py`, 13.12.2026)
+
+Прод 12.12.2026: «Что такое Wizardium?» — 6.5–7.7 с на вопрос, остальные 2–4 с.
+Замер по шагам в контейнере: эмбеддинг 0.6 с, ANN 2.7 с (параллельно), скоринг
+2 мс, а основная выборка — **7.1 с**. Это SQL полнотекста, не индекс: план —
+BitmapOr по всем четырём GIN (0.18 с), Parallel Bitmap Heap Scan 18 тыс. строк ×
+3 воркера, но в узле скана 7.0 с — `ts_rank` пересчитывает to_tsvector на каждом
+совпадении, плюс external merge sort 14 МБ на воркер; `EXPLAIN (ANALYZE, BUFFERS)`
+— 7.8 с, `shared read=17788`. Причина — стем: «такое» → `так`, и префикс `так:*`
+(так, также, такси, таких…) матчит 39 тыс. событий, 37 млн символов выжимок и
+12 млн — стенограмм. Одно `wizardium:*` (17 тыс. сообщений одного чата) — 1.0 с,
+«Hetzner» и «Кудрявцев» — 0.4–0.6 с.
+
+- **Стоп-лист** (`lang.py`): формы «такой»/«такий» — служебные, как уже были
+  «какой»/«який».
+- **Частые слова — по оценке планировщика** (`frequent_terms.drop_frequent_terms`,
+  вызывается в `retrieval.fetch_candidates` до основной выборки и ANN). Для
+  запроса из двух и более слов на каждое — `EXPLAIN (FORMAT JSON)` по
+  `ix_events_fts_russian` (только план, статистика GIN-выражения, ~5–10 мс на
+  запрос целиком); слово с оценкой ≥ `FREQUENT_TERM_SHARE` (5%) от `reltuples`
+  событий уходит из tsquery (`informative_terms`). Если за порогом все слова —
+  запрос как был, его цену держит бюджет. Оценка — по одной русской выжимке: OR
+  четырёх индексов планировщик складывает без пересечений. На SQLite и при
+  ошибке оценки — запрос без изменений (WARNING `fts: оценка частоты слов не
+  удалась`). На проде (570 тыс. событий, порог 28 тыс.) уходит `такое:*`
+  (34 тыс.), остаются `wizardium` 17 тыс., `аренда` 27 тыс., `стоит` 20 тыс.
+- **Эффект** (тот же замер): основная выборка 7.1 → 1.3 с, `fetch_candidates`
+  6.5 → 0.7 с. Индекс не нужен, миграции нет. Дальше по той же цене —
+  хранимый tsvector (ранг без пересчёта to_tsvector).
+
 Any additional quotation (including a quoted chat name), unmatched/nested quote
 delimiters, escaped/newline quotations, quotations longer than 500 characters, and
 recognized negative wording outside the quotation retain the previous search
@@ -951,6 +981,7 @@ from sums rather than silently treated as zero.
 | `lang.py` | `STOPWORDS` ru/uk/en/id, `is_stopword`, `content_words` — единственный список служебных слов |
 | `pipeline.py` | `query_terms` (tsquery + имена для account), `embed_query`, `search_ranked` — общий путь `/search` и инструмента агента |
 | `retrieval.py` | режимы выборки (`fetch_candidates`), основная выборка и ANN параллельно |
+| `frequent_terms.py` | `drop_frequent_terms`: слова в ≥ `FREQUENT_TERM_SHARE` событий вне полнотекста (оценка планировщика, `informative_terms`) |
 | `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
 | `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |
 | `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`); `is_canceled` — таймаут, а не блокировка |
