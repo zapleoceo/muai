@@ -111,7 +111,7 @@ def legacy_totals(rows: Iterable[dict[str, Any]]) -> Totals:
         bucket = totals[row["kind"], row["currency"]]
         bucket[0] += 1
         bucket[1] += Decimal(str(row["amount"]))
-    return {key: (count, amount) for key, (count, amount) in totals.items()}
+    return {key: (bucket[0], bucket[1]) for key, bucket in totals.items()}
 
 
 def draft_totals(drafts: Iterable[ObligationDraft]) -> Totals:
