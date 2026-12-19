@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 
 const st = {account:0, sign:"", status:"", items:[], next:null, loaded:false, accounts:[], presets:[], review:0,
-  open:null, error:"", busy:false};
+  open:null, batch:false, similar:0, error:"", busy:false};
 const FILTERS = {
   sign: {"":"Все знаки", in:"Доходы (+)", out:"Расходы (−)"},
   status: {"":"Любой статус", unknown:"Неизвестные", explained:"Объяснённые", pending:"Ещё не разбирались"},
@@ -43,7 +43,7 @@ export function feedPanel({finance, onReview = () => {}}) {
     }
   }
 
-  async function classify(tx, explanation, similar) {
+  async function classify(tx, explanation, similar) {  // similar — только после подтверждения пакета
     if (st.busy) return;
     st.busy = true; st.error = "";
     try {
@@ -55,7 +55,7 @@ export function feedPanel({finance, onReview = () => {}}) {
         return [{...it, status:"explained", explanation, explained_by:"owner", confidence:1}];
       });
       st.review = Math.max(0, st.review - r.updated.length);
-      st.open = null;
+      st.open = null; st.batch = false;
       onReview(st.review);
     } catch (err) {
       st.error = err.message;
@@ -65,15 +65,40 @@ export function feedPanel({finance, onReview = () => {}}) {
     }
   }
 
+  async function openChooser(tx) {
+    st.open = st.open === tx.id ? null : tx.id;
+    st.batch = false; st.similar = 0;
+    render();
+    if (st.open !== tx.id || !tx.counterparty) return;
+    try {
+      st.similar = (await finance("/feed/" + tx.id + "/similar")).count;
+    } catch {
+      st.similar = 0;
+    }
+    render();
+  }
+
   function chooser(tx) {
-    const similar = h("input", {type:"checkbox", checked:true, id:"fin-feed-similar-" + tx.id});
     const free = h("input", {type:"text", maxlength:"300", placeholder:"Свой вариант", "aria-label":"Своё объяснение"});
-    const send = text => text.trim() && classify(tx, text.trim(), similar.checked);
+    // По умолчанию меняется только эта запись; пакет — отдельный режим с подтверждением и числом записей.
+    const send = text => {
+      text = text.trim();
+      if (!text) return;
+      if (st.batch) {
+        const n = st.similar + 1;
+        if (!window.confirm("Разобрать " + n + " операций («" + tx.counterparty + "») как «" + text + "»?")) return;
+      }
+      classify(tx, text, st.batch);
+    };
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Что это за операция"},
       ...st.presets.map(p => h("button", {type:"button", class:"fin-chip", onclick:() => send(p)}, p)),
       h("span", {class:"fin-feed-free"}, free,
         h("button", {type:"button", onclick:() => send(free.value)}, "Готово")),
-      tx.counterparty ? h("label", {class:"fin-note"}, similar, " Для похожих (" + tx.counterparty + ") тоже") : null);
+      st.similar > 0 ? h("button", {type:"button", class:"ghost", "aria-pressed":String(st.batch),
+        onclick:() => {st.batch = !st.batch; render();}},
+        "Для всех похожих (" + (st.similar + 1) + ")") : null,
+      st.batch ? h("p", {class:"fin-note"}, "Выберите ответ: он применится ко всем " + (st.similar + 1) +
+        " операциям «" + tx.counterparty + "» с тем же знаком после подтверждения.") : null);
   }
 
   function row(tx) {
@@ -90,7 +115,7 @@ export function feedPanel({finance, onReview = () => {}}) {
       tx.explanation ? h("p", {class:"fin-note"}, tx.explanation) : null,
       tx.links.length ? h("p", {class:"fin-note"}, "События Веры: " + tx.links.map(l => "#" + l.event_id).join(", ")) : null,
       needs(tx) ? h("button", {type:"button", "aria-expanded":String(st.open === tx.id),
-        onclick:() => {st.open = st.open === tx.id ? null : tx.id; render();}}, "Разобрать") : null,
+        onclick:() => openChooser(tx)}, "Разобрать") : null,
       st.open === tx.id ? chooser(tx) : null);
   }
 

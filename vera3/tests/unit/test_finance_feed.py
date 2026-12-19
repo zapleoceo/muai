@@ -82,21 +82,35 @@ async def test_row_shape_and_links(sqlite_db):
     assert (await feed.page(REFS, status="pending"))["items"][0]["status"] == "pending"
 
 
-async def test_classify_one_and_similar(sqlite_db):
+async def test_classify_default_is_only_this_record(sqlite_db):
     await seed(sqlite_db, ROWS)
-    done = await feed.classify(REFS, 2, "  Кофе   в Neko ")
-    assert sorted(done) == [2, 3, 8]  # тот же контрагент без учёта регистра и пробелов, тот же знак; доход (4) не тронут
+    assert await feed.classify(REFS, 2, "  Кофе   в Neko ") == [2]
     async with sqlite_db() as s:
-        row = (await s.execute(text("SELECT status, explanation, explained_by, confidence FROM fin_transactions WHERE id=3"))).one()
-        other = await s.scalar(text("SELECT status FROM fin_transactions WHERE id=4"))
+        row = (await s.execute(text("SELECT status, explanation, explained_by, confidence FROM fin_transactions WHERE id=2"))).one()
+        others = (await s.execute(text("SELECT status FROM fin_transactions WHERE id IN (3,4,8) ORDER BY id"))).scalars().all()
     assert tuple(row) == ("explained", "Кофе в Neko", "owner", 1.0)
-    assert other == "unknown"
-    assert await feed.review_count(REFS) == 1
+    assert list(others) == ["needs_owner", "unknown", "unknown"]  # похожие не тронуты
 
 
-async def test_classify_only_this_one(sqlite_db):
+async def test_classify_batch_is_explicit_and_counted(sqlite_db):
     await seed(sqlite_db, ROWS)
-    assert await feed.classify(REFS, 2, "Кофе", similar=False) == [2]
+    assert await feed.similar_count(REFS, 2) == 2  # 3 и 8: тот же контрагент без учёта регистра, тот же знак; доход (4) нет
+    assert await feed.classify(REFS, 2, "Кофе", similar=True) == [2, 3, 8]
+    assert await feed.review_count(REFS) == 1  # остался только доход (4)
+    async with sqlite_db() as s:
+        assert await s.scalar(text("SELECT status FROM fin_transactions WHERE id=4")) == "unknown"
+
+
+async def test_stale_tab_cannot_overwrite_confirmed_record(sqlite_db):
+    await seed(sqlite_db, ROWS)
+    await feed.classify(REFS, 3, "Подтверждено владельцем", similar=False)
+    with pytest.raises(feed.AlreadyDecided):  # устаревшая вкладка отвечает на уже разобранную
+        await feed.classify(REFS, 3, "Другой ответ")
+    # пакет из устаревшей вкладки не трогает подтверждённые и не возвращает их id
+    assert await feed.classify(REFS, 2, "Кофе", similar=True) == [2, 8]
+    async with sqlite_db() as s:
+        row = (await s.execute(text("SELECT explanation FROM fin_transactions WHERE id=3"))).scalar()
+    assert row == "Подтверждено владельцем"
 
 
 async def test_classify_refuses_outside_contour_and_empty(sqlite_db):
@@ -133,7 +147,11 @@ async def test_api_on(monkeypatch, sqlite_db):
     assert state["enabled"] and state["review"] == 4 and "Доход" in state["presets"]
     got = await feed_api.get_feed(account=0, sign="", status="unknown", before="", limit=50)
     assert [i["id"] for i in got["items"]] == [2, 3, 4, 8] and got["review"] == 4 and len(got["accounts"]) == 2
-    assert await feed_api.classify(2, feed_api.Classify(explanation="Кофе", similar=False)) == {"updated": [2]}
+    assert await feed_api.classify(2, feed_api.Classify(explanation="Кофе")) == {"updated": [2]}
+    assert (await feed_api.similar(3)) == {"count": 1}
     with pytest.raises(HTTPException) as err:
         await feed_api.classify(5, feed_api.Classify(explanation="x"))
     assert err.value.status_code == 404
+    with pytest.raises(HTTPException) as err:
+        await feed_api.classify(2, feed_api.Classify(explanation="снова"))
+    assert err.value.status_code == 409

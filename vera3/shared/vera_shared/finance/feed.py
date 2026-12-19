@@ -150,33 +150,64 @@ class NotFound(LookupError):
     """Операции нет или она вне личного контура."""
 
 
-async def classify(refs: set[str], tx_id: int, explanation: str, similar: bool = True) -> list[int]:
-    """Владелец разобрал операцию: explained/owner/1.0. `similar` — то же для других неразобранных операций
-    с тем же контрагентом и знаком (без учёта регистра). Возвращает id всех изменённых операций."""
+class AlreadyDecided(LookupError):
+    """Операция уже разобрана (например, в другой вкладке): чужой ответ не затираем."""
+
+
+_SCOPE = ("op_type IN (" + KINDS + ") AND account_id IN (SELECT id FROM fin_accounts WHERE provider_ref IN :refs)")
+_OPEN = "status IN ('unknown', 'needs_owner')"
+
+
+async def _similar_ids(s, refs: set[str], tx_id: int) -> tuple[bool, list[int]]:
+    """(операция найдена в контуре, id других неразобранных с тем же контрагентом и знаком)."""
+    row = (await s.execute(text(
+        f"SELECT t.id, t.amount, t.counterparty_raw FROM fin_transactions t WHERE t.id = :id AND {_SCOPE}"
+    ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).first()
+    if row is None:
+        return False, []
+    who = (row.counterparty_raw or "").strip().casefold()
+    if not who:
+        return True, []
+    op = ">" if row.amount > 0 else "<"
+    found = (await s.execute(text(
+        f"SELECT t.id, t.counterparty_raw FROM fin_transactions t WHERE t.id <> :id AND {_SCOPE}"
+        f" AND {_OPEN} AND amount {op} 0"
+    ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).all()
+    return True, [r.id for r in found if (r.counterparty_raw or "").strip().casefold() == who]
+
+
+async def similar_count(refs: set[str], tx_id: int) -> int:
+    if not refs:
+        raise NotFound(tx_id)
+    async with get_session() as s:
+        ok, ids = await _similar_ids(s, refs, tx_id)
+    if not ok:
+        raise NotFound(tx_id)
+    return len(ids)
+
+
+async def classify(refs: set[str], tx_id: int, explanation: str, similar: bool = False) -> list[int]:
+    """Владелец разобрал операцию: explained/owner/1.0. По умолчанию — только эта запись; `similar=True` —
+    ещё и другие неразобранные с тем же контрагентом и знаком (отдельное подтверждённое действие).
+    Границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE: ответ из устаревшей вкладки
+    не затирает уже подтверждённую запись. Возвращает id, изменённые на самом деле."""
     explanation = " ".join(explanation.split())[:MAX_EXPLANATION]
     if not explanation:
         raise ValueError("Пустое объяснение")
     if not refs:
         raise NotFound(tx_id)
-    scope_sql = (f"t.op_type IN ({KINDS}) AND t.account_id IN (SELECT id FROM fin_accounts WHERE provider_ref IN :refs)")
     now = utc_naive_now()
     async with get_session() as s:
-        row = (await s.execute(text(
-            f"SELECT t.id, t.amount, t.counterparty_raw FROM fin_transactions t WHERE t.id = :id AND {scope_sql}"
-        ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).first()
-        if row is None:
+        ok, others = await _similar_ids(s, refs, tx_id)
+        if not ok:
             raise NotFound(tx_id)
-        ids = [tx_id]
-        counterparty = (row.counterparty_raw or "").strip().casefold()
-        if similar and counterparty:
-            op = ">" if row.amount > 0 else "<"
-            found = (await s.execute(text(
-                f"SELECT t.id, t.counterparty_raw FROM fin_transactions t WHERE t.id <> :id AND {scope_sql}"
-                f" AND t.status IN ('unknown', 'needs_owner') AND t.amount {op} 0"
-            ).bindparams(bindparam("refs", expanding=True)), {"id": tx_id, "refs": sorted(refs)})).all()
-            ids += [r.id for r in found if (r.counterparty_raw or "").strip().casefold() == counterparty]
-        await s.execute(text(
+        ids = [tx_id, *(others if similar else [])]
+        done = (await s.execute(text(
             "UPDATE fin_transactions SET status = 'explained', explanation = :text, explained_by = 'owner',"
-            " confidence = 1.0, explained_at = :now, updated_at = :now WHERE id IN :ids"
-        ).bindparams(bindparam("ids", expanding=True)), {"text": explanation, "now": now, "ids": ids})
-    return ids
+            " confidence = 1.0, explained_at = :now, updated_at = :now"
+            f" WHERE id IN :ids AND {_SCOPE} AND {_OPEN} RETURNING id"
+        ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True)),
+            {"text": explanation, "now": now, "ids": ids, "refs": sorted(refs)})).scalars().all()
+    if tx_id not in done:
+        raise AlreadyDecided(tx_id)
+    return sorted(done)

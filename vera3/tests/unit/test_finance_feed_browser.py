@@ -41,10 +41,27 @@ async def test_feed_filters_and_two_tap_review(served, chromium, sqlite_db, monk
         await feed.get_by_role("button", name="Разбор").click()
         await rows(page, 4)
         await browser.shot(page, f"fin-feed-review-{width}")
-        # нажатие 1 — «Разобрать», нажатие 2 — готовый ответ: строка и похожие уходят из очереди
-        await feed.locator(".fin-feed-row", has_text="Neko").first.get_by_role("button", name="Разобрать").click()
+        # нажатие 1 — «Разобрать», нажатие 2 — готовый ответ: меняется только эта запись
+        neko = lambda: feed.locator(".fin-feed-row", has_text="Neko").first  # noqa: E731
+        await neko().get_by_role("button", name="Разобрать").click()
+        await feed.get_by_role("button", name="Для всех похожих").wait_for()
         await feed.get_by_role("button", name="Подписки и сервисы").click()
+        await rows(page, 3)
+        async with sqlite_db() as s:
+            done = (await s.execute(text("SELECT id FROM fin_transactions WHERE explained_by='owner' ORDER BY id"))).scalars().all()
+        assert list(done) == [2]
+        # пакет — отдельный режим с подтверждением и числом записей
+        seen = []
+
+        async def accept(dialog):
+            seen.append(dialog.message)
+            await dialog.accept()
+        page.on("dialog", accept)
+        await neko().get_by_role("button", name="Разобрать").click()
+        await feed.get_by_role("button", name="Для всех похожих (2)").click()
+        await feed.get_by_role("button", name="Транспорт").click()
         await rows(page, 1)
+        assert seen and "2 операций" in seen[0]
         async with sqlite_db() as s:
             done = (await s.execute(text("SELECT id FROM fin_transactions WHERE explained_by='owner' ORDER BY id"))).scalars().all()
         assert list(done) == [2, 3, 8]
