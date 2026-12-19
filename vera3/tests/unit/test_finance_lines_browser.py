@@ -16,6 +16,13 @@ def curve(n: int, start: float, peak: float, end: float) -> float:
     return start + (peak-start)*n/half if n <= half else peak + (end-peak)*(n-half)/(DAYS-1-half)
 
 
+async def opened(chromium, served, width):
+    """Открывает «Финансы» и ждёт, пока закончатся первые фоновые чтения: они перерисовывают график."""
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    await page.wait_for_load_state("networkidle")
+    return page, errors
+
+
 async def seed() -> None:
     first = ledger.today() - timedelta(days=DAYS-1)
     usd, vnd = [], []
@@ -39,7 +46,7 @@ async def seed() -> None:
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_balance_lines_per_account(served, chromium, width):
     await seed()
-    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    page, errors = await opened(chromium, served, width)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         charts = view.locator(".fin-lines-chart")
@@ -80,7 +87,11 @@ async def test_balance_lines_per_account(served, chromium, width):
         assert await browser.no_sideways_scroll(page)
         box = await plot.bounding_box()
         assert box
-        await page.mouse.click(box["x"] + box["width"]*.62, box["y"] + box["height"]/2)
+        for _ in range(3):  # график может перерисоваться фоновым чтением между кликом и проверкой
+            await page.mouse.click(box["x"] + box["width"]*.62, box["y"] + box["height"]/2)
+            if await tip.is_visible():
+                break
+            await page.wait_for_timeout(300)
         await tip.wait_for()
         await browser.shot(page, f"fin-lines-{width}")
         assert not errors
@@ -98,7 +109,7 @@ async def redrawn(view, act) -> None:
 @pytest.mark.asyncio
 async def test_balance_lines_keep_picked_day(served, chromium):
     await seed()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
@@ -145,7 +156,7 @@ async def rates(vnd_age_hours: float | None) -> None:
 async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromium):
     """«Финансы → История»: общий вид в USD из тех же личных счетов; нет курса — разрыв; старый курс подписан."""
     await seed()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
@@ -168,7 +179,7 @@ async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromi
 @pytest.mark.asyncio
 async def test_main_screen_colour_and_visibility_survive_another_browser(served, chromium):
     await seed()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         usd = browser.window(page, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
         await usd.get_by_label("Цвет счёта Сбережения").fill("#ff0000")
@@ -178,7 +189,7 @@ async def test_main_screen_colour_and_visibility_survive_another_browser(served,
         assert not errors
     finally:
         await page.context.close()
-    other, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    other, errors = await opened(chromium, served, 1280)
     try:
         usd = browser.window(other, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator('.fin-lines-path[style*="#ff0000"]').first.wait_for()
@@ -194,7 +205,7 @@ async def test_main_screen_picked_day_and_filters_survive_total_round_trip(serve
     """Регрессия #290: выбранный день и фильтры живут после История → «Общий $» → исходная валюта и обновления."""
     await seed()
     await rates(3)
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         codes = view.get_by_role("group", name="Валюта графика")
@@ -245,11 +256,12 @@ async def test_main_screen_picked_day_and_filters_survive_total_round_trip(serve
 async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
     """Сбой сохранения показа счёта: линия и aria-pressed возвращаются, выбранный день не сбрасывается."""
     await seed()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         usd = browser.window(page, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
         plot = usd.locator(".fin-lines-plot")
         await plot.wait_for()
+        await page.wait_for_load_state("networkidle")  # первое фоновое чтение перерисовывает график
         box = await plot.bounding_box()
         assert box
         await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
@@ -289,7 +301,7 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
     await fx_repo.upsert([("EUR", "USD", Decimal("1.1"), src.MONOBANK, datetime.now(UTC).replace(tzinfo=None))])
     await st.put(balances.STORE, "EUR", {"snapshots": [
         {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}], "rev": 1})
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
@@ -309,7 +321,7 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
 async def test_main_screen_stale_rate_is_labelled(served, chromium):
     await seed()
     await rates(40)
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()

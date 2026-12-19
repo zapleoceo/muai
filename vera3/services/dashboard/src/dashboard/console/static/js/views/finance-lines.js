@@ -57,7 +57,7 @@ function chart(code, days, group, ctx = {}) {
   const x = i => n > 1 ? W*i/(n-1) : W/2;
   const series = [
     ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.account, slot:i, runs:a.runs, inTotal:a.in_total,
-      color:a.color, off:Boolean(a.hidden)}))
+      color:a.color, off:Boolean(a.hidden), ref:a}))
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
   ];
@@ -175,7 +175,8 @@ function chart(code, days, group, ctx = {}) {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
       "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
     mark(s.slot, s.color), h("span", {}, s.name+(s.inTotal || s.slot < 0 ? "" : " ∉")), h("strong", {}));
-    const sync = () => { button.setAttribute("aria-pressed", String(!isOff(s))); draw(); };
+    // The report object keeps the pick, so a redraw before the server round trip ends does not undo it.
+    const sync = () => { if (s.ref) s.ref.hidden = s.off; button.setAttribute("aria-pressed", String(!isOff(s))); draw(); };
     button.onclick = async () => {
       if (s.slot < 0) {
         if (hidden.has(id(s))) hidden.delete(id(s)); else hidden.add(id(s));
