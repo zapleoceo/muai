@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
@@ -94,17 +96,31 @@ def _windows(members: list[RegisteredExecutor]) -> list[LimitBar]:
     return list(best.values())
 
 
-def _group_key(r: RegisteredExecutor) -> tuple[str | None, str | None, str | None]:
+GroupId = tuple[str, str, str] | None
+
+
+def _group_key(r: RegisteredExecutor) -> tuple[GroupId, str | None, str | None]:
+    """Группа — пара (провайдер, ярлык), а не склеенная строка: «a:b»+«c» и «a»+«b:c» не сливаются."""
     p = r.passport
-    if p.account_key:
-        return f"provider:{p.account_key}", p.account_label, p.account_provider
-    return (r.account, r.account, None) if r.account else (None, None, None)
+    if p.account_label:
+        provider = p.account_provider or "unknown"
+        return ("provider", provider, p.account_label), p.account_label, p.account_provider
+    return (("office", "", r.account), r.account, None) if r.account else (None, None, None)
+
+
+def _public_key(group: GroupId) -> str | None:
+    """Однозначный ключ для интерфейса: двоеточие внутри частей кодируется."""
+    if group is None:
+        return None
+    kind, provider, label = group
+    quoted = [quote(x, safe="@.+-_") for x in (provider, label)]
+    return f"provider:{quoted[0]}:{quoted[1]}" if kind == "provider" else label
 
 
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
                  reported: dict[str, datetime], now: datetime) -> list[AccountGroup]:
-    grouped: dict[str | None, list[RegisteredExecutor]] = {}
-    heads: dict[str | None, tuple[str | None, str | None]] = {}
+    grouped: dict[GroupId, list[RegisteredExecutor]] = {}
+    heads: dict[GroupId, tuple[str | None, str | None]] = {}
     for r in rows:
         key, label, provider = _group_key(r)
         grouped.setdefault(key, []).append(r)
@@ -116,28 +132,46 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
         sources = {r.passport.limits_source for r in members if r.passport.limits_source}
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
         groups.append(AccountGroup(
-            key=key, label=heads[key][0], provider=heads[key][1], plan=", ".join(plans) or None,
+            key=_public_key(key), label=heads[key][0], provider=heads[key][1],
+            plan=", ".join(plans) or None,
             limits_source=next(iter(sources)) if len(sources) == 1 else ("mixed" if sources else None),
             windows=_windows(members), sessions=sessions))
-    return sorted(groups, key=lambda g: (g.key is None, g.label or ""))
+    return sorted(groups, key=lambda g: (g.key is None, g.provider or "", g.label or ""))
+
+
+async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
+    """Начало текущей регистрации: первое hello/reconnect с эпохой, равной эпохе реестра."""
+    epochs = dict((await s.execute(
+        select(Reg.executor_id, Reg.epoch).join(Instance, and_(
+            Instance.instance_id == Reg.executor_id, Instance.epoch == Reg.epoch)))).all())
+    starts: dict[str, datetime] = {}
+    for executor_id, at, data in (await s.execute(
+            select(Event.executor_id, Event.at, Event.data)
+            .where(Event.kind.in_(("hello", "reconnect"))).order_by(Event.id))).all():
+        if epochs.get(executor_id) is not None and (data or {}).get("epoch") == epochs[executor_id]:
+            starts.setdefault(executor_id, at)
+    return starts
 
 
 async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime]]:
-    """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре)."""
-    last = dict((await s.execute(select(Report.executor_id, func.max(Report.at))
-                                 .group_by(Report.executor_id))).all())
-    current = {i for i, in (await s.execute(
-        select(Reg.executor_id).join(Instance, and_(Instance.instance_id == Reg.executor_id,
-                                                     Instance.epoch == Reg.epoch)))).all()}
+    """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре).
+
+    Считаются только отчёты не раньше начала текущей регистрации. Нет надёжной привязки
+    (события регистрации нет) или после неё отчёта не было — «нет данных»: ни время, ни work
+    прежнего подключения не наследуются."""
+    starts = await _registration_starts(s)
+    last: dict[str, datetime] = {}
+    for executor_id, at in (await s.execute(select(Report.executor_id, Report.at))).all():
+        if executor_id in starts and at >= starts[executor_id]:
+            last[executor_id] = max(at, last.get(executor_id, at))
     work: dict[str, Any] = {}
     reported: dict[str, datetime] = {}
     for executor_id, epoch, raw in (await s.execute(select(Reg.executor_id, Reg.epoch, Reg.work))).all():
-        if executor_id not in current:  # другая эпоха: отчёт прежнего подключения не наш
+        if executor_id not in last:
             continue
         ref = registration_reference(executor_id, epoch)
         work[ref] = raw
-        if executor_id in last and last[executor_id] is not None:
-            reported[ref] = last[executor_id]
+        reported[ref] = last[executor_id]
     return work, reported
 
 

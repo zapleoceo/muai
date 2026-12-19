@@ -295,3 +295,59 @@ async def test_dispatcher_miss_reasons_slow_failed_and_first_attempt(sqlite_db):
         # по алфавиту раньше «auth», но первая по номеру — «timeout»
         "order": [(2, "error", "auth"), (1, "error", "timeout"), (3, "ok", None)]})
     assert misses == {"slow": 1, "failed": 1, "timeout": 1}
+
+
+async def _rehello(issued, email, provider="anthropic"):
+    """Повторный hello v3 после resume: новая эпоха, того же экземпляра, без нового отчёта."""
+    resumed = await register_instance(principal="claude", resume=issued["instance"])
+    await tools.office_hello(
+        _ctx("claude"), resumed["instance"], "claude-code", "acer", account="claude",
+        registration_version=3, model=ModelClaim(declared="opus-5.5", effort="high"), plan="Max",
+        provider_account=AccountClaim(provider=provider, label=email),
+        hardware=Hardware(name="acer", os="Windows 11", ram_gb=32))
+    return resumed
+
+
+async def test_reregistration_does_not_inherit_report_of_previous_registration(sqlite_db):
+    issued = await _session("A", "ok@example.invalid", work=2)
+    before = (await _get()).json()["accounts"][0]["sessions"][0]
+    assert before["reported_at"] is not None and before["cards_in_work"] == 2
+    resumed = await _rehello(issued, "ok@example.invalid")
+    assert resumed["instance_id"] == issued["instance_id"]
+    after = (await _get()).json()["accounts"][0]["sessions"][0]
+    # реестр и экземпляр на одной эпохе, но отчёт был до новой регистрации
+    assert after["reported_at"] is None and after["stale"] is True
+    assert after["cards_in_work"] == 0 and after["subagents"] == 0
+    assert "report" in after["passport_missing"] and after["passport_complete"] is False
+    await tools.office_report(
+        _ctx("claude"), resumed["instance"], limits_source="get_usage",
+        limits=[LimitWindow(window="5-hour limit", percent_used=5, measured_at=datetime.now(UTC))],
+        work=[WorkItem(task_id="n1", subagents=1)])
+    fresh = (await _get()).json()["accounts"][0]["sessions"][0]
+    assert fresh["reported_at"] is not None and fresh["cards_in_work"] == 1 and fresh["stale"] is False
+
+
+async def test_same_account_key_of_different_providers_is_not_merged(sqlite_db):
+    a = await _session("A", "same@example.invalid", provider="anthropic")
+    b = await _session("B", "same@example.invalid", provider="openai")
+    async with sqlite_db() as s:
+        for ident, used in ((a["instance_id"], 11), (b["instance_id"], 99)):
+            await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == ident)
+                            .values(limits=[{"window": "5h", "percent_used": used}]))
+        await s.commit()
+    groups = (await _get()).json()["accounts"]
+    assert sorted((g["provider"], g["windows"][0]["percent_used"]) for g in groups) == [
+        ("anthropic", 11), ("openai", 99)]
+    assert len({g["key"] for g in groups}) == 2
+
+
+async def test_group_key_with_colons_does_not_collide(sqlite_db):
+    a = await _session("A", "x@example.invalid")
+    b = await _session("B", "x@example.invalid")
+    async with sqlite_db() as s:
+        for ident, provider, label in ((a["instance_id"], "a:b", "c"), (b["instance_id"], "a", "b:c")):
+            await s.execute(update(OfficeExecutorRow).where(OfficeExecutorRow.executor_id == ident)
+                            .values(account_provider=provider, account_label=label))
+        await s.commit()
+    groups = (await _get()).json()["accounts"]
+    assert len(groups) == 2 and len({g["key"] for g in groups}) == 2
