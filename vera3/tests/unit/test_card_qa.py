@@ -6,18 +6,14 @@ import base64
 import os
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
 os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
-import pytest  # noqa: E402
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
-from dashboard.event_text import parse_content  # noqa: E402
-from dashboard.event_view import header_pairs  # noqa: E402
 from dashboard.journal_view import describe_entry, relationship_ids  # noqa: E402
 from dashboard.ui.icons import source_icon  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -63,22 +59,6 @@ class TestJournalNeverShowsNone:
         assert "None" not in text and "человек №5" in text
 
 
-class TestCardEndpoints:
-    def test_card_can_skip_events_and_ask_for_all_connections(self):
-        panel = {"id": 1, "name": "A", "type": "person", "connections": [], "counts": {}}
-        mock = AsyncMock(return_value=panel)
-        with patch("dashboard.graph_routes.entity_panel", mock), \
-             patch("dashboard.graph_routes._owner_fields", AsyncMock(return_value={})):
-            client.get("/api/graph/entity/1?events=0&all=1", cookies=_cookie())
-        kwargs = mock.await_args.kwargs
-        assert kwargs["with_events"] is False and kwargs["connections_limit"] >= 50
-
-    def test_events_endpoint_requires_auth_and_returns_the_list(self):
-        assert client.get("/api/graph/entity/1/events").status_code == 401
-        with patch("dashboard.graph_routes.entity_aliases", AsyncMock(return_value=[("telegram", "user:1")])), \
-             patch("dashboard.graph_routes.recent_events_status", AsyncMock(return_value=([{"id": 3}], False))):
-            r = client.get("/api/graph/entity/1/events", cookies=_cookie())
-        assert r.json() == {"events": [{"id": 3}], "partial": False}
 
 
 def test_snippet_ends_with_an_ellipsis_when_cut():
@@ -88,20 +68,6 @@ def test_snippet_ends_with_an_ellipsis_when_cut():
     assert snippet("Author: X\n---\nкоротко") == "коротко"
 
 
-class TestCardScript:
-    def test_one_manage_button_per_connection_not_per_role(self):
-        from dashboard.graph_script import GRAPH_SCRIPT
-        assert GRAPH_SCRIPT.count("data-act=\"manage\"") == 1
-        assert "data-act=\"break\"" not in GRAPH_SCRIPT and "'Разорвать: '" in GRAPH_SCRIPT
-        assert "и ещё " in GRAPH_SCRIPT and "moreconns" in GRAPH_SCRIPT
-
-    def test_initials_layer_and_faded_labels_and_edge_order(self):
-        from dashboard.graph_script import GRAPH_SCRIPT
-        assert "initialsUri" in GRAPH_SCRIPT and "e.data('ini')" in GRAPH_SCRIPT
-        assert "'text-opacity':0" in GRAPH_SCRIPT                      # подписи приглушённых узлов
-        assert "'z-index-compare':'manual'" in GRAPH_SCRIPT           # ребро не перехватывает узел
-        assert "panToFree" in GRAPH_SCRIPT and "freeCenter" in GRAPH_SCRIPT
-        assert "g-legend-toggle" in GRAPH_SCRIPT and "closest('.g-menu')" in GRAPH_SCRIPT
 
 
 class TestConsistency:
@@ -114,13 +80,6 @@ class TestConsistency:
         for key in ("telegram", "gmail", "vera_memory", "unknown-x"):
             assert source_icon(key).startswith("<svg") and "<circle" in source_icon("unknown-x")
 
-    def test_nav_has_settings_approvals_and_post_logout_in_one_menu(self):
-        from dashboard.ui.shell import nav
-        html = nav("home")
-        menu = html[html.index('<details class="menu">'):]
-        assert 'href="/settings"' in menu and 'href="/approvals"' in menu
-        assert '<form method="post" action="/api/logout">' in menu
-        assert 'href="/api/logout"' not in menu
 
     def test_mobile_events_are_stacked_cards_with_text_first(self):
         from dashboard.ui.theme import VERA_CSS
@@ -128,22 +87,5 @@ class TestConsistency:
         assert "table.data thead{display:none}" in VERA_CSS and "min-height:44px" in VERA_CSS
 
 
-class TestEventPageHeader:
-    def test_who_is_not_repeated_next_to_from(self):
-        parsed = parse_content("From: Анна <a@x.example>\nTo: Я <me@x.example>\n---\nтекст")
-        labels = [k for k, _ in header_pairs(parsed, "Анна", {})]
-        assert "Кто" not in labels and "От" in labels
-
-    def test_known_people_link_to_the_graph_card(self):
-        parsed = parse_content("From: Анна <a@x.example>\n---\nтекст")
-        pairs = dict(header_pairs(parsed, "Анна", {"a@x.example": 42}))
-        assert 'href="/graph#person=42"' in pairs["От"]
-
-    def test_names_from_the_database_are_escaped(self):
-        parsed = parse_content("From: <script>x</script> <a@x.example>\n---\nтекст")
-        assert "<script>" not in dict(header_pairs(parsed, "", {}))["От"]
 
 
-@pytest.mark.parametrize("path", ["/journal", "/graph", "/sources"])
-def test_pages_still_need_login(path):
-    assert client.get(path, follow_redirects=False).status_code in (303, 401, 403)

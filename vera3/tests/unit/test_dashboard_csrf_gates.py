@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import logging
 import os
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,12 +30,6 @@ def _cookie() -> dict[str, str]:
 
 
 GATED = [
-    ("/control/settings", {"x": "1"}, "dashboard.settings_routes.set_control", AsyncMock),
-    ("/control/backfill", {"action": "pause"}, "dashboard.progress_routes.set_backfill_paused",
-     AsyncMock),
-    ("/control/backfill-rate", {"max_per_hour": "5"},
-     "dashboard.progress_routes.set_backfill_max_per_hour", AsyncMock),
-    ("/search-ui", {"q": "x"}, "dashboard.search_routes.httpx.AsyncClient", MagicMock),
     ("/api/telegram/start", {"phone": "+10000000000"}, "dashboard.telegram_login._prune_flows",
      AsyncMock),
     ("/api/telegram/verify", {"flow_id": "f", "code": "1"},
@@ -46,7 +39,6 @@ GATED = [
     ("/api/instagram/verify", {"flow_id": "f", "code": "1"},
      "dashboard.instagram_login._prune_flows", MagicMock),
     ("/api/slack/start", {"token": "xoxp-test"}, "dashboard.slack_connect.verify", AsyncMock),
-    ("/graph/recluster", {}, "dashboard.graph_routes._recluster_bg", MagicMock),
 ]
 
 
@@ -60,24 +52,6 @@ def test_owner_post_without_same_origin_is_refused_before_any_effect(path, form,
                         follow_redirects=False)
     assert r.status_code == 403
     assert not fake.called
-
-
-def test_settings_same_origin_saves_and_logs_a_bad_integer(caplog):
-    from vera_shared.control import SETTINGS
-
-    numeric = next(s for s in SETTINGS if s.kind != "bool")
-    with patch("dashboard.settings_routes.set_control", AsyncMock()) as saved, \
-            caplog.at_level(logging.WARNING, logger="dashboard.settings_routes"):
-        r = client.post("/control/settings", data={numeric.key: "abc"}, cookies=_cookie(),
-                        headers=SAME_ORIGIN, follow_redirects=False)
-    assert r.status_code == 303
-    saved.assert_not_awaited()
-    assert numeric.key in caplog.text
-
-    with patch("dashboard.settings_routes.set_control", AsyncMock()) as saved:
-        client.post("/control/settings", data={numeric.key: "7"}, cookies=_cookie(),
-                    headers=SAME_ORIGIN, follow_redirects=False)
-    saved.assert_awaited_once_with(numeric.key, "7")
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import os
 import re
-from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
@@ -53,30 +52,12 @@ class TestShell:
         html = page("home", "")
         assert 'name="viewport" content="width=device-width' in html
         assert "nav.top{" in VERA_CSS and "flex-wrap:wrap" in VERA_CSS
-        assert nav("home").count("<li>") >= 5
+        assert "В пульт" in nav("home")
 
     def test_tables_scroll_inside_their_container(self):
         assert data_table(["a"], "<tr><td>1</td></tr>").startswith('<div class="overflow-auto">')
 
 
-class TestPagesCarryNoColourLiterals:
-    def test_events_and_sources_markup(self):
-        with patch("dashboard.events_service.fetch_event_page", AsyncMock(return_value=[{
-                "id": 1, "triage_status": "done", "importance": None, "source": "telegram",
-                "account": "u", "occurred_at": datetime(2026, 1, 1, 10), "content_text": "x",
-                "metadata": {}, "nature": None, "has_emb": False, "request_id": None,
-                "model": None, "tokens_in": None, "tokens_out": None, "cost_usd": None}])), \
-             patch("dashboard.events_routes.get_stats",
-                   AsyncMock(return_value={**STATS, "sources_all": []})):
-            events = client.get("/events", cookies=_cookie()).text
-        with patch("dashboard.sources_routes.get_sources_overview", AsyncMock(return_value={})), \
-             patch("dashboard.sources_routes.state_of",
-                   AsyncMock(return_value=State(connected=True, label="ok"))):
-            sources = client.get("/sources", cookies=_cookie()).text
-        for html in (events, sources):
-            markup = _body_without_style_and_script(html)
-            assert not re.search(r"#[0-9a-fA-F]{3,6}\b", markup)
-            assert 'style="' not in markup
 
 
 class TestDisconnectConfirmation:

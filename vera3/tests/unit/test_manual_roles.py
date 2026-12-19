@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import os
-from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
@@ -112,34 +111,3 @@ async def test_rejects_unknown_role_and_self_pair(sqlite_db):
         await set_manual_role(a, a, "friends", "dashboard")
 
 
-class TestEndpoint:
-    def test_needs_the_owner(self):
-        r = client.post(URL, json={"entity_a": 1, "entity_b": 2, "role": "friends"}, headers=SAME)
-        assert r.status_code == 401
-
-    def test_cross_site_is_refused(self):
-        with patch("dashboard.connection_routes.set_manual_role", AsyncMock()) as run:
-            r = client.post(URL, json={"entity_a": 1, "entity_b": 2, "role": "friends"},
-                            cookies=_cookie(), headers={"Origin": "https://evil.example"})
-        assert r.status_code == 403
-        run.assert_not_awaited()
-
-    def test_passes_pair_and_role_labelled_dashboard(self):
-        with patch("dashboard.connection_routes.set_manual_role", AsyncMock(return_value=9)) as run:
-            r = client.post(URL, json={"entity_a": 1, "entity_b": 2, "role": "friends"},
-                            cookies=_cookie(), headers=SAME)
-        assert r.json() == {"ok": True, "audit_ids": [9]}
-        run.assert_awaited_once_with(1, 2, "friends", "dashboard")
-
-    def test_domain_error_is_409(self):
-        with patch("dashboard.connection_routes.set_manual_role",
-                   AsyncMock(side_effect=GraphEditError("unknown role"))):
-            r = client.post(URL, json={"entity_a": 1, "entity_b": 2, "role": "x"},
-                            cookies=_cookie(), headers=SAME)
-        assert r.status_code == 409
-
-    def test_card_script_offers_the_action(self):
-        from dashboard.graph_script import GRAPH_SCRIPT
-        for needle in ("Указать связь", "/api/graph/connection/set", "VeraUI.choose",
-                       "вернуть можно в журнале"):
-            assert needle in GRAPH_SCRIPT
