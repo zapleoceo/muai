@@ -31,8 +31,8 @@ async def seed() -> None:
         vnd.append({"day": day, "account": "Наличные", "balance": f"{3e6 - n*9000:.0f}"})
     usd.append({"day": ledger.today().isoformat(), "account": "Счёт мамы", "balance": "99999", "mono": "mock-m"})
     await st.put(mono_sync.STORE, "mother", {"accounts": {"mock-m": {"account": "Счёт мамы", "currency": "USD"}}})
-    await st.put(balances.STORE, "USD", {"snapshots": usd})
-    await st.put(balances.STORE, "VND", {"snapshots": vnd})
+    await st.put(balances.STORE, "USD", {"snapshots": usd, "rev": 1})
+    await st.put(balances.STORE, "VND", {"snapshots": vnd, "rev": 1})
 
 
 @pytest.mark.asyncio
@@ -160,10 +160,6 @@ async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromi
         assert text.startswith("6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
         shown = await view.inner_text()
         assert "приблизительный" in shown and "currency-api" in shown and "не обновился" not in shown
-        await rates(40)
-        await view.get_by_role("button", name="Обновить финансы").click()
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
-        assert "курс не обновился" in await view.inner_text()
         assert not errors
     finally:
         await page.context.close()
@@ -292,7 +288,7 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
     await rates(3)
     await fx_repo.upsert([("EUR", "USD", Decimal("1.1"), src.MONOBANK, datetime.now(UTC).replace(tzinfo=None))])
     await st.put(balances.STORE, "EUR", {"snapshots": [
-        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}]})
+        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}], "rev": 1})
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
@@ -300,7 +296,24 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
         note = view.get_by_role("status").filter(has_text="нет дня, на который известны остатки")
         await note.wait_for()
         assert "EUR: остатка нет" in await note.inner_text()
+        warning = view.get_by_role("status").filter(has_text="Нет остатка на сегодня")
+        assert "EUR «Евро-карта» — остатка нет" in await warning.inner_text()
+        assert "Старый остаток не считается сегодняшним" in await warning.inner_text()
         assert await view.locator(".fin-lines-chart").count() == 0
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_main_screen_stale_rate_is_labelled(served, chromium):
+    await seed()
+    await rates(40)
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        assert "курс не обновился" in await view.inner_text()
         assert not errors
     finally:
         await page.context.close()
