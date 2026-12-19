@@ -105,3 +105,16 @@ async def test_archived_rule_is_ignored(sqlite_db):
         await s.execute(text("UPDATE fin_explain_rules SET archived = 1 WHERE id = :i"), {"i": rule})
         await s.commit()
     assert await explain_repo.run_rules(REFS, confirmed=PAIR) == 2  # только подтверждённый перевод
+
+
+async def test_shown_explanation_disappears_on_source_revocation(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    await explain_repo.add_rule("silpo", "Продукты")
+    await explain_repo.run_rules(REFS, confirmed=PAIR)
+    shown = await explain_repo.visible_explanations([1, 2, 4], REFS)
+    assert set(shown) == {1, 2, 4} and shown[1]["linked_tx_id"] == 2
+    gone = await explain_repo.visible_explanations([1, 2, 4], {"mono:k1"})  # ключ Bybit снят
+    assert set(gone) == {1, 4} and gone[1]["linked_tx_id"] is None  # вторая половина вне контура не раскрывается
+    assert await explain_repo.visible_explanations([1, 2, 4], set()) == {}  # нет контура — ничего
+    assert await explain_repo.explanation_of(2) is not None  # в таблице осталась и вернётся вместе со счётом
+    assert set(await explain_repo.visible_explanations([1, 2, 4], REFS)) == {1, 2, 4}

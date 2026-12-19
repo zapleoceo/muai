@@ -47,11 +47,39 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
 
 
 async def explanation_of(tx_id: int) -> dict | None:
+    """Служебное чтение одной записи без проверки контура — для тестов и записи; показ идёт через `visible_explanations`."""
     async with get_session() as s:
         row = (await s.execute(text(
             "SELECT status, explanation, explained_by, rule, confidence, linked_tx_id FROM fin_explanations WHERE tx_id = :t"),
             {"t": tx_id})).first()
     return dict(row._mapping) if row else None
+
+
+async def visible_explanations(tx_ids: list[int], refs: set[str]) -> dict[int, dict]:
+    """Объяснения для показа: счёт операции перепроверяется по текущему контуру при каждом чтении.
+
+    Снят счёт или ключ — объяснение пропадает из показа (строка в таблице остаётся и вернётся вместе со счётом);
+    связанная операция вне контура не раскрывается.
+    """
+    if not tx_ids or not refs:
+        return {}
+    stmt = text(
+        "SELECT e.tx_id, e.status, e.explanation, e.explained_by, e.rule, e.confidence, e.linked_tx_id"
+        " FROM fin_explanations e JOIN fin_transactions t ON t.id = e.tx_id JOIN fin_accounts a ON a.id = t.account_id"
+        " WHERE e.tx_id IN :ids AND a.provider_ref IN :refs"
+    ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True))
+    async with get_session() as s:
+        rows = (await s.execute(stmt, {"ids": tx_ids, "refs": sorted(refs)})).all()
+        linked = {r.linked_tx_id for r in rows if r.linked_tx_id}
+        inside = set()
+        if linked:
+            inside = set((await s.execute(text(
+                "SELECT t.id FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+                " WHERE t.id IN :ids AND a.provider_ref IN :refs"
+            ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True)),
+                {"ids": sorted(linked), "refs": sorted(refs)})).scalars())
+    return {r.tx_id: {**{k: v for k, v in r._mapping.items() if k != "tx_id"},
+                      "linked_tx_id": r.linked_tx_id if r.linked_tx_id in inside else None} for r in rows}
 
 
 async def _save(tx_id: int, found: Explained) -> bool:
