@@ -1,0 +1,100 @@
+"""I2: экран «Входящие» — фильтры реакции и «ждёт меня», SLA в шапке, правила диспетчера, действия строки."""
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import test_console_browser as browser
+
+served = browser.served
+chromium = browser.chromium
+pytestmark = pytest.mark.asyncio
+
+AT = "2026-12-15T04:00:00"
+SLA = {"target_ms": 15000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
+
+
+def row(ident, reaction, waits, **extra):
+    return {"id": ident, "source": "gmail", "at": AT, "title": f"Письмо {ident}", "text": "Текст", "decision": "action",
+            "reason": "Ждут ответа", "importance": 0, "project": None, "topics": [], "context": [], "memory": "",
+            "task": None, "can_create": False, "waits": waits,
+            "mark": {"reaction": reaction, "status": "decided", "decision_ms": 3400, "sla_state": "in_time", **extra}}
+
+
+ROWS = [row("1", "needs_owner", True), row("2", "spam", False), row("3", "to_finance", False, tx_id=7)]
+
+
+async def test_i2_filters_sla_rules_and_actions(served, chromium):
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    calls, saved, expected = [], [], []
+
+    async def inbox(route):
+        request = route.request
+        path = urlsplit(request.url).path
+        if path.endswith("/rules"):
+            if request.method == "PUT":
+                saved.append(request.post_data_json["text"])
+            await route.fulfill(json={"text": "Рассылки в шум"})
+        elif path.endswith("/expected"):
+            expected.append(path)
+            await route.fulfill(json={"reaction": "expected", "status": "closed", "decided_by": "owner", "expected": True})
+        else:
+            query = parse_qs(urlsplit(request.url).query)
+            calls.append(query)
+            items = [r for r in ROWS if query.get("reaction", [r["mark"]["reaction"]])[0] == r["mark"]["reaction"]
+                     and (not query.get("waiting") or r["waits"])]
+            await route.fulfill(json={"sources": [], "next": None, "items": items, "owners": {},
+                                      "counts": {"pending": 0, "action": 3, "memory": 0, "noise": 0, "work": 0,
+                                                 "open": 0, "unclaimed": 0, "stuck": 0},
+                                      "sla": SLA, "automation": {"enabled": True, "detail": ""}})
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.set_default_timeout(7000)
+    problems = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    await view.get_by_role("button", name="Лента", exact=True).click()
+    await view.locator(".inbox-item").first.wait_for()
+    await view.get_by_text("SLA решения: 90% за 15 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
+
+    async with page.expect_response(lambda r: "waiting=1" in r.url):
+        await view.get_by_role("button", name="Ждёт меня").click()
+    assert await view.locator(".inbox-item:not([hidden])").count() == 1
+    await view.get_by_text("Ждёт вас · Нужны вы · 3.4 с").wait_for()
+    await view.get_by_role("button", name="Сбросить").click()
+
+    async with page.expect_response(lambda r: "reaction=spam" in r.url):
+        await view.get_by_label("Реакция диспетчера").select_option("spam")
+    assert await view.locator(".inbox-item:not([hidden])").count() == 1
+    await view.get_by_role("button", name="Сбросить").click()
+    await view.locator(".inbox-item").nth(2).wait_for()
+
+    await view.locator('[data-id="3"] summary').click()
+    await view.locator('[data-id="3"] [data-action=transaction]').wait_for()
+    await view.locator('[data-id="1"] summary').click()
+    assert not await view.locator('[data-id="1"] [data-action=transaction]').count()
+    await view.locator('[data-id="1"] [data-action=reply]').click()
+    draft = view.locator('[data-id="1"] textarea[aria-label="Черновик"]')
+    await draft.fill("Спасибо, отвечу завтра")
+    assert await draft.input_value() == "Спасибо, отвечу завтра"
+    await view.locator('[data-id="1"] [data-action=expected]').click()
+    await view.get_by_text("Отмечено как ожидаемое").wait_for()
+    assert expected == ["/console/api/inbox/1/expected"]
+
+    await view.get_by_text("Правила диспетчера", exact=True).click()
+    box = view.get_by_label("Правила диспетчера")
+    await box.wait_for()
+    await page.wait_for_function("document.querySelector('.inbox-rules textarea').value === 'Рассылки в шум'")
+    await box.fill("Рассылки в шум; банк важно")
+    await view.get_by_role("button", name="Сохранить правила").click()
+    await view.get_by_text("Сохранено").wait_for()
+    assert saved == ["Рассылки в шум; банк важно"]
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not problems
+    await context.close()
