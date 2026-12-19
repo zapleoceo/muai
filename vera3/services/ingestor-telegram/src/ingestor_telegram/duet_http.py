@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
+from vera_shared.auth import internal_secret_ok
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
@@ -57,6 +58,8 @@ class _Prepare(_Arguments):
     # The bot's preview adds a header and must fit Telegram's 4096-character message.
     text: Annotated[str, Field(min_length=1, max_length=3500)]
     reply_to: MessageId | None = None
+    # Hub path only: a retry with the same request_id returns the first pending send.
+    request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")] | None = None
 
     @field_validator("text")
     @classmethod
@@ -116,9 +119,12 @@ async def _status(pending_id: str) -> dict[str, Any]:
 async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
     try:
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
-                                    preview["chat_title"], args.reply_to, args.text)
+                                    preview["chat_title"], args.reply_to, args.text,
+                                    args.request_id)
     except pending.SecretMissing:
         raise usage.Denied(503, "owner_approval_unconfigured") from None
+    except pending.RequestIdReused:
+        raise usage.Denied(409, "request_id_reused") from None
     return {**_view(item), "preview": {**preview, "reply_to": args.reply_to, "text": args.text},
             "next": "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."}
 
@@ -189,22 +195,21 @@ def router(client: TelegramClient) -> APIRouter:
             log.info("telegram_duet execute: %s", exc.reason)
             raise HTTPException(exc.status, exc.reason) from None
 
-    @routes.post("/duet/{operation}", include_in_schema=False)
-    async def perform(operation: Operation, request: Request) -> dict[str, Any]:
-        scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not token:
-            raise HTTPException(401, "invalid_grant")
+    async def serve(operation: str, who: str | usage.HubCaller, request: Request) -> dict[str, Any]:
         try:
-            initial = await usage.check_scope(token, operation)
+            initial = await usage.check_scope(who, operation)
             try:
                 args = _MODELS[operation].model_validate(await request.json())
             except ValueError:
                 raise usage.Denied(422, "invalid_arguments") from None
-            audit_id = await usage.reserve(token, operation, getattr(args, "chat_id", None))
+            if isinstance(args, _Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
+                # Hub sends must carry a request_id; the OAuth connector never has one.
+                raise usage.Denied(422, "invalid_arguments")
+            audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None))
             try:
                 async with asyncio.timeout(25):
                     result = await _execute(client, args, pages, initial)
-                    grant = await usage.check_scope(token, operation)
+                    grant = await usage.check_scope(who, operation)
                     if grant != initial:
                         raise usage.Denied(403, "grant_changed")
             except usage.Denied:
@@ -221,5 +226,24 @@ def router(client: TelegramClient) -> APIRouter:
         except usage.Denied as exc:
             log.info("telegram_duet %s: %s", operation, exc.reason)
             raise HTTPException(exc.status, exc.reason) from None
+
+    @routes.post("/duet/{operation}", include_in_schema=False)
+    async def perform(operation: Operation, request: Request) -> dict[str, Any]:
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(401, "invalid_grant")
+        return await serve(operation, token, request)
+
+    @routes.post("/hub/{operation}", include_in_schema=False)
+    async def perform_for_hub(operation: Operation, request: Request) -> dict[str, Any]:
+        """Internal path of the MCP hub: the mcp service vouches for the agent with INTERNAL_SECRET;
+        rights are re-read from the hub's own tables on every call."""
+        if not internal_secret_ok(request.headers.get("x-internal-secret"),
+                                  os.environ.get("INTERNAL_SECRET")):
+            raise HTTPException(401, "invalid_grant")
+        agent = request.headers.get("x-vera-hub-agent", "")
+        if agent not in duet.HUB_AGENTS or operation not in duet.HUB_OPERATIONS:
+            raise HTTPException(403, "insufficient_scope")
+        return await serve(operation, usage.HubCaller(agent), request)
 
     return routes

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 
 from cryptography.fernet import InvalidToken
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import crypto
@@ -84,18 +85,45 @@ def intact(item: Pending) -> bool:
         item.payload_hash, payload_hash(item.chat_id, item.reply_to, item.text))
 
 
+class RequestIdReused(RuntimeError):
+    """The same request_id came back with a different recipient or text."""
+
+
+def prepare_key(grant_family: str, request_id: str) -> str:
+    return hashlib.sha256(f"prepare\x00{grant_family}\x00{request_id}".encode()).hexdigest()[:32]
+
+
 async def create(client_id: str, grant_family: str, chat_id: int, chat_title: str,
-                 reply_to: int | None, text: str) -> Pending:
+                 reply_to: int | None, text: str, request_id: str | None = None) -> Pending:
+    """New pending send. With a request_id a retry finds the first row instead of adding one."""
     now = utc_naive_now()
-    row = DuetPendingSend(id=secrets.token_hex(16), client_id=client_id, grant_family=grant_family,
+    key = prepare_key(grant_family, request_id) if request_id else secrets.token_hex(16)
+    if request_id and (seen := await get(key)) is not None:
+        return _same_request(seen, chat_id, reply_to, text)
+    row = DuetPendingSend(id=key, client_id=client_id, grant_family=grant_family,
                           chat_id=chat_id, chat_title=chat_title[:256], reply_to=reply_to,
                           text=crypto.encrypt(text, secret=_key()),
                           payload_hash=payload_hash(chat_id, reply_to, text), status="pending",
                           created_at=now, expires_at=now + TTL)
-    async with get_session() as db:
-        db.add(row)
-        await db.flush()
-        return _snapshot(row)
+    try:
+        async with get_session() as db:
+            db.add(row)
+            await db.flush()
+            return _snapshot(row)
+    except IntegrityError:
+        if not request_id or (seen := await get(key)) is None:
+            raise
+        return _same_request(seen, chat_id, reply_to, text)
+
+
+def _same_request(seen: Pending, chat_id: int, reply_to: int | None, text: str) -> Pending:
+    if seen.chat_id != chat_id or seen.reply_to != reply_to or not _same_text(seen, text):
+        raise RequestIdReused("request_id was used for another message")
+    return seen
+
+
+def _same_text(seen: Pending, text: str) -> bool:
+    return hmac.compare_digest(seen.payload_hash, payload_hash(seen.chat_id, seen.reply_to, text))
 
 
 async def get(pending_id: str) -> Pending | None:
