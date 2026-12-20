@@ -57,6 +57,27 @@ async def pg_db(monkeypatch, pg_schema_reset):
 
 
 @pytest.mark.asyncio
+async def test_veranda_recipient_in_shared_mailbox(pg_db, monkeypatch):
+    from brain_triage.project_override import apply_project_override
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow
+
+    monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", "payments+1@example.invalid")
+    async with pg_db() as s:
+        rows = [EventRow(source="gmail", source_event_id=tag, account="main", project="personal",
+                         metadata_={"to": f"Shop <Payments+{tag}@example.invalid>"},
+                         occurred_at=utc_naive_now(), triage_status="done") for tag in ("1", "11")]
+        s.add_all(rows)
+        await s.flush()
+        ids = [row.id for row in rows]
+    await apply_project_override(ids)
+    await apply_project_override(ids)
+    async with pg_db() as s:
+        found = await s.execute(select(EventRow.source_event_id, EventRow.project).where(EventRow.id.in_(ids)))
+        assert dict(found.tuples().all()) == {"1": "veranda", "11": "personal"}
+
+
+@pytest.mark.asyncio
 async def test_telegram_sepay_project_override_respects_trusted_work_membership(pg_db):
     from brain_triage.project_override import apply_project_override
     from sqlalchemy import select

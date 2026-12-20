@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import select, text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.projects.source_identity import is_sepay_sender
+from vera_shared.projects.source_identity import is_sepay_sender, veranda_mail_pattern, veranda_mail_sql
 
 from brain_triage.config import CHAT_CANON
 
@@ -68,6 +68,16 @@ async def apply_project_override(batch_ids: list[int]) -> None:
               AND e.metadata->>'project_hint' IN ('itstep', 'stepan')
               AND e.project IS DISTINCT FROM 'itstep'
         """), {"ids": batch_ids})
+        # A recipient alias may be delivered to a different, personal mailbox.
+        await s.execute(text(f"""
+            UPDATE events e SET project = 'veranda'
+            WHERE e.id = ANY(:ids) AND e.project IS DISTINCT FROM 'veranda'
+              AND {veranda_mail_sql("e")}
+              AND NOT EXISTS (
+                  SELECT 1 FROM project_membership pm
+                  WHERE pm.project='itstep' AND pm.kind='account' AND e.account ILIKE pm.key
+              )
+        """), {"ids": batch_ids, "veranda_mail_pattern": veranda_mail_pattern()})
         if sepay_ids:
             await s.execute(text(f"""
                 WITH expected AS (

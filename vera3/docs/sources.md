@@ -662,3 +662,11 @@ Migration that backfills both fields + the content_text prefix:
 - Источник, которого нет в каталоге, но события от него в базе есть, всё равно
   показывается строкой: скрыть его — значит соврать про содержимое мозга. Такая
   строка и есть сигнал «пора добавить запись».
+
+### Veranda payment mailbox
+
+Configure the exact payment alias in `VERANDA_PAYMENT_MAILBOX` on the host and for
+manual finance or Gmail backfills. Keep the plus tag. Matching uses the connector
+account and address headers, never the subject or body. The mailbox receiving
+forwarded mail keeps its other messages. Project mail stays in Veranda and is
+excluded from personal financial analysis.
