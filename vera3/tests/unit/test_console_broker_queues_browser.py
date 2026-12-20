@@ -141,7 +141,7 @@ async def test_office_queue_draft_activation_and_first_rollback(served, chromium
     await view.get_by_role("button", name="Новая цепочка").click()
     await view.get_by_label("Имя цепочки").fill(name)
     await view.get_by_label("Тип запроса").select_option("chat:smart")
-    for i, step in enumerate(steps):
+    for i in range(len(steps)):
         if i:
             await view.get_by_role("button", name="Добавить шаг").click()
         row = view.locator(".bq-edit-step").nth(i)
