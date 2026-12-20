@@ -85,12 +85,12 @@ async def test_owner_only_dashboard_cookie_is_not_enough(sqlite_db):
 OLD_ROUTES = {
     ("GET", "/approvals"), ("POST", "/api/approvals/decide"), ("GET", "/graph"), ("GET", "/api/graph"),
     ("GET", "/api/graph/entity/{entity_id}"), ("POST", "/api/graph/merge/apply"),
-    ("POST", "/api/graph/move/apply"), ("POST", "/api/graph/connection/set"), ("POST", "/api/journal/undo"),
+    ("POST", "/api/graph/move/apply"), ("POST", "/api/graph/connection/set"), ("POST", "/api/graph/undo"),
     ("GET", "/events"), ("GET", "/events/{event_id}"), ("POST", "/search-ui"),
     ("GET", "/entities/duplicates"), ("POST", "/entities/queue/merge"), ("POST", "/entities/queue/reject"),
     ("GET", "/hub"), ("POST", "/hub/upstream"), ("POST", "/hub/agent"), ("POST", "/hub/agent/rotate"),
     ("GET", "/_progress"), ("POST", "/control/backfill"), ("POST", "/api/slack/start"),
-    ("POST", "/api/telegram/start"), ("POST", "/api/instagram/start"), ("GET", "/journal"),
+    ("POST", "/api/telegram/start"), ("POST", "/api/instagram/start"),
 }
 
 

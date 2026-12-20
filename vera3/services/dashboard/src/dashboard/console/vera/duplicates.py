@@ -5,7 +5,7 @@ import asyncio
 import logging
 from typing import Annotated, Any
 
-from fastapi import HTTPException, Query
+from fastapi import HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.graph.identity import run_identity_analysis
 from vera_shared.graph.merge_actions import apply_merge, preview_merge
@@ -18,6 +18,7 @@ from vera_shared.redact_view import redact_tree
 from dashboard.console.vera.gate import CLIENT, WRITE, section_router
 from dashboard.console.vera.suggestions_repo import decide_suggestion
 from dashboard.duplicates_repo import load_queue, pair_dossiers
+from dashboard.people_undo import CONSOLE_UNDO, remember_edit
 
 log = logging.getLogger(__name__)
 router = section_router()
@@ -58,7 +59,7 @@ async def vera_duplicate_pair(a: EntityId, b: EntityId, keep: EntityId | None = 
 
 
 @router.post("/duplicates/merge", dependencies=WRITE)
-async def vera_duplicate_merge(body: PairBody) -> dict[str, Any]:
+async def vera_duplicate_merge(body: PairBody, response: Response) -> dict[str, Any]:
     keep = body.keep
     if keep not in (body.a, body.b):
         raise HTTPException(422, "Нужно выбрать, какая карточка остаётся")
@@ -74,6 +75,7 @@ async def vera_duplicate_merge(body: PairBody) -> dict[str, Any]:
             raise HTTPException(409, "Объединение не выполнено: в паре владелец или карточка с узлами личности. "
                                      "Такое делается только вручную.") from error
         raise HTTPException(409, "Объединение не выполнено: одной из карточек уже нет.") from error
+    remember_edit(response, [result["audit_id"]], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [result["audit_id"]]}
 
 

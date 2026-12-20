@@ -19,6 +19,7 @@ from vera_shared.journal.audit import AuditNotFound
 from vera_shared.journal.undo import UndoRefused, undo_entry
 
 from dashboard.csrf import owner_post_gate as _gate
+from dashboard.people_undo import GRAPH_UNDO, forget_edit, matches_edit, remember_edit
 
 router = APIRouter()
 CLIENT = "dashboard"
@@ -45,7 +46,7 @@ class SetRole(BaseModel):
     role: Annotated[str, Field(min_length=1, max_length=40)]
 
 
-class UndoRequest(BaseModel):
+class GraphUndo(BaseModel):
     audit_ids: Annotated[list[EntityId], Field(min_length=1, max_length=20)]
 
 
@@ -57,7 +58,7 @@ async def break_connection(request: Request, body: BreakRole):
         audit_ids = await break_role(body.entity_a, body.entity_b, body.predicate, body.rel_ids, CLIENT)
     except GraphEditError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
-    return JSONResponse({"ok": True, "audit_ids": audit_ids})
+    return remember_edit(JSONResponse({"ok": True, "audit_ids": audit_ids}), audit_ids, GRAPH_UNDO)
 
 
 @router.post("/api/graph/connection/reject", response_class=JSONResponse)
@@ -69,7 +70,8 @@ async def reject_connection(request: Request, body: Pair):
                           if body.predicate else reject_inferred(body.entity_a, body.entity_b, CLIENT))
     except GraphEditError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
-    return JSONResponse({"ok": True, "audit_ids": [audit_id] if audit_id else []})
+    ids = [audit_id] if audit_id else []
+    return remember_edit(JSONResponse({"ok": True, "audit_ids": ids}), ids, GRAPH_UNDO)
 
 
 @router.post("/api/graph/connection/set", response_class=JSONResponse)
@@ -80,13 +82,15 @@ async def set_connection(request: Request, body: SetRole):
         audit_id = await set_manual_role(body.entity_a, body.entity_b, body.role, CLIENT)
     except GraphEditError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
-    return JSONResponse({"ok": True, "audit_ids": [audit_id]})
+    return remember_edit(JSONResponse({"ok": True, "audit_ids": [audit_id]}), [audit_id], GRAPH_UNDO)
 
 
-@router.post("/api/journal/undo", response_class=JSONResponse)
-async def undo_edits(request: Request, body: UndoRequest):
+@router.post(GRAPH_UNDO, response_class=JSONResponse)
+async def undo_graph_edit(request: Request, body: GraphUndo):
     if (denied := _gate(request)) is not None:
         return denied
+    if not matches_edit(request, body.audit_ids, GRAPH_UNDO):
+        return JSONResponse({"error": "Можно вернуть только последнюю правку людей в течение пяти минут"}, status_code=409)
     undone: list[int] = []
     try:
         for audit_id in body.audit_ids:
@@ -95,4 +99,6 @@ async def undo_edits(request: Request, body: UndoRequest):
             undone.append(audit_id)
     except (UndoRefused, AuditNotFound, GraphEditError) as e:
         return JSONResponse({"error": str(e), "undone": undone}, status_code=409)
-    return JSONResponse({"ok": True, "undone": undone})
+    response = JSONResponse({"ok": True, "undone": undone})
+    forget_edit(response, GRAPH_UNDO)
+    return response

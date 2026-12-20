@@ -32,7 +32,6 @@ from dashboard.graph_routes import router as graph_router
 from dashboard.home_routes import router as home_router
 from dashboard.hub_routes import router as hub_router
 from dashboard.instagram_login import router as instagram_login_router
-from dashboard.journal_routes import router as journal_router
 from dashboard.merge_routes import router as merge_router
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
@@ -91,7 +90,7 @@ for router in (
     sources_router, search_router, settings_router, entities_router,
     graph_router, gmail_oauth_router, instagram_login_router,
     telegram_login_router, slack_connect_router, source_actions_router,
-    assets_router, connection_router, journal_router, merge_router,
+    assets_router, connection_router, merge_router,
     room_oauth_router, tasks_router, tasks_owner_router, office_hourly_router,
     approvals_router, hub_router, office_files_router, office_guards_router,
     office_agents_router, voice_command_router,

@@ -20,7 +20,6 @@ _BODY = """
   <div><h1>Люди</h1><p id="g-info" class="muted" aria-live="polite"></p></div>
   <div class="g-head-actions">
     <a class="chip" id="g-dupes" href="/entities/duplicates">__DUP_LABEL__</a>
-    <a class="chip" href="/journal">Журнал правок</a>
   </div>
 </div>
 <div class="g-stage">

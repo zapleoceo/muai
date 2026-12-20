@@ -49,6 +49,8 @@ async def test_people_graph_card_search_and_avatar(sqlite_db):
 async def test_merge_preview_apply_and_undo(sqlite_db):
     a, b, _ = await _pair()
     async with client(console_app()) as owner:
+        owner.base_url = "https://testserver"
+        owner.headers["origin"] = "https://testserver"
         same = await owner.post(f"{PREFIX}/people/merge/preview", json={"a": a, "b": a})
         assert same.status_code == 409
         preview = (await owner.post(f"{PREFIX}/people/merge/preview", json={"a": a, "b": b})).json()
@@ -60,7 +62,12 @@ async def test_merge_preview_apply_and_undo(sqlite_db):
         assert applied["ok"] and applied["audit_ids"]
         async with get_session() as s:
             assert len((await s.execute(select(EntityRow.id))).all()) == 2
+        with patch.object(people_edit, "undo_entry", AsyncMock()) as run:
+            other = await owner.post(f"{PREFIX}/people/undo", json={"audit_ids": [applied["audit_ids"][0] + 1]})
+            assert other.status_code == 409
+            run.assert_not_awaited()
         back = await owner.post(f"{PREFIX}/people/undo", json={"audit_ids": applied["audit_ids"]})
+        assert "people_edit" not in owner.cookies
         assert back.status_code == 200 and back.json()["undone"] == applied["audit_ids"]
         async with get_session() as s:
             assert len((await s.execute(select(EntityRow.id))).all()) == 3
