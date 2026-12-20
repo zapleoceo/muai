@@ -36,6 +36,7 @@ class DispatcherCard(BaseModel):
     pulse_at: datetime | None = None
     pulse_source: str = "none"
     model: str | None = None
+    model_served: str | None = None
     queue: int = 0
     window_h: int = 24
     total: int = 0

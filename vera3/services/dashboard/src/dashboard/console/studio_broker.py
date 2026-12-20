@@ -189,7 +189,7 @@ async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
         raise HTTPException(404, "Запуск студии не найден")
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
-    return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms",
+    return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
                                         "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
                                         "billing_type", "cost_usd")),
             "text": redact_view(row["text"]) if row.get("text") else None}

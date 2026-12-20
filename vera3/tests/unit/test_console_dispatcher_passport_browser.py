@@ -66,7 +66,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                "url": served}])
-    state = dict(BASE)
+    state = {**BASE, "model_served": "model-that-replied"}
 
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
@@ -189,7 +189,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await card.locator("summary").click()
         await expect(card.get_by_text("Запись карточки подтверждена")).to_be_visible()
         await expect(card.get_by_text("90% за 60 с (9 из 10)")).to_be_visible()
-        await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
+        await expect(card.get_by_text("Модель ответа", exact=True)).to_be_visible()
+        await expect(card.get_by_text("model-that-replied", exact=False)).to_be_visible()
+        assert await card.get_by_text("model-from-result", exact=False).count() == 0
         await expect(card.get_by_text("codex · configured-primary")).to_be_visible()
         await expect(card.get_by_text("gemini · configured-fallback · free")).to_be_visible()
         assert await card.get_by_text("inactive-provider").count() == 0
@@ -202,7 +204,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(acer.get_by_role("button", name="Синтетическая проверка")).to_be_visible()
         assert await page.locator(".win[data-win='team']").count() == 1
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
-        state.update(alive=False, room_status=None)
+        state.update(alive=False, room_status=None, model_served=None)
         await page.reload()
         await expect(card.get_by_text("Пульс не подтверждён", exact=False)).to_be_visible()
         assert await card.get_by_text("Запись карточки подтверждена").count() == 0
@@ -210,6 +212,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await page.reload()
         await card.locator("summary").click()
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
+        await expect(card.get_by_text("Модель выбранной ступени", exact=True)).to_be_visible()
+        await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
         await graph.locator(".am-history").get_by_role("button", name=re.compile("Реальная передача")).click()
         await page.wait_for_url("**/#task:main:T-held")
     finally:

@@ -162,6 +162,10 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
     waits.sort()
     within = sum(1 for w in waits if w <= target)
     attempts = select(Attempt.model, Attempt.at, Attempt.queue).where(Attempt.outcome.in_(OK_OUTCOMES))
+    model_served = None
+    if latest_item is not None:
+        reported = await s.scalar(select(Item.kv_receipt["dispatcher_model_served"]).where(Item.id == latest_item))
+        model_served = _label(reported, 128)
     if runtime.get("mode") == "live":
         attempts = attempts.where(Attempt.item_id == latest_item, Attempt.queue == runtime.get("queue_name"))
     elif runtime.get("mode") == "legacy":
@@ -179,6 +183,7 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
                                         .order_by(Attempt.at.desc()).limit(ERRORS))).scalars()]
     return DispatcherCard(
         **runtime, model=last_ok.model if last_ok else None, model_at=last_ok.at if last_ok else None,
+        model_served=model_served,
         queue=queue, window_h=WINDOW_H, total=due,
         within=within, share_pct=round(100 * within / due, 1) if due else None,
         p50_s=percentile(waits, 50), p90_s=percentile(waits, 90), target_s=target,

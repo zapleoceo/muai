@@ -45,6 +45,22 @@ async def test_link_only_verified_event_jobs(sqlite_db):
     assert rows["media_vision"]["task"] == "linked" and not rows["triage"]["task"]
 
 
+@pytest.mark.parametrize(
+    "provider_ms,run_ms,expected",
+    [(None, 350, 350), (0, 350, 0), (4, 350, 4), (None, -1, None), (None, True, None)],
+)
+async def test_subscription_job_time_excludes_queue_wait(sqlite_db, provider_ms, run_ms, expected):
+    data = {"latency_ms": provider_ms, "run_ms": run_ms, "queued_ms": 520}
+    receipt = QueueClient._done(data, 999, 17).usage
+    assert receipt["latency_ms"] == expected
+    await save_receipt("server-dispatcher", 17, receipt, agent="D1", item=2)
+    report = await accounting.agent_usage(7, 0)
+    row, = report["rows"]
+    assert row["timed"] == int(expected is not None)
+    assert row["latency_ms"] == (expected or 0)
+    assert not row["priced"] and not row["model"]
+
+
 async def test_access_and_period(sqlite_db):
     async with client(console_app(), signed_in=False) as api:
         assert (await api.get(URL)).status_code == 401

@@ -67,12 +67,14 @@ class Decision:
     project: str | None = None
     project_confirmed: bool = False
     usage: list[dict[str, Any]] = field(default_factory=list)
+    served_model: str | None = None
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
     tried = [s for s in result.route.get("steps") or [] if isinstance(s, dict)]
     if not tried:
-        return [{"queue": queue, "step": None, "provider": None, "model": None,
+        return [{"queue": queue, "step": None, "provider": result.chosen.get("provider"),
+                 "model": result.chosen.get("model"),
                  "ms": result.ms, "outcome": result.outcome, "error_kind": result.error_kind}]
     return [{"queue": queue, "step": n, "provider": s.get("provider"), "model": s.get("model"),
              "ms": s.get("ms"), "outcome": s.get("outcome"), "error_kind": None}
@@ -83,7 +85,7 @@ def _decided_by(queue: str, result: QueueResult) -> str:
     route = result.route
     tried = route.get("steps") or []
     version = route.get("version")
-    return f"queue:{route.get('queue') or queue}@{version if version is not None else '?'}/{len(tried) or 1}"[:128]
+    return f"queue:{route.get('queue') or queue}@{version if version is not None else '?'}/{len(tried) or '?'}"[:128]
 
 
 async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any] | None:
@@ -153,13 +155,13 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         except BadVerdict as e:
             trace.add("model", "fail", f"bad_json:{e}")
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
-                        rules_version=rules.version, attempts=attempts)
-        trace.add("model", "ok", (result.route.get("chosen") or {}).get("model"))
+                        rules_version=rules.version, attempts=attempts, served_model=result.served_model)
+        trace.add("model", "ok", result.chosen.get("model"))
         if project:
             if not project_confirmed and verdict.project not in (None, project):
                 trace.add("project_rules", "fail", "project_conflict")
                 return done("needs_owner", "rule:project_conflict",
-                            rules_version=rules.version, attempts=attempts)
+                            rules_version=rules.version, attempts=attempts, served_model=result.served_model)
             break
         if not verdict.project:
             break
@@ -171,4 +173,4 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     candidates = (context or {}).get("open_tasks")
     linked = verdict.same_task_id if isinstance(candidates, list) and verdict.same_task_id in candidates else None
     return done(verdict.reaction, _decided_by(queue, result), rules_version=rules.version,
-                verdict=verdict, attempts=attempts, linked_task=linked)
+                verdict=verdict, attempts=attempts, linked_task=linked, served_model=result.served_model)

@@ -31,7 +31,7 @@ from vera_shared.llm.broker_errors import (
 )
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent, mark_absent, queue_usable
-from vera_shared.llm.usage_receipts import usage_meter
+from vera_shared.llm.usage_receipts import usage_fields, usage_meter
 
 __all__ = [
     "BrokerCallFailed",
@@ -272,7 +272,8 @@ async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
                           interactive=interactive)
     meta = _chat_meta(data)
     receipt = f"job:{job_id}" if type(job_id) is int and 0 < job_id < 2**63 else None
-    await _log_usage({**meta, "meter": usage_meter(data), "receipt_key": receipt},
+    await _log_usage({**meta, "meter": usage_meter(data), "receipt_key": receipt,
+                      "latency_ms": usage_fields(data)["latency_ms"]},
                      workflow, event_id, capability)
     return data.get("text", ""), meta
 
