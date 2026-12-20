@@ -22,6 +22,7 @@ import httpx
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
+from vera_shared.llm.agent_registry import get_agent, prepare_payload
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
     BrokerJobErrored,
@@ -123,8 +124,20 @@ def _refusal(r: httpx.Response) -> dict | None:
 
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any]) -> dict[str, Any]:
+    headers = {}
+    if path == "/v1/embed":
+        entry = await get_agent("embedding")
+        version = str(entry["version"])
+        headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": version}
+        # Metadata is for the Broker. Embedding models must continue to see exactly the same input.
+        payload = {**payload, "metadata": {"agent": entry["id"], "prompt_version": version,
+                                           "context": entry["name"], "task": entry["prompt"]}}
+    elif path == "/v1/jobs":
+        labels = payload.get("labels") or {}
+        if not labels.get("agent") or not labels.get("prompt_version"):
+            raise ValueError("Anonymous broker jobs are not allowed")
     try:
-        r = await c.post(f"{BROKER_URL}{path}", params=params, json=payload)
+        r = await c.post(f"{BROKER_URL}{path}", params=params, json=payload, headers=headers)
     except Exception as e:
         raise BrokerCallFailed(f"broker network: {e}") from e
     if r.status_code >= 400:
@@ -181,16 +194,18 @@ async def chat_via_broker(
     max_tokens: int = 1024,
     temperature: float = 0.5,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
+    redact_input: bool = False,
     event_id: int | None = None,
     model: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Drop-in replacement for the legacy chat()."""
-    payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
-                            response_format)
-    data = await _post(await _client(), "/v1/chat", {"capability": capability}, payload)
-    meta = _chat_meta(data)
-    await _log_usage({**meta, "meter": usage_meter(data)}, workflow, event_id, capability)
-    return data.get("text", ""), meta
+    """Compatibility wrapper. The Broker accepts new chat requests through the jobs API."""
+    return await chat_async_via_broker(
+        messages=messages, capability=capability, response_format=response_format, max_tokens=max_tokens,
+        temperature=temperature, workflow=workflow, agent=agent, template_vars=template_vars,
+        redact_input=redact_input, event_id=event_id, model=model,
+    )
 
 
 async def chat_async_via_broker(
@@ -201,6 +216,9 @@ async def chat_async_via_broker(
     max_tokens: int = 1024,
     temperature: float = 0.5,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
+    redact_input: bool = False,
     event_id: int | None = None,
     model: str | None = None,
     poll_deadline_s: float | None = None,
@@ -249,6 +267,9 @@ async def chat_async_via_broker(
         except (BrokerJobGone, BrokerJobErrored) as e:
             log.info("job %s not resumable (%s) — resubmitting", resume_job_id, e)
 
+    if not agent:
+        raise ValueError("A named Vera agent is required")
+    payload = await prepare_payload(agent, payload, template_vars=template_vars, redact_input=redact_input)
     if require_queue and queue:
         job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
     else:

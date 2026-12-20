@@ -15,6 +15,7 @@ import httpx
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
 from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
+from vera_shared.llm.templates_core import TEMPLATES
 
 log = logging.getLogger("media-worker")
 
@@ -84,12 +85,7 @@ async def _download(chat_id: int, msg_id: int, slot: str = "primary") -> tuple[b
     return base64.b64decode(data["b64"]), data.get("mime"), None
 
 
-_VISION_PROMPT = (
-    "Опиши изображение по-русски в 1-3 коротких предложениях. "
-    "Если на нём есть читаемый текст — приведи его дословно после метки `Текст:`. "
-    "Если это скриншот UI/таблицы/чата — назови ключевые элементы (имена, числа, дата). "
-    "Не выдумывай детали, которых не видно."
-)
+_VISION_PROMPT = TEMPLATES["media-vision"]
 
 
 def _broker_headers() -> dict[str, str]:
@@ -117,7 +113,7 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
     try:
         txt, _meta = await chat_async(
             messages=messages, capability="vision", queue=MEDIA_VISION_QUEUE, max_tokens=400,
-            temperature=0.1, workflow="media_vision", event_id=event_id,
+            temperature=0.1, workflow="media_vision", agent="media-vision", event_id=event_id,
             poll_deadline_s=VISION_DEADLINE_S, resume_job_id=resume_job_id,
         )
     except LLMJobPending:

@@ -6,6 +6,13 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import vera_shared.llm.broker_client as bc
+from vera_shared.llm import agent_registry
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch):
+    entry = agent_registry._entry("studio", None)
+    monkeypatch.setattr(agent_registry, "get_agent", AsyncMock(return_value=entry))
 
 
 def test_chat_meta_null_cost_from_subscription_route_is_zero():
@@ -82,10 +89,11 @@ async def test_chat_via_broker_unpacks_response(monkeypatch):
         "latency_ms": 451,
     }
 
-    with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)), \
+    with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_submit())), \
+         patch.object(bc, "poll_job", AsyncMock(return_value=fake.json())), \
          patch.object(bc, "_log_usage", AsyncMock()):
         text, meta = await bc.chat_via_broker(
-            messages=[{"role": "user", "content": "x"}],
+            agent="studio", messages=[{"role": "user", "content": "x"}],
             capability="chat:fast",
         )
     assert text == "hello dima"
@@ -106,13 +114,13 @@ async def test_chat_via_broker_raises_on_5xx(monkeypatch):
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)), \
          pytest.raises(bc.BrokerCallFailed, match="503"):
         await bc.chat_via_broker(
-            messages=[{"role": "user", "content": "x"}],
+            agent="studio", messages=[{"role": "user", "content": "x"}],
             capability="chat:fast",
         )
 
 
 @pytest.mark.asyncio
-async def test_embed_via_broker_with_str_input(monkeypatch):
+async def test_embed_via_broker_with_str_input(monkeypatch, sqlite_db):
     """str input wraps to [input] — verify it doesn't iterate over chars."""
     monkeypatch.setattr(bc, "BROKER_URL", "https://aib.zapleo.com")
     monkeypatch.setattr(bc, "BROKER_PROJECT_KEY", "aib_prj_xxx")
@@ -120,7 +128,8 @@ async def test_embed_via_broker_with_str_input(monkeypatch):
 
     captured = {}
 
-    async def fake_post(self, url, params=None, json=None):
+    async def fake_post(self, url, params=None, json=None, headers=None):
+        assert headers == {"X-Agent-Id": "embedding", "X-Prompt-Version": "1"}
         captured["url"] = url
         captured["json"] = json
         r = AsyncMock()
@@ -137,9 +146,13 @@ async def test_embed_via_broker_with_str_input(monkeypatch):
 
     with patch.object(httpx.AsyncClient, "post", fake_post), \
          patch.object(bc, "_log_usage", AsyncMock()):
+        await agent_registry.save_prompt("embedding", "Index this material", 0)
         vectors = await bc.embed_via_broker("hello")
 
     assert vectors == [[0.1, 0.2, 0.3]]
+    assert captured["json"]["metadata"] == {
+        "agent": "embedding", "prompt_version": "1", "context": "Поисковый индекс Веры", "task": "Index this material",
+    }
     assert captured["json"]["input"] == ["hello"]  # NOT ['h', 'e', 'l', ...]
 
 
@@ -180,7 +193,7 @@ async def test_chat_async_via_broker_polls_until_done(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          patch.object(bc, "_log_usage", AsyncMock()) as log_mock:
         text, meta = await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="chat:fast",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
 
     assert text == "hello dima"
@@ -201,7 +214,7 @@ async def test_chat_async_via_broker_raises_on_job_error(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerCallFailed, match="all providers failed"):
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="chat:fast",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
 
 
@@ -217,7 +230,7 @@ async def test_chat_async_via_broker_raises_on_submit_5xx(monkeypatch):
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)), \
          pytest.raises(bc.BrokerCallFailed, match="503"):
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="chat:fast",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
 
 
@@ -240,7 +253,7 @@ async def test_chat_async_via_broker_raises_after_deadline(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerCallFailed, match="still pending"):
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="chat:fast",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="chat:fast",
         )
 
 
@@ -265,7 +278,7 @@ async def test_deadline_raises_pending_with_job_id(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerJobPending) as exc:
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             poll_deadline_s=10.0,
         )
     assert exc.value.job_id == 1
@@ -286,7 +299,7 @@ async def test_resume_polls_existing_job_without_resubmitting(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          patch.object(bc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=482778,
         )
     assert text == "кот"
@@ -311,7 +324,7 @@ async def test_resume_of_purged_job_falls_back_to_a_fresh_submit(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          patch.object(bc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=999,
         )
     assert text == "ok"
@@ -336,7 +349,7 @@ async def test_resume_of_errored_job_resubmits_instead_of_replaying_the_failure(
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          patch.object(bc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             resume_job_id=484699,
         )
     assert text == "кот"
@@ -356,7 +369,7 @@ async def test_fresh_job_error_is_still_a_broker_call_failure(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerCallFailed, match="job 1 failed: no provider") as exc:
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision")
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert isinstance(exc.value, bc.BrokerJobErrored)
 
 
@@ -385,7 +398,7 @@ async def test_poll_502_keeps_polling_until_the_job_is_done(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          patch.object(bc, "_log_usage", AsyncMock()):
         text, _meta = await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision")
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert text == "кот"
 
 
@@ -403,7 +416,7 @@ async def test_poll_errors_past_the_deadline_surface_as_pending_with_job_id(monk
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerJobPending) as exc:
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision",
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision",
             poll_deadline_s=10.0)
     assert exc.value.job_id == 7
 
@@ -420,7 +433,7 @@ async def test_poll_client_error_still_fails_on_one_line(monkeypatch):
          patch.object(bc.asyncio, "sleep", AsyncMock()), \
          pytest.raises(bc.BrokerCallFailed) as exc:
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision")
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert "broker poll 403" in str(exc.value)
     assert "\n" not in str(exc.value)
     assert not isinstance(exc.value, bc.BrokerJobPending)
@@ -435,7 +448,7 @@ async def test_submit_error_body_is_one_line_too(monkeypatch):
     with patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=_fake_status(502))), \
          pytest.raises(bc.BrokerCallFailed) as exc:
         await bc.chat_async_via_broker(
-            messages=[{"role": "user", "content": "x"}], capability="vision")
+            agent="studio", messages=[{"role": "user", "content": "x"}], capability="vision")
     assert "broker 502" in str(exc.value)
     assert "\n" not in str(exc.value)
 
@@ -449,7 +462,7 @@ async def test_required_queue_rejection_never_falls_back_to_capability(monkeypat
     post = AsyncMock(side_effect=rejected)
     monkeypatch.setattr(bc, "_post", post)
     with pytest.raises(bc.BrokerCallFailed, match="queue absent"):
-        await bc.chat_async_via_broker(messages=[], queue="agent.office", require_queue=True)
+        await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], queue="agent.office", require_queue=True)
     post.assert_awaited_once()
     assert post.await_args.args[:3] == (client, "/v1/jobs", {"queue": "agent.office"})
 
@@ -462,7 +475,7 @@ async def test_first_decision_uses_free_chain_without_model_pin(monkeypatch, fre
     post = AsyncMock(return_value={"job_id": 77})
     monkeypatch.setattr(bc, "_post", post)
     monkeypatch.setattr(bc, "_poll_job", AsyncMock(return_value=("ok", {})))
-    await bc.chat_async_via_broker(messages=[], free_only=free_only)
+    await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], free_only=free_only)
     payload = post.await_args.args[-1]
     post.assert_awaited_once()
     assert "model" not in payload
@@ -481,7 +494,7 @@ async def test_interactive_wait_no_resubmit(monkeypatch, terminal):
     post = AsyncMock(return_value={"job_id": 24, "poll_after_s": 20})
     monkeypatch.setattr(bc, "_post", post)
     monkeypatch.setattr(bc, "_log_usage", AsyncMock())
-    call = bc.chat_async_via_broker(messages=[], interactive=True, poll_deadline_s=1)
+    call = bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "x"}], interactive=True, poll_deadline_s=1)
     if terminal == "done":
         assert (await call)[0] == "ok"
     else:

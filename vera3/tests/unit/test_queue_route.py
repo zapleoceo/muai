@@ -100,30 +100,31 @@ async def test_post_network_error_keeps_no_status(monkeypatch):
             raise httpx.ReadTimeout("t")
 
     with pytest.raises(BrokerCallFailed) as e:
-        await bc._post(Boom(), "/v1/jobs", {"queue": "q"}, {})
+        await bc._post(Boom(), "/v1/jobs", {"queue": "q"},
+                       {"labels": {"agent": "studio", "prompt_version": "0"}})
     assert e.value.status is None
 
 
 @pytest.mark.asyncio
-async def test_accepted_queue_then_poll_ceiling_is_one_post(monkeypatch):
+async def test_accepted_queue_then_poll_ceiling_is_one_post(monkeypatch, sqlite_db):
     post = AsyncMock(return_value={"job_id": 7, "poll_after_s": 1})
     monkeypatch.setattr(bc, "_post", post)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
     monkeypatch.setattr(bc, "poll_job", AsyncMock(side_effect=BrokerJobPending(7, 5)))
     with pytest.raises(BrokerJobPending):
-        await bc.chat_async_via_broker(messages=[], capability="vision",
+        await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "test"}], capability="vision",
                                        queue="agent.media-vision")
     assert _paths(post) == [{"queue": "agent.media-vision"}]
 
 
 @pytest.mark.asyncio
-async def test_pinned_model_skips_the_queue(monkeypatch):
+async def test_pinned_model_skips_the_queue(monkeypatch, sqlite_db):
     post = AsyncMock(return_value={"job_id": 7, "poll_after_s": 1})
     monkeypatch.setattr(bc, "_post", post)
     monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
     monkeypatch.setattr(bc, "poll_job", AsyncMock(return_value={"text": "ok"}))
     monkeypatch.setattr(bc, "_log_usage", AsyncMock())
-    await bc.chat_async_via_broker(messages=[], capability="vision", model="m",
+    await bc.chat_async_via_broker(agent="studio", messages=[{"role": "user", "content": "test"}], capability="vision", model="m",
                                    queue="agent.media-vision")
     assert _paths(post) == [{"capability": "vision"}]
 
