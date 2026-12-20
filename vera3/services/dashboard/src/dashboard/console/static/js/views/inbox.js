@@ -9,6 +9,7 @@ import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
 import { icon } from "../kit.js";
 import { decisions, inboxItem } from "./inbox-item.js";
+import { inboxRoute } from "./inbox-route.js";
 
 const ROW = Symbol("row");
 const TASK_GROUPS = ["open","unclaimed","working","waiting","stuck"];
@@ -62,7 +63,8 @@ export function inboxView(root, ctx) {
   const columns = div("columns", ...["Задача или сообщение", "Статус и исполнитель", "Что дальше", "Обновление"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
-  root.replaceChildren(div("screen", header, notice, totals, modes,
+  const route = inboxRoute(root, name => ctx.open("queues", name ? {key:name, name} : {}));
+  root.replaceChildren(div("screen", header, route.node, notice, totals, modes,
     div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, resetAll), filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
@@ -281,9 +283,13 @@ export function inboxView(root, ctx) {
   }
 
   load();
+  void route.refresh();
   store.subscribe("inbox", show);
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
-    refresh: ({keepInput = false} = {}) => (keepInput ? Promise.resolve(true) : store.refresh("inbox")),
+    refresh: ({keepInput = false} = {}) => {
+      void route.refresh(!keepInput);
+      return keepInput ? Promise.resolve(true) : store.refresh("inbox");
+    },
   };
 }

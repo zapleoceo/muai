@@ -10,6 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from dashboard.console import actions, session, whatsapp
 from dashboard.console.inbox import feed, live_feed, message
+from dashboard.console.inbox.dispatcher_route import (
+    OfficeDispatcherRoute,
+    office_dispatcher_route,
+)
 from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
@@ -38,6 +42,11 @@ async def get_feed(since: str = Query("", max_length=64)) -> dict:
     """Лента входящих дашборда: шаги разбора каждого. `since` — etag прошлого ответа."""
     page = await live_feed.feed()
     return {"unchanged": True, "etag": page["etag"]} if since == page["etag"] else page
+
+
+@router.get("/dispatcher-route")
+async def get_dispatcher_route() -> OfficeDispatcherRoute:
+    return await office_dispatcher_route()
 
 
 @router.get("/rules")
