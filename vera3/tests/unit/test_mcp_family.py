@@ -2,10 +2,16 @@
 from hashlib import sha256
 
 import pytest
-from test_mcp_room_auth import OWNER_TOKEN, ROOM_CLAUDE, ROOM_CODEX, _auth, _open_client, _rpc
-from vera_shared.room import tasks
-
+from test_mcp_room_auth import (
+    OWNER_TOKEN,
+    ROOM_CLAUDE,
+    ROOM_CODEX,
+    _auth,
+    _open_client,
+    _rpc,
+)
 from vera_mcp import family_tools
+from vera_shared.room import tasks
 
 
 @pytest.fixture
@@ -34,7 +40,7 @@ async def test_private_read_create_edit_and_conflict(family_client):
         assert (await save(name="Synthetic", actor="forged"))["isError"]
         person = (await save(name="Synthetic"))["structuredContent"]
         assert person["actor"] == "reader"
-        edit = dict(id=person["id"], rev=1, name="Synthetic v2", confidence="test")
+        edit = {"id": person["id"], "rev": 1, "name": "Synthetic v2", "confidence": "test"}
         assert (await save(**edit))["structuredContent"]["rev"] == 2
         assert (await save(**edit))["isError"]
         tree = (await _call(c, OWNER_TOKEN, "family_tree"))["structuredContent"]

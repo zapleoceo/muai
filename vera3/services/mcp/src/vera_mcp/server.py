@@ -27,6 +27,7 @@ from vera_mcp.auth import (
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
+from vera_mcp.family_tools import family_save, family_tree, room_family_add
 from vera_mcp.google_hub_tools import register_google_hub_tools
 from vera_mcp.office_access_tools import ACCESS_TOOLS
 from vera_mcp.office_access_tools import enabled as access_tools_enabled
@@ -36,7 +37,6 @@ from vera_mcp.office_guard_tool import GUARD_TOOLS
 from vera_mcp.office_notice_tool import room_closure_notice
 from vera_mcp.office_routes import office_app
 from vera_mcp.office_rules import INBOX_POLICY
-from vera_mcp.family_tools import family_save, family_tree, room_family_add
 from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
 from vera_mcp.room_attest_tools import ATTEST_TOOLS
