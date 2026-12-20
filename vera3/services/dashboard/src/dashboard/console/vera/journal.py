@@ -15,7 +15,12 @@ from vera_shared.journal.undo import UndoRefused, undo_entry
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.vera.gate import CLIENT, WRITE, section_router
-from dashboard.journal_view import UNDOABLE_KINDS, describe_entry, entity_ids, relationship_ids
+from dashboard.journal_view import (
+    UNDOABLE_KINDS,
+    describe_entry,
+    entity_ids,
+    relationship_ids,
+)
 
 router = section_router()
 _PAGE = 80
