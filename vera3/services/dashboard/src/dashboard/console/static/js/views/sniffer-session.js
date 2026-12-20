@@ -9,7 +9,7 @@ const ERRORS = {
   verify_failed: "Telegram не подтвердил вход. Проверьте данные или запросите новый код.",
 };
 
-export function sessionPanel(data, updated) {
+export function sessionPanel(data, updated, compact = false) {
   const rows = list(data.sessions);
   const action = box("sn-session");
   if (!data.can_reauth) {
@@ -71,6 +71,15 @@ export function sessionPanel(data, updated) {
     }
   }
 
+  if (compact) {
+    const summary = box("sn-sessions", ...rows.map(row => box("sn-strip",
+      h("strong", {}, row.phone || "Telegram"),
+      h("span", {}, row.is_active ? "Активна" : "Не активна"),
+      row.last_ok_at && note("Подтверждена · " + at(row.last_ok_at)),
+      row.last_error && note([at(row.last_error_at), row.last_error].join(" · "), "sn-error"))));
+    if (!rows.length) summary.append(note("Нет подключённых сессий Telegram."));
+    return [summary, action];
+  }
   return [heading("Сессия Telegram", table("Сессия Telegram", ["Номер", "Состояние", "Подтверждена", "Ошибка", "Когда"],
     rows, row => [row.phone, row.is_active ? "Активна" : "Не активна", at(row.last_ok_at), row.last_error, at(row.last_error_at)])),
     heading("Переавторизация", action)];

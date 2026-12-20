@@ -21,3 +21,9 @@
 .sniffer input[type=search]{flex:1;max-width:360px;min-width:120px}
 .sniffer [hidden]{display:none!important}
 .sniffer .sn-message{white-space:pre-wrap;overflow-wrap:anywhere}
+.sn-settings,.sn-settings .sn-sessions{display:grid;gap:8px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.sn-settings *{box-sizing:border-box;min-width:0;max-width:100%}
+.sn-settings .sn-form{width:100%;max-width:370px}
+.sn-settings .sn-note:empty{display:none}
+.sn-settings .sn-strip{border:0;padding:0}
+.sn-settings button{white-space:normal}
