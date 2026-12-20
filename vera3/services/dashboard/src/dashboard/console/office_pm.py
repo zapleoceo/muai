@@ -126,7 +126,7 @@ def _decision(row, data):
     allowed = pm_models.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
             "decision_reason": redact_view(reason.strip())[:300], "executor_model": None,
-            "qa_required": row["trusted"] and level != "simple"}
+            "qa_required": row["trusted"] and (level == "complex" or data["qa_required"])}
 
 
 def _brief(row: dict, answer: str) -> dict:

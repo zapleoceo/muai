@@ -45,7 +45,10 @@ def test_risk_never_bypasses_qa(scope):
 def test_ordinary_and_ambiguous():
     row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
     normal = pm._decision(row, dict(SIMPLE, complexity="standard", model="sol"))
-    assert normal["qa_required"] and normal["models"] == ["sol", "sonnet"]
+    assert not normal["qa_required"] and normal["models"] == ["sol", "sonnet"]
+    review = dict(SIMPLE, complexity="standard", model="sol", qa_required=True,
+                  decision_reason="Нужна проверка нескольких связанных сценариев")
+    assert pm._decision(row, review)["qa_required"]
     assert pm._decision(row, dict(SIMPLE, model="unknown"))["complexity"] == "complex"
     assert pm._decision(row, SIMPLE)["qa_required"]
     assert not pm._decision(dict(row, trusted=False), SIMPLE)["qa_required"]
