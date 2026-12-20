@@ -9,10 +9,17 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.inbox import repo
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    SYSTEM,
+    classify,
+    veranda_mail,
+    visible,
+)
+from dashboard.console.project_filter import DisplayScope
 
 
-async def pending() -> list[dict]:
+async def pending(scope: DisplayScope | None = None, chats: set[str] | None = None) -> list[dict]:
     async with get_session() as db:
         rows = list(await db.scalars(select(Item.body).where(
             Item.kind == KIND, Item.body["room"].as_string() == office_room(),
@@ -21,7 +28,16 @@ async def pending() -> list[dict]:
     if not rows:
         return []
     events = await repo.events(ids=[q["event_id"] for q in rows], sources=CHANNELS + SYSTEM)
-    allowed = {event["id"] for event in events if visible(event)}
+    allowed = set()
+    for event in events:
+        if not visible(event):
+            continue
+        if scope:
+            work = classify(event, chats or set())[0] == "work"
+            project = "veranda" if not work and veranda_mail(event) else event["project"]
+            if not scope.matches(project, work=work):
+                continue
+        allowed.add(event["id"])
     return [{"event_id": str(body["event_id"]), "question": redact_view(body["question"]),
              "status": "open", "delivery": body.get("delivery"), "owner_signal": "question"}
             for body in rows if body["event_id"] in allowed]

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
@@ -36,10 +36,12 @@ from dashboard.console.contracts import (
     QueueView,
     TaskCard,
 )
+from dashboard.console.project_filter import display_scope
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
     TaskItem,
+    filtered_completed_count,
     load_board,
     load_completed_page,
     load_detail,
@@ -167,9 +169,16 @@ def _parse_before(before: str) -> tuple[datetime, str, str]:
         raise ValueError("Некорректная страница завершённых задач") from exc
 
 
-async def completed_view(before: str | None, now: datetime | None = None) -> CompletedQueue:
+async def completed_view(before: str | None, now: datetime | None = None, *,
+                         area: str = "", project: str = "", count_only: bool = False) -> CompletedQueue:
     now = now or utc_naive_now()
-    items, tail = await load_completed_page(now, _parse_before(before) if before else None, COMPLETED_PAGE_SIZE)
+    scope = await display_scope(area, project)
+    predicate = scope.predicate(RoomTaskRow.project)
+    cursor = _parse_before(before) if before else None
+    total = await filtered_completed_count(now, predicate) if count_only or area or project else None
+    if count_only:
+        return CompletedQueue(items=[], total=total)
+    items, tail = await load_completed_page(now, cursor, COMPLETED_PAGE_SIZE, predicate=predicate)
     rules = load_rules()
     notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
     following = None
@@ -178,7 +187,7 @@ async def completed_view(before: str | None, now: datetime | None = None) -> Com
         following = base64.urlsafe_b64encode(value.encode()).decode()
     return CompletedQueue(
         items=[queue_item(item, now, rules, notes.get((item.row.room, item.row.task_id))) for item in items],
-        next=following,
+        next=following, total=total,
     )
 
 

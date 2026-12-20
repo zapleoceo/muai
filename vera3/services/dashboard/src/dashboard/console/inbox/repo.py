@@ -32,6 +32,7 @@ from dashboard.console.inbox.store import (
     job_holds_event,
     receipt_join,
 )
+from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
 
@@ -56,7 +57,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
                  oldest: bool = False, project: str = "", ids: list[int] | None = None,
-                 specialists_only: bool = False, tg: str | None = None) -> list[Row]:
+                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -93,6 +94,23 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.id.in_(ids))
     if project:
         stmt = stmt.where(E.project.is_(None) if project == "-" else E.project == project)
+    if scope and (scope.area or scope.project):
+        from vera_shared.projects.source_identity import (
+            VERANDA_MAIL_FIELDS,
+            veranda_mail_pattern,
+        )
+
+        # Keep possible mail overrides and work events until classify() can check the actual row.
+        conditions = [scope.predicate(E.project)]
+        if scope.area == "work" and not scope.project:
+            conditions.append(or_(E.project.is_(None), E.project == "other", E.source == "slack"))
+        pattern = veranda_mail_pattern()
+        if scope.matches("veranda") and pattern != "a^":
+            fields = (E.account, *(E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS))
+            conditions.append(and_(E.source == "gmail", or_(*(
+                func.lower(func.coalesce(field, "")).regexp_match(pattern) for field in fields
+            ))))
+        stmt = stmt.where(or_(*conditions))
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
                               receipt.body["decision"].as_string() == "pending"))

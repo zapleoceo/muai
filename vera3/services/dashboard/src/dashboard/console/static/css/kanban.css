@@ -1,6 +1,8 @@
 /* Канбан «Задачи»: колонки рядом, карточки без цвета проекта; в узком окне колонки идут сверху вниз. */
 .kanban { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.kbar { justify-content: space-between; gap: 10px; }
+.kbar { justify-content: space-between; gap: 10px; flex-wrap:wrap; }
+.kfilters { display:flex; flex-wrap:wrap; gap:6px; min-width:0; max-width:100%; align-items:center; }
+.ov .kfilters select { width:auto; min-width:0; max-width:min(100%, 16rem); }
 .ov .ksla { display:inline-flex; align-items:center; gap:6px; font-size:13px }
 .ksla strong { font-variant-numeric:tabular-nums }
 .ksla[data-tone=good] strong { color:var(--green) }

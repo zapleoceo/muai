@@ -86,6 +86,7 @@ class QueueChanges(BaseModel):
 
 class CompletedQueue(BaseModel):
     items: list[QueueItem]
+    total: int | None = None
     next: str | None = None
 
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -29,6 +30,7 @@ from dashboard.console.inbox.policy import (
 )
 from dashboard.console.inbox.problem_details import explain_problems
 from dashboard.console.inbox.sources import tiles
+from dashboard.console.project_filter import DisplayScope, display_scope
 from dashboard.console.queue_view import queue_item
 from dashboard.console.studio_team import state as st
 from dashboard.tasks_service import load_tabs
@@ -98,8 +100,8 @@ def _origin(row: Row, party: str) -> Row:
     return {"channel": channel(row["source"]), "party": display(party), "url": url, "at": _iso(row["at"])}
 
 
-def _same_project(row: Row, project: str) -> bool:
-    return not project or (row["project"] or "-") == project
+def _display_project(row: Row, label: str) -> str | None:
+    return "veranda" if label != "work" and veranda_mail(row) else row["project"]
 
 
 def _in_page(row: Row, before: str, scanned: str | None, oldest: bool) -> bool:
@@ -127,14 +129,16 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
         raise HTTPException(422, "Неверная граница страницы") from exc
 
 
-async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict]:
-    tabs = await load_tabs(now)
+async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope) -> tuple[list, dict]:
+    tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     decisions = await repo.direct_decisions()
     rows, lookup, problems = [], {}, {}
     for tab in ("me", "work", "done"):
         for raw in tabs[tab]:
             item = queue_item(raw, now)
             if item.area == "work":
+                if scope.matches(item.project, work=True):
+                    count["restricted"] += 1
                 continue
             key = item.task_id
             row = raw.row
@@ -163,6 +167,8 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                 problems[item.room, key] = (task, item.state_since)
             if item.room == office_room():
                 lookup[key] = task
+            if not scope.matches(item.project):
+                continue
             if tab != "done":
                 count["open"] += 1
                 count[group] += 1
@@ -187,7 +193,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
                     wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                    oldest: bool = False, project: str = "", tg: str | None = None) -> tuple[list, str | None]:
+                    oldest: bool = False, scope: DisplayScope, tg: str | None = None) -> tuple[list, str | None]:
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
@@ -199,7 +205,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     for _ in range(4):
         page = await repo.events(since=None if history or ident else start, before=bound, sources=streams,
                                  term="" if ident else q, ident=ident, limit=175,
-                                 pending_only=decision == "pending", wa=wa, oldest=oldest, project=project, tg=tg)
+                                 pending_only=decision == "pending", wa=wa, oldest=oldest, scope=scope, tg=tg)
         found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
             bound = (row["at"], row["id"])
@@ -209,6 +215,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             if not marks.matches_filters(_mark(found.get(row["id"]), project_mail), reaction, waiting):
                 continue
             label, reason = classify(row, chats)
+            if not scope.matches(_display_project(row, label), work=label == "work"):
+                continue
             if project_mail and label != "work" and (row["receipt"] or {}).get("reaction") in ("finance", "payment_notice"):
                 label, reason = "memory", VERANDA_REASON
             if decision and not history and decision != label:
@@ -276,7 +284,8 @@ async def _enrich(items: list, lookup: dict) -> None:
 
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                oldest: bool = False, project: str = "", tg: str | None = None) -> Row:
+                oldest: bool = False, project: str = "", tg: str | None = None, area: str = "") -> Row:
+    scope = await display_scope(area, project)
     now = utc_naive_now()
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
@@ -284,12 +293,16 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     projects = set()
     for row in await repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM):
         if visible(row):
-            projects.add("veranda" if veranda_mail(row) else row["project"] or "-")
+            label = classify(row, chats)[0]
+            shown_project = _display_project(row, label)
+            projects.add(shown_project or "-")
+            if not scope.matches(shown_project, work=label == "work"):
+                continue
             name = channel(row["source"])
             last.setdefault(name, row["at"])
             counts[name] += 1
-            counts[classify(row, chats)[0]] += 1
-    office, lookup = await _office(now, counts, last)
+            counts[label] += 1
+    office, lookup = await _office(now, counts, last, scope)
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     projects.update(row["project"] or "-" for row in office if row["task"]["group"])
@@ -299,12 +312,12 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     original_matches: set[str] = set()
     if decision in TASK_FILTERS and q and not ident:
         ids = [int(row["event_number"]) for row in office
-               if row["task"]["group"] and row["event_number"] and _same_project(row, project)]
+               if row["task"]["group"] and row["event_number"]]
         if ids:
             originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
             original_matches = {str(row["id"]) for row in originals if visible(row)}
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
-        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, project=project, tg=tg)
+        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg)
     await close_expected(items)
     if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
         for m in office:
@@ -320,12 +333,14 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             evidence = " ".join(info.get(k) or "" for k in ("actor", "reason", "executor"))
             matches = (m["event_number"] == str(ident) if ident else
                        m["event_number"] in original_matches or q.casefold() in f'{m["title"]} {m["text"]} {evidence}'.casefold())
-            if matches and _same_project(m, project) and _in_page(m, before, scanned, oldest):
+            if matches and _in_page(m, before, scanned, oldest):
                 items.append(m)
     money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
     for m in money:  # как строки Офиса: в границах страницы и просмотренного окна, чтобы курсор считался по всем
         mark = m["mark"]
-        if (not ident and _same_project(m, project) and _in_page(m, before, scanned, oldest)
+        if not scope.matches(m["project"]):
+            continue
+        if (not ident and _in_page(m, before, scanned, oldest)
                 and marks.matches_filters(mark, reaction, waiting)):
             m["waits"] = marks.waits_for_owner(mark)
             items.append(m)
@@ -343,7 +358,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             if visible(raw):
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
-    questions = await clarifications.pending()
+    questions = await clarifications.pending(scope, chats)
     pending = {question["event_id"]: question for question in questions}
     for item in items:
         if item.get("event_number") in pending:
@@ -355,7 +370,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

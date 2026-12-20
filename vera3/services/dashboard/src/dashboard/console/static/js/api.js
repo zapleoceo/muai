@@ -89,8 +89,12 @@ export const api = {
     return queueRequest(`api/queue?${query}`);
   },
   boardQueue: () => queueRequest("api/queue/board"),
-  queueCompleted: (before = null) => queueRequest(
-    before === null ? "api/queue/completed" : `api/queue/completed?before=${enc(before)}`),
+  queueCompleted: (before = null, filters = {}) => {
+    const query = new URLSearchParams();
+    if (before !== null) query.set("before", before);
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
+    return queueRequest("api/queue/completed" + (query.size ? "?" + query : ""));
+  },
   queueChanges: (since, activeOnly = false) =>
     request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),

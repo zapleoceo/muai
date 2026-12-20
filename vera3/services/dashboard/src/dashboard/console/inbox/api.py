@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, session, whatsapp
+from dashboard.console.areas import Area
 from dashboard.console.inbox import (
     clarifications,
     feed,
@@ -50,7 +51,7 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     tg: str | None = Query(None, pattern=SLOT),
                     since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
                     waiting: bool = False, oldest: bool = False,
-                    project: str = Query("", max_length=128)) -> dict:
+                    project: str = Query("", max_length=128), area: Area | None = None) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
@@ -61,7 +62,7 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
     if reaction and reaction not in marks.REACTIONS:
         raise HTTPException(422, "Неизвестная реакция")
     page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
-                            oldest=oldest, project=project, tg=tg)
+                            oldest=oldest, project=project, tg=tg, area=area or "")
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 

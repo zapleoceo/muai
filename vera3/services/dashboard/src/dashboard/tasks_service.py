@@ -129,10 +129,10 @@ def group_tasks(items: list[TaskItem]) -> list[Block]:
     return [b for b in (Block(WORK_BLOCK, work), Block(PERSONAL_BLOCK, personal)) if b.groups]
 
 
-async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
+async def load_tabs(now: datetime | None = None, *, archive_filter=True) -> dict[str, list[TaskItem]]:
     now = now or utc_naive_now()
     async with get_session() as s:
-        rows = await tasks_repo.all_tasks(s)
+        rows = await tasks_repo.all_tasks(s, archive_filter=archive_filter)
         return split_tabs(await _items(s, rows, now))
 
 
@@ -174,10 +174,18 @@ async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
         return await _done_items(s, rows, now)
 
 
-async def load_completed_page(now: datetime, before: tuple[datetime, str, str] | None,
-                              limit: int) -> tuple[list[TaskItem], RoomTaskRow | None]:
+async def filtered_completed_count(now: datetime, predicate) -> int:
     async with get_session() as s:
-        rows = await tasks_repo.completed_rows(s, before, limit + 1)
+        total = await tasks_repo.count_completed(s, predicate=predicate)
+        recent = await tasks_repo.recent_done_rows(s, now - DELIVERY_CHECK_WINDOW, predicate=predicate)
+        items = await _done_items(s, recent, now)
+        return max(0, total - sum(classify(item.attention) != "done" for item in items))
+
+
+async def load_completed_page(now: datetime, before: tuple[datetime, str, str] | None,
+                              limit: int, *, predicate=True) -> tuple[list[TaskItem], RoomTaskRow | None]:
+    async with get_session() as s:
+        rows = await tasks_repo.completed_rows(s, before, limit + 1, predicate=predicate)
         tail = rows[limit - 1] if len(rows) > limit else None
         items = await _done_items(s, rows[:limit], now)
     return [item for item in items if classify(item.attention) == "done"], tail

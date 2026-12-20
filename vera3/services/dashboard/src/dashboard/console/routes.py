@@ -83,9 +83,11 @@ async def get_board_queue() -> QueueView:
 
 
 @api.get("/queue/completed", response_model=CompletedQueue)
-async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None) -> CompletedQueue:
+async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None,
+                              area: Area | None = None, project: Annotated[str, Query(max_length=128)] = "",
+                              count_only: bool = False) -> CompletedQueue:
     try:
-        return await completed_view(before)
+        return await completed_view(before, area=area or "", project=project, count_only=count_only)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

@@ -3,6 +3,7 @@
  * Фильтр сразу прячет уже загруженные строки, ответ сервера потом уточняет список. Пока список
  * прокручен вниз, новые строки сверху не вставляются, а копятся под кнопкой «Новых: N». */
 import { api } from "../api.js";
+import { projectFilter } from "./project-filter.js";
 import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
@@ -61,7 +62,9 @@ export function inboxView(root, ctx) {
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
   const sourceSelect = h("select", {"aria-label":"Источник входящих", onchange:() => selectSource(sourceSelect.value)});
   const accountFilter = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
-  const project = h("select", {"aria-label":"Проект", onchange:() => reset()});
+  const scope = projectFilter(() => reset());
+  const restricted = h("p", {class:"muted", hidden:true, role:"status"},
+    "Часть рабочих задач скрыта во Входящих по правилам доступа. Их можно посмотреть на доске «Задачи».");
   const oldest = h("select", {"aria-label":"Сортировка по дате", onchange:() => reset()},
     h("option", {value:""}, "Сначала новые"), h("option", {value:"1"}, "Сначала старые"));
   const search = h("input", {type:"search", maxLength:300, placeholder:"Текст или номер", "aria-label":"Поиск по входящим",
@@ -81,11 +84,12 @@ export function inboxView(root, ctx) {
     decision = "open";
     source = reaction = sourceSelect.value = reactionSelect.value = search.value = owners.value = "";
     mineOnly = false;
-    oldest.value = project.value = "";
+    oldest.value = "";
+    scope.reset();
     filters.scrollLeft = 0;
     reset();
   }, {class:"plain inbox-reset", "aria-label":"Сбросить", title:"Сбросить фильтры", hidden:true});
-  const options = div("options", div("view-options", owners, sourceSelect, accountFilter, reactionSelect, project, oldest), rules);
+  const options = div("options", div("view-options", owners, sourceSelect, accountFilter, reactionSelect, scope.area, scope.project, oldest), rules);
   options.id = "inbox-options";
   options.hidden = true;
   const optionsToggle = button("Фильтры", () => {
@@ -102,7 +106,7 @@ export function inboxView(root, ctx) {
   root.replaceChildren(div("screen", header, notice, questions, preparing, backlog,
     div("toolbar", div("mode-row", modes, mine), totals),
     div("search", div("find", icon("search", 17), search), optionsToggle, resetAll),
-    options, filters, columns, div("newer-slot", newer), list, pager));
+    options, restricted, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const recoveryView = recovery(backlog, ctx);
@@ -127,7 +131,7 @@ export function inboxView(root, ctx) {
   }
 
   const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
-    before:cursors.at(-1), oldest:oldest.value, project:project.value, ...(accountFilter.value && source === accountFilter.dataset.source ?
+    before:cursors.at(-1), oldest:oldest.value, ...scope.params(), ...(accountFilter.value && source === accountFilter.dataset.source ?
       {[source === "telegram" ? "tg" : "wa"]:accountFilter.value} : {})});
 
   function load() {
@@ -140,8 +144,8 @@ export function inboxView(root, ctx) {
     if (source !== accountFilter.dataset.source) accountFilter.value = "";
     cursors.length = 1;
     clearTimeout(timer);
-    resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || project.value || oldest.value || (decision && !["history","open"].includes(decision)));
-    optionsToggle.dataset.active = String(Boolean(source || (isTasks() ? owners.value : reaction) || project.value || oldest.value));
+    resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || scope.active() || oldest.value || (decision && !["history","open"].includes(decision)));
+    optionsToggle.dataset.active = String(Boolean(source || (isTasks() ? owners.value : reaction) || scope.active() || oldest.value));
     quick();
     if (delay) timer = setTimeout(load, delay);
     else load();
@@ -162,7 +166,8 @@ export function inboxView(root, ctx) {
     const q = active.q.toLocaleLowerCase();
     for (const node of list.children) {
       if (node[ROW]) {
-        node.hidden = !settled && !matches(node[ROW], active.decision, q, active.reaction, Boolean(active.waiting));
+        node.hidden = !settled && (!scope.matches(node[ROW]) ||
+          !matches(node[ROW], active.decision, q, active.reaction, Boolean(active.waiting)));
       }
     }
   }
@@ -207,12 +212,8 @@ export function inboxView(root, ctx) {
       button(label, () => {
         decision=id; source=sourceSelect.value=owners.value=""; reset();
       }, {"data-key":id||"stream", "aria-pressed":String(mode===id)})));
-    const chosenProject = project.value;
-    const projects = new Set(data.projects || []);
-    if (chosenProject) projects.add(chosenProject);
-    patchChildren(project, [h("option", {value:""}, "Все проекты"), ...[...projects].map(name =>
-      h("option", {value:name}, name === "-" ? "Без проекта" : name))]);
-    project.value = chosenProject;
+    scope.update(data.projects || []);
+    restricted.hidden = !(data.restricted_work && scope.active() && (isTasks() || !decision || decision === "action"));
     const selected = owners.value;
     const entries = Object.entries(data.owners || {}).sort((a,b)=>b[1]-a[1]);
     const options = [h("option",{value:""},"Все исполнители"), ...entries.map(([name,n]) =>
@@ -358,7 +359,8 @@ export function inboxView(root, ctx) {
   async function aim(params) {
     target = params?.question;
     if (!target) return;
-    await store.refresh("inbox");
+    if (scope.active()) { scope.reset(); cursors.length = 1; await load(); }
+    else await store.refresh("inbox");
     focusQuestion();
     if (target === params.question) {
       toast("Вопрос уже закрыт или недоступен");
@@ -366,12 +368,14 @@ export function inboxView(root, ctx) {
     }
   }
 
+  void scope.refresh();
   const initial = load();
   store.subscribe("inbox", show);
   if (target) initial.then(() => { if (target) aim(ctx.params); });
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
     refresh: ({keepInput = false} = {}) => {
+      if (!keepInput) void scope.refresh();
       recoveryView.refresh();
       showPreparations();
       return keepInput ? Promise.resolve(true) : store.refresh("inbox");
