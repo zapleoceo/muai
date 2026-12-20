@@ -49,13 +49,13 @@ function agentCard(id, title, detail, children, mount) {
     h("div", {class:"ag-node-body"}, ...children));
 }
 
-export function connectedAgents(data, ctx, reload, saved, mounted) {
+export function connectedAgents(data, ctx, reload, saved, mounted, finance) {
   const hubs = new Map((data.hubs || []).map(a => [a.name, a]));
   const system = [...(data.managed || [])];
   if (!system.some(a => a.id === "sniffer")) {
     system.push({id:"sniffer", name:"SnifferBot", queue_name:"agent.sniffer"});
   }
-  const cards = system.filter(a => a.id !== "finance" || !data.financier).map(a => {
+  const cards = system.map(a => {
     const hub = hubs.get(a.hub_name);
     if (hub) hubs.delete(a.hub_name);
     const sniffer = a.id === "sniffer";
@@ -66,6 +66,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted) {
     if (sniffer && chain.jobs_24h != null) detail.push("Заданий за сутки · " + chain.jobs_24h);
     return agentCard("managed:" + a.id, a.name, detail.filter(Boolean).join(" · "), [
       sniffer && h("div", {class:"sniffer-inline", "data-local":"sniffer"}),
+      a.id === "finance" && finance,
       hub && hubActions(hub, reload),
       a.queue_name && queueEditor(a.queue_name, saved),
     ], sniffer && (async root => {

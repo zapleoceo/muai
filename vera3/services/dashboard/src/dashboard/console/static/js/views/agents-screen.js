@@ -97,19 +97,22 @@ export function dispatcherCard(d, now, chain = null) {
 
 const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
-function financierCard(financier, open, saved) {
+function financierCard(financier, open, saved, inline = false) {
   if (!financier) return null;
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
     : financier.alive === true ? "Работает" : financier.alive === false ? "Пульс устарел" : "Ждёт первого разбора";
-  return h("details", { class: "ag-node", "data-key": "financier" },
-    h("summary", { class: "ag-node-head" }, face("financier"),
-      h("span", { class: "ag-node-copy" }, h("strong", {}, "Финансист"), h("small", {}, state)), icon("next", 14)),
-    h("div", { class: "ag-node-body" }, facts([
+  const content = h("div", { class: "ag-node-body" }, facts([
+      ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
       ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
       ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
-    ]), queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы")));
+    ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
+  if (inline) return content;
+  return h("details", { class: "ag-node", "data-key": "financier" },
+    h("summary", { class: "ag-node-head" }, face("financier"),
+      h("span", { class: "ag-node-copy" }, h("strong", {}, "Финансист"), h("small", {}, state)), icon("next", 14)),
+    content);
 }
 
 function bar(w) {
@@ -216,7 +219,7 @@ function agentFlow(data, active, old, now, open, reload, saved) {
         queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules())),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
-      financierCard(data.financier, open, saved),
+      !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
       active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
       old.length ? h("details", { class: "ag-past", "data-key": "offline" },
@@ -310,7 +313,7 @@ export function agentsView(root, ctx) {
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
       agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
       agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved),
-      connectedAgents(data, ctx, refreshAgents, saved, mounted))];
+      connectedAgents(data, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true)))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {
