@@ -131,6 +131,8 @@ export const api = {
   hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
   agentActivity: signal => request("api/agents/activity", { signal }),
   agentRoles: signal => request("api/agents/roles", { signal }),
+  agentConnectors: signal => request("api/agents/connectors", { signal, cache:"no-store" }),
+  setAgentConnector: payload => post("api/agents/connectors", payload),
   assignAgent: payload => request("api/agents/assign", {method:"POST",
     headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:AbortSignal.timeout(125000)}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),

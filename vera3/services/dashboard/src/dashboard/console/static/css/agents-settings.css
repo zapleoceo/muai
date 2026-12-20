@@ -1,4 +1,5 @@
 /* A single, persistent set of editors inside the map panel. */
+@import url("./agent-connectors.css");
 .role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
 .role-heading h1 { margin:0 }
 .role-actions button { min-height:38px; padding:8px 12px }

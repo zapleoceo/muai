@@ -138,7 +138,7 @@ export function staffRegistry(redraw) {
       stale && h("details",{},h("summary",{},"Версия изменилась. Сверьте действующий текст"),h("div",{class:"note",style:"white-space:pre-wrap;overflow-wrap:anywhere"},full)),
       h("div",{class:"toolbar"},save,reset),status);
   }
-  function panel(role, registry, dispatch, controls, saved, grouped) {
+  function panel(role, registry, dispatch, controls, saved, grouped, access) {
     const tool = role.tools.find(t=>t.id===selected.get(role.id)) || role.tools[0];
     if (!tool) return sub("Нет доступных инструментов");
     const service = tool.id === "claude-session" ? "session-parser" : tool.id;
@@ -151,6 +151,8 @@ export function staffRegistry(redraw) {
       extra.splice(0,extra.length,dispatch);
     } else if (tool.queue && !extra.some(el=>el.matches(".ag-agent-queue"))) extra.push(queueEditor(tool.queue,saved));
     return h("section", {class:"ag-settings role-settings","data-key":"role:"+role.id,"data-active":String(!grouped)},
+      access?.panel("role:"+role.project+":"+role.id,"Должность · "+role.name),
+      access?.panel("tool:"+role.project+":"+tool.id,"Инструмент · "+tool.name),
       edit(role,tool), extra.length>0 && h("details", {class:"role-tool","data-key":"tool:"+tool.id},
         h("summary",{},"Настройки · "+tool.name),h("div",{class:"stack"},...extra)));
   }
