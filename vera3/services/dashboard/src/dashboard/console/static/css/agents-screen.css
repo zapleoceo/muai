@@ -35,6 +35,10 @@
 .ag-node-body { display:grid; gap:10px; padding:10px; border-top:1px solid var(--line) }
 .ag-people { display:grid; justify-items:start; gap:8px; min-width:0; border:1px solid var(--line);
   border-radius:var(--radius-card); padding:10px; background:var(--pane); }
+.ag-groups, .ag-group { width:100%; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:8px }
+.ag-group + .ag-group { border-top:1px solid var(--line); padding-top:10px }
+.ag-group h3 { margin:0; font-size:14px }
+.ag-report.muted { color:var(--muted) }
 .ag-people-grid { width:100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,196px),1fr)); gap:8px; align-items:start }
 .ag-past { width:100% }
 .ag-past > summary { display:list-item; cursor:pointer; padding:5px 0 }

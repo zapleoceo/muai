@@ -71,17 +71,22 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
                                  "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0}, "accounts": [{
-                                     "label": "Исполнительский аккаунт", "provider": "codex", "windows": [],
+                                     "label": "Исполнительский аккаунт", "provider": "codex",
+                                     "windows": [{"window": "5h", "percent_used": 27,
+                                                  "resets_at": "2026-12-20T04:00:00"}],
                                      "sessions": [{"reference": "acer", "label": "Acer Office", "status": "busy",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
-                                                   "model": "codex-fixture", "cards_in_work": 1},
+                                                   "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
+                                                   "stale": False, "reported_at": "2026-12-20T03:15:00"},
                                                   {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
-                                                   "model": "backup-fixture", "cards_in_work": 0}],
+                                                   "model": "backup-fixture", "cards_in_work": 0,
+                                                   "stale": True, "reported_at": "2026-12-20T02:35:00"}],
                                  }]})
 
     async def overview(route):
-        shared = {"online": True, "state": "busy", "assigned": [], "tasks": [], "done_7d": 0, "agent": "dot"}
+        shared = {"online": True, "state": "busy", "last_seen_at": "2026-12-20T03:19:55",
+                   "assigned": [], "tasks": [], "done_7d": 0, "agent": "dot"}
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "flow": [], "registrations": [],
                                   "sla_days": [], "executors": [
             {**shared, "session": "Acer_Office", "registration_reference": "acer",
@@ -156,6 +161,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             }).map(node => ({ name: node.title, position: node.getBoundingClientRect().toJSON(), stage: rect.toJSON() }));
         }""")
         assert not clipped_nodes
+        await graph.locator('[data-dispatcher="true"]').press("Enter")
+        selected = graph.get_by_role("region", name="Выбранный участник")
+        await expect(selected).to_contain_text("model-that-replied")
+        await expect(selected).not_to_contain_text("model-from-result")
         mapped_acer = graph.get_by_role("button", name="Acer Office", exact=True)
         await mapped_acer.press("Enter")
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
@@ -202,8 +211,15 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         assert await card.get_by_text("inactive-provider").count() == 0
         acer = route_map.locator('[data-key="acer"]')
         assert await acer.count() == 1
+        group = route_map.locator('.ag-group:has([data-key="acer"])')
+        await expect(group.locator(".ag-session")).to_have_count(2)
+        await expect(group.locator("progress")).to_have_count(1)
+        await expect(group.locator(".ag-window")).to_contain_text("использовано 27% · сброс")
+        await expect(acer.locator(".ag-report")).to_have_text("Отчёт · 5 мин назад")
+        await expect(group.locator(".ag-report.muted")).to_have_text("Устаревший отчёт · 45 мин назад")
         await expect(route_map.get_by_text("Separate_Cloud", exact=False)).to_be_visible()
         await acer.locator("summary").click()
+        await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")
         await expect(acer.get_by_text("codex-fixture", exact=True)).to_be_visible()
         await expect(acer.get_by_text("Исполнительский аккаунт", exact=False)).to_be_visible()
         await expect(acer.get_by_role("button", name="Синтетическая проверка")).to_be_visible()

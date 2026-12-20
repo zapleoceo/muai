@@ -18,6 +18,7 @@ class ActiveTask(BaseModel):
     task_id: str
     title: str
     responsible: str | None = None
+    last_progress_at: datetime | None = None
 
 
 class Executor(BaseModel):

@@ -5,9 +5,9 @@ import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
-import { when } from "../format.js";
+import { duration, when } from "../format.js";
 import { homeView } from "../views/home.js";
-import { accountHeader, accountOf } from "./accounts.js";
+import { accountHeader, accountOf, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
@@ -53,7 +53,8 @@ const online = (r, now) => ["ready","busy"].includes(r.status)
   && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
   && (now - stamp(r.last_seen_at)) >= 0;
 
-function executorGroups(entries, generatedAt, openExecutor) {
+function executorGroups(entries, generatedAt, openExecutor, people) {
+  const linked = linkedExecutors(people);
   const now = generatedAt ? stamp(generatedAt) : new Date();
   const groups = new Map();
   for (const r of entries) {
@@ -70,6 +71,7 @@ function executorGroups(entries, generatedAt, openExecutor) {
       || a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
         const active = online(r, now);
+        const tasks = linked.get(r.reference)?.tasks || [];
         const state = !active && ["ready","busy"].includes(r.status) ? "Давно не было сигнала"
           : STATE[r.status] || "Нет статуса";
         return h("button", {type:"button", "data-key":r.reference, "data-state":active ? "online" : r.status,
@@ -77,6 +79,10 @@ function executorGroups(entries, generatedAt, openExecutor) {
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
         h("small", {}, state, r.last_seen_at ? " · " + when(r.last_seen_at) : ""),
+        ...tasks.map(t => h("small", { class:"desk-work", "data-key":JSON.stringify([t.room, t.task_id]) },
+          t.title || t.task_id, t.last_progress_at
+            ? " · отметка " + duration(Math.max(0, now - stamp(t.last_progress_at)) / 1000) + " назад"
+            : " · нет отметки")),
         h("small", {class:"desk-quota"}, "Остаток: нет данных", QUOTA[r.quota_report] && " · " + QUOTA[r.quota_report]));
       })));
 }
@@ -142,7 +148,7 @@ export function widgets(ctx, open) {
     const now = data.generated_at ? stamp(data.generated_at) : new Date();
     const ready = entries.filter(r => accountOf(r) && online(r, now)).length;
     people.set(String(ready), "На связи · из " + entries.length + " регистраций");
-    const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor);
+    const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor, data.executors);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Нет регистраций")], true);
   }
   async function changed() {

@@ -27,6 +27,7 @@ async def test_registry_metadata_requires_live_instance_epoch_and_principal(sqli
         ]):
             db.add(RoomTaskRow(room="main", task_id=f"test-{n}", created_by="dot",
                                holder_instance=instance, holder_session=session, holder_epoch=epoch,
+                               last_progress_at=now - timedelta(minutes=n),
                                lease_holder=agent, lease_until=now + timedelta(minutes=2)))
         await db.commit()
     report = await overview()
@@ -34,4 +35,6 @@ async def test_registry_metadata_requires_live_instance_epoch_and_principal(sqli
     for worker in report.executors:
         expected = ("Codex", "Laptop") if worker.session == "Local" else (None, None)
         assert (worker.runtime, worker.machine) == expected
+    local = next(w for w in report.executors if w.session == "Local")
+    assert [t.last_progress_at for t in local.tasks] == [now, now - timedelta(minutes=1)]
     assert "private_" not in report.model_dump_json()
