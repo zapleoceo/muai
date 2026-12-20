@@ -12,6 +12,18 @@ const loginStates = {
 };
 const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com"]);
 
+function modelEvidence(account) {
+  const proof = account.model_evidence;
+  const label = proof?.kind === "configured_and_completed" ? "Маршрут проверен" :
+    proof?.kind === "response" ? "Модель подтверждена" : null;
+  if (!label || typeof proof.model_id !== "string" || !proof.model_id.startsWith(account.provider + "/")) {
+    return null;
+  }
+  const at = typeof proof.verified_at === "string" && Number.isFinite(Date.parse(proof.verified_at))
+    ? " " + stamp(proof.verified_at) : "";
+  return sub(proof.model_id + " · " + label + at);
+}
+
 function authLink(value) {
   if (!value) return null;
   try {
@@ -87,6 +99,7 @@ export function brokerSubscriptions(root) {
         type: "button", class: "record", onclick: () => accountDetails(account, load),
       }, box("copy", h("b", {}, account.name || account.account_id),
         sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
+        modelEvidence(account),
         account.checked_at && sub("Проверена " + stamp(account.checked_at))),
       span(account.login?.active ? (loginStates[account.login.state] ?? "Вход начат") :
         (accountStates[account.state] ?? "Проверка ожидается"), "tag " + (account.state === "ok" ? "ok" : ""))))

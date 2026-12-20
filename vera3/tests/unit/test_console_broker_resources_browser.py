@@ -13,7 +13,11 @@ pytestmark = pytest.mark.asyncio
 KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "scopes": ["llm:chat"],
        "is_active": True, "status": "alive"}
 CATALOGUE = [{"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"}]
-ACCOUNT = {"provider": "codex-sub", "account_id": "owner", "name": "Fixture Codex", "state": "logged_out"}
+ACCOUNT = {"provider": "codex-sub", "account_id": "owner", "name": "Fixture Codex", "state": "ok",
+           "model_evidence": {"model_id": "codex-sub/gpt-6.1-terra", "kind": "configured_and_completed",
+                              "verified_at": "2026-12-20T10:00:00Z"}}
+LEGACY_ACCOUNT = {"provider": "claude-sub", "account_id": "owner", "name": "Fixture Claude",
+                  "state": "logged_out"}
 LOGIN = {"id": 4, "state": "awaiting_user", "wants_code": True, "active": True,
          "auth_url": "https://auth.openai.com/fixture"}
 
@@ -32,7 +36,7 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
             "providers": {"providers": [{"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]}],
                           "catalogue": CATALOGUE},
             "provider-keys/1/test": {"verdict": "alive", "http_status": 200},
-            "subscriptions": {"accounts": [ACCOUNT]},
+            "subscriptions": {"accounts": [ACCOUNT, LEGACY_ACCOUNT]},
             "subscriptions/codex-sub/owner/login": LOGIN if posting else {},
             "subscription-logins/4/code": {"id": 4, "state": "done"},
         }.get(path, {"ok": True})
@@ -52,8 +56,11 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     assert writes[-1][1]["label"] == "Fixture edited key"
     assert "token" not in writes[-1][1]
     await page.evaluate("location.hash = 'broker-subscriptions'")
-    await page.get_by_role("button", name="Fixture Codex", exact=False).click()
-    await page.get_by_role("button", name="Войти", exact=True).click()
+    codex = page.get_by_role("button", name="Fixture Codex", exact=False)
+    await codex.get_by_text("codex-sub/gpt-6.1-terra · Маршрут проверен", exact=False).wait_for()
+    await page.get_by_role("button", name="Fixture Claude", exact=False).get_by_text("Требуется вход").wait_for()
+    await codex.click()
+    await page.get_by_role("button", name="Войти заново", exact=True).click()
     assert await page.get_by_role("link", name="Открыть страницу входа").get_attribute("href") == LOGIN["auth_url"]
     await page.get_by_label("Адрес из браузера после входа").fill("fixture-code")
     await page.get_by_role("button", name="Передать подтверждение").click()
