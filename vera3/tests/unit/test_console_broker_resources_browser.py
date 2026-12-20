@@ -14,6 +14,7 @@ KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "s
        "is_active": True, "status": "alive"}
 CATALOGUE = [
     {"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
+    {"provider": "cerebras", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
     {"provider": "vivix", "scopes": ["llm:video"], "default_scope": "llm:video",
      "default_tier": "paid", "routing_status": "credential_only"},
     {"provider": "elevenlabs", "scopes": ["llm:speech"], "default_scope": "llm:speech", "default_tier": "paid"},
@@ -38,8 +39,12 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
         if posting:
             writes.append((path, route.request.post_data_json))
         result = {
-            "providers": {"providers": [{"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]}],
-                          "catalogue": CATALOGUE},
+            "providers": {"providers": [
+                {"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]},
+                {"provider": "cerebras", "alive": 0, "total": 1, "keys": [
+                    {"id": 12, "provider": "cerebras", "label": "Retired fixture", "is_active": False},
+                ]},
+            ], "catalogue": CATALOGUE},
             "provider-keys/1/test": {"verdict": "alive", "http_status": 200},
             "subscriptions": {"accounts": [ACCOUNT, LEGACY_ACCOUNT]},
             "subscriptions/codex-sub/owner/login": LOGIN if posting else {},
@@ -50,6 +55,11 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(8000)
+    await page.get_by_text("Архив провайдеров · 1").wait_for()
+    assert not await page.get_by_text("cerebras", exact=True).is_visible()
+    await page.get_by_text("Архив провайдеров · 1").click()
+    await page.get_by_text("cerebras", exact=True).wait_for()
+    await page.get_by_text("Архив провайдеров · 1").click()
     await page.get_by_text("gemini", exact=True).click()
     await page.get_by_role("button", name="Fixture key", exact=False).click()
     await page.get_by_role("button", name="Проверить ключ").click()

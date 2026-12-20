@@ -107,7 +107,7 @@ function keyDetails(catalogue, key, refresh) {
 
 export function brokerProviders(root, ctx) {
   let revision = 0;
-  let catalogue = null;
+  let catalogue = null, archived = new Set();
   let requested = ctx?.params?.addKey ? ctx.params.provider : null;
   const list = box("stack");
   const add = button("Добавить ключ", null, "plain", "plus");
@@ -116,8 +116,9 @@ export function brokerProviders(root, ctx) {
     box("row wrap", add, button("Обновить", () => load(), "plain", "refresh"))), list));
 
   function openKeyForm(provider) {
+    const choices = catalogue.filter(row => !archived.has(row.provider) || row.provider === provider);
     modal(provider ? "Добавить ключ · " + providerName(provider) : "Добавить ключ",
-      keyForm(catalogue, null, load, provider));
+      keyForm(choices, null, load, provider));
   }
 
   function openRequested() {
@@ -138,23 +139,32 @@ export function brokerProviders(root, ctx) {
       const installed = new Map(providers.map(row => [row.provider, row]));
       catalogue = models.map(row => ({ ...row, default_tier: row.default_tier ??
         (installed.get(row.provider)?.paid ? "paid" : "free") }));
+      archived = new Set(providers.filter(row => row.keys.length && row.keys.every(key => key.is_active === false))
+        .map(row => row.provider));
       add.onclick = () => openKeyForm();
-      add.disabled = !catalogue.length;
-      const visible = [...providers, ...catalogue.filter(row => !installed.has(row.provider))
+      add.disabled = !catalogue.some(row => !archived.has(row.provider));
+      const listed = [...providers, ...catalogue.filter(row => !installed.has(row.provider))
         .map(row => ({ provider: row.provider, keys: [], alive: 0, total: 0 }))];
-      list.replaceChildren(...(visible.length ? visible.map(provider => {
+      const visible = listed.filter(row => !archived.has(row.provider));
+      const card = provider => {
         const keys = provider.keys;
-        return h("details", { class: "tile", open: visible.length === 1 || provider.provider === requested },
+        const inactive = archived.has(provider.provider);
+        return h("details", { class: "tile", open: (!inactive && visible.length === 1) || provider.provider === requested },
           h("summary", {}, h("b", {}, providerName(provider.provider)),
-            span(keys.length ? " · " + number(provider.alive) + " из " + number(provider.total) + " ключей работают" : " · без ключей"),
-            provider.errs_1h > 0 && span(" · ошибок за час " + number(provider.errs_1h))),
+            span(inactive ? " · выключен" : keys.length ?
+              " · " + number(provider.alive) + " из " + number(provider.total) + " ключей работают" : " · без ключей"),
+            !inactive && provider.errs_1h > 0 && span(" · ошибок за час " + number(provider.errs_1h))),
           box("stack", ...(keys.length ? keys.map(key => h("button", {
             type: "button", class: "record", onclick: () => keyDetails(catalogue, key, load),
           }, h("b", {}, key.label), span(status[key.status] ?? key.status, "tag"),
           key.is_reserve && sub("Резерв"))) : [sub("Ключей нет.")]),
           catalogue.some(item => item.provider === provider.provider) && button("Добавить ключ",
             () => openKeyForm(provider.provider), "plain", "plus")));
-      }) : [empty("Провайдеров пока нет.")]));
+      };
+      const archive = archived.size ? [h("details", { class: "broker-provider-archive" },
+        h("summary", {}, "Архив провайдеров · " + archived.size),
+        box("stack", ...listed.filter(row => archived.has(row.provider)).map(card)))] : [];
+      list.replaceChildren(...(visible.length ? visible.map(card) : [empty("Действующих провайдеров пока нет.")]), ...archive);
       openRequested();
     } catch (err) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
