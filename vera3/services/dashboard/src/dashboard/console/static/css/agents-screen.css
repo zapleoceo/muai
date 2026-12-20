@@ -84,7 +84,14 @@
   position:relative; display:grid; place-items:center; width:44px; height:44px; border-radius:50%;
   background:var(--elevated); color:var(--muted); border:1px solid var(--line-strong);
 }
-.am-node[data-dispatcher=true] .am-node-icon { background:var(--tint); color:var(--accent); border-color:var(--accent) }
+.am-node[data-kind=coordinator] { transform:translate(-50%,-28px); }
+.am-node[data-kind=coordinator] .am-node-icon {
+  width:54px; height:54px; background:var(--tint); color:var(--accent); border-color:var(--accent);
+  box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 13%,transparent);
+}
+.am-node[data-kind=coordinator] .am-node-label { font-size:13px; }
+.am-node[data-kind=group] .am-node-icon { border-radius:var(--radius-control); background:var(--pane); }
+.am-node[data-kind=service] .am-node-icon { border-style:dashed; }
 .am-node[data-live=true] .am-node-icon::after {
   content:""; position:absolute; inset:auto 0 0 auto; width:10px; height:10px; border:2px solid var(--elevated);
   border-radius:50%; background:var(--green);
@@ -105,6 +112,10 @@
 .am-passport { display:grid; justify-items:start; gap:4px; margin-top:4px }
 .am-passport .ag-facts { width:100%; font-size:12px }
 .am-passport .text { min-height:var(--target); text-align:left }
+.am-members { width:100%; }
+.am-members li { display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
+.am-members li:last-child { border-bottom:0; }
+.am-members small { text-align:right; }
 .am-history { max-height:330px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
 .am-history li { border-bottom:1px solid var(--line) }
 .am-history li:last-child { border-bottom:0 }
