@@ -1,6 +1,6 @@
 """Connected projects (SIM, Sniffer, Veranda) are read-only from the console and from Studio.
 
-Their own services own those tasks and guard rules; an owner click here must not race them.
+The owner can still cancel the local Room card without calling the connected service.
 """
 from __future__ import annotations
 

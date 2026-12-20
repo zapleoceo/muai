@@ -98,6 +98,8 @@ export const api = {
   snifferSessionVerify: (flowId, code, password) =>
     post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
   stuck: () => request("api/stuck"),
+  pendingCancellations: () => request("api/pending-cancellations"),
+  applyCancellations: (revision, shown) => post("api/pending-cancellations/apply", { revision, shown }),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
   agentActivity: signal => request("api/agents/activity", { signal }),
