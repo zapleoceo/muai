@@ -27,7 +27,7 @@ const descriptions = {
 };
 const states = {
   online:"На связи", silent:"Нет свежего сигнала", unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
-  new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть ящиков недоступна",
+  new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть аккаунтов недоступна",
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
   manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
