@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from dashboard.console import studio_tasks
+from dashboard.console import office_pm, studio_tasks
 from dashboard.console.inbox import dispatch
+from office_pm_helpers import subscription
 from test_inbox_dispatch import add, event
 from test_inbox_routing import here
 from vera_mcp.room_intake_tool import room_task_intake
@@ -26,6 +27,7 @@ TOKEN = "v" * 40
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, sqlite_db):
+    subscription(monkeypatch)
     monkeypatch.setenv("ROOM_NAMES", ROOM)
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
     monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
@@ -47,8 +49,10 @@ async def _studio(priority, ch="a"):
     data = {"title": "Исправить пульт " + ch, "goal": "Проверить на телефоне", "project": "Vera"}
     if priority is not None:
         data["priority"] = priority
-    return (await studio_tasks.create_office_task(
+    key = (await studio_tasks.create_office_task(
         studio_tasks.NewTask(**data, client_id=ch * 32)))["task_id"]
+    assert await office_pm.tick()
+    return key
 
 
 async def test_studio_without_priority_stores_2(sqlite_db):
@@ -62,7 +66,7 @@ async def test_studio_explicit_zero_stored_as_0(sqlite_db):
 
 
 async def test_studio_explicit_values_kept(sqlite_db):
-    await add(sqlite_db, here("Acer_Panel"))
+    await add(sqlite_db, here("Acer_Panel"), here("Acer_Vera"))
     assert [await _stored(await _studio(p, c)) for p, c in ((1, "b"), (3, "c"))] == [1, 3]
 
 

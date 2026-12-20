@@ -1,5 +1,5 @@
 /** «Новая задача» в общей очереди Офиса (`POST api/studio/tasks`); после создания — наша карточка задачи. */
-import {h,box,sub,modal,api,form,label,input,select} from "../kit.js";
+import {h,box,sub,modal,api,form,label,input,select,toast} from "../kit.js";
 
 export function newTask(ctx,draft={}){
   const titleField=input("Что нужно сделать?",{required:true,maxLength:300,value:draft.title||""});
@@ -13,8 +13,13 @@ export function newTask(ctx,draft={}){
   const client_id=crypto.randomUUID().replaceAll("-","");
   modal("Новая задача",form("Добавить в очередь",async close=>{
     const result=await api("studio/tasks",{title:titleField.value.trim(),goal:goal.value.trim(),project:project.value.trim(),priority:Number(priority.value),client_id});
-    if(!close())return;ctx.open("office","tasks");ctx.reload();ctx.task(result.room,result.task_id);
+    if(!close())return;
+    if(result.preparing){
+      toast("PM готовит ТЗ. Следить за подготовкой можно во Входящих.");
+      ctx.reload();return;
+    }
+    ctx.open("office","tasks");ctx.reload();ctx.task(result.room,result.task_id);
   },label("Название",titleField),box("cols",label("Проект",project,choices),label("Приоритет",priority)),
-    label("Ожидаемый результат",goal),draft.text?.length>1800&&sub("Вставлены первые 1 800 знаков ответа. Проверьте текст перед отправкой."),sub("Задача появится в общей очереди Офиса. Автоматический запуск выключен.")));
+    label("Ожидаемый результат",goal),draft.text?.length>1800&&sub("Вставлены первые 1 800 знаков ответа. Проверьте текст перед отправкой."),sub("Перед выдачей разработчику PM подготовит ТЗ. Ход подготовки виден во Входящих.")));
   titleField.focus();
 }

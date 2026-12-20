@@ -15,7 +15,7 @@ from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_fields import PROJECT_RE
 
-from dashboard.console import actions, routes, session
+from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
 from dashboard.console.inbox import repo, selection
 from dashboard.console.studio_team import state as st
@@ -46,11 +46,20 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
         if prior and prior.get("fingerprint"):
             if prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Этот запрос уже обработан с другими данными")
-            return {"task_id": prior["task_id"], "room": room, "created": False}
+            return {"task_id": prior["task_id"], "room": room, "created": False,
+                    "preparing": bool(prior.get("pm_preparing"))}
         if not prior and (existing := await selection.active_goal(body.project, title, goal)):
             await st.put(repo.RECEIPT, task_id, {"decision": "action", "task_id": existing, "at": st.clock(),
                                                  "fingerprint": fingerprint, "reason": "Повтор действующей цели"})
             return {"task_id": existing, "room": room, "created": False}
+        if await office_pm.required(body.project, title, goal):
+            key = await office_pm.enqueue(task_id=task_id, project=body.project, title=title, goal=goal,
+                                          priority=body.priority, trusted=True)
+            pending = await office_pm.preparing(key)
+            await st.put(repo.RECEIPT, task_id, {"decision": "action", "task_id": key, "at": st.clock(),
+                         "fingerprint": fingerprint, "role": "tech", "pm_preparing": pending,
+                         "reason": "Готовится ТЗ PM" if pending else "Повтор действующей цели"})
+            return {"task_id": key, "room": room, "created": key == task_id, "preparing": pending}
         description = title + " " + goal
         role = selection.direct_role(description)
         target, recipient, why = await selection.select_executor(body.project, role, description)
@@ -70,6 +79,13 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
                                                  "fingerprint": fingerprint, "role": role,
                                                  "reason": f"Прямое поручение · {body.project}. {why}"})
     return {"task_id": task_id, "room": room, "created": created}
+
+
+@router.get("/pm-preparations")
+async def preparations() -> dict[str, Any]:
+    rows = await st.rows(office_pm.KIND, states=office_pm.ACTIVE)
+    return {"items": [{"task_id": row["id"], "status": row["state"],
+                       **{k: row[k] for k in ("title", "project", "at", "attempts", "reason")}} for row in rows]}
 
 
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],
