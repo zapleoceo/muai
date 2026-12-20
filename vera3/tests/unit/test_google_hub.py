@@ -21,6 +21,7 @@ from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.hub import google as hub
+from vera_shared.hub import google_calendar as cal
 
 pytestmark = pytest.mark.asyncio
 HUB_TOKEN = "h" * 40
@@ -41,9 +42,20 @@ class GoogleDouble:
 
     def __init__(self):
         self.requests = []
+        self.calendar_scope = cal.CALENDAR_SCOPE
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if request.url.host == "oauth2.googleapis.com" and b"refresh_token=calendar-only" in request.content:
+            return httpx.Response(200, json={"access_token": "events-only", "scope": self.calendar_scope})
+        if request.url.host == "www.googleapis.com":
+            assert request.method == "GET" and str(request.url).split("?")[0] == cal.EVENTS_URL
+            assert request.headers["authorization"] == "Bearer events-only"
+            assert request.url.params["singleEvents"] == "true"
+            return httpx.Response(200, json={"items": [
+                {"id": "one", "summary": "Synthetic appointment", "attendees": ["private"],
+                 "start": {"date": "2026-12-20"}, "end": {"date": "2026-12-21"}},
+                {"id": "two"}], "nextPageToken": "cursor"})
         if request.url.host == "oauth2.googleapis.com":
             ok = f"refresh_token={REFRESH}" in request.content.decode()
             return httpx.Response(200 if ok else 400,
@@ -121,7 +133,7 @@ def payload(response):
     return result.get("structuredContent") or json.loads(result["content"][0]["text"])
 
 
-async def test_only_three_read_tools_and_only_for_duet_and_dot(monkeypatch, sqlite_db):
+async def test_only_read_tools_and_only_for_duet_and_dot(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as app:
         await seed("dot", "claude-duet", "other")
         for agent in ("dot", "claude-duet"):
@@ -143,7 +155,7 @@ async def test_only_three_read_tools_and_only_for_duet_and_dot(monkeypatch, sqli
 async def test_no_send_no_write_tools(monkeypatch, sqlite_db):
     async with apps(monkeypatch) as app:
         await seed("dot")
-        for name in ("gmail_send", "gmail_modify", "calendar_create_event", "calendar_list_events"):
+        for name in ("gmail_send", "gmail_modify", "calendar_create_event", "calendar_delete_event"):
             assert (await call(app, name, to="x@example.test")).json()["result"]["isError"] is True
         assert not app.google.requests
 
@@ -158,6 +170,48 @@ async def test_search_and_read_return_headers_and_text_only(monkeypatch, sqlite_
         assert read["text"] == BODY and read["headers"] == {"Subject": SUBJECT} and not read["truncated"]
         assert (await call(app, "gmail_read", message_id="../labels")).json()["result"]["isError"]
         assert all(r.method == "GET" or r.url.host == "oauth2.googleapis.com" for r in app.google.requests)
+
+
+async def test_calendar_is_separate_read_only_and_rechecks_access(monkeypatch, sqlite_db):
+    from dashboard.console import secrets_repo
+    from vera_shared.timeutil import utc_naive_now
+
+    window = {"time_min": "2026-12-20T00:00:00+07:00", "time_max": "2026-12-21T00:00:00+07:00"}
+    async with apps(monkeypatch) as app:
+        await seed("dot", "claude-duet", "other")
+
+        async def refused(**kwargs):
+            response = await call(app, "calendar_events", **{**window, **kwargs})
+            assert response.json()["result"]["isError"]
+
+        await refused()  # never fall back to the valid Gmail grant
+        assert (await call(app, "calendar_events", agent="other", **window)).status_code == 403
+        grant = encrypt(json.dumps({"email": MAILBOX, "refresh": "calendar-only"}))
+        assert await secrets_repo.write_if(cal.SECRET_NAME, grant, utc_naive_now(), 0)
+        for end in ("2026-12-21T10:00:00", "0", "2026-10-01T00:00:00Z", "2027-03-01T00:00:00Z"):
+            await refused(time_max=end)
+        assert not app.google.requests
+        for agent in ("dot", "claude-duet"):
+            result = payload(await call(app, "calendar_events", agent=agent, **window, limit=1, page_token="a"))
+            assert result == {"events": [{"id": "one", "summary": "Synthetic appointment",
+                                          "start": {"date": "2026-12-20"}, "end": {"date": "2026-12-21"}}],
+                              "next_page_token": "cursor"}
+            params = app.google.requests[-1].url.params
+            assert params["timeMin"] == window["time_min"] and params["maxResults"] == "1"
+            assert params["orderBy"] == "startTime" and params["pageToken"] == "a"
+        app.google.calendar_scope += " https://www.googleapis.com/auth/calendar.events"
+        await refused()
+        assert app.google.requests[-1].method == "POST"  # grant rejected before events
+        app.google.requests.clear()
+        async with get_session() as db:
+            db.add(ProjectMembershipRow(project="itstep", kind="account", key=MAILBOX.upper(), source="test"))
+            records = (await db.scalars(select(McpAuditRow).where(McpAuditRow.tool == "calendar_events"))).all()
+            assert records and all(row.args == {"hub": row.client.split("/")[1]} for row in records)
+        await refused()
+        assert not app.google.requests
+        async with get_session() as db:
+            await db.execute(update(HubUpstreamRow).values(enabled=False))
+        assert (await call(app, "calendar_events", **window)).status_code == 403
 
 
 async def test_ambiguous_account_needs_a_choice(monkeypatch, sqlite_db):
@@ -293,7 +347,7 @@ async def test_private_path_refuses_everyone_but_the_mcp_service(monkeypatch, sq
         for agent in ("other", ""):
             assert (await app.private.post("/hub/accounts", json={}, headers={
                 **ok, "X-Vera-Hub-Agent": agent})).status_code == 403
-        for operation in ("send", "labels"):
+        for operation in ("send", "labels", "calendar_create", "calendar_update", "calendar_delete"):
             assert (await app.private.post(f"/hub/{operation}", json={}, headers={
                 **ok, "X-Vera-Hub-Agent": "dot"})).status_code == 403
         assert not app.google.requests, "refused before touching Google"
