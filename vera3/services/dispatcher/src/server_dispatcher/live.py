@@ -8,10 +8,12 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid
+from dashboard.console.inbox import dispatch, jobs, rapid, selection
 from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
@@ -57,7 +59,11 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
     linked = None
-    if reaction == "assign":
+    if decision.project == "itstep" and decision.project_confirmed:
+        route = "work"
+    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
+        route, reaction = "memory", "needs_owner"
+    elif reaction == "assign":
         if decision.linked_task:
             route, linked = "linked", decision.linked_task
         elif verdict and verdict.same_task_id:
@@ -69,8 +75,18 @@ def _route(decision: Decision) -> Row:
         route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
                  "to_finance": "finance"}.get(reaction, "memory")
     return {"route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+            "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "reaction": reaction, "attempts": decision.attempts}}
+
+
+def _project(row: Row) -> str | None:
+    project = known_inbox_project(row)
+    if project in (None, "personal"):
+        named = selection.project_for(None, (row.get("content") or "")[:1000])
+        if named != "Office":
+            return inbox_project_key(named)
+    return project
 
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
@@ -89,7 +105,7 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
     fault: str | None = None
-    usage: Row = {}
+    usage: list[Row] = []
 
     async def agent(row: Row, budget: float) -> Row:
         nonlocal fault, usage
@@ -98,7 +114,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
                 item = await repo.get("event", str(row["id"]))
                 if item is None:
                     raise LookupError("inbox_item_missing")
-                decision = await decide(item, ports, idem_prefix="d1-live", live=True)
+                decision = await decide(item, ports, idem_prefix="d1-live", live=True, project=_project(row))
         except Exception as exc:
             fault = type(exc).__name__
             raise
@@ -116,9 +132,12 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
             await jobs.retry(jobs.INPUT, ticket, exc)
         return None, utc_naive_now(), type(exc).__name__
     completed = utc_naive_now()
-    if receipt and usage.get("job_id"):
-        await save_receipt("server-dispatcher", usage["job_id"], usage, agent="D1",
-                           item=receipt.item_id, task_id=receipt.task_id)
+    if receipt and usage:
+        await asyncio.gather(*(
+            save_receipt("server-dispatcher", entry["job_id"], entry, agent="D1",
+                         item=receipt.item_id, task_id=receipt.task_id)
+            for entry in usage
+        ))
     return receipt, completed, fault
 
 

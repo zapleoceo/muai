@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, session, whatsapp
-from dashboard.console.inbox import feed, live_feed, marks, message
+from dashboard.console.inbox import feed, live_feed, marks, message, rules_editor
 from dashboard.console.inbox.dispatcher_route import (
     OfficeDispatcherRoute,
     office_dispatcher_route,
@@ -59,26 +59,43 @@ async def get_dispatcher_route() -> OfficeDispatcherRoute:
 
 
 @router.get("/rules")
-async def get_rules() -> dict:
-    from dashboard.console.inbox.dispatch import owner_rules
-    return {"text": await owner_rules()}
+async def get_rules(project: str | None = None) -> dict:
+    doc = rules_editor.rules_document(project)
+    return await _rules_response(doc)
+
+
+@router.get("/rules/projects")
+async def get_rule_projects() -> dict:
+    return {"projects": await rules_editor.rule_projects()}
+
+
+async def _rules_response(doc: tuple[str, str]) -> dict:
+    text = await rules_editor.read_rules(doc)
+    return {"text": text} if doc[0] == rules_editor.COMMON_KIND else {"text": text, "project": doc[1]}
+
+
+def _rules_document(body: dict) -> tuple[str, str]:
+    project = body.get("project")
+    if project is not None and not isinstance(project, str):
+        raise HTTPException(422, "Нужен ключ проекта")
+    return rules_editor.rules_document(project)
 
 
 @router.put("/rules", dependencies=[Depends(actions.require_same_origin)])
 async def put_rules(body: dict) -> dict:
-    from dashboard.console.inbox.dispatch import set_owner_rules
     text = body.get("text")
     if not isinstance(text, str) or len(text) > 2000:
         raise HTTPException(422, "Нужен текст правил до 2000 символов")
-    await set_owner_rules(text)
-    return {"text": text.strip()}
+    doc = _rules_document(body)
+    await rules_editor.save_rules(doc, text.strip())
+    return await _rules_response(doc)
 
 
 @router.post("/rules/revert", dependencies=[Depends(actions.require_same_origin)])
-async def revert_rules() -> dict:
-    from dashboard.console.inbox.dispatch import owner_rules, revert_owner_rules
-    await revert_owner_rules()
-    return {"text": await owner_rules()}
+async def revert_rules(body: dict | None = None) -> dict:
+    doc = _rules_document(body or {})
+    await rules_editor.revert_rules_document(doc)
+    return await _rules_response(doc)
 
 
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])

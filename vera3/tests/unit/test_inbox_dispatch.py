@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
@@ -88,6 +89,130 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
     assert (await feed.inbox("whatsapp", "", "", ""))["items"][0]["task"]["task_id"] == task["task_id"]
     assert len((await feed.inbox("", "unclaimed", "", ""))["items"]) == 2
     await worker.configure(False)
+
+
+async def test_dispatch_loads_only_the_current_projects_rules(sqlite_db, monkeypatch):
+    await add(sqlite_db, event(1, project="Vera"), event(2, project="veranda"),
+              event(3, project="muai"), event(4, project="other"))
+    await dispatch.set_owner_rules("common-inbox-policy")
+    for project in ("vera", "veranda", "sim"):
+        await st.put(PROJECT_RULES_KIND, project, {"text": f"profile-{project}"})
+    calls = []
+
+    async def ask(**kwargs):
+        system, body = kwargs["messages"]
+        ids = [row["id"] for row in json.loads(body["content"])["inputs"]]
+        calls.append((ids, system["content"]))
+        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    out = await dispatch.decide(sorted(await repo.events(), key=lambda row: row["id"]))
+    assert set(out) == {1, 2, 3, 4}
+    assert [ids for ids, _ in calls] == [[1, 3], [2], [4]]
+    for (_, prompt), visible_profiles in zip(calls, [{"vera"}, {"veranda"}, set()], strict=True):
+        assert "common-inbox-policy" in prompt
+        assert {key for key in ("vera", "veranda", "sim") if f"profile-{key}\n" in prompt + "\n"} == visible_profiles
+
+
+async def test_worker_resumes_only_a_single_project_batch(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    now = utc_naive_now() + timedelta(seconds=1)
+    await add(sqlite_db, event(1, project="veranda", at=now),
+              event(2, project="SIM", at=now + timedelta(seconds=1)),
+              event(3, project="Veranda", at=now + timedelta(seconds=2)))
+    cfg = await st.find("inbox", "config")
+    await st.put("inbox", "config", {**cfg, "ids": [1, 2, 3], "job": 99})
+    calls = []
+
+    async def ask(**kwargs):
+        ids = [row["id"] for row in json.loads(kwargs["messages"][1]["content"])["inputs"]]
+        calls.append((ids, kwargs["resume_job_id"]))
+        if len(calls) == 1:
+            raise LLMJobPending(51, "wait")
+        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await worker.tick()
+    cfg = await st.find("inbox", "config")
+    assert cfg["ids"] == [1, 3] and cfg["job"] == 51 and cfg["job_project"] == "veranda"
+    assert cfg["pending"] == 3
+    await worker.tick()
+    assert (await st.find("inbox", "config"))["pending"] == 1
+    await worker.tick()
+    assert calls == [([1, 3], None), ([1, 3], 51), ([2], None)]
+    assert {row["id"] for row in await st.rows(repo.RECEIPT)} == {"1", "2", "3"}
+
+
+async def test_worker_does_not_resume_an_answer_for_the_old_project(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, project="Vera"))
+    await st.put(PROJECT_RULES_KIND, "vera", {"text": "rules-before-reclassification"})
+    await st.put(PROJECT_RULES_KIND, "veranda", {"text": "rules-after-reclassification"})
+    calls = []
+
+    async def ask(**kwargs):
+        prompt = kwargs["messages"][0]["content"]
+        calls.append((kwargs["resume_job_id"], prompt))
+        if len(calls) == 1:
+            raise LLMJobPending(51, "wait")
+        return json.dumps({"items": [{"id": 1, "action": "memory"}]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await worker.tick()
+    assert (await st.find("inbox", "config"))["job_project"] == "vera"
+    async with sqlite_db() as session:
+        (await session.get(EventRow, 1)).project = "veranda"
+    await worker.tick()
+    assert [job for job, _ in calls] == [None, None]
+    assert "rules-before-reclassification" in calls[0][1]
+    assert "rules-before-reclassification" not in calls[1][1]
+    assert "rules-after-reclassification" in calls[1][1]
+
+
+async def test_worker_saves_routine_veranda_payment_without_asking_the_model(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    bot = {"sender_id": 5683180860, "sender_username": "autopay_telebot", "direction": "received"}
+    link = "https://my.sepay.vn/transactions/details/123456"
+    paid, failed = event(1, meta=bot), event(2, meta=bot)
+    paid.content_text = "Payment received\n" + link
+    failed.content_text = "Payment failed\n" + link
+    seen = []
+
+    async def ask(**kwargs):
+        ids = [row["id"] for row in json.loads(kwargs["messages"][1]["content"])["inputs"]]
+        seen.extend(ids)
+        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await add(sqlite_db, paid, failed)
+    await worker.tick()
+    await worker.tick()
+    assert seen == [2]
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert (receipt["decision"], receipt["project"], receipt["reaction"]) == ("memory", "veranda", "notice")
+    assert not receipt["task_id"]
+
+
+async def test_legacy_dispatch_keeps_the_veranda_project_for_a_verified_sepay_alert(sqlite_db, monkeypatch):
+    bot = {"sender_id": 5683180860, "sender_username": "autopay_telebot", "direction": "received"}
+    verified = event(1, meta=bot, project="other")
+    unverified = event(2, meta={**bot, "sender_id": 99}, project="other")
+    verified.content_text = unverified.content_text = "New login"
+    await add(sqlite_db, verified, unverified)
+    await st.put(PROJECT_RULES_KIND, "veranda", {"text": "veranda-login-check"})
+
+    async def ask(**kwargs):
+        system, body = kwargs["messages"]
+        rows = json.loads(body["content"])["inputs"]
+        assert ("veranda-login-check" in system["content"]) == (rows[0]["id"] == 1)
+        return json.dumps({"items": [{"id": rows[0]["id"], "action": "new_task", "route": "ops",
+                                      "brief": "Проверить вход"}]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await dispatch.process(sorted(await repo.events(), key=lambda row: row["id"]))
+    async with sqlite_db() as s:
+        tasks = {task.task_id: task.project for task in await s.scalars(select(RoomTaskRow))}
+    assert tasks == {"vera-inbox-1": "Veranda", "vera-inbox-2": "Office"}
 
 
 async def test_keyset_and_search(sqlite_db):
