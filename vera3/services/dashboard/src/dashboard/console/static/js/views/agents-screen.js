@@ -217,7 +217,10 @@ function agentFlow(data, active, old, now, open, reload, saved, registry) {
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
-        queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules(), registry.editor("vera", "dispatcher"))),
+        queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules(),
+        registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
+          h("details", {"data-key":"dispatcher-template"}, h("summary", {}, "Системный шаблон диспетчера"),
+            registry.editor("vera", "dispatcher")))),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),

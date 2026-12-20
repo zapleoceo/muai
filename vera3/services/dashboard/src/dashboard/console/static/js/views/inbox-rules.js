@@ -2,16 +2,16 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
-export function inboxRulesEditor(agent = "") {
+export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
   let generation = 0, ready = false, busy = false, catalogLoaded = false;
   const writes = new Map();
   const common = h("option", {value:""}, "Общие");
   const project = h("select", {onchange:() => load()}, common);
   const agents = {dispatcher:"Диспетчер", finance:"Финансист", pm:"Менеджер проекта", otk:"ОТК"};
   const agentKey = key => agent || (key.startsWith("@") ? key.slice(1) : "");
-  const scope = h("label", {class:"inbox-rule-scope", hidden:true}, "Область правил", project);
+  const scope = h("label", {class:"inbox-rule-scope field", hidden:true}, "Область правил", project);
   const catalogNote = h("span", {class:"muted", hidden:true, role:"status"});
-  const field = h("textarea", {rows:5, maxLength:2000, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
+  const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
   const note = h("span", {class:"muted", role:"status"});
   const save = h("button", {type:"button", class:"primary", disabled:true,
     onclick:() => write(key => agentKey(key) ? api.saveAgentRules(field.value, agentKey(key)) : api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");
@@ -78,13 +78,20 @@ export function inboxRulesEditor(agent = "") {
     }
   }
 
-  const rules = h("details", {class:"inbox-rules", ontoggle:() => {
-    if (!rules.open) return;
+  function read() {
     if (!agent && !catalogLoaded) void loadCatalog();
     if (!ready && !busy) void load();
-  }}, h("summary", {}, agent ? "Правила агента" : "Правила диспетчера"),
+  }
+  const controls = [
     h("p", {class:"muted"}, agent ? "Действуют вместе с правилами проекта. При конфликте нужен ответ владельца." :
       "Общие правила диспетчера дополняются правилами проекта и агента. Запрет любого уровня обязателен."),
-    scope, catalogNote, field, h("div", {class:"inbox-rules-actions"}, save, revert, note));
+    scope, catalogNote, field, h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
+  ];
+  if (standalone) {
+    read();
+    return h("div", {class:"inbox-rules stack"}, ...controls);
+  }
+  const rules = h("details", {class:"inbox-rules", ontoggle:() => { if (rules.open) read(); }},
+    h("summary", {}, agent ? "Правила агента" : "Правила диспетчера"), ...controls);
   return rules;
 }

@@ -1,7 +1,7 @@
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
 import { style } from "../apps.js";
 import { h } from "../dom.js";
-import { button, icon, sub, toast } from "../kit.js";
+import { button, icon, modal, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 import { snifferChainState } from "./sniffer-overview.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
@@ -32,7 +32,10 @@ export function queueEditor(name, saved, dispatcher = false) {
 }
 
 export function dispatcherRules() {
-  return h("div", {class:"ag-rules", "data-local":"dispatcher-rules"}, inboxRulesEditor());
+  const title = "Промпт диспетчера";
+  const action = button(title, () => modal(title, inboxRulesEditor("", {standalone:true})), "plain", "edit");
+  action.dataset.dispatcherPrompt = "";
+  return h("div", {class:"ag-rules"}, action);
 }
 
 function rulePanel(id) {
@@ -95,9 +98,12 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     return card;
   });
   for (const a of data.profiles || []) {
+    const prompt = a.persona?.trim();
     cards.push(agentCard("profile:" + a.agent_def_id, a.name,
       [a.active ? "Включён" : "Черновик", a.zone, a.model].filter(Boolean).join(" · "), [
         rulePanel(a.agent_def_id),
+        prompt && h("section", {class:"stack", "data-key":"prompt:" + a.version},
+          h("h3", {}, "Промпт агента"), h("p", {class:"note"}, prompt.length > 400 ? prompt.slice(0, 397) + "…" : prompt)),
         h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
           button("Изменить агента", () => edit(a), "plain"),
           button("Права и связи", () => ctx.studio.profile(a, "settings"), "plain"),
@@ -112,7 +118,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
   async function edit(a) {
     try {
       const [mod] = await Promise.all([import("./agents.js"), style("agents")]);
-      mod.editAgent(ctx.studio, a);
+      mod.editAgent(ctx.studio, a, {stayInList:Boolean(a)});
     } catch (error) { toast(error.message); }
   }
   return h("section", {class:"ag-people ag-connected", "aria-label":"Подключённые агенты"},
@@ -121,8 +127,10 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
     registry.controls(),
     registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
-      button("Промпт диспетчера", event => {
+      button("К системному шаблону диспетчера", event => {
         const field = event.currentTarget.closest(".ag-screen").querySelector('[data-key="prompt:vera:dispatcher"] textarea');
+        const group = field?.closest("details");
+        if (group) group.open = true;
         field?.focus();
       }, "text"),
     !data.hubs && sub("Не удалось обновить подключения Хаба"),

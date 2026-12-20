@@ -85,7 +85,7 @@ export function promptRegistry(redraw) {
     return h("div", {class:"stack", "data-key":"prompt:" + k,
       "data-local":JSON.stringify([k, row.version, conflict, disabled])},
       sub([names[project], row.workflow, "Версия " + row.version].filter(Boolean).join(" · ")),
-      project === "sniffer" && sub("Брокер получает задание и контекст. При расшифровке голоса применение промпта зависит от поддержки поставщика."),
+      project === "sniffer" && sub("Распознавание речи получает метку агента. Провайдер распознавания не применяет промпт."),
       row.fields?.length > 0 && sub("Обязательные переменные · " + row.fields.map(name => "{" + name + "}").join(", ")),
       disabled && sub("Связь потеряна. Показана последняя загруженная версия."),
       conflict && label("Действующая версия", h("textarea", {rows:5, readOnly:true, value:row.prompt})),
