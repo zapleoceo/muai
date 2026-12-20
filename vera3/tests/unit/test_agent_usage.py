@@ -104,6 +104,17 @@ async def test_receipt_replay_cache_and_missing_cost(sqlite_db):
     assert rows["runner"]["priced"] == 0 and rows["runner"]["measured"] == 0
 
 
+async def test_cache_coverage_excludes_unknown_and_partial_turns(sqlite_db):
+    for i, cache in enumerate([None, 0, 80, True, 101, -1], start=1):
+        await save_receipt("sample", i, {"tokens_in": 100, "tokens_out": 10, "cache_read_tokens": cache})
+    await save_receipt("office-run", 1, {"tokens_in": 100, "tokens_out": 8, "cache_read_tokens": 30})
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(7, 0))["rows"]}
+    row = rows["sample"]
+    assert (row["calls"], row["cached"], row["cache_hits"]) == (6, 2, 1)
+    assert (row["cache_matched"], row["cache_input"]) == (80, 200)
+    assert rows["office-run"]["cache"] == 30 and not rows["office-run"]["cache_input"]
+
+
 async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeypatch):
     now = datetime(2026, 12, 20, 18)
     monkeypatch.setattr(accounting, "utc_naive_now", lambda: now)

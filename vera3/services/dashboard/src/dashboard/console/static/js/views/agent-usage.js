@@ -5,7 +5,7 @@ const dimensions = { agent: "Агенты", task: "Карточки", operation:
 const tiles = { usd:"Списано", paid:"Платные токены", free:"Бесплатные токены",
   subscription:"По подписке", unknown:"Тариф неизвестен", calls:"Запросы" };
 const measures = { ...tiles, subscription:"Токены по подписке", unknown:"Токены без тарифа",
-  tokens:"Все токены", work_ms:"Работа в Офисе", latency_ms:"Время запросов", repeats:"Повторы" };
+  cache:"Токены из кэша", tokens:"Все токены", work_ms:"Работа в Офисе", latency_ms:"Время запросов", repeats:"Повторы" };
 const tariffs = ["paid","free","subscription","unknown"];
 const operations = {
   "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "server-dispatcher": "Разбор D1",
@@ -30,7 +30,7 @@ function duration(ms) {
   const min = Math.floor(ms / 60000);
   return min < 60 ? min + " мин " + Math.floor(ms%60000/1000) + " с" : number(Math.floor(min / 60)) + " ч " + min % 60 + " мин";
 }
-const counters = ["calls","measured","timed","priced","cached","repeats","repeat_tokens","repeat_usd",
+const counters = ["cache_hits","cache_input","cache_matched","calls","measured","timed","priced","cached","repeats","repeat_tokens","repeat_usd",
   "repeat_priced","input","output","cache","usd","work_ms","latency_ms","failed"];
 // Older responses can include estimates. Accept amounts only for confirmed paid calls.
 function receipt(row) {
@@ -43,7 +43,7 @@ function sum(rows) {
   const total = Object.fromEntries(counters.map(k => [k,0]));
   for (const t of tariffs) total[t] = total[t+"Calls"] = total[t+"Measured"] = 0;
   for (const row of rows) {
-    for (const k of counters) total[k] += row[k];
+    for (const k of counters) total[k] += row[k] ?? 0;
     total[row.billing] += row.input + row.output;
     total[row.billing+"Calls"] += row.calls;
     total[row.billing+"Measured"] += row.measured;
@@ -65,10 +65,18 @@ function format(total, metric) {
     return number(total[metric]) + (measured < calls ? "*" : "");
   }
   if (metric === "calls" || metric === "repeats") return number(total[metric]);
+  if (metric === "cache") return total.cached ? number(total.cache) + (total.cached < total.calls ? "*" : "") : "—";
   const count = total[{tokens:"measured",latency_ms:"timed"}[metric]];
   if (!count && !total[metric]) return "—";
   const value = metric === "tokens" ? number(total.tokens) : duration(total.latency_ms);
   return value + (count < total.calls ? "*" : "");
+}
+function cacheSummary(total) {
+  if (!total.cached) return "Нет данных о чтении из кэша";
+  const share = total.cache_input ? " · доля от измеренного входа " +
+    (total.cache_matched / total.cache_input).toLocaleString("ru",{style:"percent",maximumFractionDigits:1}) : "";
+  return "Кэш измерен для " + number(total.cached) + " из " + number(total.calls) +
+    " запросов · с чтением " + number(total.cache_hits) + share;
 }
 function groups(rows, field, metric) {
   const by = new Map();
@@ -172,8 +180,9 @@ export function agentUsage(root) {
       !rows.length ? h("p",{},"Нет данных для выбранных условий") : box("au-stack",
         h("small",{class:"au-coverage"},coverage.length ? coverage.join(". ")+". Суммы не оцениваем." :
           "Показаны только подтверждённые списания. Абонентская плата не учитывается."),
-        h("small",{}, "Вход "+number(total.input)+" · выход "+number(total.output)+" · из кеша "+
-          (total.cached?number(total.cache):"—")),
+        h("small",{}, "Вход "+number(total.input)+" · выход "+number(total.output)+" · из кэша "+
+          format(total,"cache")),
+        total.calls > 0 && h("small",{},cacheSummary(total)),
         box("au-line", h("h3",{},"Динамика и разбивка"),select("Показатель",Object.entries(measures),
           metric,value=>{metric=value;render();})),
         timeline(rows,data.days,metric),tabs,ranked,
@@ -181,7 +190,7 @@ export function agentUsage(root) {
           "Индексация создаёт векторы для поиска по смыслу."),
         limit < group.length && button("Показать ещё",()=>{limit+=20;render();},"au-link"),
         h("h3",{},"Где проверить расходы"),reviews(rows)),
-      h("small",{},"* Частичные данные. Прочерк означает отсутствие измерения. Кеш входит во входные токены. "+
+      h("small",{},"* Частичные данные. Прочерк означает отсутствие измерения. Кэш входит во входные токены. Доля учитывает только запросы с полными счётчиками вне сборных запусков Офиса. "+
         "Работа учитывает интервалы Офиса без пауз и ожиданий. Время запросов показано отдельно. "+
         "Без точной связи с карточкой вызов остаётся в общей статистике. Для сеансов без квитанций токены неизвестны."));
   }

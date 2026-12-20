@@ -116,3 +116,19 @@ async def test_cached_brief_invalidated_after_prompt_edit(sqlite_db, monkeypatch
     live = await st.require(pm.KIND, key)
     assert live["brief"] is None and live["broker_job"] == 46
     assert live["prompt_version"] == "1" and live["broker_key"] != old["broker_key"]
+
+
+async def test_protocol_precedes_rules_without_changing_existing_reservations(sqlite_db, monkeypatch):
+    broker = subscription(monkeypatch)
+    key = (await submit())["task_id"]
+    await pm.tick()
+    row = await st.require(pm.KIND, key)
+    assert row["broker_key"].startswith("office-pm-v2-")
+    for current in (True, False):
+        reservation = dict(row, trusted=False, broker_key=row["broker_key"] if current else "office-pm-legacy")
+        await pm._prepare(reservation, "project-specific")
+        system, user = broker.await_args.kwargs["messages"]
+        text = system["content"]
+        assert (text.index("Верни объект JSON") < text.index("project-specific")) is current
+        assert "внешние действия запрещены" in text
+        assert json.loads(user["content"])["trusted"] is False

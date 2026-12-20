@@ -58,6 +58,9 @@ def _bucket(key: tuple[str, ...], billing: str = "unknown") -> Row:
         "timed": 0,
         "priced": 0,
         "cached": 0,
+        "cache_hits": 0,
+        "cache_input": 0,
+        "cache_matched": 0,
         "failed": 0,
         "repeats": 0,
         "repeat_tokens": 0,
@@ -108,9 +111,15 @@ class _Report:
         row["measured"] += int(meta.get("counted", bool(tokens_in or tokens_out)))
         row["input"] += tokens_in
         row["output"] += tokens_out
-        if meta.get("cache") is not None:
+        read = meta.get("cache")
+        if type(read) is int and 0 <= read <= tokens_in:
             row["cached"] += 1
-            row["cache"] += meta["cache"]
+            row["cache"] += read
+            row["cache_hits"] += int(read > 0)
+            # A CLI run can bundle turns where only some report cache usage.
+            if op != "office-run" and meta.get("counted") and tokens_in:
+                row["cache_input"] += tokens_in
+                row["cache_matched"] += read
         # Same item and operation, different receipts. A repeated task alone is not proof.
         item = meta.get("item") or event_id
         if item is not None:

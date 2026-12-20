@@ -96,17 +96,16 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     available = await repo.available(utc_naive_now())
     rules = await owner_rules()
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
-    prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
+    runtime = "Доступны: " + ", ".join(["acer", *available]) + ". Сейчас UTC " + utc_naive_now().isoformat()
     for batch in groups.values():
-        scoped_prompt = prompt + "\n" + batch[0]["_policy"].prompt
-        answers = await _decide_project(batch, scoped_prompt, job, budget, routing)
+        answers = await _decide_project(batch, prompt, job, budget, routing, runtime)
         for row in batch:
             out[row["id"]] = await gate.stamped(row, answers[row["id"]])
     return out
 
 
 async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
-                          budget: float, routing: Row | None) -> dict[int, Row]:
+                          budget: float, routing: Row | None, runtime: str) -> dict[int, Row]:
     payload, links = await context.packet(rows)
     answers = {row["id"]: row.get("owner_answer") for row in rows}
     for entry in payload["inputs"]:
@@ -122,6 +121,8 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
+    # Keep project rules trusted. Only the final system suffix changes with availability and time.
+    prompt = "\n".join((prompt, rows[0]["_policy"].prompt, runtime))
     raw, _ = await chat_async(
         agent="legacy-dispatcher", messages=[{"role": "system", "content": prompt},
                                               {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],

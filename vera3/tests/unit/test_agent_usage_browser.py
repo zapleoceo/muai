@@ -38,6 +38,9 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
                     "output": n * 30,
                     "cache": n * 80,
                     "cached": n,
+                    "cache_hits": n,
+                    "cache_input": n * 240,
+                    "cache_matched": n * 80,
                     "repeats": 1,
                     "repeat_tokens": 270,
                 }
@@ -92,9 +95,14 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
         await view.get_by_label("Карточки", exact=True).select_option("sample-17")
         await expect(tiles.locator("strong").first).to_have_text("—")
         assert "$" not in await view.inner_text()
+        await expect(view).to_contain_text("Нет данных о чтении из кэша")
         await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Карточки", exact=True).select_option("sample-12")
         await expect(tiles.locator("strong").first).to_have_text("6,20 $")
+        await expect(view).to_contain_text("Кэш измерен для 248 из 248 запросов · с чтением 248")
+        await expect(view).to_contain_text("33,3")
+        await view.get_by_label("Показатель", exact=True).select_option("cache")
+        await expect(view.locator(".au-chart")).to_contain_text(re.compile(r"3\s?040"))
         await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Агенты", exact=True).select_option("Review")
         await view.get_by_label("Показатель", exact=True).select_option("work_ms")
