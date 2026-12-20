@@ -58,5 +58,12 @@ export function peopleView(root, ctx = {}) {
     box("toolbar", query, degree, predicate, recolor), note,
     box("vera-split", graph, panel), sub("Нажмите на человека, чтобы открыть карточку. Объединение и правка связей подтверждаются отдельно и возвращаются кнопкой «Вернуть».")));
   load();
-  return { refresh: () => true, aim: (params) => { if (params?.focus) pick(Number(params.focus)); } };
+  return {
+    refresh: ({ keepInput = true } = {}) => {
+      if (keepInput) return true;
+      clearTimeout(timer);
+      return load();
+    },
+    aim: (params) => { if (params?.focus) pick(Number(params.focus)); },
+  };
 }

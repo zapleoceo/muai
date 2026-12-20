@@ -130,9 +130,12 @@ export function rotateHubToken(a, load) {
 
 export function hubEditView(root) {
   const body = box("stack");
+  let latest = 0;
   async function load() {
+    const request = ++latest;
     try {
       const data = await api("vera/hub/admin");
+      if (request !== latest) return;
       const personal = data.upstreams.filter(u => u.personal_hub !== false);
       function list(title, items) {
         if (!items.length) return null;
@@ -155,9 +158,11 @@ export function hubEditView(root) {
             button(`${a.name} · ${a.token_prefix}…`, () => agentForm(a, load), "text"),
             box("toolbar", sub(`${a.enabled ? "включён" : "выключен"} · ${(a.allow ?? []).join(", ") || "нет прав"}`),
               button("Новый токен", () => rotateHubToken(a, load), "plain")))))) : sub("Агентов нет")));
-    } catch (error) { body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message)); }
+    } catch (error) {
+      if (request === latest) body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
+    }
   }
   root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Хаб MCP: настройка"), body));
   load();
-  return { refresh: () => true };
+  return { refresh: ({ keepInput = true } = {}) => keepInput ? true : load() };
 }

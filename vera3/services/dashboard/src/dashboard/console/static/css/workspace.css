@@ -3,11 +3,11 @@
 .app-symbol svg{width:19px;height:19px}
 .frame{display:flex;flex:1;min-height:0;position:relative}
 .section-strip{display:contents}
-.frame aside{display:flex;flex-shrink:0}
+.section-strip>aside{display:flex;flex-shrink:0}
 .app-heading{display:flex;align-items:center;gap:10px;margin:3px 8px 24px}
 .app-heading h2{font-size:20px}
-aside .item{flex-shrink:0}
-aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
+.section-strip>aside .item{flex-shrink:0}
+.section-strip>aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
 .counter{background:var(--accent-fill);color:var(--on-accent);margin-left:auto;border-radius:20px;padding:0 6px}
 .frame .content,.inspector[open]{position:relative;flex:1;min-width:0;container-type:inline-size;overflow:auto;overscroll-behavior:contain}
 .frame:has(.inspector[open]) .content{display:none}
@@ -66,9 +66,9 @@ aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
 }
 @container(max-width:740px){
  .frame{flex-direction:column}
- .frame aside{flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);width:100%;padding:6px 10px;gap:5px;scrollbar-width:thin}
- .frame aside .app-heading,.frame aside .space{display:none}
- .frame aside .item{width:auto;font-size:13px;padding:9px 11px;gap:7px}
+ .section-strip>aside{flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);width:100%;padding:6px 10px;gap:5px;scrollbar-width:thin}
+ .section-strip>aside .app-heading,.section-strip>aside .space{display:none}
+ .section-strip>aside .item{width:auto;font-size:13px;padding:9px 11px;gap:7px}
 }
 @container(max-width:620px){
  .staff-row{grid-template-columns:minmax(0,1fr) 91px 12px;padding:12px 2px}
@@ -106,11 +106,11 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 @container(max-width:740px){
   .section-strip{display:flex;flex:none;align-items:center;gap:5px;padding:3px 6px;
     background:var(--pane);border-bottom:1px solid var(--line)}
-  .frame aside{flex:1;min-width:0;padding:0;border:0;gap:0;overscroll-behavior-inline:contain;
+  .section-strip>aside{flex:1;min-width:0;padding:0;border:0;gap:0;overscroll-behavior-inline:contain;
     scroll-snap-type:x mandatory;scrollbar-width:none}
-  .frame aside .item{flex:0 0 calc(100% / 3);min-width:0;padding:5px 4px;min-height:40px;
+  .section-strip>aside .item{flex:0 0 calc(100% / 3);min-width:0;padding:5px 4px;min-height:40px;
     justify-content:center;scroll-snap-align:start;white-space:normal;line-height:1.12}
-  .frame aside .counter{margin-left:0}
+  .section-strip>aside .counter{margin-left:0}
   .frame .sections-menu{position:relative;display:flex;flex:none;align-items:center;
     justify-content:center;width:40px;height:40px;background:var(--bg);border:1px solid var(--line);
     border-radius:10px;box-shadow:-8px 0 8px var(--pane);color:var(--accent)}
@@ -119,10 +119,10 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
   .inspector form>.end{position:static}
 }
 @container(max-width:540px){
-  .frame aside .item{flex-basis:50%}
+  .section-strip>aside .item{flex-basis:50%}
 }
 @container(max-width:410px){
-  .frame aside .item svg{display:none}
+  .section-strip>aside .item svg{display:none}
 }
 .sections-menu{display:none}
 @media(max-height:620px){
