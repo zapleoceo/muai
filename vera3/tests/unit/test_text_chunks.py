@@ -186,6 +186,7 @@ async def test_voice_keeps_summary_past_8000():
     with patch.object(fold_mod, "chat_async",
                       AsyncMock(return_value=(json.dumps(_LONG), {}))), \
          patch("gateway.voice.get_session", lambda: sess), \
+         patch("gateway.voice.find_voice_event", AsyncMock(return_value=None)), \
          patch("gateway.voice.check_internal_secret", lambda s: None):
         await v.ingest_voice_session(body, x_internal_secret="ok")
     text = sess.params["content_text"]
