@@ -2,13 +2,23 @@
 import { api, box, button, h, number } from "../kit.js";
 
 const dimensions = { agent: "Агенты", task: "Карточки", operation: "Операции" };
-const measures = { tokens: "Токены", work_ms: "Работа", latency_ms: "Время запросов", usd: "Расход", calls: "Вызовы", repeats: "Повторы" };
+const tiles = { usd:"Списано", paid:"Платные токены", free:"Бесплатные токены",
+  subscription:"По подписке", unknown:"Тариф неизвестен", calls:"Запросы" };
+const measures = { ...tiles, subscription:"Токены по подписке", unknown:"Токены без тарифа",
+  tokens:"Все токены", work_ms:"Работа в Офисе", latency_ms:"Время запросов", repeats:"Повторы" };
+const tariffs = ["paid","free","subscription","unknown"];
 const operations = { "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "server-dispatcher": "Разбор D1",
-  "vera-studio": "Запуск Studio", "inbox-dispatch": "Разбор входящих", triage: "Сортировка", embed: "Индексация",
+  "vera-studio": "Запуск Studio", "inbox-dispatch": "Разбор входящих", triage: "Разбор событий Веры",
+  embed: "Индексация для поиска по смыслу", embedding: "Индексация для поиска по смыслу",
   search: "Поиск", agent_loop: "Цикл агента", media_vision: "Распознавание", voice_session: "Голосовая сессия",
   rel_verify: "Проверка связей", rel_extract: "Извлечение связей", identity: "Сопоставление", unknown: "Без операции" };
-const routine = new Set(["triage", "embed", "inbox-dispatch", "server-dispatcher"]);
-const label = (field, key) => field === "operation" && Object.hasOwn(operations,key) ? operations[key] : key || "Без карточки";
+const legacyAgents = { "Сортировка":"Разбор событий Веры", "Индексация":"Поисковый индекс Веры",
+  Embedding:"Поисковый индекс Веры", embedding:"Поисковый индекс Веры" };
+function label(field,key) {
+  if (field === "operation" && Object.hasOwn(operations,key)) return operations[key];
+  if (field === "agent" && Object.hasOwn(legacyAgents,key)) return legacyAgents[key];
+  return key || "Без карточки";
+}
 const money = value => value > 0 && value < 0.000001 ? "<0,000001 $" :
   value.toLocaleString("ru", {minimumFractionDigits:2, maximumFractionDigits:6}) + " $";
 function duration(ms) {
@@ -19,9 +29,22 @@ function duration(ms) {
 }
 const counters = ["calls","measured","timed","priced","cached","repeats","repeat_tokens","repeat_usd",
   "repeat_priced","input","output","cache","usd","work_ms","latency_ms","failed"];
+// Older responses can include estimates. Accept amounts only for confirmed paid calls.
+function receipt(row) {
+  const billing = tariffs.includes(row.billing) ? row.billing : "unknown";
+  if (billing === "paid" && row.priced > 0) return {...row,billing,
+    repeat_usd:row.repeat_priced ? row.repeat_usd : 0};
+  return {...row,billing, priced:0, usd:0, repeat_priced:0, repeat_usd:0};
+}
 function sum(rows) {
   const total = Object.fromEntries(counters.map(k => [k,0]));
-  for (const row of rows) for (const k of counters) total[k] += row[k];
+  for (const t of tariffs) total[t] = total[t+"Calls"] = total[t+"Measured"] = 0;
+  for (const row of rows) {
+    for (const k of counters) total[k] += row[k];
+    total[row.billing] += row.input + row.output;
+    total[row.billing+"Calls"] += row.calls;
+    total[row.billing+"Measured"] += row.measured;
+  }
   total.tokens = total.input + total.output;
   return total;
 }
@@ -29,10 +52,19 @@ function format(total, metric) {
   if (!total) return "—";
   if (metric === "work_ms") return total.work_ms ? duration(total.work_ms) : "—";
   if (!total.calls) return "—";
+  if (metric === "usd") {
+    if (!total.priced) return "—";
+    return money(total.usd) + (total.priced < total.paidCalls || total.unknownCalls ? "*" : "");
+  }
+  if (tariffs.includes(metric)) {
+    const calls = total[metric+"Calls"], measured = total[metric+"Measured"];
+    if (calls && !measured && !total[metric]) return "—";
+    return number(total[metric]) + (measured < calls ? "*" : "");
+  }
   if (metric === "calls" || metric === "repeats") return number(total[metric]);
-  const count = total[{tokens:"measured",usd:"priced",latency_ms:"timed"}[metric]];
+  const count = total[{tokens:"measured",latency_ms:"timed"}[metric]];
   if (!count && !total[metric]) return "—";
-  const value = metric === "tokens" ? number(total.tokens) : metric === "usd" ? money(total.usd) : duration(total.latency_ms);
+  const value = metric === "tokens" ? number(total.tokens) : duration(total.latency_ms);
   return value + (count < total.calls ? "*" : "");
 }
 function groups(rows, field, metric) {
@@ -85,20 +117,11 @@ function reviews(rows) {
     h("small",{},"Та же операция для одного события. Возможны штатные повторы."),
     ...groups(repeats,"operation","repeat_tokens").slice(0,5).map(r => box("au-line",label("operation",r.key),
       h("b",{},number(r.repeats)+" · "+number(r.repeat_tokens)+" ток."))),
-    repeat.repeat_priced > 0 && h("small",{},"По известным ценам "+money(repeat.repeat_usd))));
-  const costly = [];
-  for (const op of routine) {
-    const samples = groups(rows.filter(r => r.operation===op && r.model && r.priced===r.calls &&
-      r.measured===r.calls && r.calls), "model","usd").filter(r => r.calls>=3 && r.tokens && r.usd>0);
-    if (samples.length<2) continue;
-    const low = Math.min(...samples.map(r=>r.usd/r.tokens));
-    for (const r of samples) if (r.usd/r.tokens >= 2*low) {
-      costly.push(box("au-line",label("operation",op)+" · "+r.key,h("b",{},money(r.usd*1000/r.tokens)+" / тыс.")));
-    }
-  }
-  blocks.push(box("au-review",h("h4",{},"Дорогие модели на рутине"),
-    h("small",{},"Индексация, сортировка и разбор. Расход на 1000 токенов вдвое выше минимума той же операции. От 3 вызовов на модель."),
-    ...(costly.length ? costly : [h("p",{},"Нет сопоставимых превышений")])));
+    repeat.repeat_priced > 0 && h("small",{},"Списано по квитанциям "+money(repeat.repeat_usd))));
+  const models = groups(rows.filter(r=>r.model && r.priced),"model","usd").filter(r=>r.usd>0).slice(0,5);
+  blocks.push(box("au-review",h("h4",{},"Списания по моделям"),
+    ...(models.length ? models.map(r=>box("au-line",r.key,h("b",{},money(r.usd)))) :
+      [h("small",{},"Нет подтверждённых списаний с указанием модели")])));
   return box("au-reviews",...blocks);
 }
 
@@ -121,9 +144,12 @@ export function agentUsage(root) {
         limit=12;render();
       });
     }),button("Сбросить",()=>{selected={};render();},"au-link"));
-    const metrics=box("au-tiles",...Object.entries(measures).map(([k,title])=>h("button",{
+    const metrics=box("au-tiles",...Object.entries(tiles).map(([k,title])=>h("button",{
       type:"button","aria-pressed":k===metric,onclick:()=>{metric=k;render();}},
-      h("small",{},title),h("strong",{},format(total,k)))));
+      h("small",{},title),h("strong",{},format(total,k)),
+      tariffs.includes(k) && h("small",{},"токенов · "+number(total[k+"Calls"])+" запр."),
+      k==="usd" && h("small",{},total.priced ? "по квитанциям" : "нет суммы"),
+      k==="calls" && h("small",{},"повторов · "+number(total.repeats)))));
     const group=groups(rows,field,metric);
     const tabs=box("au-controls",...Object.entries(dimensions).map(([k,title])=>
       h("button",{type:"button","aria-pressed":field===k,onclick:()=>{field=k;limit=12;render();}},title)));
@@ -135,11 +161,21 @@ export function agentUsage(root) {
         h("small",{},[format(r,"tokens")+" ток.",format(r,"work_ms")+" работы",format(r,"latency_ms")+" запросов",
           format(r,"usd"),number(r.calls)+" выз."].join(" · ")));
     }));
+    const coverage = [];
+    if (total.paidCalls > total.priced) coverage.push("Платных запросов без суммы · "+number(total.paidCalls-total.priced));
+    if (total.unknownCalls) coverage.push("Без подтверждения тарифа · "+number(total.unknownCalls));
+    if (total.measured < total.calls) coverage.push("Без полного счёта токенов · "+number(total.calls-total.measured));
     content.replaceChildren(filters,metrics,
       !rows.length ? h("p",{},"Нет данных для выбранных условий") : box("au-stack",
+        h("small",{class:"au-coverage"},coverage.length ? coverage.join(". ")+". Суммы не оцениваем." :
+          "Показаны только подтверждённые списания. Абонентская плата не учитывается."),
         h("small",{}, "Вход "+number(total.input)+" · выход "+number(total.output)+" · из кеша "+
-          (total.cached?number(total.cache):"—")+" · цена известна у "+number(total.priced)+" из "+number(total.calls)),
+          (total.cached?number(total.cache):"—")),
+        box("au-line", h("h3",{},"Динамика и разбивка"),select("Показатель",Object.entries(measures),
+          metric,value=>{metric=value;render();})),
         timeline(rows,data.days,metric),tabs,ranked,
+        h("small",{},"Разбор событий Веры определяет тип и важность входящих сообщений. "+
+          "Индексация создаёт векторы для поиска по смыслу."),
         limit < group.length && button("Показать ещё",()=>{limit+=20;render();},"au-link"),
         h("h3",{},"Где проверить расходы"),reviews(rows)),
       h("small",{},"* Частичные данные. Прочерк означает отсутствие измерения. Кеш входит во входные токены. "+
@@ -153,7 +189,7 @@ export function agentUsage(root) {
     try {
       const fresh=await api("agent-usage?days="+days+"&offset_minutes="+(-new Date().getTimezoneOffset()));
       if (current!==version) return;
-      data=fresh;
+      data={...fresh, rows:fresh.rows.map(receipt)};
       render();
       updated=Date.now();
       status.textContent="По местному времени · обновлено "+new Date(data.as_of).toLocaleString("ru");

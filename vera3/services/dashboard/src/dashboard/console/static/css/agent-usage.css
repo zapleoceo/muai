@@ -13,6 +13,8 @@
 .au-controls button:hover,.au-refresh:hover { background:var(--hover); border-color:var(--line-strong); }
 .au-refresh { display:flex; gap:6px; align-items:center; }
 .au-filters select { flex:1 1 140px; max-width:100%; min-width:0; }
+.au-screen .au-line select { min-width:0; max-width:100%; }
+.au-screen .au-coverage { border-left:3px solid var(--accent); padding-left:10px; color:var(--ink); }
 .au-link { color:var(--accent); padding:6px 8px; font-weight:600; justify-self:start; }
 .au-tiles,.au-reviews { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; }
 .au-tiles button,.au-chart,.au-review { padding:var(--space-3); text-align:left; border:1px solid var(--line);
@@ -21,6 +23,8 @@
 .au-screen .au-tiles button { display:grid; min-width:0; padding:10px; grid-template-columns:minmax(0,1fr);
   align-content:space-between; justify-items:start; gap:7px; }
 .au-tiles strong { font-size:clamp(15px,2.25cqi,22px); line-height:1.2; }
+.au-tiles small { font-size:12px; white-space:normal; }
+.au-tiles small:first-child { font-weight:600; color:var(--ink); }
 .au-screen button[aria-pressed=true] { color:var(--accent); background:var(--tint); border-color:var(--accent); }
 .au-chart .au-line strong { color:var(--accent); font-size:13px; }
 .au-bars { display:flex; gap:3px; margin-top:18px; }
@@ -40,7 +44,7 @@
 .au-reviews { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .au-review { align-content:start; gap:8px; }
 .au-review .au-line { font-size:13px; }
-@container (max-width:860px) {
+@container (max-width:1050px) {
   .au-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .au-screen .au-tiles button { padding:8px; }
 }
