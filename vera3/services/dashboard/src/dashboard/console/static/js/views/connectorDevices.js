@@ -24,11 +24,15 @@ export function deviceInfo(s) {
     if (s.model) facts.push(["Модель",s.model]);
     if (s.client) facts.push(["Версия клиента",s.client]);
   }
-  if (s.last_seen) facts.push([s.key === "listener" || s.key === "whatsapp" ? "Последняя связь" : "Последний опрос",
-    new Date(s.last_seen).toLocaleString("ru-RU")]);
+  const seenAt = s.last_seen ? new Date(s.last_seen).toLocaleString("ru-RU") : null;
+  const anonymousSignal = s.key === "listener" && !s.id && seenAt;
+  if (seenAt && !anonymousSignal) {
+    const label = s.key === "listener" ? "Последний сигнал" :
+      s.key === "whatsapp" ? "Последняя связь" : "Последний опрос";
+    facts.push([label, seenAt]);
+  }
   return h("details", {class:"connector-device"},
-    h("summary", {}, s.key === "listener" && !s.id && s.last_seen ?
-      "Без привязки · " + new Date(s.last_seen).toLocaleString("ru-RU") : place + " · " + source),
+    h("summary", {}, anonymousSignal ? "Последний сигнал · " + seenAt : place + " · " + source),
     h("dl", {}, ...facts.flatMap(([k,v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 

@@ -105,7 +105,10 @@ async def test_automatic_report_uses_actual_event_and_redacts_before_clipping(db
     html, plain = send.await_args.args
     assert "A &amp; B" in html and "Result &lt;ok&gt;" in html
     assert "not_for_delivery" not in plain and "25:00:15" in plain
-    assert plain.endswith("/#task:main:sample") and len(plain) < 1800
+    assert plain.splitlines()[0].endswith("/#task:main:sample") and len(plain) < 1800
+    assert '<a href="https://my.zapleo.com/#task:main:sample">Карточка</a>' in html.splitlines()[0]
+    assert await n.notice_status("sample") == {
+        "event_id": event_id, "state": "sent", "attempts": 1, "message_id": 456}
 
 
 async def test_automatic_closure_delivered_once_without_a_permit(db) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room.office_report import closure_report
+from vera_shared.room.office_report import closure_report, render_closure_notice
 
 NOW = datetime(2026, 12, 15, 18, 30)
 
@@ -19,7 +19,8 @@ def test_readable_summary_closer_and_local_time_independent_of_creator_and_owner
     body = closure_report(task, event, NOW - timedelta(minutes=15))
     assert "Уведомления о задачах" in body and "Уведомления приходят сразу." in body
     assert "Acer_Vera" in body and "16.12.2026 в 01:15 (UTC+7)" in body
-    assert "Нет данных об учтённых затратах" in body and body.endswith("/#task:main:a%2Fb")
+    assert "Нет данных об учтённых затратах" in body
+    assert body.splitlines()[0].endswith("/#task:main:a%2Fb")
     for value in ("dot", "old_session", "creator", "PM", "PR", "example", "0012", "passed", "private"):
         assert value not in body
 
@@ -76,7 +77,7 @@ def test_result_keeps_the_outcome_and_limits_after_opening_instructions():
             "Импорт из банка пока не подключён. Переводы не выполняются. "
             "Числа в примере приведены за 15.12.2026.")
     body = closure_report(task, RoomTaskEventRow(at=NOW, text=note), NOW)
-    assert body.split("\n\n")[:2] == ["✅ Финансы.", note]
+    assert body.split("\n\n")[:2] == ["✅ Финансы. · Карточка https://my.zapleo.com/#task:main:demo", note]
 
 
 def test_summary_filters_later_technical_fragments_and_secret_only_notes():
@@ -108,7 +109,7 @@ def test_long_single_sentence_and_unbroken_word_stay_in_budget():
     for note in ("Проверили " + "все разделы " * 30 + "но отчёт не сохранился.", "я" * 400):
         body = closure_report(task, RoomTaskEventRow(at=NOW, text=note), NOW)
         title, result = body.split("\n\n")[:2]
-        assert len(title.removeprefix("✅ ")) <= 150
+        assert len(title.removeprefix("✅ ").split(" · Карточка ", 1)[0]) <= 150
         assert 1 < len(result) <= 320
         if "не сохранился" in note:
             assert "не сохранился" in result
@@ -148,3 +149,26 @@ def test_short_negation_after_field_label_is_not_a_credential():
             "API_KEY=abc\nАктивация не выполнена.")
     body = closure_report(RoomTaskRow(task_id="demo"), RoomTaskEventRow(at=NOW, text=note), NOW)
     assert body.split("\n\n")[1] == "Канал создан. Токен: не выдан. Активация не выполнена."
+
+
+def test_inbox_number_is_one_header_link_and_plain_fallback_keeps_url():
+    task = RoomTaskRow(task_id="vera-inbox-627937", title="Ответить A & B · №627937")
+    event = RoomTaskEventRow(at=NOW, session="<Исполнитель>", text="Готов отчёт <ok> & подтверждение")
+    html, plain = render_closure_notice(closure_report(task, event, NOW), task.task_id)
+    url = "https://my.zapleo.com/#task:main:vera-inbox-627937"
+    assert html.splitlines()[0] == f'✅ Ответить A &amp; B · <a href="{url}">№627937</a>'
+    assert plain.splitlines()[0] == f"✅ Ответить A & B · №627937 {url}"
+    assert "Готов отчёт &lt;ok&gt; &amp; подтверждение" in html and "&lt;Исполнитель&gt;" in html
+    assert html.count("<a ") == 1 and plain.count(url) == 1
+    assert "Подробности в карточке" not in html and "Подробности в карточке" not in plain
+
+
+def test_pending_legacy_report_moves_only_matching_card_footer_to_header():
+    url = "https://my.zapleo.com/#task:main:vera-inbox-42"
+    legacy = f"✅ Проверить <текст>\n\nОтвет готов.\n\nПодробности в карточке\n{url}"
+    html, plain = render_closure_notice(legacy, "vera-inbox-42")
+    assert html.splitlines()[0] == f'✅ Проверить &lt;текст&gt; · <a href="{url}">№42</a>'
+    assert plain.splitlines()[0] == f"✅ Проверить <текст> · №42 {url}"
+    assert "Подробности в карточке" not in html
+    unlinked, fallback = render_closure_notice(legacy, "vera-inbox-43")
+    assert "<a " not in unlinked and fallback == legacy

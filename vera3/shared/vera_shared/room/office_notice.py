@@ -91,7 +91,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | None:
+async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str] | None:
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
@@ -115,9 +115,9 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | No
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
             UPDATE office_notice n SET state='sending',attempts=n.attempts+1 FROM picked p WHERE n.event_id=p.event_id
-            RETURNING n.event_id,n.body,n.permit_until
+            RETURNING n.event_id,n.body,n.permit_until,n.task_id
         """), {"cut": since.astimezone(UTC).replace(tzinfo=None)})).one_or_none()
-        return (row[0], row[1], row[2]) if row else None
+        return (row[0], row[1], row[2], row[3]) if row else None
 
 
 async def settle_notice(event_id: int, state: str, receipt: int | None = None) -> None:
