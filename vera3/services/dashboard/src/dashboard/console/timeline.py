@@ -6,14 +6,17 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.llm.agent_registry import CATALOG
+from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.overview_contracts import TimelinePoint
+from dashboard.console.overview_contracts import RoleActivity, TimelinePoint
 
 
 async def populate_timeline(registered, sessions, now: datetime) -> None:
@@ -43,3 +46,28 @@ async def populate_timeline(registered, sessions, now: datetime) -> None:
                 at=at.replace(tzinfo=UTC), kind=kind, label=LABELS[kind],
                 room=task.room if show else None, task_id=task.task_id if show else None,
                 title=redact_view(task.title or task.task_id)[:120] if show else "Рабочая задача"))
+
+
+async def role_activity(db, now: datetime) -> list[RoleActivity]:
+    """Read bounded, recent broker receipts, separate from connected developers."""
+    query = (select(Call.created_at, Call.meter["agent"].as_string(), Call.success)
+             .order_by(Call.id.desc()).limit(512))
+    groups = {}
+    since = now - timedelta(hours=1)
+    for at, tool, success in await db.execute(query):
+        if not since <= at <= now or tool not in CATALOG:
+            continue
+        role = role_for_tool(tool)
+        if role not in ROLES:
+            continue
+        if role not in groups:
+            groups[role] = RoleActivity(role=role, label=ROLES[role][0])
+        points = groups[role].activity
+        if len(points) < 40:
+            points.append(TimelinePoint(
+                at=at.replace(tzinfo=UTC), kind="done" if success else "error",
+                label="Ответ получен" if success else "Ошибка запроса",
+                title=CATALOG[tool][0], room=None, task_id=None))
+    for group in groups.values():
+        group.activity.sort(key=lambda p: p.at)
+    return list(groups.values())

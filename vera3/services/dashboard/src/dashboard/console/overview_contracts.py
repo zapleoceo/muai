@@ -102,7 +102,14 @@ class SlaDay(BaseModel):
     within: int
 
 
+class RoleActivity(BaseModel):
+    role: str
+    label: str
+    activity: list[TimelinePoint] = []
+
+
 class Overview(BaseModel):
+    role_activity: list[RoleActivity] = []
     generated_at: datetime
     flow: list[HourFlow]
     executors: list[Executor]

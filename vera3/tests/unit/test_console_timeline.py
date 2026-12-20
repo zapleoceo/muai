@@ -37,3 +37,18 @@ async def test_timeline_per_session_cap_visibility_and_window(sqlite_db):
         inst = await db.get(Instance, client["instance_id"])
         inst.last_seen_at = now - timedelta(minutes=5)
     assert not (await overview()).registrations[0].activity
+
+
+@pytest.mark.asyncio
+async def test_broker_calls_do_not_inflate_developer_count(sqlite_db):
+    from vera_shared.db.models import UsageLogRow
+
+    async with sqlite_db() as db:
+        for tool, age in [("finance", 1), ("finance", 65), ("unknown", 1)]:
+            db.add(UsageLogRow(provider="broker", model="test", capability="chat", success=False,
+                               created_at=utc_naive_now() - timedelta(minutes=age), meter={"agent": tool}))
+    result = await overview()
+    assert not result.registrations
+    role, = result.role_activity
+    point, = role.activity
+    assert role.role == "finance" and point.kind == "error" and point.task_id is None
