@@ -66,8 +66,7 @@
    ready ─▶ send_preliminary (ответ Веры / «передала Dot») ─▶ open_help_task ─▶ opened
             source_uncertain: вопрос владельцу, работа ждёт подтверждения
    строка очереди status=opened ─claim/accept─▶ taken (без сообщения)
-          ─5 мин без claim─▶ room_post to=dot, «эскалировала dot» (escalated)
-          ─20 мин─▶ напоминание владельцу (reminded)
+          ─5 мин без claim─▶ room_post to=dot без сообщения владельцу (escalated)
           ─результат исполнителя─▶ отправка ─▶ квитанция Telegram ─▶ closed
           ─VERA_PRELIMINARY_CONFIRMED─▶ closed без второго сообщения
    reprompt ─▶ «Не расслышала поручение, повтори.»
@@ -179,7 +178,7 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 остался от версии с кнопкой и больше не пишется). Переходы: `mark_opened`, `hold_command` (`status=HELD`=`opened` — не
 `pending`, бот её снова не возьмёт, и не `done`, пока задачу не взяли),
 `release_held` (на taken/closed → `done`, текст стирается),
-`watched_help`, `mark_taken`, `mark_escalated`, `mark_reminded`,
+`watched_help`, `mark_taken`, `mark_escalated`,
 `mark_closed` (задачу отменили, не взяв). Строки `help_state='confirm'` от
 прежней версии бот открывает как `ready`; `asked` (ждали «Да») остаются в
 `waiting` и не исполняются.
@@ -187,8 +186,8 @@ title, next_action, refs (`source_ref`, сомнения) и пост. Собы�
 **Кто взял** (`voice_help/tracking.py`): `task_holder` — только
 ТЕКУЩИЙ держатель: `room_tasks.lease_holder` не `vera`, `lease_until` в будущем и в
 `room_task_events` есть его `handoff_accept` на текущем `fencing_token` после последнего
-`handoff_offer`. Для аттестованной задачи (передача запрещена) достаточно живого `claimed` держателя на текущем токене. Квитанция (ack), старый `claimed` и истёкшая аренда — не «Взял»; `next_step` — чистая функция, сроки
-`ESCALATE_AFTER` = 5 мин и `REMIND_AFTER` = 20 мин. Двух исполнителей
+`handoff_offer`. Для аттестованной задачи (передача запрещена) достаточно живого `claimed` держателя на текущем токене. Квитанция (ack), старый `claimed` и истёкшая аренда — не «Взял»; `next_step` — чистая функция, срок
+`ESCALATE_AFTER` = 5 мин. Двух исполнителей
 исключает `claim` с `fencing_token` под `FOR UPDATE` — проверяется на
 Postgres (`tests/integration/test_voice_help_pg.py`): на SQLite `FOR UPDATE`
 пуст, и два одновременных `claim` там проходят оба.
@@ -197,7 +196,7 @@ Postgres (`tests/integration/test_voice_help_pg.py`): на SQLite `FOR UPDATE`
 `bot_telegram/help_worker.py` в том же голосовом цикле) открывает задачу и
 отмечает `opened`. При сомнении в источнике `uncertain_source_text`
 формирует предупреждение без reply-клавиатуры. `track_help` отмечает реальное принятие внутри
-очереди и отдельно сообщает об эскалации и долгом ожидании. Старые кнопки
+очереди и передаёт задержки координатору в комнате. Старые кнопки
 «Да / Нет» (`vh:`) снимаются без изменения задачи: владелец получает
 `STALE_BUTTON_TEXT`, другим пользователям отправляется пустой ответ.
 
@@ -213,15 +212,11 @@ for state transitions, scoped diagnostics and regression coverage. Existing
 `delivery_since`/`log_delivery_mode`, and `voice_commands.get_command` remain.
 
 
-**Мозг не ответил, а задача жива** (`voice_worker.notify_failed`,
-`help_worker.failure_route`): для срочной просьбы с задачей комнаты вместо
-«Не смогла выполнить…» — живой держатель или ожидающее предложение передачи →
-один раз `assigned_text` («задача у <агент>, в работе»; принял) либо `offered_text` («Передаю задачу <агент>, жду принятия»; предложение без приёма — не «в работе»); никто не взял →
-`escalate` dot + `NO_TAKER_TEXT`. Честное «не смогла» остаётся, если задачи нет, она
-заблокирована/отменена или источник не подтверждён; задача done с финалом исполнителя
-(зарезервирован, в пути, доставлен или неясен) «не смогла» не получает. Не срочные команды — как раньше.
-Квитанция статуса (message_id) — в `source.notice` (отдельная заявка, результату
-исполнителя не мешает); отказ отправки повторяется, неясный исход — нет.
+**Ошибка предварительного ответа**. Пока задача в работе, передаётся или ожидает
+исполнителя, владелец не получает статусы и напоминания. При отсутствии
+исполнителя `notify_failed` передаёт задачу координатору через `escalate`.
+При окончательном сбое владелец получает текст ошибки со ссылкой на задачу,
+если она создана. Квитанции результата исполнителя сохраняются отдельно.
 
 **Диспетчер** (`bot_telegram/dispatcher.py`, `dispatch_one()`; отдельный цикл
 `run_forever` в том же процессе бота, без LLM). Он не ждёт `ask_brain` в

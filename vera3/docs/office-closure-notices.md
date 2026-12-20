@@ -4,44 +4,19 @@ Migration 065_office_notice.sql installs an insert-only trigger for *future* ord
 done events in the main room. It does not read old completions into the outbox;
 voice/help or receipt-bearing completions stay with their existing sender.
 
-## Automatic delivery
+## Delivery on request only
 
-Every ordinary main-room release to done calls `queue_closure_report` after
-flushing the event. In the same transaction `prepare_automatic_notice` promotes
-only the matching fresh pending row to ready, without a deadline. The owner
-gets the task title, a short redacted result, the closing session or agent,
-the first recorded claim in UTC+7 and a link to the original card. If a
-closure note contains only technical details, the report tries the most recent
-progress entry. If both are empty, it says the result was not described.
+Ordinary task completion stays in the card. The trigger keeps a pending
+event reference for an explicit request, without preparing a Telegram
+message. The bot requires a live, time-limited permit and includes the
+canonical card link. It discards any unsent automatic report left by an
+older version (ready without a permit and without a send attempt). These
+events return to pending with an empty body. Restarting the sender cannot
+replay them. Past receipts remain available for replies.
 
-Telegram links the card number in the report heading. A card without a
-numeric inbox number uses the link label «Карточка». The plain-text fallback
-puts the same URL beside the label in the heading. The sender uses
-`render_closure_notice` to relocate a matching footer link in an ordinary report
-queued by an older version. The stored report and its delivery receipt remain
-tied to the same closure event.
-
-The elapsed interval includes waiting. An executor can report a known total
-on its own line in the closing note, for example `Фактические затраты: 0,024 USD`.
-The report attributes that amount to the executor. If the declaration is absent,
-ambiguous or missing its currency, the report says no recorded cost is available.
-It never reads an amount from the title, earlier notes or a quoted code block.
-The executor adapter sends task_id on submission but does not forward usage
-events to Room. Studio job labels contain source, agent and version. A numeric
-usage_log.event_id refers to a memory event and cannot identify an Office charge.
-Legacy manually prepared reports keep their original permit and accounting
-fields for immutable retries.
-
-The existing bot picks up the report on its next pass, including at night.
-No coordinator action, approval or quiet-hours check is required. A ready row
-with a NULL permit_until and zero attempts is automatic. A timed permit still
-expires normally. Legacy hold/allow commands cannot change an automatic
-ready row. A rollback cancels the closure and its report together.
-There is no historical pending sweep, schema change or second sender.
-
-For a staged deployment upgrade the bot and Room services together. An older
-bot leaves automatic rows ready until upgraded. Keep the existing production
-cutover unchanged. Check ordinary_notice for sent and a positive message_id.
+Deploy Room and the bot together. Keep the existing production cutover.
+Verify that a new ordinary completion stays pending with no body, that
+no automatic rows are claimed and that owner questions remain enabled.
 
 ## Initial installation and legacy reports
 
@@ -68,8 +43,7 @@ of old tasks after restart or reconfiguration.
 
 notice_cutover is disabled unless an explicit timezone-aware cutoff exists.
 send_next_notice sends at most one closure. notice_loop invokes it using the
-existing owner-only transport. Validate one real closure, one physical message
-in the owner chat and its matching receipt before declaring the rollout live.
+existing owner-only transport. Only validate delivery in the owner chat when a report was explicitly requested.
 
 ## Legacy private coordinator command through the existing Room connection
 

@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.office_followup import record_reply
@@ -35,15 +36,14 @@ Send = Callable[[str, str], Awaitable[int]]
 
 
 def _body(question: Question, title: str | None) -> str:
-    heading = f"{HEADER}{question.qid} · {question.asked_by}\n{question.task_id}"
-    if title and title != question.task_id:
-        heading += " · " + redact_view(title)[:160]
-    prompt = redact_view(question.question)
-    footer = "\n\nОтветьте на это сообщение, чтобы передать ответ исполнителю."
-    budget = 4096 - len(heading + footer + "\n\n")
-    if len(prompt) > budget:
-        prompt = prompt[:budget - 1] + "…"
-    return f"{heading}\n\n{prompt}{footer}"
+    subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
+    if len(subject) > 84:
+        subject = subject[:83].rstrip() + "…"
+    heading = f"{HEADER}{question.qid} · {subject or 'Нужен ваш ответ'}"
+    prompt = " ".join(redact_view(question.question).split())
+    if len(prompt) > 320:
+        prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
+    return f"{heading}\n\n{prompt}\n\n{task_link(question.task_id, question.room)}"
 
 
 async def _claim() -> Delivery | None:
@@ -53,7 +53,8 @@ async def _claim() -> Delivery | None:
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
-                    or_(Item.id.is_(None), Item.body["retry_at"].as_string() <= now))
+                    or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
+                                                Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     async with get_session() as db:
         found = (await db.execute(query)).first()

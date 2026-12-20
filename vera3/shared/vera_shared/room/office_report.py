@@ -113,20 +113,20 @@ def _card_label(task_id: str) -> str:
     return f"№{match[1]}" if match else "Карточка"
 
 
-def _card_link(task_id: str) -> str:
-    return "https://my.zapleo.com/#task:main:" + quote(task_id, safe="")
+def task_link(task_id: str, room: str = "main") -> str:
+    return f"https://my.zapleo.com/#task:{quote(room, safe='')}:{quote(task_id, safe='')}"
 
 
 def _card_heading(title: str, task_id: str) -> str:
     label = _card_label(task_id)
     if label.startswith("№") and title.endswith(" " + label):
         title = title.removesuffix(" " + label).rstrip(" ·")
-    return f"{title} · {label} {_card_link(task_id)}"
+    return f"{title} · {label} {task_link(task_id)}"
 
 
 def render_closure_notice(body: str, task_id: str) -> tuple[str, str]:
     """Make only the verified card label a link. Keep the URL inline for plain fallback."""
-    link = _card_link(task_id)
+    link = task_link(task_id)
     legacy_footer = f"\n\nПодробности в карточке\n{link}"
     if body.startswith("✅ ") and body.endswith(legacy_footer):
         header, sep, rest = body.removesuffix(legacy_footer).partition("\n")

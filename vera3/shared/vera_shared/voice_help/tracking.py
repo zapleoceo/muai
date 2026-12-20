@@ -17,9 +17,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
-from vera_shared.voice_help.policy import AGENT, ESCALATE_AFTER, REMIND_AFTER
+from vera_shared.voice_help.policy import AGENT, ESCALATE_AFTER
 
-TAKEN, ESCALATE, REMIND, CLOSED = "taken", "escalate", "remind", "closed"
+TAKEN, ESCALATE, CLOSED = "taken", "escalate", "closed"
 FINAL_TASK_STATUSES = ("done", "cancelled")
 
 
@@ -68,6 +68,4 @@ def next_step(state: str, elapsed: timedelta, holder: str | None,
         return CLOSED
     if state == "opened" and elapsed >= ESCALATE_AFTER:
         return ESCALATE
-    if state == "escalated" and elapsed >= REMIND_AFTER:
-        return REMIND
     return None

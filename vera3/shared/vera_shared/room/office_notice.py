@@ -4,13 +4,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.redact import redact_secrets
-from vera_shared.room.office_report import closure_report
 
 
 def _report(title: str, result: str, check: str, start: str, end: datetime, spent: str) -> str:
@@ -21,31 +18,6 @@ def _report(title: str, result: str, check: str, start: str, end: datetime, spen
     return redact_secrets(f"✅ {title}\nРезультат: {result}\nЯк перевірити: {check}\n"
                           f"Початок: {start} · Готово (UTC): {end:%Y-%m-%d %H:%M}\n"
                           f"Витрачено: {spent}")
-
-
-async def prepare_automatic_notice(db: AsyncSession, *, event_id: int, task_id: str, body: str) -> None:
-    """Promote only the fresh row inserted by the ordinary-done trigger in this transaction."""
-    await db.execute(text("""
-        UPDATE office_notice SET state='ready', body=:body, permit_until=NULL
-        WHERE event_id=:event AND task_id=:task AND state='pending'
-          AND attempts=0 AND message_id IS NULL AND body IS NULL
-    """), {"event": event_id, "task": task_id, "body": body})
-
-
-async def queue_closure_report(db: AsyncSession, task: RoomTaskRow, event: RoomTaskEventRow) -> None:
-    """No backfill. A NULL deadline on ready means automatic, including overnight."""
-    if event.room != "main" or event.kind != "done" or event.task_id.startswith("help-"):
-        return
-    if db.get_bind().dialect.name != "postgresql":
-        return
-    if not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):
-        return
-    first = await db.scalar(select(func.min(RoomTaskEventRow.at)).where(
-        RoomTaskEventRow.room == event.room, RoomTaskEventRow.task_id == event.task_id,
-        RoomTaskEventRow.kind == "claimed", RoomTaskEventRow.id < event.id,
-    ))
-    body = closure_report(task, event, first)
-    await prepare_automatic_notice(db, event_id=event.id, task_id=event.task_id, body=body)
 
 
 async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
@@ -96,13 +68,15 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str]
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
         row = (await db.execute(text("""
-            WITH picked AS (
+            WITH retired AS (
+                UPDATE office_notice SET state='pending',body=NULL
+                WHERE state='ready' AND permit_until IS NULL AND attempts=0 AND message_id IS NULL
+            ), picked AS (
                 SELECT n.event_id FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
                 WHERE n.state='ready' AND n.attempts<3 AND t.status='done'
                 AND n.body IS NOT NULL AND n.message_id IS NULL
-                AND ((n.permit_until IS NULL AND n.attempts=0)
-                     OR n.permit_until>clock_timestamp() + interval '1 second')
+                AND n.permit_until>clock_timestamp() + interval '1 second'
                 AND e.at>=:cut AND e.room='main' AND e.kind='done' AND e.task_id=n.task_id
                 AND NOT (COALESCE(e.data,'{}'::jsonb) ?| ARRAY['receipt_id','attestation_event_id'])
                 AND t.task_id NOT LIKE 'help-%'

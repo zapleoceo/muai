@@ -12,7 +12,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ForceReply, Message
+from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
@@ -165,6 +165,7 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     options: dict[str, Any] = {}
     if question:
+        options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
         options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
         sent = await bot.send_message(OWNER_ID, html, **options)
@@ -234,9 +235,6 @@ async def main():
     if office_mode == "shadow":
         workers.append(asyncio.create_task(office_dispatch.run_forever(pick_router()),
                                            name="office-dispatch-shadow"))
-    if stall_worker.enabled():
-        workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
-                                           name="stall-board"))
     if duet_approval.enabled():
         workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
                                            name="duet-approval"))

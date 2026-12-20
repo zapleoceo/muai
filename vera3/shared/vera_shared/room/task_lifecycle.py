@@ -11,7 +11,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
-from vera_shared.room.office_notice import queue_closure_report
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -207,12 +206,10 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         if note is not None:
             row.note = note
         row.updated_at = utc_naive_now()
-        event = await record_event(
+        await record_event(
             s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
             agent=agent, session=row.holder_session, account=row.holder_account,
             fencing_token=fencing_token, text=note, data={"status": status},
         )
-        if status == "done":
-            await queue_closure_report(s, row, event)
         await s.refresh(row)
         return task_dict(row)

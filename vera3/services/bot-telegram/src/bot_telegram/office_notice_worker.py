@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from html import escape
 
 from vera_shared.room.office_notice import claim_notice, settle_notice
-from vera_shared.room.office_report import render_closure_notice
+from vera_shared.room.office_report import task_link
 from vera_shared.voice_help.delivery_claim import classify_send_error
 
 log = logging.getLogger(__name__)
@@ -30,12 +30,13 @@ async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: da
     if row is None:
         return False
     event_id, body, deadline, task_id = row
-    if deadline is not None and deadline <= datetime.now(UTC):
+    if deadline is None or deadline <= datetime.now(UTC):
         await settle_notice(event_id, "rejected")
         return True
     try:
-        html, plain = render_closure_notice(body, task_id) if deadline is None else (escape(body, quote=False), body)
-        receipt = await send(html, plain)
+        link = task_link(task_id)
+        receipt = await send(f'{escape(body, quote=False)}\n<a href="{link}">Карточка задачи</a>',
+                             f"{body}\n{link}")
     except Exception as exc:
         # Only an explicit definite rejection may be permitted again by the coordinator.
         state = "rejected" if classify_send_error(exc) == "error" else "unknown"

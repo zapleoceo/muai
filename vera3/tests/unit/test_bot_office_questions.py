@@ -30,6 +30,23 @@ async def ask(task_id="order", agent="dot", room="main", text="Какой <до�
     return {**key, "qid": question["qid"]}
 
 
+async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db):
+    prompt = "Выберите вариант. " + "подробности " * 250 + "Какой подходит?"
+    info = await ask("plan:1", text=prompt)
+    retry = await questions.ask(**{k: v for k, v in info.items() if k != "qid"}, question=prompt)
+    assert retry["qid"] == info["qid"]
+    sender = AsyncMock(return_value=113)
+    assert await office.send_next(sender, OWNER, BOT)
+    plain = sender.await_args.args[1]
+    assert len(plain) < 450 and "Выберите вариант." in plain and "Какой подходит?" in plain
+    assert plain.endswith("https://my.zapleo.com/#task:main:plan%3A1")
+    async with get_session() as db:
+        claim = await db.get(office.Item, (office.KIND, str(info["qid"])))
+        claim.body = {**claim.body, "retry_at": "2000-01-01"}
+    assert not await office.send_next(sender, OWNER, BOT)
+    sender.assert_awaited_once()
+
+
 async def test_multiple_questions_out_of_order_and_ack(sqlite_db):
     first = await ask()
     second = (await questions.ask(room="main", task_id="order", agent="dot",
@@ -40,7 +57,8 @@ async def test_multiple_questions_out_of_order_and_ack(sqlite_db):
         assert await office.send_next(sender, OWNER, BOT)
     assert not await office.send_next(sender, OWNER, BOT)
     html, plain = sender.await_args_list[0].args
-    assert "&lt;домен&gt; &amp;" in html and "order" in plain and "dot" in plain
+    assert "&lt;домен&gt; &amp;" in html and "dot" not in plain
+    assert plain.endswith("https://my.zapleo.com/#task:main:order")
     assert str(first["qid"]) in plain
     for mid, text in [(103, "Биллинг"), (102, "В пятницу"), (101, "Мой домен")]:
         msg = reply(mid, text, update=mid + 500)
@@ -140,7 +158,7 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
         claim = await db.get(office.Item, (office.KIND, str(q["qid"])))
         claim.body = {**claim.body, "retry_at":"2000-01-01"}
     assert await office.send_next(send, OWNER, BOT)
-    assert len(send.await_args.args[1]) <= 4096
+    assert len(send.await_args.args[1]) <= 550
     assert not await office.send_next(send, OWNER, BOT)
 
 
