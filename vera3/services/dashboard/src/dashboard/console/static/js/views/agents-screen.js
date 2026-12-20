@@ -9,8 +9,7 @@ import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { agentMap } from "./agents-map.js";
-
-import { snifferChainState } from "./sniffer-overview.js";
+import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
@@ -98,7 +97,7 @@ export function dispatcherCard(d, now, chain = null) {
 
 const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
-function financierCard(financier, open) {
+function financierCard(financier, open, saved) {
   if (!financier) return null;
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
     : financier.alive === true ? "Работает" : financier.alive === false ? "Пульс устарел" : "Ждёт первого разбора";
@@ -110,7 +109,7 @@ function financierCard(financier, open) {
       ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
       ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
-    ]), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы")));
+    ]), queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы")));
 }
 
 function bar(w) {
@@ -173,20 +172,11 @@ function routeNode(label, detail, symbol, open) {
     h("span", { class: "ag-node-copy" }, h("strong", {}, label), h("small", {}, detail)), icon("next", 14));
 }
 
-function snifferAgent(chain, open) {
-  const evidence = [snifferChainState(chain), chain.name];
-  if (chain.last_served_model) evidence.push("модель · " + chain.last_served_model);
-  if (chain.jobs_24h != null) evidence.push(`заданий за 24 ч · ${chain.jobs_24h}`);
-  return h("section", { class: "ag-people", "aria-label": "Подключённые агенты" },
-    h("h2", {}, "Подключённые агенты"),
-    routeNode("SnifferBot", evidence.filter(Boolean).join(" · "), "search", () => open("sniffer")));
-}
-
 function dispatcherSwitch(data, reload) {
   if (!data.available || !data.owner_control_available) return null;
   const enabled = data.requested_mode === "live";
   const feedback = h("small", { class: "error", role: "status" });
-  const toggle = h("button", { type: "button", class: "plain ag-mode-switch", role: "switch", "aria-checked": String(enabled),
+  const toggle = h("button", { type: "button", class: "plain ag-mode-switch", "data-key": String(enabled), role: "switch", "aria-checked": String(enabled),
     onclick: async () => {
       toggle.disabled = true;
       feedback.textContent = "";
@@ -202,7 +192,7 @@ function dispatcherSwitch(data, reload) {
   return h("div", { class: "ag-mode-control", "data-key": "dispatcher-control" }, toggle, feedback);
 }
 
-function agentFlow(data, active, old, now, open, reload) {
+function agentFlow(data, active, old, now, open, reload, saved) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
@@ -217,17 +207,16 @@ function agentFlow(data, active, old, now, open, reload) {
         ...(g?.windows || []).map(bar),
         h("div", { class: "ag-people-grid" }, ...members.map(p => sessionCard(p, now, open))))));
   };
-  const route = data.dispatcherChain?.length ? data.dispatcher.queue_name : "Цепочка не подтверждена";
   const incoming = data.dispatcher.available ? `В очереди ${data.dispatcher.queue}` : "Очередь недоступна";
   return h("section", { class: "ag-flow", "aria-label": "Маршрут входящих" },
     routeNode("Входящие", incoming, "links", () => open("inbox")),
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
-        routeNode("Брокер", route, "broker", () => open("queues")))),
+        queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules())),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
-      financierCard(data.financier, open),
+      financierCard(data.financier, open, saved),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
       active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
       old.length ? h("details", { class: "ag-past", "data-key": "offline" },
@@ -260,8 +249,24 @@ function selectedPassport(root, actor, d, open) {
     h("button", { class: "text", type: "button", onclick: show }, "Открыть паспорт"));
 }
 
-export function agentsView(root, { open, teamData }) {
-  void teamData().catch(() => null);
+export function agentsView(root, ctx) {
+  const {open, teamData} = ctx;
+  const mounted = new Map();
+  let pendingAgent = ctx.params?.agent;
+  function go(params) {
+    pendingAgent = params?.agent;
+    if (!pendingAgent) return;
+    const key = "managed:" + pendingAgent;
+    const card = [...root.querySelectorAll(".ag-managed")].find(n => n.dataset.key === key);
+    if (!card) return;
+    pendingAgent = null;
+    card.open = true;
+    card.scrollIntoView({block:"start"});
+    card.querySelector("summary")?.focus({preventScroll:true});
+  }
+  let hub;
+  const refreshAgents = () => { hub = null; return view.refresh({keepInput:true}); };
+  const saved = () => { cached = sniffer = null; return refreshAgents(); };
   let cached = null;
   let sniffer = null;
   let selection = null;
@@ -271,6 +276,11 @@ export function agentsView(root, { open, teamData }) {
     if (latest) patchChildren(root, draw(latest.data, latest.reload));
   };
   const view = liveView(root, async () => {
+    const team = teamData().catch(() => null);
+    if (!hub || Date.now() >= hub.expires) {
+      hub = {expires:Date.now() + CHAIN_TTL_MS, data:api.hubAgents(AbortSignal.timeout(2500)).catch(() => null)};
+    }
+    const hubData = hub.data;
     const overview = overviewData().catch(() => null);
     const financier = api.financier(AbortSignal.timeout(1200)).catch(() => null);
     const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
@@ -285,12 +295,13 @@ export function agentsView(root, { open, teamData }) {
       const queues = await api.agentQueueChain(AbortSignal.timeout(1200)).catch(() => null);
       cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
     }
-    const [room, finance] = await Promise.all([overview, financier]);
-    return {...data, financier:finance, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
+    const room = await overview;
+    return {...data, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
     latest = { data, reload };
+    if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
     const active = people.filter(p => p.alive);
@@ -298,12 +309,19 @@ export function agentsView(root, { open, teamData }) {
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
       agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
-      agentFlow(data, active, old, now, open, reload), snifferAgent(data.sniffer, open))];
+      agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved),
+      connectedAgents(data, ctx, refreshAgents, saved, mounted))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {
+    for (const [node, control] of mounted) {
+      if (!node.isConnected) { control?.destroy?.(); mounted.delete(node); }
+      else if (!document.hidden && node.closest("details")?.open && !node.closest("[hidden]")) {
+        control?.refresh?.({keepInput:true});
+      }
+    }
     if (!root.isConnected) clearInterval(timer);
     else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
   }, POLL_MS);
-  return view;
+  return {...view, go, aim:go};
 }

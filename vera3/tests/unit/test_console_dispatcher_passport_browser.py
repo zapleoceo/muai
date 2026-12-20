@@ -145,6 +145,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
     await context.route(re.compile(r"/console/api/finance/financier$"), financier)
     await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
+    await context.route(re.compile(r"/console/api/sniffer/session$"),
+                        lambda route: route.fulfill(json={"sessions": [], "can_reauth": True}))
     page = await context.new_page()
     await page.clock.install()
     page.set_default_timeout(8000)
@@ -203,10 +205,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(route_map.locator(":scope > :last-child")).to_have_attribute("aria-label", "Исполнители")
         finance_card = route_map.locator('[data-key="financier"]')
         await expect(finance_card.get_by_text("Финансист", exact=True)).to_be_visible()
-        await finance_card.locator("summary").click()
+        await finance_card.locator(":scope > summary").click()
         await expect(finance_card.get_by_text("finance-fixture", exact=True)).to_be_visible()
         await expect(finance_card.get_by_role("button", name="Открыть Финансы")).to_be_visible()
-        await finance_card.locator("summary").click()
+        await finance_card.locator(":scope > summary").click()
         assert not await page.locator("[data-section=department], [data-section=duties]").count()
         await expect(card.get_by_text("Server_Dispatcher")).to_be_visible()
         await expect(card.get_by_text("Запись карточки подтверждена")).not_to_be_visible()
@@ -251,8 +253,14 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(sniffer).to_be_visible()
         await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
         await sniffer.click()
-        await expect(page).to_have_url(re.compile(r"#sniffer$"))
-        await page.goto(f"{served}/console/#agents-live")
+        await expect(page).to_have_url(re.compile("#agents-live$"))
+        inline = connected.locator('[data-key="managed:sniffer"]')
+        await expect(inline.get_by_text("Сессия Telegram", exact=True)).to_be_visible()
+        await inline.get_by_text("Настроить цепочку", exact=True).click()
+        await expect(inline.get_by_text("Цепочка agent.sniffer недоступна", exact=True)).to_be_visible()
+        assert not await inline.get_by_text("agent.office", exact=True).count()
+        assert not await inline.locator(".bq-save").count()
+        await expect(page).to_have_url(re.compile("#agents-live$"))
         await graph.locator(".am-history").get_by_role("button", name=re.compile("Реальная передача")).click()
         await page.wait_for_url("**/#task:main:T-held")
     finally:
@@ -273,3 +281,59 @@ async def test_same_display_name_and_ambiguous_actor_do_not_collapse_edges(serve
         return [...map.querySelectorAll('.am-lines > path')].map(path => JSON.parse(path.dataset.key).map(key => JSON.parse(key)));
     }""")
     assert edges == [[["codex", "Shared"], ["registration", "r2", None]]]
+
+
+@pytest.mark.asyncio
+async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 830})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    changes = []
+    fixtures = {
+        "agents": {"generated_at": "2026-12-20T03:20:00", "dispatcher": BASE, "accounts": [],
+                   "counters": {"unassigned_cards": 0},
+                   "managed": [{"id": "finance", "name": "Финансист", "queue_name": "agent.office",
+                                "hub_name": "finance-owner", "enabled": True}]},
+        "vera/hub/admin": {"agents": [{"id": 7, "name": "finance-owner", "enabled": True, "allow": ["vera"]},
+                                      {"id": 8, "name": "external-agent", "enabled": True, "allow": ["aib"]}]},
+        "studio/team": {"agents": [{"agent_def_id": "report", "name": "Автор отчётов", "version": 1,
+                                    "model": "model-example", "active": True}],
+                        "plans": [], "runs": [], "scheduler_enabled": False},
+        "studio/models": [],
+        "studio/broker/queues": [{"name": name, "kind": "agent", "active_version": 1,
+                                  "versions": [{"version": 1, "capability": "chat:smart", "steps": [],
+                                                "deadline_ms": 20000}]} for name in ["agent.other", "agent.office"]],
+        "studio/broker/queues/agent.office/stats": {"jobs": 0, "spend_usd": 0, "answered": []},
+    }
+
+    async def respond(route):
+        if route.request.method != "GET":
+            changes.append(route.request.method)
+        await route.fulfill(json=fixtures[route.request.url.split("/api/")[1]])
+
+    for path in fixtures:
+        await context.route("**/console/api/" + path, respond)
+    page = await context.new_page()
+    try:
+        await page.goto(f"{served}/console/#agents-live")
+        connected = page.get_by_role("region", name="Подключённые агенты")
+        await connected.get_by_text("Финансист", exact=True).click()
+        card = connected.locator('[data-key="managed:finance"]')
+        await expect(connected.locator('[data-key="hub:7"]')).to_have_count(0)
+        await card.get_by_text("Права и подключение", exact=True).click()
+        await expect(page.get_by_text("Агент finance-owner", exact=True)).to_be_visible()
+        await page.get_by_role("button", name="Отмена", exact=True).click()
+        await card.get_by_text("Настроить цепочку", exact=True).click()
+        await expect(card.get_by_text("Общая цепочка диспетчера", exact=False)).to_be_visible()
+        await expect(card.locator(".bq-save")).to_be_visible()
+        assert not await card.locator(".bq-new, .bq-row").count()
+        assert not await card.get_by_text("agent.other", exact=True).count()
+        await connected.get_by_text("external-agent", exact=True).click()
+        await expect(connected.locator('[data-key="hub:8"]').get_by_text("Новый токен")).to_be_visible()
+        await connected.get_by_text("Автор отчётов", exact=True).click()
+        await connected.get_by_text("Изменить агента", exact=True).click()
+        await expect(page.get_by_label("Имя", exact=True)).to_have_value("Автор отчётов")
+        await expect(page).to_have_url(re.compile("#agents-live$"))
+        assert not changes
+    finally:
+        await context.close()

@@ -21,7 +21,7 @@
 .ag-node-copy { display:grid; gap:1px; min-width:0 }
 .ag-node-copy small { line-height:1.25 }
 .ag-resource { margin:6px 0 0 20px; padding-left:9px; border-left:1px dashed var(--line) }
-.ag-resource button { width:100%; min-height:47px; padding-block:5px }
+.ag-resource > button { width:100%; min-height:47px; padding-block:5px }
 .ag-resource .ag-route-icon { width:28px; height:28px }
 .ag-mode-control { display:grid; justify-items:start; gap:3px; padding:5px 0 }
 .ag-mode-control > .ag-mode-switch { display:flex; align-items:center; gap:8px; min-height:var(--target); }
@@ -126,3 +126,14 @@ button.am-event:hover { background:var(--hover) }
   .am-stage { min-height:276px; max-height:388px }
   .am-history { max-height:280px }
 }
+
+.ag-connected { grid-template-columns:minmax(0,1fr); }
+.ag-connected > *, .ag-managed, .ag-agent-queue, .ag-queue { min-width:0; width:100%; max-width:100%; }
+.ag-managed .ag-node-body { grid-template-columns:minmax(0,1fr); }
+.ag-agent-queue .bq-wrap { height:auto; }
+.ag-agent-queue .bq-detail { overflow:visible; }
+.ag-agent-queue > summary, .ag-rules summary { cursor:pointer; }
+.ag-rules summary { padding:8px; font-size:13px; }
+.ag-rules textarea, .ag-rules select { width:100%; max-width:100%; }
+.ag-rules .inbox-rules-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.ag-flow:has(.ag-agent-queue[open]) { grid-template-columns:minmax(0,1fr); }

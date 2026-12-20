@@ -103,6 +103,7 @@ export const api = {
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
   financier: signal => request("api/finance/financier", {signal}),
+  hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
   agentActivity: signal => request("api/agents/activity", { signal }),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
