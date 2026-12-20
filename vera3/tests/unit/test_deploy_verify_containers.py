@@ -65,3 +65,25 @@ def test_sourcing_deploy_does_not_run_main(tmp_path):
                           capture_output=True, text=True, encoding="utf-8", timeout=60,
                           env={**os.environ, "TARGET_DIR": tmp_path.as_posix()})
     assert done.stdout.strip() == "sourced"
+
+
+@pytest.mark.parametrize(("gib", "pressure_cleanup"), [(15, False), (12, True)])
+def test_deploy_only_prunes_younger_unused_build_cache_under_disk_pressure(tmp_path, gib, pressure_cleanup):
+    commands = tmp_path / "docker.txt"
+    script = r'''
+source "$1"
+commands=$2
+available=$3
+df() { printf 'Avail\n %s\n' "$available"; }
+docker() { printf '%s\n' "$*" >> "$commands"; }
+flock() { shift 2; "$@"; }
+collect_garbage
+'''
+    done = subprocess.run(["bash", "-c", script, "deploy-cleanup", DEPLOY.as_posix(),
+                           commands.as_posix(), str(gib * 1024**3)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert done.returncode == 0, done.stdout + done.stderr
+    expected = ["image prune -f", "builder prune -f --filter until=24h"]
+    if pressure_cleanup:
+        expected.append("builder prune --all --filter until=2h --keep-storage 4GB --force")
+    assert commands.read_text(encoding="utf-8").splitlines() == expected

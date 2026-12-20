@@ -174,6 +174,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
+| `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
@@ -710,6 +711,14 @@ Cloudflare порт 8443 (так работают sim и lbot): новый вы�
 
 
 ### Быстрый просмотр очереди
+
+Над очередью Входящих строка «Маршрут диспетчера» показывает версию действующей цепочки.
+По раскрытию видны порядок провайдеров, модели и состояние диспетчера. Для подписки
+отмечаются фиксированная модель или автообновление с резервной моделью. Имя очереди берётся
+из того же состояния, что паспорт в «Агенты → Исполнители». Пульт запрашивает у Брокера
+только эту очередь. При недоступности Брокера и при выключенной цепочке отображаются
+разные статусы. Кнопка «Настроить в Брокере» открывает
+раздел «Цепочки». Маршрут обновляется отдельно от ленты, пока Входящие видимы.
 
 «Входящие» открываются на очереди всех открытых карточек. «Без исполнителя» показывает
 карточки, которые ещё никто не взял, в том числе с назначенным ответственным. Есть поиск

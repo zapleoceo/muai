@@ -45,6 +45,19 @@ STUDIO = {
               "from": "2026-12-01", "to": "2026-12-04"},
     "jobs": {"jobs": [], "more": False},
     "pool": {"total": 24, "alive": 23, "cooldown": 1, "dead": 0},
+    "broker/providers": {
+        "providers": [{"provider": "gemini", "total": 24, "alive": 23, "keys": [
+            {"id": 1, "label": "Gemini fixture", "status": "alive", "provider": "gemini"},
+        ]}],
+        "catalogue": [{"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"}],
+    },
+    "broker/requests": {"items": [], "next_page": None},
+    "broker/requests/queue": {"by_status": {}, "failed_24h": 0},
+    "broker/holds": {"items": [], "next_page": None, "total_amount": "0"},
+    "broker/audit": {"items": [], "next_before": None},
+    "broker/settings": {"version": "broker-fixture", "scopes": ["llm:chat"]},
+    "broker/subscriptions": {"accounts": []},
+    "broker/queues": [],
     "runtime": {"paused": False, "hourly": 10, "sources": [
         {"key": "gmail", "title": "Почта", "how": "Пример", "state": "connected", "connected": True, "broken": False},
         {"key": "zalo", "title": "Zalo", "how": "", "state": "expired", "connected": False, "broken": True}]},
@@ -53,7 +66,8 @@ STUDIO = {
                   "kind": "int", "default": "10"}],
 }
 STUDIO_SECTIONS = {
-    "broker": ["usage", "models", "assignment", "jobs", "pool"],
+    "broker": ["usage", "models", "assignment", "jobs", "pool", "broker-requests",
+               "broker-subscriptions", "broker-holds", "broker-audit", "broker-settings"],
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["department", "agents-live", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
 }
@@ -666,7 +680,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
             assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
         await shot(page, f"{width}-{app}")
     await go(page, "broker", "pool")
-    await page.get_by_text("Пул ключей · 24").wait_for()
+    await page.get_by_text("23 из 24 ключей работают").wait_for()
     await go(page, "team", "people")
     await window(page, "team").locator("[data-profile=atlas]").click()
     await window(page, "team").locator(".inspector").get_by_text("Права и связи", exact=True).wait_for()
@@ -1429,12 +1443,11 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
         await content.get_by_label("Статус запуска").select_option("error")
     await content.get_by_text("Страница 1").wait_for()
     await app.locator("[data-section=pool]").click()
-    await content.get_by_text("Пул ключей · 24").wait_for()
-    await content.get_by_role("button", name="Управление в пульте").wait_for()
+    await content.get_by_text("23 из 24 ключей работают").wait_for()
+    await content.get_by_role("button", name="Gemini fixture", exact=False).wait_for()
     await shot(page, f"{width}-broker-pool")
-    assert await content.locator("a[rel='noopener noreferrer']").evaluate_all(
-        "links => links.map(a => a.href)"
-    ) == ["https://aib.zapleo.com/v1/health"]
+    await app.locator("[data-section=broker-settings]").click()
+    assert await content.get_by_role("link", name="Статус Брокера").get_attribute("href") == "https://aib.zapleo.com/v1/health"
     assert not await content.locator("iframe, a[href*='/dashboard']").count()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert not errors
@@ -1455,7 +1468,7 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
         content = window(page, app).locator(".content")
         for section in STUDIO_SECTIONS[app]:
             await go(page, app, section)
-            await content.locator("h1").first.wait_for()
+            await content.locator("h1:visible").first.wait_for()
             assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
             if section == "usage":
                 await content.get_by_text("Нет разбивки по операциям").wait_for()
@@ -1802,8 +1815,8 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     daily = admin.locator("[name=daily_cost_cap_usd]")
     await daily.fill("3.25")
     await app.locator("[data-section=pool]").click()
-    await app.get_by_text("Пул ключей · 24").wait_for()
-    await app.get_by_text("Управление в пульте").click()
+    await app.get_by_text("23 из 24 ключей работают").wait_for()
+    await app.locator("[data-section=broker-admin]").click()
     await daily.wait_for()
     assert await daily.input_value() == "3.25"
     assert await admin.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
@@ -1952,8 +1965,8 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         assert "На странице" not in await content.inner_text()
         assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
         await shot(page, f"{width}-broker-no-jobs")
-        await content.get_by_role("button", name="Открыть расходы").click()
-        await content.get_by_role("heading", name="Расходы API", exact=True).wait_for()
+        await content.get_by_role("button", name="Открыть запросы всех проектов").click()
+        await content.get_by_role("heading", name="Запросы", exact=True).wait_for()
         assert not writes and not errors
     finally:
         await page.context.close()

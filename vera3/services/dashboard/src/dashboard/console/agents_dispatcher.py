@@ -69,7 +69,7 @@ async def _shadow_at(s: AsyncSession) -> datetime | None:
         return None
 
 
-async def _runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
+async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     state = await _live_state(s)
     configured = os.getenv("DISPATCHER_MODE", "").strip().lower()
     requested = configured if configured in ("off", "shadow", "live") else None
@@ -110,7 +110,7 @@ async def _runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
 
 
 async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
-    runtime = await _runtime(s, now)
+    runtime = await dispatcher_runtime(s, now)
     target = runtime.pop("target_s", TARGET_S)
     latest_item = runtime.pop("item_id", None)
     latest_item = latest_item if type(latest_item) is int and latest_item > 0 else None

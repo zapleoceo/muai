@@ -46,6 +46,7 @@ export const api = {
     return request("api/inbox?" + query);
   },
   inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
+  inboxDispatcherRoute: signal => request("api/inbox/dispatcher-route", {signal}),
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
