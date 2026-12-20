@@ -20,7 +20,7 @@ HOUR = timedelta(hours=1)
 
 def task(task_id="T-1", **kw) -> TaskItem:
     base = {"room": "main", "task_id": task_id, "title": "Задача", "status": "in_progress",
-            "lease_holder": "claude", "lease_until": NOW + HOUR,
+            "lease_holder": "claude", "lease_until": NOW - HOUR,
             "last_progress_at": NOW - timedelta(minutes=90), "last_progress_text": "шаг",
             "next_checkpoint_at": None, "waiting_until": None, "updated_at": NOW,
             "priority": 2, "depends_on": [], "recovery_hold": False, "pending_handoff_to": None}
@@ -49,10 +49,18 @@ def test_stuck_threshold_is_one_hour_for_every_card():
     assert [group_of(i) for i in (old, fresh, urgent, calm)] == ["stuck", "fresh", "stuck", "stuck"]
 
 
+def test_live_lease_needs_a_progress_check_without_joining_stuck():
+    active = task(lease_until=NOW + HOUR)
+    late = task("T-2", lease_until=NOW + HOUR, next_checkpoint_at=NOW - HOUR)
+    expired = task("T-3", lease_until=NOW)
+    counts, found = stuck.classify([active, late, expired], NOW)
+    assert counts["progress"] == 2 and found == [expired]
+
+
 def test_stuck_does_not_count_waiting_tasks():
     until = NOW + timedelta(hours=5)
     quiet = {"last_progress_at": NOW - timedelta(hours=9)}
-    leased_wait = with_attention("T-1", waiting_until=until, **quiet)
+    leased_wait = with_attention("T-1", lease_until=NOW + HOUR, waiting_until=until, **quiet)
     # без держателя attention говорит «никто не взял», но срок ожидания — законная причина
     free_wait = with_attention("T-2", waiting_until=until, lease_holder=None, lease_until=None,
                                status="open", updated_at=NOW - timedelta(hours=9), **quiet)
@@ -177,6 +185,8 @@ async def test_stuck_endpoint_lists_a_silent_card_and_not_a_waiting_one(sqlite_d
         for name, until in (("T-silent", None), ("T-waiting", utc_naive_now() + timedelta(hours=4))):
             card = await s.get(RoomTaskRow, ("main", name))
             card.last_progress_at, card.waiting_until = long_ago, until
+            if name == "T-silent":
+                card.lease_until = long_ago
         await s.commit()
     async with client(console_app()) as c:
         body = (await c.get("/console/api/stuck")).json()
@@ -202,7 +212,7 @@ async def test_stuck_counts_are_exact_per_area_beyond_the_list_limit(sqlite_db):
     async with get_session() as s:
         for name, _ in names:
             card = await s.get(RoomTaskRow, ("main", name))
-            card.last_progress_at = long_ago
+            card.last_progress_at = card.lease_until = long_ago
         await s.commit()
     async with client(console_app()) as c:
         body = (await c.get("/console/api/stuck")).json()["areas"]

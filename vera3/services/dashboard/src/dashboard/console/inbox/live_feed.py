@@ -17,7 +17,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.finance import scope
+from dashboard.console.finance import inbox_results, scope
 from dashboard.console.inbox import repo
 from dashboard.console.inbox.live_outcome import outcome, task_view
 from dashboard.console.inbox.media_source import display
@@ -100,7 +100,7 @@ async def _tasks(items: list[InboxItem]) -> dict[str, RoomTaskRow]:
         return {r.task_id: r for r in rows if area_of(r, rules) == "personal"}
 
 
-async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Row]], dict[int, dict]]:
+async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Row]], dict[int, dict], dict[int, str]]:
     ids = [int(i.source_ref) for i in items if i.source_kind == "event" and i.source_ref.isdecimal()]
     events = {}
     if ids:
@@ -112,10 +112,13 @@ async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Ro
                 title = "" if preview in (NAMES[source], party) else preview
                 events[str(row["id"])] = (NAMES[source], title, row["receipt"] or {})
     tx_ids = [i.tx_id for i in items if i.source_kind == "transaction" and i.tx_id]
-    transactions = await finance_source.visible(tx_ids, await scope.confirmed_refs()) if (
-        tx_ids and finance_source.shown()
-    ) else {}
-    return events, transactions
+    transactions: dict[int, dict] = {}
+    results: dict[int, str] = {}
+    if tx_ids and finance_source.shown():
+        refs = await scope.confirmed_refs()
+        transactions = await finance_source.visible(tx_ids, refs)
+        results = await inbox_results.results(items, transactions, refs)
+    return events, transactions, results
 
 
 def _title(item: InboxItem, origin_title: str = "") -> str:
@@ -136,7 +139,7 @@ async def feed(limit: int = LIMIT) -> dict[str, Any]:
     # Берём запас для скрытых источников. Шаги читаем только для видимых строк.
     items = await inbox_repo.recent(limit=limit * 2)
     tasks = await _tasks(items)
-    events, transactions = await _origins(items)
+    events, transactions, results = await _origins(items)
     shown: list[tuple[InboxItem, str, str, RoomTaskRow | None, Row]] = []
     for item in items:
         task = tasks.get(item.task_id or "")
@@ -153,5 +156,8 @@ async def feed(limit: int = LIMIT) -> dict[str, Any]:
     now = utc_naive_now()
     rows = [_row(i, tries.get(i.id, []), now, title, source, task, receipt)
             for i, title, source, task, receipt in shown]
+    for entry in rows:
+        if result := results.get(entry["id"]):
+            entry["outcome"] = {"label": "Результат разбора", "reason": result, "actor": None, "at": None}
     etag = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"items": rows, "etag": etag}

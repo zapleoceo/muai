@@ -1,0 +1,134 @@
+"""Фактические связи на карте агентов, без текста переписки и чужих задач."""
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from console_kit import client, console_app
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Registration
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Executor
+from vera_shared.db.models_room import RoomMessageRow as Message
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+
+pytestmark = pytest.mark.asyncio
+URL = "/console/api/agents/activity"
+
+
+async def test_agent_activity_owner_only_and_not_cached(sqlite_db):
+    app = console_app()
+    async with client(app, signed_in=False) as anon:
+        assert (await anon.get(URL)).status_code == 401
+    async with client(app) as owner:
+        response = await owner.get(URL)
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["generated_at"].endswith("Z")
+    assert "no-store" in response.headers["cache-control"]
+
+
+async def test_agent_activity_proves_direction_from_room_metadata(sqlite_db):
+    time = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+
+    def event(kind, seconds, agent=None, session=None, data=None):
+        return Event(room="main", task_id="A", kind=kind, at=time + timedelta(seconds=seconds),
+                     agent=agent, session=session, data=data, text="hidden-event-text", account="hidden-account")
+
+    def message(message_id, status, to):
+        return Message(room="main", task_id="A", message_id=message_id, from_agent="vera", from_session="office",
+                       to_agent=to, status=status, body="hidden-message-body", created_at=time)
+
+    async with get_session() as db:
+        db.add_all([
+            Task(room="main", task_id="A", title="Задача token=abcdefghijklmnop", created_by="codex"),
+            Instance(instance_id="worker", principal="claude", epoch=2, secret_sha256="hidden-digest"),
+            Executor(executor_id="worker", principal="claude", runtime="test", machine="test-device"),
+            Registration(executor_id="worker", at=time, kind="hello", data={"epoch": 1}),
+            Registration(executor_id="worker", at=time + timedelta(seconds=9), kind="reconnect", data={"epoch": 2}),
+            event("offer_sent", 1, data={"executor_id": "worker", "offer_epoch": 2}),
+            event("claimed", 2, "claude", data={"via": "office_accept", "executor_id": "worker"}),
+            event("offer_accepted", 3, "claude", data={"executor_id": "worker"}),
+            event("handoff_offer", 4, "claude", "cloud", {"action": "offer", "to": "codex", "offer_id": "handoff-a"}),
+            event("handoff_accept", 5, "codex", "Acer", {"from": "claude", "offer_id": "handoff-a"}),
+            event("handoff_offer", 6, "codex", "Acer", {"action": "decline", "to": "codex"}),
+            event("progress", 7, "codex", "Acer", {"to": "fake"}),
+            message("one", "request", "dot"), message("two", "question", "codex"),
+            message("three", "request", None), message("four", "info", "codex"),
+            message("handoff-a", "request", "codex"),
+        ])
+    async with client(console_app()) as owner:
+        response = await owner.get(URL)
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert [r["kind"] for r in items] == [
+        "progress", "handoff_accept", "handoff_offer", "offer_accepted", "offer_sent", "question", "request",
+    ]
+    rows = {r["kind"]: r for r in items}
+    assert rows["progress"]["source"]["session"] == "Acer"
+    assert rows["progress"]["target"] is None
+    assert rows["handoff_accept"]["source"]["session"] == "cloud"
+    assert rows["handoff_accept"]["target"]["session"] == "Acer"
+    assert rows["handoff_offer"]["target"] == {"agent": "codex", "session": None, "reference": None}
+    assert rows["offer_sent"]["source"]["agent"] == "dispatcher"
+    assert rows["offer_sent"]["target"]["agent"] == "claude"
+    assert rows["offer_sent"]["target"]["reference"] is None
+    assert rows["offer_accepted"]["target"]["reference"] is None
+    assert rows["request"]["source"]["session"] == "office"
+    assert rows["request"]["target"]["agent"] == "dot"
+    assert rows["request"]["id"].startswith("message:")
+    assert rows["progress"]["id"].startswith("event:")
+    assert not any(value in response.text for value in ("hidden-", "abcdefghijklmnop", "fake"))
+
+
+async def test_handoff_acceptance_uses_one_exact_prior_offer(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    older = now - timedelta(hours=7)
+
+    def offer(session, *, sender="claude", recipient="codex", room="main"):
+        return Event(room=room, task_id="A", kind="handoff_offer", at=older,
+                     agent=sender, session=session,
+                     data={"action": "offer", "to": recipient, "offer_id": "handoff-a"})
+
+    async with get_session() as db:
+        db.add_all([
+            Task(room="main", task_id="A", title="Передача", created_by="claude"),
+            offer("older-attempt"), offer("exact"),
+            offer("wrong-sender", sender="other"), offer("wrong-recipient", recipient="other"),
+            offer("wrong-room", room="other"),
+            Event(room="main", task_id="A", kind="handoff_accept", at=now - timedelta(seconds=2),
+                  agent="codex", session="recipient", data={"from": "claude", "offer_id": "handoff-a"}),
+            offer("written-after-acceptance"),
+        ])
+    async with client(console_app()) as owner:
+        response = await owner.get(URL)
+    assert response.status_code == 200, response.text
+    rows = response.json()["items"]
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "handoff_accept"
+    assert rows[0]["source"] == {"agent": "claude", "session": "exact", "reference": None}
+    assert rows[0]["target"] == {"agent": "codex", "session": "recipient", "reference": None}
+
+
+async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", "office-room")
+    time = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+
+    def event(task_id, *, at=time, room="office-room"):
+        return Event(room=room, task_id=task_id, kind="done", at=at, agent="codex")
+
+    async with get_session() as db:
+        db.add_all([
+            Task(room="office-room", task_id="mine", title="Личное", created_by="codex"),
+            Task(room="office-room", task_id="job", project="IT STEP", created_by="codex"),
+            Task(room="office-room", task_id="old", created_by="codex"),
+            Task(room="main", task_id="mine", title="Другая комната", created_by="codex"),
+            event("job"), event("missing"), event("old", at=time - timedelta(days=1)), event("mine", room="main"),
+            *(event("mine", at=time + timedelta(seconds=i)) for i in range(40)),
+        ])
+    async with client(console_app()) as owner:
+        initial = (await owner.get(URL)).json()["items"]
+        repeat = (await owner.get(URL)).json()["items"]
+    assert len(initial) == 35
+    assert repeat == initial
+    assert {(r["room"], r["task_id"], r["title"]) for r in initial} == {("office-room", "mine", "Личное")}
+    assert [r["at"] for r in initial] == sorted((r["at"] for r in initial), reverse=True)

@@ -14,6 +14,7 @@ from dashboard.console import deps, pm_handoff, protected, session
 from dashboard.console.agents_contracts import DispatcherMode
 from dashboard.console.agents_dispatcher import set_dispatcher_mode
 from dashboard.console.contracts import GuardMode, TaskCard
+from dashboard.console.pending_cancel import ApplyResult, apply_pending
 from dashboard.console.ports import (
     GuardConflict,
     GuardNotFound,
@@ -37,7 +38,7 @@ def require_same_origin(request: Request) -> None:
 
 
 async def writable_task(room: str, task_id: str) -> TaskCard:
-    """Every owner write to a task, classic console and Studio alike, passes here first."""
+    """Check project access for operations other than cancelling the Office card."""
     task = await task_card(room, task_id)
     if task is None:
         raise HTTPException(404, "задача не найдена")
@@ -64,6 +65,11 @@ class ReasonBody(BaseModel):
 class AnswerBody(BaseModel):
     qid: int = Field(ge=1, le=2**31 - 1)
     text: str = Field(min_length=1, max_length=8000)
+
+
+class ApplyCancellationsBody(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    shown: dict[str, str] = Field(min_length=1, max_length=100)
 
 
 class CloseQuestionBody(ReasonBody):
@@ -97,6 +103,14 @@ async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     return {"ok": True}
 
 
+@router.post("/pending-cancellations/apply")
+async def apply_pending_cancellations(body: ApplyCancellationsBody) -> ApplyResult:
+    try:
+        return await apply_pending(body.revision, body.shown)
+    except TaskBusy as exc:
+        raise HTTPException(409, "Список или доступность задач изменились. Проверьте отмены заново.") from exc
+
+
 @router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)
 async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
     return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
@@ -123,8 +137,12 @@ async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> di
         room, task_id, body.qid, body.reason, body.expected_fencing_token))
 
 
-@router.post("/tasks/{room}/{task_id}/actions/{action}", dependencies=TASK_WRITE)
+@router.post("/tasks/{room}/{task_id}/actions/{action}")
 async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
+    # Cancellation only retires the Room card. The owner service locks it,
+    # checks final/attested state and records the reason in the same transaction.
+    if action != "cancel":
+        await writable_task(room, task_id)
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
         "resume": lambda: owner_pause(room, task_id, body.reason, paused=False),

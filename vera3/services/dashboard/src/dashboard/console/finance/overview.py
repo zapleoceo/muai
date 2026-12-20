@@ -33,6 +33,24 @@ def statement_key(account_key: str, provider_id: str) -> str:
     return sha256(f"mono:v1:{account_key}:{provider_id}".encode()).hexdigest()
 
 
+def account_id(source: str, key: str) -> str:
+    return sha256(f"finance-account:v1:{source}:{key}".encode()).hexdigest()
+
+
+def account_options(operations: list[dict]) -> list[dict]:
+    options = {}
+    for row in operations:
+        owner = row.get("account_owner", "self")
+        for field, unit in (("account", row["currency"]), ("target", row.get("target_currency") or row["currency"])):
+            if not (name := row.get(field)):
+                continue
+            key = f"{field}_id"
+            ident = row.setdefault(key, account_id("ledger", f"{owner}:{unit}:{name.strip().casefold()}"))
+            options[ident] = {"id": ident, "name": name, "currency": unit, "owner": owner,
+                              "source": row.get("account_source", "Журнал") if field == "account" else "Журнал"}
+    return sorted(options.values(), key=lambda x: (x["name"].casefold(), x["currency"], x["source"], x["id"]))
+
+
 def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
     # Historic notification fingerprints do not establish statement identity.
     return (row.get("proof") == "mono:v1:" + key and row["account"] == account["account"]
@@ -89,11 +107,12 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
             stamp = statement_key(key, native)
             linked = proven.get("mono:v1:" + stamp)
             if linked and not tx.get("hold") and matches_statement(linked, stamp, account, tx):
-                linked["statement_verified"] = True
+                linked.update(statement_verified=True, account_id=account_id("mono", key), account_source="Mono")
                 continue
             operations.append({
                 "id": "statement:" + stamp, "movement_day": tx["day"], "day": tx["day"],
                 "account": account["account"], "currency": account["currency"],
+                "account_id": account_id("mono", key), "account_source": "Mono", "account_owner": "self" if owner == "self" else "other",
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",
                 "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": owner != "self",
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
@@ -101,7 +120,10 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     if any(owner != "self" for owner, _ in registered.values()):
         coverage.append({"source": "Mono · другой владелец",
                          "status": "Выписка доступна в истории, но не входит в ваш баланс."})
-    coverage.append({"source": "BIDV", "status": "Полнота выписки в этом пульте не подтверждена."})
+    coverage.append({"source": "BIDV", "status": (
+        "Остатки показаны на подтверждённые даты. Операции из уведомлений доступны по мере сверки. "
+        "Дни без подтверждённого остатка остаются пустыми."
+    )})
     scope = bybit.account_scope()
     coverage.append({"source": "Bybit", "status": (
         "Виден только сохранённый диапазон операций карты; не полная выписка всех активов."
@@ -119,7 +141,8 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 if key in posted_ids or tx["day"] > through:
                     continue
                 operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
-                                   "account": "Bybit", "movement_day": tx["day"], "origin": "candidate"})
+                                   "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
+                                   "movement_day": tx["day"], "origin": "candidate"})
 
     dates = [date.fromisoformat(row["day"]) for row in rows if row.get("day")]
     dates.extend(date.fromisoformat(point["day"]) for doc in settings for point in doc.get("snapshots", []))
@@ -139,10 +162,11 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 seen.add(key)
     limit = 500
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
+    choices = account_options(operations)
     if before_day and before_id:
         operations = [r for r in operations if (r["movement_day"], r["id"]) < (before_day, before_id)]
     page = operations[:limit]
     return {"balances": chart, "items": page, "coverage": coverage,
-            "connections": connections, "accounts": names,
+            "connections": connections, "accounts": names, "account_options": choices,
             "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
             if len(operations) > limit else None}

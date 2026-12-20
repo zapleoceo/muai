@@ -84,7 +84,7 @@ function actions(card, reload) {
   const { room, task_id: id } = card.item;
   const slot = h("div", {});
   const buttons = card.actions.map((action) => h("button", {
-    type: "button", class: action === "cancel" ? "danger" : "", "data-action": action,
+    type: "button", class: action === "cancel" ? "plain danger" : "plain", "data-action": action,
     onclick: (event) => {
       for (const other of event.currentTarget.parentNode.children) other.setAttribute("aria-pressed", String(other === event.currentTarget));
       // подпись «Подтвердить», а не имя действия: иначе на экране две одинаковые кнопки

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
+import time
 from collections.abc import AsyncIterator, Callable
 
 from starlette.applications import Starlette
@@ -11,13 +13,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.hub.check_request import check_signature
 from vera_shared.hub.oauth import hub_challenge
+from vera_shared.hub.secrets import HubKeyMissing
 from vera_shared.hub.status import hub_status
 
 from vera_hub.auth import AgentAuth
 from vera_hub.calls import drain_calls
 from vera_hub.catalog import Catalog
-from vera_hub.health import health_loop
+from vera_hub.health import check_one, health_loop
 from vera_hub.meta import MetaTools
 from vera_hub.rpc import INVALID_REQUEST, PARSE_ERROR, HubRpc, error
 from vera_hub.upstreams import Registry
@@ -72,6 +76,20 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
     async def status(_request: Request) -> JSONResponse:
         return JSONResponse(await hub_status(), headers=_NO_STORE)
 
+    async def check(request: Request) -> JSONResponse:
+        uid, at = request.path_params["uid"], request.path_params["at"]
+        signature = request.headers.get("X-Hub-Check", "")
+        try:
+            valid = abs(int(time.time()) - at) <= 30 and hmac.compare_digest(
+                signature.encode(), check_signature(uid, at).encode())
+        except HubKeyMissing:
+            valid = False
+        if not valid:
+            return _deny(403, "Forbidden")
+        if not await check_one(reg, catalog, uid):
+            return _deny(404, "Connector unavailable")
+        return JSONResponse({"checked": True}, headers=_NO_STORE)
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         await init_engine()
@@ -90,5 +108,6 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
     return Starlette(routes=[
         Route(MCP_PATH, mcp_endpoint, methods=["GET", "POST", "DELETE"]),
         Route("/healthz", healthz, methods=["GET"]),
+        Route("/internal/check/{uid:int}/{at:int}", check, methods=["POST"]),
         Route(STATUS_PATH, status, methods=["GET"]),
     ], lifespan=lifespan)

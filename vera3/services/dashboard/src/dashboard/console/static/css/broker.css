@@ -1,14 +1,12 @@
-/* Vera OS Broker uses the teal of its dock icon. */
-.br { --br-color:#087e85; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
-.dark .br { --br-color:#50d5ca }
+.br { --br-color:var(--accent); font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 .br .tile { align-self:start; width:100% }
 .br .text { color:var(--br-color) }
 .br-stats,.br-tools { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px }
 .br-tools { grid-template-columns:1.35fr repeat(3,minmax(0,1fr)) }
-.br-stats button { display:grid; gap:4px; padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--bg) }
+.br-stats button { display:grid; gap:4px; padding:14px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface) }
 .br-stats strong { font-size:clamp(17px,2.3cqw,25px); letter-spacing:-.03em; font-weight:650 }
-.br-stats button:hover { background:var(--pane) }
-.br-stats button[aria-pressed=true] { color:var(--br-color); border-color:var(--br-color); background:color-mix(in srgb,var(--br-color) 8%,var(--bg)) }
+.br-stats button:hover { background:var(--hover) }
+.br-stats button[aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--tint) }
 .br-stats button[aria-pressed=true] small { color:inherit }
 .br-plot,.br-limit,.br-amount { display:grid; gap:8px; min-width:0 }
 .br-plot { gap:14px }
@@ -18,7 +16,7 @@
 .br progress::-webkit-progress-bar { background:var(--pane) }
 .br progress::-webkit-progress-value { background:var(--br-color); border-radius:6px }
 .br .dead,.br .br-over { --br-color:var(--red) }
-.br .cooldown { --br-color:#cf8427 }
+.br .cooldown { --br-color:var(--serious) }
 .br .record .copy>* { white-space:normal }
 .br .record .tag { max-width:44%; white-space:normal }
 .br .br-link b { color:var(--ink) }
@@ -42,10 +40,10 @@
 .bp-filters { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; align-items:end; gap:10px }
 .bp-filters>.row { align-self:center; margin-top:15px; font-size:13px }
 .bp-filters :is(input[type=search],select) { width:100%; min-width:0 }
-.bp-scroll { min-width:0; overflow-x:auto; border:1px solid var(--line); border-radius:12px }
+.bp-scroll { min-width:0; overflow-x:auto; border:1px solid var(--line); border-radius:var(--radius-card) }
 .bp-table { width:100%; border-collapse:collapse; text-align:left; font-size:13px }
 .bp-table>thead { background:var(--pane); color:var(--muted) }
-.bp-table tr>* { padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top }
+.bp-table tr>* { padding:8px 10px; border-bottom:1px solid var(--separator); vertical-align:top }
 .bp-table tr:last-child>* { border-bottom:0 }
 .bp-table>thead th { font-size:12px; font-weight:600 }
 .bp-first { min-width:7em; text-align:left }
@@ -62,6 +60,18 @@
 .bp-detail .bp-table tbody tr>* { min-width:76px }
 .bp-pool .broker-provider-archive { padding:8px 0 }
 .bp-pool .broker-provider-archive .bp-scroll { margin-top:8px }
+
+#stage :is(.bp-grid .bp-card,.bs-grid .bs-card) {
+  display:grid; align-content:start; min-width:0; padding:12px; text-align:start;
+  color:var(--ink); background:var(--surface); border:1px solid var(--line);
+  border-radius:var(--radius-card); cursor:pointer; overflow-wrap:anywhere;
+}
+#stage :is(.bp-grid .bp-card,.bs-grid .bs-card):hover { background:var(--hover); }
+#stage :is(.bp-grid .bp-card,.bs-grid .bs-card)[aria-pressed="true"] { background:var(--tint); border-color:var(--accent); }
+:is(.bp-details,.bs-details):not([hidden]) {
+  display:grid; min-width:0; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--elevated);
+}
+:is(.bp-details-head,.bs-details-head) { border-bottom:1px solid var(--separator); }
 @container(max-width:590px) {
   .bp-filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
   .bp-filters>.row { grid-column:1 / -1; margin-top:0 }

@@ -236,15 +236,17 @@ stateless, JSON-ответы), за которым стоят все серве�
 (`dashboard/console/hub_api.py`, вход владельца). Ответ:
 
 ```
-{"total":11,"ok":4,"categories":[{"id":"memory","title":"Память","connectors":[
+{"total":11,"connected":4,"ok":4,"down":0,"pending":0,"not_connected":7,
+ "categories":[{"id":"memory","title":"Память","connectors":[
   {"id":"vera/memory","title":"…","project":"Vera","summary":"…","direct_for":[],
-   "state":"ok|down|off|no_secret","last_ok_at":"…Z","checked_at":"…Z",
+   "enabled":true,"state":"ok","last_ok_at":"…Z","checked_at":"…Z",
    "latency_ms":40,"tools":25,"error":""}]}]}
 ```
 
-`state`: `off` — выключен или нет адреса/команды; `no_secret` — нужен секрет;
-`ok` — последняя проверка прошла; `down` — не прошла или ещё не было
-(`NOT_CHECKED`). Поле `error` — только вид ошибки и код HTTP (`public_error`): сырой
+`off` означает выключенный или неполностью настроенный коннектор. `no_secret` означает,
+что не задан ключ. `ok` и `down` отражают успешную и неуспешную проверки, `pending`
+в проекции `connector_view` означает ожидание проверки после настройки. Каталог инструментов
+использует операционное `connector_state`. Поле `error` содержит только вид ошибки и код HTTP (`public_error`). Сырой
 `health_error` может нести текст ответа апстрима, а у `auth_kind=url` секрет — сам адрес,
 поэтому наружу он не отдаётся; в ответе нет и `url`. Текст rpc-ошибки апстрима
 `health_loop` и в базу не пишет (`stored_error`). Коннектор без категории или с
@@ -254,8 +256,14 @@ stateless, JSON-ответы), за которым стоят все серве�
 Кто видит: `/console/api/hub/status` и `POST /console/api/hub/categories` — под
 `require_console` (сессия пульта выдаётся только после входа владельца, `is_owner_session`
 в `auth_routes`); запись — ещё и `require_same_origin`. `GET /hub/status` хаба наружу не
-проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. M = `total` (все коннекторы), N = `ok`. Тема живых обновлений
+проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. Плитка показывает `ok` из `connected`, то есть настроенных и включённых подключений. Предупреждение учитывает только `down`. Тема живых обновлений
 `hub` (`pg_notify` из триггеров миграции 102 при смене видимого состояния).
+
+В личном хабе пульта `visible_in_personal_hub` убирает из витрины `stepan/stepan`
+и `itstep/crm`. Оба подключения остаются в реестре и в списках доступа агентов.
+Экраны показывают переключатель владельца и результат последней проверки отдельно.
+`vera_hub_upstream_enabled` (`UpstreamSwitch`) меняет флаг через `set_upstream_enabled`,
+сохраняет адрес и секрет и ждёт очередной проверки доступности.
 
 ### Каталог и здоровье
 
@@ -409,6 +417,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 | Vera | `vera/room` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `ROOM_TOKENS` |
 | Vera | `vera/memory` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `MCP_TOKENS`; полный доступ к памяти — агентам только по решению Димы |
 | AIbroker | `aib/video` | подключён | `https://aib.zapleo.com/mcp/video`, ключ приватного video-only проекта Broker `vera-hub-video` (скоуп `llm:video`, потолки трат); генерация платная, инструмент сам требует `confirm_paid_generation` |
+| AIbroker | `aib/broker` | не заведён: ждёт скоупов и секрета | stdio `python -m vera_hub.broker_mcp`, секрет — ключ хаба в Брокере (`auth_kind=env`, `auth_header=BROKER_MANAGEMENT_KEY`); см. «Коннектор Брокера» ниже |
 | SnifferBot | `sniffer/catalog` | подключён | `https://lbot.zapleo.com/mcp/catalog`, публичный, без ключа |
 | SnifferBot | `sniffer/personal` | подключён | `https://lbot.zapleo.com/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
@@ -421,6 +430,48 @@ stateless, JSON-ответы), за которым стоят все серве�
 
 MCP на DOT-ПК (ChatGPT/Codex, Office, собственные инструменты Dot) —
 запрос Dot в комнате Vera, сообщение #7767; подключаются в хаб после его ответа.
+
+### Коннектор Брокера `aib/broker` (H1 + Брокер, T1 §18.2)
+
+Тонкий MCP поверх AIbroker `/management/*`: здоровье провайдеров, очереди, расход. Своего
+MCP у этих ручек нет, поэтому коннектор — stdio-процесс в образе хаба
+(`vera_hub/broker_mcp.py`, `BrokerConnector`; инструменты — `broker_tools.py`, `Tool`,
+`READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError`; белые списки ответа — `broker_shapes.py`,
+`SHAPES`, `shape`). Адрес Брокера зашит (`https://aib.zapleo.com`), редиректы не идут.
+
+| Инструмент (`aib__broker__…`) | Ручка Брокера | Скоуп ключа |
+|---|---|---|
+| `health` | `GET /management/health` | `queues:read` |
+| `queues`, `queue`, `queue_stats` | `GET /management/queues`, `/queues/{name}`, `/queues/{name}/stats` | `queues:read` |
+| `usage` | `GET /management/usage?from=&to=` | `usage:read` |
+| `queue_activate`, `queue_rollback` (запись) | `POST …/versions/{v}/activate`, `POST …/rollback` | `queues:write` |
+
+- **Ключ — отдельный, не ключ пульта.** У ключа пульта (`BROKER_MANAGEMENT_KEY` dashboard)
+  есть `projects:read` и `limits:write`; хабу они не нужны. В AIbroker для хаба отдельная пара
+  `HUB_MANAGEMENT_KEY_SHA256` / `HUB_MANAGEMENT_SCOPES` (AIbroker PR #273): ей можно выдать
+  только `usage:read`, `queues:read`, `queues:write`, а коннектору хватает двух первых.
+  `projects:read` или `limits:write` на этом ключе Брокер не принимает (503).
+- **Запись выключена по умолчанию.** `queue_activate` и `queue_rollback` не попадают в
+  `tools/list` и не вызываются, пока в команде апстрима нет `--allow-writes` (`WRITES_FLAG`).
+  Команду меняет только владелец в админке хаба. Вторая граница — скоуп `queues:write`, который
+  не выдаётся. Откат требует явного `to`: повтор не откатывает дальше. Повторное включение
+  той же версии Брокер не меняет.
+- **Ни ключа, ни текста провайдера наружу.** Ответ Брокера проходит через `shape`: только
+  поля из `SHAPES` нужного типа, строки до 200 символов, списки до 200 элементов. Тело
+  ошибки Брокера агенту не уходит — только свой текст по коду (`401/403/404/409/422/503`);
+  у 422 — список нарушенных правил очереди. `repr` коннектора ключ не печатает.
+- **Права хаба.** Инструменты видны агентам, которым выдан `aib` или `aib/broker` в `allow`.
+  Ответ на вызов также зависит от скоупа отдельного ключа Брокера.
+- **Совместимость с Брокером.** `/management/health` и ручки очередей требуют выпущенный B2.
+  `usage` следует своему скоупу `usage:read`; старый Брокер без маршрута отвечает 404.
+
+Включение (по порядку, после слияния AIbroker #273 и выдачи скоупов): владелец (или назначенный
+им) выпускает 64-hex ключ на сервере Брокера, кладёт его SHA-256 в `HUB_MANAGEMENT_KEY_SHA256`,
+ставит `HUB_MANAGEMENT_SCOPES=usage:read,queues:read` и пересоздаёт контейнер API; в админке хаба
+заводит апстрим `aib/broker` (stdio, команда `python -m vera_hub.broker_mcp`, `auth_kind=env`,
+`auth_header=BROKER_MANAGEMENT_KEY`, категория «Агенты») и кладёт сам ключ секретом через CLI
+(`printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret aib/broker`).
+Отключение — выключить апстрим в админке или снять переменные в Брокере.
 
 ### HeyGen в хаб не подключается
 
@@ -497,6 +548,9 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
 | `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
+| `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
+| `services/mcp-hub/src/vera_hub/broker_tools.py` | `Tool` (`request`, `view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
+| `services/mcp-hub/src/vera_hub/broker_shapes.py` | `SHAPES`, `shape` |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
 | `services/dashboard/src/dashboard/hub_forms.py` | `form_id`, `upstream_from_form`, `secret_from_form`, `grants_from_form` |
@@ -512,4 +566,11 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_lazy.py` (режим каталога H2), `test_hub_response_cache.py` (кеш ответов H2),
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
-(редиректы, логи, stdio-читатель, встречные запросы — находки ревью).
+(редиректы, логи, stdio-читатель, встречные запросы — находки ревью),
+`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio).
+
+### Проверка в Пульте
+
+В разделе «Хаб MCP» владелец добавляет категорию и выбирает её при создании или правке коннектора. На экране показаны категория, число инструментов, время последней проверки и последнего успеха. Тема SSE «hub» обновляет список и счётчик на рабочем столе через общий запрос статуса.
+
+Кнопка «Проверить сейчас» вызывает POST /console/api/hub/check. Обработчик check_connector принимает Connector с проектом и именем включённого коннектора. Подпись check_signature связывает внутренний запрос с идентификатором и временем на 30 секунд. Сервис Хаба выполняет check_one через тот же каталог, что и плановая проверка. Команды инструментов не вызываются, ключи остаются на сервере.

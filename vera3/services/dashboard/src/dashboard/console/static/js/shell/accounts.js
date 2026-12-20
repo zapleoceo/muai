@@ -5,6 +5,16 @@ import { parseUtc, when } from "../format.js";
 // Расхождение сброса меньше минуты — это разные моменты замера, а не разные аккаунты.
 const SAME_RESET_MS = 60 * 1000;
 
+// Общая учётка и совпадение имени не доказывают, что карточку держит эта сессия.
+export function linkedExecutors(people) {
+  const linked = new Map();
+  for (const person of people || []) {
+    const ref = person.registration_reference;
+    if (ref) linked.set(ref, linked.has(ref) ? null : person);
+  }
+  return linked;
+}
+
 /** Аккаунт группы: ключ — провайдер + email, чтобы один email у Anthropic и OpenAI не слился
  *  в одну группу с чужими лимитами; без паспорта — подтверждённая учётка Офиса. */
 export function accountOf(r) {

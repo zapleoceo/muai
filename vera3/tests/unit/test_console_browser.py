@@ -163,9 +163,11 @@ async def go(page, app: str, section: str) -> None:
     await page.locator(f"#dock [data-id='{app}']").click()
     pane = window(page, app)
     parent = await page.evaluate("async key => (await import('./static/js/apps.js')).parentOf(key)", section)
-    mobile = await page.evaluate("innerWidth < 851")
-    await pane.locator(f"aside [data-section='{section if mobile else parent}']").click()
-    if not mobile and parent != section:
+    direct = pane.locator(f"aside [data-section='{section}']")
+    if parent == section or await direct.is_visible():
+        await direct.click()
+    else:
+        await pane.locator(f"aside [data-section='{parent}']").click()
         await pane.locator(f"[data-tab='{section}']").click()
     assert await pane.is_visible()
 
@@ -318,6 +320,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
     inbox = view(page, "inbox")
     # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
+    await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
     account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
     await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
@@ -423,6 +426,7 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     inbox = view(page, "inbox")
     # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
+    await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
     account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
     await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
@@ -700,8 +704,11 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
     await form.locator("button[type='submit']").click()
     await page.locator("[data-card='task:main:T-free']").get_by_text("Свободная <b>задача</b>").first.wait_for()
 
-    await page.get_by_title("Сменить тему").click()
-    assert await page.locator("body.dark").count() == 1
+    theme = page.get_by_role("button", name="Тёмная тема")
+    assert await theme.get_attribute("aria-pressed") == "true"
+    await theme.click()
+    assert await page.locator("body.dark").count() == 0
+    assert await theme.get_attribute("aria-pressed") == "false"
     assert await no_sideways_scroll(page)
     assert problems == []
 
@@ -848,9 +855,13 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     await office.wait_for()
 
     restored = (await office.bounding_box())["width"]
-    assert restored < 1250
+    stage = await page.locator("#stage").bounding_box()
+    rail = await page.locator("#dock").bounding_box()
+    assert restored < stage["width"] < 1280
+    assert stage["x"] + stage["width"] <= rail["x"]
+    assert rail["height"] > rail["width"]
     await office.get_by_role("button", name="Развернуть").click()
-    assert (await office.bounding_box())["width"] >= 1270
+    assert (await office.bounding_box())["width"] == pytest.approx(stage["width"], abs=1)
     await office.locator(".titlebar strong").dblclick()
     assert (await office.bounding_box())["width"] == pytest.approx(restored, abs=1)
 
@@ -863,9 +874,16 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
         await page.mouse.up()
     moved = await office.bounding_box()
     assert moved["x"] < before["x"]
+    title = office.locator(".titlebar strong")
+    await title.press("ArrowRight")
+    async with page.expect_response(lambda r: r.request.method == "PUT" and "api/prefs/windows" in r.url):
+        await office.locator(".grip").press("ArrowLeft")
+    adjusted = await office.bounding_box()
+    assert adjusted["x"] > moved["x"]
+    assert adjusted["width"] == pytest.approx(moved["width"] - 20, abs=1)
     await page.reload()
     await view(page, "tasks").wait_for()
-    assert abs((await office.bounding_box())["x"] - moved["x"]) < 2
+    assert abs((await office.bounding_box())["x"] - adjusted["x"]) < 2
 
     await page.keyboard.press("Control+k")
     search = office.locator(".inspector")
@@ -908,7 +926,11 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     await go(page, "office", "tasks")
     office = window(page, "office")
-    assert (await office.bounding_box())["width"] >= 360
+    window_rect = await office.bounding_box()
+    rail = await page.locator("#dock").bounding_box()
+    assert window_rect["width"] >= 360
+    assert window_rect["y"] + window_rect["height"] <= rail["y"]
+    assert rail["width"] > rail["height"]
     side = office.locator("aside")
     # разделы — строкой над экраном, прокручиваются вбок; сама страница вбок не едет
     assert (await side.bounding_box())["height"] < 70
@@ -945,7 +967,15 @@ async def test_sign_in_pages_load_their_styles(served, chromium):
     for path, text in (("/console/", "Войти через Telegram"), ("/console/auth/callback", "Вход не подтверждён")):
         await page.goto(f"{served}{path}", wait_until="networkidle")
         await page.get_by_text(text).first.wait_for()
-        assert "dusk.webp" in await page.evaluate("getComputedStyle(document.body).backgroundImage")
+        style = await page.evaluate("""() => {
+            const body = getComputedStyle(document.body);
+            const panel = getComputedStyle(document.querySelector('.signin main'));
+            return { theme: body.colorScheme, backdrop: body.backgroundImage, panel: panel.backgroundColor,
+                     surface: body.getPropertyValue('--surface').trim() };
+        }""")
+        assert style["theme"] == "dark" and "radial-gradient" in style["backdrop"]
+        assert "url(" not in style["backdrop"] and style["surface"]
+        assert style["panel"] != "rgba(0, 0, 0, 0)"
     assert failed == []
 
 
@@ -1459,9 +1489,30 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
          "transport": "http", "enabled": True, "health": "unknown"},
         {"project": "Demo-Site", "title": "Endpoint Y", "slug": "demo-y", "transport": "http",
          "enabled": True, "health": "needs_secret", "health_at": "2026-12-17T08:00:00"},
+        {"project": "Demo-Site", "title": "Endpoint Off", "slug": "demo-off", "transport": "http",
+         "enabled": False, "health": "ok", "health_at": "2026-12-17T08:00:00"},
+        {"project": "stepan", "title": "Archived Step", "slug": "stepan", "transport": "http",
+         "enabled": True, "health": "ok", "health_at": "2026-12-17T08:00:00", "personal_hub": False},
     ])
     page, errors = await open_console(chromium, served, width)
     page.set_default_timeout(4000)
+    async def hub_setup(route):
+        await route.fulfill(json={"projects": [{"key": "Demo-Site", "title": "Demo-Site"}], "upstreams": [
+            {"id": 1, "project": "Demo-Site", "slug": "demo-off", "title": "Endpoint Off",
+             "personal_hub": True, "enabled": False, "auth_kind": "bearer", "state": "off"},
+        ]})
+
+    async def personal_hub_status(route):
+        await route.fulfill(json={"total": 3, "connected": 1, "ok": 0, "down": 0, "pending": 1,
+                                 "not_connected": 2, "categories": [{"connectors": [
+            {"id": "Demo-Site/demo", "title": "Endpoint X", "enabled": True, "state": "pending"},
+            {"id": "Demo-Site/demo-y", "title": "Endpoint Y", "enabled": True, "state": "no_secret"},
+            {"id": "Demo-Site/demo-off", "title": "Endpoint Off", "enabled": False, "state": "off"},
+        ]}]})
+
+    await page.route("**/console/api/vera/hub/admin", hub_setup)
+    await page.route("**/console/api/hub/status", personal_hub_status)
+    await page.reload()
     for app in ("broker", "vera"):
         content = window(page, app).locator(".content")
         for section in STUDIO_SECTIONS[app]:
@@ -1476,6 +1527,25 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
             if section == "hublog":
                 await content.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
+            if section == "hub":
+                await content.get_by_role("heading", name="Включённые", exact=True).wait_for()
+                await content.get_by_role("heading", name="Требуют настройки", exact=True).wait_for()
+                await content.get_by_role("heading", name="Выключенные", exact=True).wait_for()
+                assert not await content.get_by_text("Archived Step", exact=True).count()
+                await content.get_by_role("button", name="Добавить коннектор").click()
+                await page.get_by_text("Новый сервер", exact=True).wait_for()
+                await page.get_by_role("button", name="Отмена", exact=True).click()
+                await content.get_by_role("button", name="Добавить категорию").click()
+                await page.get_by_text("Новая категория", exact=True).wait_for()
+                await page.get_by_role("button", name="Отмена", exact=True).click()
+                assert await content.get_by_role("button", name="Проверить сейчас").count() == 1
+                row = content.locator(".record").filter(has_text="Endpoint Off")
+                await row.get_by_text("Не активен", exact=True).wait_for()
+                assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
+                await row.get_by_role("button", name="Подключить", exact=True).click()
+                await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
+                assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
+                await page.get_by_role("button", name="Отмена", exact=True).click()
             if section == "connected":
                 await content.get_by_text("Demo-Site", exact=True).wait_for()
                 await content.get_by_text("Нет проверки", exact=True).wait_for()

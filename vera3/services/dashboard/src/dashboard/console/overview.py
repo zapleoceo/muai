@@ -130,6 +130,7 @@ async def overview() -> Overview:
         _read(overview_repo.display_names, week), _tasks(now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                          last_progress_at=r.last_progress_at,
                           responsible=redact_view(r.responsible) if r.responsible else None))
               for r in live]
     assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),

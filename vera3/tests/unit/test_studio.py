@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from vera_shared import control
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import AgentDraft
+from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_wait import wait
 
 pytestmark = pytest.mark.asyncio
 ROOT = "/console/api/studio"
@@ -213,7 +215,7 @@ async def test_office_tasks_and_protected_projects(sqlite_db):
                             project=project, agent="test", paths=None)
             for base in ("/console/api/tasks/main/", ROOT + "/tasks/main/"):
                 before = (await c.get(base + project)).json()
-                for action in ("pause", "resume", "cancel", "continue", "snooze", "wait_resolve"):
+                for action in ("pause", "resume", "continue", "snooze", "wait_resolve"):
                     resp = await c.post(base + project + "/actions/" + action, json={"reason": "Тест"})
                     assert resp.status_code == 403, (base, action)
                     assert resp.json()["detail"] == "Подключённый проект доступен только для просмотра"
@@ -221,6 +223,30 @@ async def test_office_tasks_and_protected_projects(sqlite_db):
                 assert answer.status_code == 403
                 after = await c.get(base + project)
                 assert after.status_code == 200 and _state(after.json()) == _state(before)
+
+
+@pytest.mark.parametrize("base", ["/console/api", ROOT])
+async def test_owner_cancels_waiting_connected_card_only_once(sqlite_db, base):
+    key = {"room": "main", "task_id": "dm-Sentinel-test"}
+    await open_task(**key, title="Фото", project="SIM", agent="test", paths=None)
+    lease = await claim(**key, agent="test", lease_seconds=600)
+    await wait(**key, agent="test", fencing_token=lease["fencing_token"], until_seconds=3600, reason="Фото")
+    path = base + "/tasks/main/dm-Sentinel-test"
+    url = path + "/actions/cancel"
+    body = {"reason": "не нужно уже"}
+    app = console_app()
+    async with client(app, signed_in=False) as guest:
+        assert (await guest.post(url, json=body)).status_code == 401
+    async with client(app) as c:
+        assert (await c.post(url, json=body, headers={"origin": "https://elsewhere.test"})).status_code == 403
+        assert (await c.post(url, json={"reason": " "})).status_code == 422
+        assert (await c.get(path)).json()["actions"] == ["cancel"]
+        assert (await c.post(url, json=body)).status_code == 200
+        assert (await c.post(url, json=body)).status_code == 200
+        card = (await c.get(path)).json()
+        assert not card["actions"] and not card["item"]["holder"]
+        assert [e["kind"] for e in card["events"]].count("cancelled") == 1
+        assert (await c.post(base + "/tasks/main/missing/actions/cancel", json=body)).status_code == 404
 
 
 async def test_protected_guards_on_both_url_groups(sqlite_db):

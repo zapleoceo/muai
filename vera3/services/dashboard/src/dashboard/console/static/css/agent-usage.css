@@ -4,18 +4,20 @@
 .au-screen h2 { font-size:20px; }
 .au-screen h3 { font-size:16px; }
 .au-screen small { color:var(--muted); line-height:1.5; }
-.au-screen button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .au-line,.au-controls,.au-filters { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .au-line { justify-content:space-between; }
 .au-content,.au-stack,.au-ranks,.au-review { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
 .au-content { margin-top:16px; }
-.au-controls button,.au-filters select,.au-refresh { background:var(--pane); border:1px solid var(--line);
-  min-height:36px; border-radius:9px; padding:7px 10px; color:inherit; }
+.au-controls button,.au-refresh { background:var(--control); border:1px solid var(--line);
+  min-height:var(--target); border-radius:var(--radius-control); padding:7px 10px; color:inherit; }
+.au-controls button:hover,.au-refresh:hover { background:var(--hover); border-color:var(--line-strong); }
 .au-refresh { display:flex; gap:6px; align-items:center; }
 .au-filters select { flex:1 1 140px; max-width:100%; min-width:0; }
 .au-link { color:var(--accent); padding:6px 8px; font-weight:600; justify-self:start; }
 .au-tiles,.au-reviews { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; }
-.au-tiles button,.au-chart,.au-review { padding:12px; text-align:left; border:1px solid var(--line); border-radius:12px; }
+.au-tiles button,.au-chart,.au-review { padding:var(--space-3); text-align:left; border:1px solid var(--line);
+  border-radius:var(--radius-card); background:var(--surface); }
+.au-tiles button:hover { background:var(--hover); border-color:var(--line-strong); }
 .au-screen .au-tiles button { display:grid; min-width:0; padding:10px; grid-template-columns:minmax(0,1fr);
   align-content:space-between; justify-items:start; gap:7px; }
 .au-tiles strong { font-size:clamp(15px,2.25cqi,22px); line-height:1.2; }
@@ -32,7 +34,7 @@
 .au-ranks { gap:0; }
 .au-screen .au-ranks button { display:grid; grid-template-columns:minmax(0,1fr); border-radius:0;
   background:transparent; border:none; border-bottom:1px solid var(--line); padding:10px 4px; text-align:left; }
-.au-ranks button:hover { background:var(--pane); }
+.au-ranks button:hover { background:var(--hover); }
 .au-scale { height:5px; background:var(--pane); margin:6px 0; border-radius:5px; }
 .au-scale i { height:100%; }
 .au-reviews { grid-template-columns:repeat(2,minmax(0,1fr)); }

@@ -19,7 +19,7 @@ function select(label, values, current, onchange) {
 }
 
 export function feedPanel({finance, onReview = () => {}}) {
-  const root = h("div", {class:"fin-feed"});
+  const root = h("section", {class:"fin-card fin-ledger fin-feed", "aria-label":"Лента операций"});
 
   async function load(reset) {
     if (st.busy) return;
@@ -87,7 +87,7 @@ export function feedPanel({finance, onReview = () => {}}) {
       h("div", {}, h("span", {}, tx.counterparty || tx.description || "Без описания"), " ", state),
       tx.explanation ? h("p", {class:"fin-note"}, tx.explanation) : null,
       tx.links.length ? h("p", {class:"fin-note"}, "События Веры: " + tx.links.map(l => "#" + l.event_id).join(", ")) : null,
-      needs(tx) ? h("button", {type:"button", "aria-expanded":String(st.open === tx.id),
+      needs(tx) ? h("button", {type:"button", class:"ghost", "aria-expanded":String(st.open === tx.id),
         onclick:() => {st.open = st.open === tx.id ? null : tx.id; render();}}, "Разобрать") : null,
       st.open === tx.id ? chooser(tx) : null);
   }
@@ -95,19 +95,22 @@ export function feedPanel({finance, onReview = () => {}}) {
   function render() {
     if (!root.isConnected && st.loaded) return;
     const accounts = {0:"Все счета", ...Object.fromEntries(st.accounts.map(a => [a.id, a.name + " · " + a.source]))};
-    root.replaceChildren(
-      h("div", {class:"fin-feed-bar"},
+    root.replaceChildren(...[
+      h("header", {class:"fin-panel-header"},
+        h("h2", {}, "Лента операций"),
+        h("div", {class:"fin-feed-bar"},
         select("Счёт", accounts, st.account, v => {st.account = Number(v); load(true);}),
         select("Знак", FILTERS.sign, st.sign, v => {st.sign = v; load(true);}),
         select("Статус", FILTERS.status, st.status, v => {st.status = v; load(true);}),
         h("button", {type:"button", "aria-pressed":String(st.status === "unknown"),
           onclick:() => {st.status = st.status === "unknown" ? "" : "unknown"; load(true);}},
-          "Разбор" + (st.review ? " · " + st.review : ""))),
+          "Разбор" + (st.review ? " · " + st.review : "")))),
       st.error ? h("div", {class:"fin-warning"}, st.error) : null,
       !st.loaded ? h("p", {class:"fin-note"}, "Загружаем операции…")
         : st.items.length ? h("ul", {class:"fin-feed-list"}, ...st.items.map(row))
         : h("p", {class:"fin-note"}, st.status === "unknown" ? "Неизвестных операций нет." : "Операций по фильтру нет."),
-      st.next ? h("button", {type:"button", class:"ghost", disabled:st.busy, onclick:() => load(false)}, "Показать ещё") : null);
+      st.next ? h("button", {type:"button", class:"ghost", disabled:st.busy, onclick:() => load(false)}, "Показать ещё") : null,
+    ].filter(Boolean));
   }
 
   render();

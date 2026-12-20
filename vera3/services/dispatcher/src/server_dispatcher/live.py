@@ -77,7 +77,8 @@ def _route(decision: Decision) -> Row:
     return {"route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
-                            "reaction": reaction, "attempts": decision.attempts}}
+                            "reaction": reaction, "attempts": decision.attempts,
+                            "served_model": decision.served_model}}
 
 
 def _project(row: Row) -> str | None:

@@ -125,7 +125,7 @@ export function liveView(root, load, draw) {
 export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "" } = {}) {
   const input = h("input", { placeholder: hint || placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
   const field = h("label", { class: "field" }, h("span", { class: "faint" }, caption ?? placeholder), input);
-  const button = h("button", { type: "submit", class: danger ? "danger" : "primary" }, label);
+  const button = h("button", { type: "submit", class: danger ? "plain danger" : "primary" }, label);
   const error = h("span", { class: "error", role: "alert" });
   const form = h("form", { class: "form" }, field, button, error);
   form.addEventListener("submit", async (event) => {
