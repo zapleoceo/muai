@@ -1020,3 +1020,7 @@ VARCHAR(16)` NULL без DEFAULT (правка каталога; старые с
 `POST /console/api/tasks/{room}/{task_id}/close-question` с qid, reason
 и expected_fencing_token из question_close_version. Используется существующее
 действие владельца. История сохраняется, ответ от его имени не создаётся.
+
+## История сообщений задачи
+
+Миграция 119 добавляет частичный индекс `ix_room_messages_task` по `(room, task_id, id)` для чтения ветки задачи в обе стороны по курсору. В индекс входят только сообщения с заполненным `task_id`. После публикации применить через `scripts/apply_migration.sh infra/migrations/119_room_messages_task.sql` вне транзакции и проверить план чтения малой ветки.
