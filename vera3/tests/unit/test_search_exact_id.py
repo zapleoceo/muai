@@ -125,6 +125,6 @@ def test_sampled_search_does_not_license_absence_claim():
 
     prompt = build_prompt(question="Did a new notice arrive?", self_ctx="",
                           context="(no selected candidates)", history_block="", notes="")
-    assert "limited selection, not a complete inventory" in prompt
-    assert "not returned by this search" in prompt
+    assert "Поиск возвращает ограниченную выборку" in prompt
+    assert "не попало в результаты этого поиска" in prompt
     assert EVIDENCE_RULES in SYSTEM_PROMPT

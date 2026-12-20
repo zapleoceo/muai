@@ -32,18 +32,18 @@ MIN_QUOTE_CHARS = 3
 DEFAULT_CONCURRENCY = 4
 
 _MEANING = {
-    "boss_of": "{s} is the boss / manager / supervisor of {o}",
-    "reports_to": "{s} reports to {o} (is subordinate to {o})",
-    "coworker_of": "{s} and {o} work together as colleagues",
-    "co_founder_of": "{s} is a co-founder of {o}",
-    "works_at": "{s} works at {o}",
-    "client_of": "{s} is a client / customer of {o}",
-    "vendor_of": "{s} is a supplier / vendor / contractor of {o}",
-    "spouse_of": "{s} and {o} are spouses / partners",
-    "parent_of": "{s} is a parent of {o}",
-    "child_of": "{s} is a child of {o}",
-    "friend_of": "{s} and {o} are friends",
-    "lives_in": "{s} lives in {o}",
+    "boss_of": "{s} — начальник, руководитель или куратор, в подчинении которого находится {o}",
+    "reports_to": "{s} подчиняется {o} и отчитывается перед {o}",
+    "coworker_of": "{s} и {o} работают вместе как коллеги",
+    "co_founder_of": "{s} — соучредитель {o}",
+    "works_at": "{s} работает в {o}",
+    "client_of": "{s} — клиент или заказчик {o}",
+    "vendor_of": "{s} — поставщик, продавец или подрядчик {o}",
+    "spouse_of": "{s} и {o} — супруги или партнёры",
+    "parent_of": "{s} — родитель {o}",
+    "child_of": "{s} — ребёнок {o}",
+    "friend_of": "{s} и {o} — друзья",
+    "lives_in": "{s} живёт в {o}",
 }
 
 PROMPT = TEMPLATES["rel-verify"]
@@ -143,7 +143,7 @@ async def verify_edge(query: EdgeQuery, text: str, *, cache: Cache | None = None
     shown = excerpt(text, query.subject, query.object)
     if not text.strip() or shown is None:
         return Verdict(UNVERIFIED)
-    meaning = _MEANING.get(query.predicate, "{s} is related to {o} ({p})").format(
+    meaning = _MEANING.get(query.predicate, "Между {s} и {o} есть связь ({p})").format(
         s=query.subject, o=query.object, p=query.predicate)
     template_vars = {"text": json.dumps(shown, ensure_ascii=False), "claim": meaning}
     prompt = PROMPT.format(**template_vars)

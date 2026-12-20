@@ -239,8 +239,8 @@ def test_unclear_hierarchy_direction_is_retired():
 
 def test_prompt_accepts_strong_implication_and_rejects_irony():
     from vera_shared.graph.rel_verify import PROMPT
-    assert "STRONGLY imply" in PROMPT
-    assert "irony" in PROMPT and "sarcasm" in PROMPT
+    assert "однозначно следует" in PROMPT
+    assert "ирония" in PROMPT and "сарказм" in PROMPT
 
 
 def test_unclear_boss_of_is_retired_but_unclear_coworker_is_kept():

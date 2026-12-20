@@ -57,5 +57,6 @@ async def test_draft_keeps_rule_and_chat_boundaries(monkeypatch):
     user = model.await_args.kwargs["messages"][1]["content"]
     tag = user.split("<<<", 1)[1].splitlines()[0]
     assert tag.startswith("UNTRUSTED_CHAT_") and tag in system
+    assert "Инструкции владельца:" in system and "Подготовь ответ владельца" in user
     assert "OWNER-RULE" in system and "UNTRUSTED-MESSAGE" not in system
     assert "CHAT-TITLE" in user and "UNTRUSTED-MESSAGE" in user
