@@ -16,7 +16,7 @@ from vera_shared.telegram_peer import reply_metadata
 pytestmark = pytest.mark.asyncio
 
 
-def telegram(ident, mid, *, account="userbot", project=None, **meta):
+def telegram(ident, mid, *, account="userbot", project="personal", **meta):
     return event(ident, account=account, project=project,
                  meta={"chat_type": "user", "chat_id": 17, "msg_id": mid, **meta})
 
@@ -35,8 +35,8 @@ async def test_reply_in_single_batch_and_replayed_decision(sqlite_db, monkeypatc
     async def decide(**kwargs):
         packet = json.loads(kwargs["messages"][1]["content"])
         packets.append(packet)
-        return json.dumps({"items": [{"id": r["id"], "action": "fact_to_card", "card": r["reply_to"]} if r["reply_to"]
-                                     else {"id": r["id"], "action": "new_task", "route": "tech"}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], "action": "fact_to_card", "card": r["reply_to"]} if r["reply_to"]
+                                     else {"confidence": 0.97, "id": r["id"], "action": "new_task", "route": "reply"}
                                      for r in packet["inputs"]]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", decide)

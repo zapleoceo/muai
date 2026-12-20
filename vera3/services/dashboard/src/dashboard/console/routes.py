@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
-from dashboard.console import deps, live, session
+from dashboard.console import agent_prompts, deps, live, session
 from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.agent_activity import AgentActivityView, agent_activity
 from dashboard.console.agent_usage import agent_usage
@@ -127,6 +127,10 @@ async def get_sites(
 async def get_agent_usage(days: Annotated[int, Query(ge=1, le=30)] = 7,
                           offset_minutes: Annotated[int, Query(ge=-720, le=840)] = 0):
     return await agent_usage(days, offset_minutes)
+
+
+api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
+api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
 
 
 @api.get("/agents", response_model=AgentsScreen)

@@ -58,7 +58,7 @@ async def open_task(db, task_id: str) -> None:
 
     async with db() as s:
         s.add(RoomTaskRow(room="main", task_id=task_id, created_by="dima", status="open",
-                          fencing_token=0, paths=[], project="Office",
+                          fencing_token=0, paths=[], project="Office", auto_pickup=True,
                           created_at=utc_naive_now() - timedelta(seconds=1)))
         await s.commit()
 

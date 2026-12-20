@@ -25,7 +25,7 @@ def _client(handler) -> HttpBrokerJobs:
     return HttpBrokerJobs("http://broker.test", KEY, transport=httpx.MockTransport(handler))
 
 
-async def test_submit_sends_the_profile_and_project_with_its_own_key() -> None:
+async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) -> None:
     seen: list[httpx.Request] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -35,6 +35,9 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key() -> None:
     run_id = await _client(handler).submit(BrokerRunRequest(
         "agent:claude", "acc", "office", "t1", "do it", "office:main:t1:3"))
     body = json.loads(seen[0].content)
+    assert seen[0].headers["X-Agent-Id"] == "office_executor"
+    assert seen[0].headers["X-Prompt-Version"] == "0"
+    assert "do it" in body["prompt"] and "t1" in body["prompt"]
     assert run_id == 7 and seen[0].url.path == "/v1/agent/runs"
     assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
         "agent-executor", "office", "office:main:t1:3")
@@ -58,7 +61,7 @@ async def test_capacity_and_events_are_parsed() -> None:
     assert (batch.next_after_seq, batch.events[0].type) == (2, "run.started")
 
 
-async def test_refusal_is_a_code_without_the_key_or_response_text() -> None:
+async def test_refusal_is_a_code_without_the_key_or_response_text(sqlite_db) -> None:
     c = _client(lambda req: httpx.Response(409, text=f"project_workspace_busy {KEY}"))
     with pytest.raises(BrokerRefused) as caught:
         await c.submit(BrokerRunRequest("agent:claude", "a", "office", "t", "p", "k"))

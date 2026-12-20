@@ -62,7 +62,8 @@ async def _send(room: str, key: str, now: datetime) -> bool:
         episode = (await _episodes(db, [row])).get(key)
         if not episode or episode[1] > now - _GRACE:
             return False
-        if (await attention_map(db, [row], now))[room, key].state != "blocked":
+        label = (await attention_map(db, [row], now))[room, key]
+        if label.state != "blocked" or label.owner_paused:
             return False
         if await attestation_for(db, room, key):
             return False

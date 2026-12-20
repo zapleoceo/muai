@@ -68,6 +68,9 @@ async def test_open_question_marks_needs_owner_and_pause_comes_from_events(sqlit
 
 async def test_wait_sets_deadline_event_and_progress_clears_it(sqlite_db):
     await r.room_task_claim("T", CLAUDE)
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError, match="room_task_ask"):
+        await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running", decision_owner="owner")
     task_ = (await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running"))["task"]
     assert task_["waiting_reason"] == "CI is running" and task_["waiting_until"]
     assert (await by_id())["T"]["attention"]["state"] == "waiting"

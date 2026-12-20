@@ -22,20 +22,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.dispatch import offers_repo, shadow_repo
+from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
-from vera_shared.office.dispatch.schedule import LAST_ROUND, due_at
+from vera_shared.office.dispatch.schedule import LAST_ROUND, ROUND_OFFSETS_S, due_at
 from vera_shared.office.dispatch.shadow import (
     DISPATCHER_AGENT,
     PASS_INTERVAL_S,
     ROOM,
-    WINDOW,
     decide_bounded,
     shadow_pass,
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
-from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
@@ -73,11 +71,12 @@ async def live_pass(router: Router, *, room: str = ROOM) -> int:
         return 0
     now = utc_naive_now()
     async with get_session() as s:
-        waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
-                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
-        again = await offers_repo.reopened(s, room, since=now - WINDOW, now=now, limit=BATCH)
-    due = [t.task_id for t in waiting
-           if t.legacy_holder is None and project_key_or_none(t.project) in projects]
+        # The shadow scan includes unrelated projects and up to 30 minutes of old tasks.
+        # Only the current offer window, returned leases and pending expiries matter here.
+        since = now - timedelta(seconds=ROUND_OFFSETS_S[-1]) - LAST_OFFER_TTL
+        due = await offers_repo.offer_candidates(s, room, since=since, now=now,
+                                                  projects=projects, limit=BATCH)
+        again = await offers_repo.reopened(s, room, since=since, now=now, limit=BATCH)
     sent = 0
     for task_id in dict.fromkeys([*due, *again]):
         sent += await offer_due(router, room, task_id)
@@ -110,18 +109,19 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
         await s.commit()  # Router читает своими сессиями: лок строки на время решения не держим
     outcome = await decide_bounded(router, RouteContext(room, task_id, project, DEFAULT_TASK_TYPE,
                                                  epoch), now)
-    if outcome.reason != "ranked":
+    if outcome.reason not in ("picked", "ranked") or not outcome.executor_ids:
         return 0
-    return await _send(room, task_id, epoch, round_no, start, outcome.executor_ids)
+    return await _send(room, task_id, epoch, round_no, start, outcome.executor_ids, project)
 
 
 async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datetime,
-                ranked: tuple[str, ...]) -> int:
+                ranked: tuple[str, ...], project: str | None) -> int:
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         now = utc_naive_now()
         offers = await offers_repo.task_offers(s, room, task_id, epoch)
         if (not _waiting(row, now) or not is_canary(row.project)
+                or row.project != project
                 or await offers_repo.dispatch_epoch(s, room, task_id, create=False) != epoch
                 or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
@@ -130,7 +130,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
         returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
         eligible = [e for e in ranked if e not in returned]
-        if not eligible:
+        if not eligible or not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
             return 0
         tried = {o.executor_id for o in offers}
         target = next((e for e in eligible if e not in tried), eligible[0])
@@ -157,7 +157,7 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
     tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
     target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
-    if target is None:
+    if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False
     dispatch = await offers_repo.dispatch_row(s, room, task_id)
     epoch = offers_repo.advance_epoch(dispatch, now)

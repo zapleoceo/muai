@@ -132,7 +132,7 @@ EVENT_KINDS = (
     # миграция 076 (Офис v2 E4): боевые оферы; SLA считает только offer_accepted
     "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
     # миграция 086: приём входящих — падение CI привязано к карточке
-    "ci_failed",
+    "ci_failed", "qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed",
 )
 _KINDS_SQL = ", ".join(f"'{k}'" for k in EVENT_KINDS)
 _SOURCE_KINDS_SQL = ", ".join(f"'{k}'" for k in SOURCE_KINDS)

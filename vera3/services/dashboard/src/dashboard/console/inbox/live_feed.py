@@ -19,6 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.finance import inbox_results, scope
+from dashboard.console.financier.event_queue import event_results
 from dashboard.console.inbox import repo
 from dashboard.console.inbox.live_outcome import outcome, task_view
 from dashboard.console.inbox.media_source import display
@@ -124,6 +125,9 @@ async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Ro
         refs = await scope.confirmed_refs()
         transactions = await finance_source.visible(tx_ids, refs)
         results = await inbox_results.results(items, transactions, refs)
+    selected = {int(i.source_ref): i.id for i in items if i.source_kind == "event"
+                and i.source_ref in events and i.reaction == "to_finance" and not events[i.source_ref][2].get("_project_mail")}
+    results.update({selected[k]: v for k, v in (await event_results(list(selected))).items()})
     return events, transactions, results
 
 

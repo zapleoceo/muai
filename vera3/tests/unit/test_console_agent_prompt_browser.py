@@ -96,7 +96,7 @@ async def test_studio_prompt_edit_appears_in_the_profile_and_is_sent_to_broker(s
     page = await _settings_page(served, chromium, width)
     try:
         profile = page.locator('[data-key="profile:reporter"]')
-        await profile.locator("summary").click()
+        await profile.locator(":scope > summary").click()
         await expect(profile.get_by_text("Собрать выжимку", exact=True)).to_be_visible()
         await profile.get_by_role("button", name="Изменить агента").click()
         editor = page.locator(".win[data-win='team'] .inspector[open]")
@@ -119,8 +119,8 @@ async def test_studio_prompt_edit_appears_in_the_profile_and_is_sent_to_broker(s
             })
             assert run.json() == {"job_id": 6}, run.text
         assert len(submitted) == 1
-        assert "Собрать выжимку и перечислить источники" in submitted[0]["messages"][0]["content"]
-        assert submitted[0]["messages"][0]["role"] == "system"
+        instructions = [m["content"] for m in submitted[0]["messages"] if m["role"] == "system"]
+        assert any("Собрать выжимку и перечислить источники" in text for text in instructions)
         assert submitted[0]["labels"]["version"] == "2"
     finally:
         await page.context.close()

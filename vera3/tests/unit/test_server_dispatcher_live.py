@@ -80,7 +80,7 @@ async def test_live_pulse_keeps_the_specialist_and_expiry_restores_primary(sqlit
 
 @pytest.mark.asyncio
 async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
-    owner_control, monkeypatch, tmp_path,
+    owner_control, monkeypatch, tmp_path, sqlite_db,
 ):
     stop = asyncio.Event()
     ticket = {"id": "501", "fence": "test"}
@@ -102,7 +102,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     async def process(picked, *, agent, target_s):
         assert picked is ticket
         assert target_s == 60
-        verdict = await agent({"id": 501}, 6)
+        verdict = await agent({"id": 501, "project": "personal"}, 6)
         assert verdict["route"] == "reply"
         assert verdict["_dispatcher"]["attempts"][-1]["model"] == "m2"
         return rapid.DispatcherReceipt(7, "ready", "test-card")
@@ -218,7 +218,7 @@ async def test_model_can_link_only_to_a_confirmed_candidate(candidates, route):
 
 
 @pytest.mark.asyncio
-async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budget():
+async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budget(sqlite_db):
     clock = Clock(T0)
 
     class Queue(FakeQueue):
@@ -227,14 +227,14 @@ async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budge
             clock.at += timedelta(seconds=23)
             return self.result
 
-    result = await decide(item(), ports(Queue(ok_result()), clock), idem_prefix="d1-live", live=True)
+    result = await decide(item(), ports(Queue(ok_result()), clock), idem_prefix="d1-live", live=True, project="personal")
     assert result.reaction == "reply_needed" and result.decision_ms == 23000
     assert result.sla_state == "in_time" and len(result.attempts) == 2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live_mode", [False, True])
-async def test_pending_job_is_cancelled_only_in_live(monkeypatch, live_mode):
+async def test_pending_job_is_cancelled_only_in_live(sqlite_db, monkeypatch, live_mode):
     calls = []
 
     async def gateway(request):
@@ -252,7 +252,7 @@ async def test_pending_job_is_cancelled_only_in_live(monkeypatch, live_mode):
     monkeypatch.setattr("server_dispatcher.queue_client.poll_job", poll)
     async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
         queue = QueueClient(http, "https://example.test", cancel_pending=live_mode)
-        result = await queue.ask([], 57, "test-job")
+        result = await queue.ask(_agent_input(), 57, "test-job")
     assert result.error_kind == "deadline"
     assert calls == ([("POST", "/v1/jobs"), ("POST", "/v1/jobs/17/cancel")] if live_mode
                      else [("POST", "/v1/jobs")])
@@ -335,3 +335,8 @@ async def test_late_worker_may_only_finish_delegated_work(sqlite_db, monkeypatch
         assert await dispatch.legacy_owns_event(10, "held") is allowed
         await state.put(repo.RECEIPT, "10", {"decision": "memory"})
         assert not await dispatch.legacy_owns_event(10, "held")
+
+
+def _agent_input(text="inbox event"):
+    from server_dispatcher.prompt import GOAL
+    return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]

@@ -307,9 +307,12 @@ class _FakeResp:
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_returns_text():
+async def test_recognize_audio_returns_text(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         assert "transcribe" in url
+        assert headers["X-Agent-Id"] == "media_transcribe"
+        assert headers["X-Prompt-Version"] == "0"
+        assert all(kw["data"][field] for field in ("task", "context", "prompt"))
         assert files is not None
         return _FakeResp(200, {"text": "привет это голосовое"})
 
@@ -319,7 +322,7 @@ async def test_recognize_audio_returns_text():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_placeholder_on_silence():
+async def test_recognize_audio_placeholder_on_silence(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(200, {"text": ""})
 
@@ -329,7 +332,7 @@ async def test_recognize_audio_placeholder_on_silence():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_raises_on_http_error():
+async def test_recognize_audio_raises_on_http_error(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(503, {"detail": "no key"})
 
@@ -339,7 +342,7 @@ async def test_recognize_audio_raises_on_http_error():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_rejects_oversize():
+async def test_recognize_audio_rejects_oversize(sqlite_db):
     big = b"x" * (rec._MAX_AUDIO_BYTES + 1)
     with pytest.raises(RuntimeError, match="413"):
         await rec._recognize_audio(big, "audio/ogg")

@@ -156,8 +156,12 @@ async def test_probe_makes_it_ready_only_while_the_broker_answers(sqlite_db, env
 
 
 async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, env) -> None:
+    from vera_shared.db.models_console import ConsoleStudioItemRow
     from vera_shared.db.models_room import RoomTaskRow
 
+    async with sqlite_db() as db:
+        db.add(ConsoleStudioItemRow(kind="inbox_agent_rules", id=PRINCIPAL, body={"text": "Проверить договор"}))
+        db.add(ConsoleStudioItemRow(kind="inbox_project_rules", id="office", body={"text": "Уточнить сроки"}))
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
@@ -167,6 +171,7 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
     assert (req.capability, req.account_id, req.project_key) == ("agent:claude", "acc-main", "office")
     assert req.idempotency_key == f"office:main:t1:{task.fencing_token}"
     assert "office-access-library.md#office" in req.prompt
+    assert "Проверить договор" in req.prompt and "Уточнить сроки" in req.prompt
     assert "прогон 101" in task.last_progress_text
 
 

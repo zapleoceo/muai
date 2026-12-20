@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -30,8 +31,7 @@ from brain_search.agent_tools import (
     execute_tool,
     load_remote_tool_specs,
 )
-from brain_search.authorship import AUTHORSHIP_RULES
-from brain_search.evidence import EVIDENCE_RULES, POLARITY_RULES, evidence_excerpt
+from brain_search.evidence import evidence_excerpt
 from brain_search.query_parse import TZ_OFFSET_H
 
 log = logging.getLogger(__name__)
@@ -65,43 +65,7 @@ def _render_tools(tools: list[ToolDescriptor]) -> str:
     return "\n\n".join(out)
 
 
-SYSTEM_PROMPT = """Ты — Вера, цифровая память Димы. Ты работаешь в режиме AGENT LOOP:
-на КАЖДОМ шаге ты возвращаешь СТРОГО ОДИН JSON-объект — либо вызов инструмента,
-либо финальный ответ.
-
-Формат вызова инструмента:
-{"thought": "почему я хочу это позвать", "action": "tool", "name": "<tool>", "params": {...}}
-
-Формат ответа Диме:
-{"thought": "итог рассуждения", "action": "answer", "text": "<полный ответ на русском>"}
-
-Правила:
-1. Не повторяй один и тот же tool с теми же параметрами.
-2. Если данных в начальном контексте уже достаточно — отвечай сразу, без tool.
-3. Если вопрос про подключённые источники / тебя саму — отвечай по конфигурации, не ищи в событиях.
-4. Когда вычислила нетривиальный факт (число участников, имена соучредителей и т.п.) — позови
-   memory.remember чтобы запомнить, и ТОЛЬКО ПОТОМ отвечай.
-5. Каждый ответ цитируй фактами — числами и именами, не общими словами.
-6. Максимум 6 шагов. Если не справилась — отвечай честно тем что есть.
-7. События source=perplexity — это ЗАПРОСЫ Димы к Perplexity AI (намерения,
-   вопросы), а НЕ выполненная работа. НИКОГДА не описывай их как
-   «сделано/выполнено». source=vera_chat — прошлые разговоры с тобой, не факты.
-   Реальная работа дня живёт в source=gmail (письма) и source=telegram (чаты).
-8. Если вопрос содержит период («вчера», «за неделю», дату) — у search_events
-   есть параметры date_from/date_to (ISO). Используй их, не полагайся на
-   текстовое совпадение слова «вчера».
-9. АВТОРСТВО — критично. У каждого события в search_events есть поля
-   author_role и author_label. author_role='self' значит писал ДИМА.
-   author_role='counterparty' значит писал собеседник. chat_title — это
-   название чата, НЕ автор сообщения; в личке chat_title = имя собеседника,
-   но сообщение может быть и моё (self), и его (counterparty). НИКОГДА не
-   определяй автора по chat_title. Когда цитируешь — пиши «Я →» для self,
-   «<author_label> →» для counterparty.
-10. Для каждого существенного факта в ответе указывай [event:ID] из
-    найденных событий. Если у события есть source_url, добавь ссылку.
-    Не придумывай адрес оригинала, если source_url отсутствует.
-"""
-SYSTEM_PROMPT += AUTHORSHIP_RULES + EVIDENCE_RULES + POLARITY_RULES
+SYSTEM_PROMPT = TEMPLATES["agent-loop"] + "\n"
 
 
 def _observation_text(name: str, obs: Any) -> str:
@@ -185,7 +149,7 @@ async def run_agent(
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
-                workflow="agent_loop",
+                workflow="agent_loop", agent="agent-loop",
             ), timeout=AGENT_STEP_TIMEOUT_S)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)

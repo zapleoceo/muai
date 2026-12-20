@@ -8,6 +8,7 @@ import { linkedExecutors } from "../shell/accounts.js";
 import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { promptRegistry } from "./agent-prompts.js";
 import { agentMap } from "./agents-map.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
@@ -195,7 +196,7 @@ function dispatcherSwitch(data, reload) {
   return h("div", { class: "ag-mode-control", "data-key": "dispatcher-control" }, toggle, feedback);
 }
 
-function agentFlow(data, active, old, now, open, reload, saved) {
+function agentFlow(data, active, old, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
@@ -216,7 +217,10 @@ function agentFlow(data, active, old, now, open, reload, saved) {
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
-        queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules())),
+        queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules(),
+        registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
+          h("details", {"data-key":"dispatcher-template"}, h("summary", {}, "Системный шаблон диспетчера"),
+            registry.editor("vera", "dispatcher")))),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
@@ -293,10 +297,15 @@ function selectedPassport(root, actor, data, open) {
 export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
+  let latest;
+  const registry = promptRegistry(() => {
+    if (latest && root.isConnected) patchChildren(root, draw(latest.data, latest.reload));
+  });
   let pendingAgent = ctx.params?.agent;
   function go(params) {
     pendingAgent = params?.agent;
     if (!pendingAgent) return;
+    registry.reset();
     const key = "managed:" + pendingAgent;
     const card = [...root.querySelectorAll(".ag-managed")].find(n => n.dataset.key === key);
     if (!card) return;
@@ -311,7 +320,6 @@ export function agentsView(root, ctx) {
   let cached = null;
   let sniffer = null;
   let selection = null;
-  let latest;
   const choose = id => {
     selection = selection === id ? null : id;
     if (latest) patchChildren(root, draw(latest.data, latest.reload));
@@ -350,8 +358,8 @@ export function agentsView(root, ctx) {
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
       agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data, open)),
-      agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved),
-      connectedAgents(data, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true)))];
+      agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved, registry),
+      connectedAgents(data, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true), registry))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {

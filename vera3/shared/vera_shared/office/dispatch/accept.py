@@ -27,6 +27,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry import registry_repo
@@ -39,7 +40,6 @@ from vera_shared.office.routing.pg_policy import rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
@@ -72,9 +72,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,
                               access or PgProjectAccess(task.room))
-        refusal = await check_new_lease(s, task, now, agent=principal, via="next")
-        if refusal is not None:
-            raise OfferLost(refusal.code)
+        if not await offers_repo.can_receive_offer(s, task, now, principal):
+            raise OfferLost("task no longer eligible")
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (
@@ -134,6 +133,8 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
     rules = tuple(rule_of(r.task_type, r.version, r.candidates) for r in rows)
     leases = await registry_repo.live_leases(s, [executor.executor_id], now)
     at = now.replace(tzinfo=UTC)
+    if limits_exhausted(executor.quota_state, executor.limits or (), at):
+        raise NotAllowed("none_eligible")
     view = ExecutorSnapshot(
         executor_id=executor.executor_id, tier=tier_of(principal),
         status=executor.status,  # type: ignore[arg-type]

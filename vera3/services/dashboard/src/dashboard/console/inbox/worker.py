@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.policy import load_policy
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
@@ -15,10 +16,14 @@ from dashboard.console.inbox import (
     ci,
     context,
     dispatch,
+    jobs,
     markers,
     repo,
     security,
     selection,
+)
+from dashboard.console.inbox import (
+    routing_gate as gate,
 )
 from dashboard.console.inbox.policy import (
     VERANDA_REASON,
@@ -54,6 +59,7 @@ async def configure(enabled: bool, days: int = 7) -> Row:
 
 async def _reserve() -> Row | None:
     async with st.atomic():
+        await jobs.ensure_cutover()
         cfg = await st.find("inbox", "config")
         if not cfg or not cfg.get("enabled") or cfg.get("until", "") > st.clock():
             return None
@@ -67,7 +73,10 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
     since = datetime.fromisoformat(cfg["since"])
     pool = await repo.events(since=since, dispatch=True, unified_since=datetime.fromisoformat(cfg["unified_since"]),
                              specialists_only=specialists_only)
-    personal = [r for r in reversed(pool) if visible(r) and not work(r, chats)]
+    boundary = (await st.find("inbox", "recovery") or {}).get("since")
+    personal = [r for r in reversed(pool) if visible(r) and not work(r, chats)
+                and (not boundary or r["received_at"] >= datetime.fromisoformat(boundary)
+                     or (r.get("receipt") or {}).get("clarification"))]
     linked = await repo.existing([r["id"] for r in personal])
     rows = []
     waiting = 0
@@ -76,14 +85,17 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
         if veranda_mail(row):
             facts: Row = {"project": "veranda", "project_rule": "veranda_mail", "save": True, "reaction": "memory"}
             await security.annotate(row, facts, budget=security.HINT_SECONDS)
-            await dispatch.save_decision(ident, "memory", VERANDA_REASON, **facts)
+            await dispatch.save_decision(ident, "memory", VERANDA_REASON, **await gate.stamped(row, facts))
         elif ident in linked:
-            await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
+            await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident],
+                                         **await gate.stamped(row, {}))
         elif markers.own_service_notice(row):
-            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice")
+            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice",
+                                         **await gate.stamped(row, {}))
         elif is_veranda_sepay(row):
             await dispatch.save_decision(ident, "memory", "Veranda · штатное уведомление SePay об оплате",
-                                         reaction="notice", project="veranda")
+                                         reaction="notice", project="veranda",
+                                         policy=(await load_policy("veranda", "dispatcher")).receipt)
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
@@ -91,7 +103,7 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
                     await repo.pending_ci(ident, {**result, "at": st.clock()})
                 waiting += 1
             else:
-                await dispatch.save_decision(ident, **result)
+                await dispatch.save_decision(ident, **await gate.stamped(row, result))
         else:
             # Каждое входящее читает агент-диспетчер и сам решает, что с ним делать.
             rows.append(row)
@@ -126,17 +138,25 @@ async def tick(*, specialists_only: bool = False) -> int:
         chats = await repo.work_chats()
         rows = await _candidates(cfg, chats, specialists_only=specialists_only)
         if rows:
+            # A remembered project or changed rules may split an old thread batch.
+            for row in rows:
+                row["_review"] = await gate.prepare(row)
+            version = rows[0]["_policy"].receipt
+            rows = [row for row in rows if row["_policy"].receipt == version]
+            if cfg.get("job") and (version != cfg.get("job_policy") or cfg.get("ids") != [r["id"] for r in rows]):
+                cfg.pop("job", None)
             cfg["ids"] = [r["id"] for r in rows]
             await dispatch.process(rows, cfg.get("job"), cfg["lock"])
             cfg["pending"] -= len(rows)
             delay = 2
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
                          if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
-        for key in ("job", "job_project", "ids", "batch", "error"):
+        for key in ("job", "job_project", "job_policy", "ids", "batch", "error"):
             cfg.pop(key, None)
     except LLMJobPending as exc:
         project = known_inbox_project(rows[0]) if rows else None
-        cfg.update(job=exc.job_id, job_project=project, detail="Диспетчер ждёт результат от Брокера")
+        cfg.update(job=exc.job_id, job_project=project, job_policy=rows[0]["_policy"].receipt,
+                   detail="Диспетчер ждёт результат от Брокера")
     except Exception as exc:
         cfg.pop("job", None)
         cfg.pop("job_project", None)

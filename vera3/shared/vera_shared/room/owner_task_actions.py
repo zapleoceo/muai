@@ -15,6 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.room.owner_block import SNOOZE_ACTION as SNOOZE_ACTION
 from vera_shared.room.source_kind import HUMAN, writing_as
 from vera_shared.room.stall_rules import SNOOZE
 from vera_shared.room.task_cancel import apply_cancel
@@ -23,8 +24,6 @@ from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import TaskBusy, TaskNotFound, _locked
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
-
-SNOOZE_ACTION = "owner_snooze"
 
 
 def _who(actor: str, via: str) -> dict[str, Any]:

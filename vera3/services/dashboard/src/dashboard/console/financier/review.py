@@ -13,6 +13,8 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.inbox.policy import load_policy
+
 from dashboard.console.financier import agent, deps, deps_plan, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.matching import plan_item_for
@@ -63,12 +65,15 @@ async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
                            "agent": None, "model": None, "missing": []}
+    policy = await load_policy("personal", "finance")
+    if not policy.allowed:
+        raise RuntimeError("finance policy unavailable")
     rule = await deps_plan.rule_explanation(tx)
     if isinstance(rule, Unavailable):
         out["missing"].append(rule.dep)
     out["explained"] = isinstance(rule, dict)
     item, events = await _candidates(tx, ctx, out)
-    full = suggestions.fingerprint(tx_print(tx), item and item["id"], sorted(e["event_id"] for e in events))
+    full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], sorted(e["event_id"] for e in events))
     subject = f"tx:{tx['id']}"
     previous = await suggestions.seen(subject)
     if suggestions.settled(previous, full):
@@ -80,7 +85,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
         has_receipt = not isinstance(linked, Unavailable) and bool(linked)
         event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=has_receipt),
                  "candidate_plan_item": plan_fields(item)}
-        result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"]), ask)
+        result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"]), ask, rules=policy.prompt)
         if result.outcome != "done" or not result.summary.strip():
             raise RuntimeError("financier model review did not produce a result")
         out["agent"], out["model"] = result.outcome, result.model

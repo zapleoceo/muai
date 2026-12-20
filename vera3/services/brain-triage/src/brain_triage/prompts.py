@@ -24,6 +24,7 @@ nothing read it. The project enum comes from vera_shared.projects.rules.
 from __future__ import annotations
 
 from vera_shared.db.models import EventRow
+from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.projects.rules import PROJECTS
 from vera_shared.text_chunks import llm_excerpt
 
@@ -58,7 +59,7 @@ _TRIAGE_TOPICS = (
     "новости, война, политика, техника, недвижимость, документы"
 )
 
-TRIAGE_PROMPT_TEMPLATE = """Ты — Вера, цифровая память Димы. Прочитай событие и извлеки структуру.
+TRIAGE_PROMPT_TEMPLATE = TEMPLATES["triage"] + """
 
 """ + _TRIAGE_CONTEXT + """
 
@@ -77,9 +78,7 @@ TRIAGE_PROMPT_TEMPLATE = """Ты — Вера, цифровая память Д�
 
 ВАЖНО: только JSON, без префиксов и комментариев."""
 
-TRIAGE_BATCH_PROMPT_HEADER = """Ты — Вера, цифровая память Димы. Ниже — {n} коротких сообщений
-из ОДНОГО группового чата. Разбери КАЖДОЕ по отдельности и верни результат
-для каждого, привязанный к его event_id.
+TRIAGE_BATCH_PROMPT_HEADER = TEMPLATES["triage-batch"] + """
 
 """ + _TRIAGE_CONTEXT + """
 

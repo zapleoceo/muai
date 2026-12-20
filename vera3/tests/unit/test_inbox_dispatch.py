@@ -19,6 +19,7 @@ pytestmark = pytest.mark.asyncio
 
 def event(n, *, action=True, source="telegram", meta=None, **kw):
     return EventRow(id=n, source=source, source_event_id=str(n), content_text=f"private {n}",
+                    project=kw.pop("project", "personal"),
                     occurred_at=kw.pop("at", utc_naive_now()), metadata_=meta,
                     triage_status=kw.pop("status", "done"), importance=kw.pop("importance", 50),
                     triage_metadata={"topics": ["дом"], "needs_action": action}, **kw)
@@ -56,7 +57,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
         asked = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], "action": {2: "noise", 6: "memory"}.get(r["id"], "new_task"), "route": "tech"}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], "action": {2: "noise", 6: "memory"}.get(r["id"], "new_task"), "route": "ops"}
                                       for r in asked]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
@@ -103,13 +104,14 @@ async def test_dispatch_loads_only_the_current_projects_rules(sqlite_db, monkeyp
         system, body = kwargs["messages"]
         ids = [row["id"] for row in json.loads(body["content"])["inputs"]]
         calls.append((ids, system["content"]))
-        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": ident, "action": "memory"} for ident in ids]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     out = await dispatch.decide(sorted(await repo.events(), key=lambda row: row["id"]))
     assert set(out) == {1, 2, 3, 4}
-    assert [ids for ids, _ in calls] == [[1, 3], [2], [4]]
-    for (_, prompt), visible_profiles in zip(calls, [{"vera"}, {"veranda"}, set()], strict=True):
+    assert [ids for ids, _ in calls] == [[1, 3], [2]]
+    assert out[4]["review"] and out[4]["question"]
+    for (_, prompt), visible_profiles in zip(calls, [{"vera"}, {"veranda"}], strict=True):
         assert "common-inbox-policy" in prompt
         assert {key for key in ("vera", "veranda", "sim") if f"profile-{key}\n" in prompt + "\n"} == visible_profiles
 
@@ -129,7 +131,7 @@ async def test_worker_resumes_only_a_single_project_batch(sqlite_db, monkeypatch
         calls.append((ids, kwargs["resume_job_id"]))
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
-        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": ident, "action": "memory"} for ident in ids]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await worker.tick()
@@ -155,7 +157,7 @@ async def test_worker_does_not_resume_an_answer_for_the_old_project(sqlite_db, m
         calls.append((kwargs["resume_job_id"], prompt))
         if len(calls) == 1:
             raise LLMJobPending(51, "wait")
-        return json.dumps({"items": [{"id": 1, "action": "memory"}]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": 1, "action": "memory"}]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await worker.tick()
@@ -181,7 +183,7 @@ async def test_worker_saves_routine_veranda_payment_without_asking_the_model(sql
     async def ask(**kwargs):
         ids = [row["id"] for row in json.loads(kwargs["messages"][1]["content"])["inputs"]]
         seen.extend(ids)
-        return json.dumps({"items": [{"id": ident, "action": "memory"} for ident in ids]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": ident, "action": "memory"} for ident in ids]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await add(sqlite_db, paid, failed)
@@ -205,14 +207,15 @@ async def test_legacy_dispatch_keeps_the_veranda_project_for_a_verified_sepay_al
         system, body = kwargs["messages"]
         rows = json.loads(body["content"])["inputs"]
         assert ("veranda-login-check" in system["content"]) == (rows[0]["id"] == 1)
-        return json.dumps({"items": [{"id": rows[0]["id"], "action": "new_task", "route": "ops",
+        return json.dumps({"items": [{"confidence": 0.97, "id": rows[0]["id"], "action": "new_task", "route": "ops",
                                       "brief": "Проверить вход"}]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await dispatch.process(sorted(await repo.events(), key=lambda row: row["id"]))
     async with sqlite_db() as s:
         tasks = {task.task_id: task.project for task in await s.scalars(select(RoomTaskRow))}
-    assert tasks == {"vera-inbox-1": "Veranda", "vera-inbox-2": "Office"}
+    assert tasks == {"vera-inbox-1": "Veranda"}
+    assert (await st.find(repo.RECEIPT, "2"))["clarification"]
 
 
 async def test_keyset_and_search(sqlite_db):
@@ -240,8 +243,8 @@ async def test_invalid_and_grouping(sqlite_db, monkeypatch):
 
     async def same_case(**kw):
         ids = [r["id"] for r in json.loads(kw["messages"][1]["content"])["inputs"]]
-        return json.dumps({"items": [{"id": n, "action": "fact_to_card", "card": 1, "reason": "то же дело"} if n == 2
-                                     else {"id": n, "action": "new_task", "route": "reply"} for n in ids]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": n, "action": "fact_to_card", "card": 1, "reason": "то же дело"} if n == 2
+                                     else {"confidence": 0.97, "id": n, "action": "new_task", "route": "reply"} for n in ids]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", same_case)
     await dispatch.process(sorted(await repo.events(), key=lambda r: r["id"]))
@@ -275,8 +278,8 @@ async def test_cross_batch_context_and_work(sqlite_db, monkeypatch):
         assert hints[2][0]["card"] == original["task_id"] and hints[2][0]["why"] == "тот же диалог"
         assert not hints[5]
         assert any(m["owner"] for row in payload["inputs"] for m in row["context"])
-        return json.dumps({"items": [{"id": 2, "action": "fact_to_card", "card": 1, "reason": "уточнение срока"},
-                                     {"id": 5, "action": "new_task", "route": "reply", "brief": "Уточнить срок сдачи"}]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": 2, "action": "fact_to_card", "card": 1, "reason": "уточнение срока"},
+                                     {"confidence": 0.97, "id": 5, "action": "new_task", "route": "reply", "brief": "Уточнить срок сдачи"}]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     await worker.configure(True)

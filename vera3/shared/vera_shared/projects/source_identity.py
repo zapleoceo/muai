@@ -44,6 +44,16 @@ def is_veranda_mail(source: str | None, account: str | None, metadata: Mapping[s
     )
 
 
+def sepay_sender_sql(alias: str) -> str:
+    """Same sender contract as is_sepay_sender for PostgreSQL and SQLite."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias):
+        raise ValueError("invalid table alias")
+    meta = f"{alias}.metadata"
+    return (f"({alias}.source = 'telegram' AND {meta}->>'direction' = 'received'"
+            f" AND CAST({meta}->>'sender_id' AS TEXT) = '{_SEPAY_ID}'"
+            f" AND lower(trim({meta}->>'sender_username')) IN ('{_SEPAY_USERNAME}', '@{_SEPAY_USERNAME}'))")
+
+
 def veranda_mail_sql(alias: str) -> str:
     """PostgreSQL predicate for an events table alias. Use only static identifiers."""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias):

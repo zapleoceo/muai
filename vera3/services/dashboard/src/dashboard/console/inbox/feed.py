@@ -12,7 +12,8 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, finance_rows, marks, repo
+from dashboard.console.financier.event_queue import event_results
+from dashboard.console.inbox import ci, clarifications, finance_rows, marks, repo
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
@@ -26,6 +27,7 @@ from dashboard.console.inbox.policy import (
     veranda_mail,
     visible,
 )
+from dashboard.console.inbox.problem_details import explain_problems
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.queue_view import queue_item
 from dashboard.console.studio_team import state as st
@@ -128,7 +130,7 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
 async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict]:
     tabs = await load_tabs(now)
     decisions = await repo.direct_decisions()
-    rows, lookup = [], {}
+    rows, lookup, problems = [], {}, {}
     for tab in ("me", "work", "done"):
         for raw in tabs[tab]:
             item = queue_item(raw, now)
@@ -140,8 +142,13 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                             and not item.holder.session)
             holder = (item.holder.session or item.holder.agent) if item.holder and not delivery else None
             group = _group(item.state, delivery) if tab != "done" else None
+            if group and item.owner_signal:
+                group = "waiting"
             checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
             task = {"task_id": key, "room": item.room, "title": item.title,
+                    "owner_signal": item.owner_signal,
+                    "snoozed_until": _iso(item.snoozed_until) if item.snoozed_until else None,
+                    "next_checkpoint_at": _iso(item.next_checkpoint_at) if item.next_checkpoint_at else None,
                     "holder": holder, "delivery": delivery, "group": group,
                     "next": item.next_step, "progress": item.progress_text,
                     "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
@@ -152,6 +159,8 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                     "state": item.state, "state_label": item.state_label,
                     "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
                     if raw.row.last_progress_at else None}
+            if group == "stuck":
+                problems[item.room, key] = (task, item.state_since)
             if item.room == office_room():
                 lookup[key] = task
             if tab != "done":
@@ -172,6 +181,7 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                          "decision": "action", "importance": None, "project": item.project,
                          "topics": [], "context": [], "reason": decisions.get(key, item.state_label),
                          "memory": "Ход работы сохранён в карточке Офиса", "task": task, "can_create": False})
+    await explain_problems(problems)
     return rows, lookup
 
 
@@ -244,11 +254,14 @@ async def _enrich(items: list, lookup: dict) -> None:
         m["key"] = linked.get(int(m["id"]), m["key"])
     indexed, context, tasks = await repo.details(ids, [m["key"] for m in messages])
     found = await marks.marks(ids)
+    results = await event_results([i for i, mark in found.items() if mark.get("reaction") == "to_finance"])
     for m, ident in zip(messages, ids, strict=True):
         key = m.pop("key")
         m["id"] = str(ident)
         m["context"] = context.get(ident, [])
         mark = _mark(found.get(ident), m.pop("_project_mail", False))
+        if mark and mark.get("reaction") == "to_finance" and ident in results:
+            m["reason"] = results[ident]
         m["mark"] = mark
         m["waits"] = marks.waits_for_owner(mark)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
@@ -303,8 +316,10 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
                     continue
             if not source and decision in ("", "action") and task["task_id"].startswith("vera-inbox-"):
                 continue
+            info = task.get("problem") or {}
+            evidence = " ".join(info.get(k) or "" for k in ("actor", "reason", "executor"))
             matches = (m["event_number"] == str(ident) if ident else
-                       m["event_number"] in original_matches or q.casefold() in f'{m["title"]} {m["text"]}'.casefold())
+                       m["event_number"] in original_matches or q.casefold() in f'{m["title"]} {m["text"]} {evidence}'.casefold())
             if matches and _same_project(m, project) and _in_page(m, before, scanned, oldest):
                 items.append(m)
     money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
@@ -328,12 +343,19 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             if visible(raw):
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
+    questions = await clarifications.pending()
+    pending = {question["event_id"]: question for question in questions}
+    for item in items:
+        if item.get("event_number") in pending:
+            item["clarification"] = pending[item["event_number"]]
+            item["can_create"] = False
+            item["waits"] = True
     config = await st.find("inbox", "config") or {}
     sources = await tiles(last, counts)
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}
