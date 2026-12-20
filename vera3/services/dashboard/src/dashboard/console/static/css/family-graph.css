@@ -1,0 +1,114 @@
+.ft-graph {
+  --ft-parent: var(--leaf);
+  --ft-partner: color-mix(in srgb, #b887dc 82%, var(--ink));
+  --ft-sibling: color-mix(in srgb, #498ad4 82%, var(--ink));
+  --ft-other: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.ft-graph-bar, .ft-graph-legend, .ft-graph-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-graph-bar {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px 6px 12px;
+}
+.ft-graph-legend {
+  color: var(--muted);
+  gap: 5px 12px;
+  font-size: 12px;
+}
+.ft-graph-legend span { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ft-graph-legend i { width: 14px; border-top: 2px solid var(--ft-edge); }
+.ft-graph-tools { flex-wrap: nowrap; gap: 2px; margin-left: auto; }
+.ft-graph-tools .tool { width: 36px; height: 34px; }
+.ft-graph-scale { min-width: 38px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.ft-graph-viewport {
+  position: relative;
+  block-size: clamp(390px, 58dvh, 680px);
+  overflow: clip;
+  background-color: var(--pane);
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 15%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ft-graph-viewport:focus-visible { outline: 2px solid var(--ft-parent); outline-offset: -2px; }
+.ft-graph-dragging, .ft-graph-dragging .ft-graph-node { cursor: grabbing; }
+.ft-graph-world { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
+.ft-graph-wires { position: absolute; inset: 0; pointer-events: none; }
+.ft-edge-parent { --ft-edge: var(--ft-parent); }
+.ft-edge-partner { --ft-edge: var(--ft-partner); stroke-dasharray: 6 3; }
+.ft-edge-sibling { --ft-edge: var(--ft-sibling); stroke-dasharray: 2 3; }
+.ft-edge-other { --ft-edge: var(--ft-other); stroke-dasharray: 4 3; }
+.ft-edge-uncertain { stroke-dasharray: 1 4; }
+.ft-graph-legend .ft-edge-partner, .ft-graph-legend .ft-edge-sibling, .ft-graph-legend .ft-edge-other {
+  border-top-style: dashed;
+}
+.ft-edge {
+  fill: none;
+  stroke: var(--ft-edge);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  opacity: .7;
+}
+.ft-edge-selected { stroke-width: 2; opacity: 1; }
+
+.ft-graph-world button.ft-graph-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+  padding: 8px 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  white-space: normal;
+  box-shadow: 0 2px 6px #0002;
+}
+.ft-graph-node strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 1.18;
+  overflow-wrap: anywhere;
+}
+.ft-graph-node small { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ft-graph-world button.ft-graph-node:hover { border-color: var(--ft-parent); }
+.ft-graph-world button.ft-graph-node[aria-pressed="true"] {
+  border-color: var(--ft-parent);
+  background: color-mix(in srgb, var(--ft-parent) 17%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--ft-parent);
+}
+.ft-graph-world button.ft-graph-node:focus-visible {
+  outline: 2px solid var(--ft-parent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 670px) {
+  .ft-graph-viewport { block-size: clamp(260px, 44dvh, 420px); }
+  .ft-graph-legend { font-size: 11px; }
+  .ft-graph-world button.ft-graph-node { padding-inline: 10px; }
+}

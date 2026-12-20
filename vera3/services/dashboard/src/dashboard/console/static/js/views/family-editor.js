@@ -52,7 +52,7 @@ export function editFamily(type, item, data, focus, saved) {
     }
     if (!checks.length) fields.push(sub("Добавьте документ или рассказ во вкладке «Источники», затем отметьте здесь."));
   }
-  modal(titles[type], form("Сохранить", async close => {
+  modal(titles[type], form("Сохранить в Вере", async close => {
     const payload = { rev: item.rev || 0 };
     if (item.id) payload.id = item.id;
     for (const [key, el] of Object.entries(controls)) payload[key] = el.value.trim();
