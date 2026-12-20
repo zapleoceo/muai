@@ -1138,6 +1138,28 @@ async def test_hash_follows_the_visible_app_while_a_task_card_stays_open(served,
     assert problems == []
 
 
+async def test_back_to_previous_task_restores_address_and_live_updates(served, chromium):
+    page, problems = await open_console(chromium, served, 1280, "#task:main:T-held")
+    try:
+        first = page.locator("[data-card='task:main:T-held']")
+        draft = first.get_by_label("Ответ", exact=True)
+        await draft.fill("Черновик первого вопроса")
+        await page.evaluate("location.hash = '#task:main:T-free'")
+        await page.locator("[data-card='task:main:T-free']").get_by_role("heading", level=1).wait_for()
+        await window(page, "office").locator(".inspector").get_by_role("button", name="Назад", exact=True).click()
+        await page.wait_for_url("**/#task:main:T-held")
+        assert await draft.input_value() == "Черновик первого вопроса"
+        await page.locator("html[data-live=online]").wait_for(state="attached")
+        async with page.expect_response("**/api/tasks/main/T-held"):
+            await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=1,
+                               next_action="Свежий следующий шаг")
+        await first.get_by_text("Свежий следующий шаг", exact=True).first.wait_for()
+        assert await draft.input_value() == "Черновик первого вопроса"
+        assert problems == []
+    finally:
+        await page.context.close()
+
+
 async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     context = await chromium.new_context(viewport={"width": 390, "height": 844},
                                          is_mobile=True, has_touch=True, reduced_motion="reduce")

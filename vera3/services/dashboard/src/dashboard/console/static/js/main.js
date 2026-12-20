@@ -16,7 +16,10 @@ import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
 import { returnCard } from "./return-card.js";
 
-let card = null;
+// An inspector can restore a previous body from its back stack. Keep each
+// card's address and refresh callback with that body.
+const cards = new WeakMap();
+const shownCard = panel => panel?.open && panel.lastElementChild ? cards.get(panel.lastElementChild) : undefined;
 
 /** Адрес — карточка задачи, если она сейчас на виду в окне Офиса, иначе раздел видимого окна.
  * Открытая карточка в окне другого приложения или в скрытом Офисе адрес не держит. */
@@ -24,7 +27,8 @@ function routeKey() {
   const id = desk.focus();
   const w = desk.windows.get(id);
   if (!w) return "";
-  if (id === "office" && w.panel.open && card && w.panel.contains(card.root)) return card.key;
+  const card = id === "office" ? shownCard(w.panel) : undefined;
+  if (card) return card.key;
   return w.routeKey ?? w.section;
 }
 
@@ -47,7 +51,7 @@ function openTask(room, taskId) {
   const root = modal(`Задача ${taskId}`);
   root.classList.add("ov");
   root.dataset.card = key;
-  card = { key, root, view: taskView(root, { params: { room, taskId }, open: officeOpen }) };
+  cards.set(root, { key, view: taskView(root, { params: { room, taskId }, open: officeOpen }) });
   mark();
 }
 
@@ -57,13 +61,12 @@ function openEvent(id) {
   const key = "event:" + id;
   root.dataset.card = key;
   root.classList.add("ov");
-  card = {key, root, view:eventView(root, id)};
+  cards.set(root, { key, view: eventView(root, id) });
   mark();
 }
 
 function refreshCard() {
-  const panel = desk.windows.get("office")?.panel;
-  if (card && panel?.open && panel.contains(card.root)) return card.view.refresh({ keepInput: true });
+  return shownCard(desk.windows.get("office")?.panel)?.view.refresh({ keepInput: true });
 }
 
 /** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
