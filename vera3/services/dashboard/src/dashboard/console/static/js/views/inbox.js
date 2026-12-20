@@ -10,7 +10,7 @@ import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
 import { icon, toast } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
-import { preparations, showQuestions } from "./inbox-questions.js";
+import { preparations, proposalLink, showQuestions } from "./inbox-questions.js";
 import { recovery } from "./inbox-recovery.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
 
@@ -97,14 +97,20 @@ export function inboxView(root, ctx) {
     options.hidden = !options.hidden;
     optionsToggle.setAttribute("aria-expanded", String(!options.hidden));
   }, {"aria-expanded":"false", "aria-controls":options.id, title:"Источник, исполнитель, проект, сортировка и правила"});
-  const header = div("header", h("h1", {}, "Входящие"), sla,
+  const proposals = proposalLink();
+  const header = div("header", h("h1", {}, "Входящие"), sla, proposals.link,
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
   const columns = div("columns", ...["Номер", "Задача или сообщение", "Статус и исполнитель", "Что дальше", "Дата"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   const questions = div("questions"), preparing = div("preparing"), backlog = div("backlog");
-  const questionCount = h("summary");
+  const questionTotal = h("strong", {class:"iq-count"});
+  const questionInfo = h("span", {class:"iq-context"});
+  const review = h("span", {class:"iq-review"}, "Разобрать");
+  const questionCount = h("summary", {}, questionTotal,
+    h("span", {class:"iq-overview"}, "Вопросы к вам", questionInfo), review);
   const pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, questions);
+  pending.ontoggle = () => { review.textContent = pending.open ? "Свернуть" : "Разобрать"; };
   questions.hidden = preparing.hidden = true;
   root.replaceChildren(div("screen", header, notice, pending, preparing, backlog,
     div("toolbar", div("mode-row", modes, mine), totals),
@@ -343,11 +349,11 @@ export function inboxView(root, ctx) {
     if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
-    showQuestions(questions, data.clarifications);
+    questionInfo.textContent = showQuestions(questions, data.clarifications);
     const count = data.clarifications?.length || 0;
-    if (pending.hidden) pending.open = count <= 2;
+    if (!count) pending.open = false;
     pending.hidden = !count;
-    questionCount.textContent = "Вопросы к вам · " + count;
+    questionTotal.textContent = String(count);
     focusQuestion();
     const before = content?.scrollTop;
     draw();
@@ -386,6 +392,7 @@ export function inboxView(root, ctx) {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
     refresh: ({keepInput = false} = {}) => {
       if (!keepInput) void scope.refresh();
+      void proposals.refresh();
       recoveryView.refresh();
       showPreparations();
       return keepInput ? Promise.resolve(true) : store.refresh("inbox");
