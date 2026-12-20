@@ -261,7 +261,8 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         async with st.atomic(), st._use() as db:
             if not await gate.current(db, row, facts):
                 raise HTTPException(409, "Изменились проект или правила")
-            if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}", 2):
+            if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}",
+                                              2, row.get("owner_answer")):
                 from dashboard.console import office_pm
                 preparing = await office_pm.preparing(prepared)
                 await save_decision(ident, "action", "Готовится ТЗ PM" if preparing else "Уже есть карточка",

@@ -19,6 +19,18 @@ from dashboard.console.inbox import markers
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
 from dashboard.console.studio_team import state as st
 
+_URGENT = re.compile(
+    r"^\s*(?:(?:это|задача|это задача|сделай|надо|нужно)\s+)?"
+    r"(?:срочн(?:о|ая)|экстренно|urgent)(?=$|[\s!:,.—-])", re.I)
+
+
+def owner_priority(default: int | None, *instructions: str | None) -> int | None:
+    """Only an explicit owner instruction may upgrade ordinary PM intake."""
+    if default in (None, 1, 2) and any(_URGENT.match(value or "") for value in instructions):
+        return 0
+    return default
+
+
 _REQUEST = re.compile(
     r"[?？]|\b(?:прошу|нужно|надо|срочно|должен|требуется|пожалуйста|сдела|проверь|проверить|"
     r"отправ|пришл|подготов|согласу|реши|напомни|исправ|оплат|перевед|срок|подтверд|"
@@ -155,14 +167,16 @@ async def notify(db: AsyncSession, task: RoomTaskRow, ident: int) -> bool:
     return True
 
 
-async def pm_task(ident: int, project: str, role: str, goal: str, priority: int) -> str | None:
+async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
+                  answer: str | None = None) -> str | None:
     from dashboard.console import office_pm
 
     title = f"Проверка входящего №{ident}"
     if role != "tech" and not await office_pm.required(project, title, goal):
         return None
     return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
-                                   goal=goal, event_id=ident, priority=priority, trusted=False)
+                                   goal=goal, event_id=ident, priority=owner_priority(priority, answer),
+                                   trusted=False)
 
 
 async def defer_pm_link(card: str, ident: int) -> bool:

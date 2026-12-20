@@ -211,7 +211,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     project = selection.PROJECTS.get(result["project"], result["project"])
     priority = 1 if result["importance"] >= 70 else 2
     goal = dispatch.context.brief(result.get("brief") or "") or f"Проверить запрос №{ident}"
-    if prepared := await gate.pm_task(ident, project, result["route"], goal, priority):
+    if prepared := await gate.pm_task(ident, project, result["route"], goal, priority, row.get("owner_answer")):
         from dashboard.console import office_pm
         result["pm_preparing"] = await office_pm.preparing(prepared)
         return prepared
