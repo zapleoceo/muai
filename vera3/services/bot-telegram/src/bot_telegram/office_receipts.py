@@ -1,0 +1,92 @@
+﻿"""Durable Telegram delivery receipts shared by Room and incoming messages."""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import timedelta
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.clarification import KIND as INBOX
+from vera_shared.office.intake_common import office_room
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.delivery_claim import classify_send_error
+
+KIND = "office_tg_question"
+REPLY = "office_tg_reply"
+HEADER = "Вопрос Офиса №"
+INCOMING = "Уточнение по входящему №"
+Delivery = tuple[str, str, str]
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def reserve(item: Item, message: str) -> Delivery:
+    field = "delivery" if item.kind == INBOX else "state"
+    item.body = {**item.body, field: "sending", "digest": _digest(message),
+                 "attempts": item.body.get("attempts", 0) + 1}
+    item.body.pop("retry_at", None)
+    return item.kind, item.id, message
+
+
+async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
+    body = Item.body
+    query = (select(Item).where(
+        Item.kind == INBOX, body["room"].as_string() == office_room(),
+        body["status"].as_string() == "open",
+        or_(body["delivery"].as_string() == "pending", body["retry_at"].as_string() <= now),
+    ).order_by(body["at"].as_string()).limit(1).with_for_update(skip_locked=True))
+    item = await db.scalar(query)
+    if not item:
+        return None
+    event = await db.get(EventRow, item.body["event_id"])
+    if not event or event.triage_status == "hidden":
+        item.body = {**item.body, "delivery": "manual"}
+        item.body.pop("retry_at", None)
+        return None
+    return reserve(item, f"{INCOMING}{item.id} · {event.source}\n\n{item.body['question']}\n\n"
+                   "Ответьте текстом на это сообщение. Я продолжу разбор исходного обращения.")
+
+
+def _link(db: AsyncSession, item: Item, key: str, mid: int) -> None:
+    incoming = item.kind == INBOX
+    ref = {"event_id": int(item.id)} if incoming else {"qid": int(item.id), "task_id": item.body["task_id"]}
+    field = "delivery" if incoming else "state"
+    item.body = {**item.body, field: "sent", "message_id": mid}
+    db.add(Item(kind=REPLY, id=key, body={**ref, "room": item.body["room"]}))
+
+
+async def settle(kind: str, ident: str, owner: int, bot: int, mid: int | None, error: Exception | None) -> None:
+    field = "delivery" if kind == INBOX else "state"
+    async with get_session() as db:
+        claim = await db.get(Item, (kind, ident), with_for_update=True)
+        if not claim or claim.body[field] != "sending":
+            return
+        if type(mid) is int and mid > 0:
+            _link(db, claim, f"{owner}:{bot}:{mid}", mid)
+        elif error is not None and classify_send_error(error) == "error":
+            delay = max(getattr(error, "retry_after", 0), 30 * 2 ** min(5, claim.body["attempts"] - 1))
+            retry = utc_naive_now() + timedelta(seconds=delay)
+            claim.body = {**claim.body, field: "rejected", "retry_at": retry.isoformat()}
+        else:
+            claim.body = {**claim.body, field: "unknown"}
+
+
+async def recover(key: str, original: str) -> None:
+    """A direct reply to the exact message sent by our bot proves ambiguous delivery."""
+    match = re.match(rf"({HEADER}|{INCOMING})([1-9][0-9]{{0,18}}) · ", original)
+    if not match:
+        return
+    kind, field = (KIND, "state") if match[1] == HEADER else (INBOX, "delivery")
+    async with get_session() as db:
+        claim = await db.get(Item, (kind, match[2]), with_for_update=True)
+        if (not claim or claim.body.get(field) not in {"sending", "unknown"}
+                or claim.body.get("room") != office_room() or claim.body.get("digest") != _digest(original)):
+            return
+        if not await db.get(Item, (REPLY, key)):
+            _link(db, claim, key, int(key.rsplit(":", 1)[1]))

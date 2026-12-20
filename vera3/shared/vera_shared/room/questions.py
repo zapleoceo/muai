@@ -1,6 +1,6 @@
 """Трекер задач, шаг 3: вопросы владельцу.
 
-ask блокирует задачу и ждёт владельца; answer (только дашборд) статус не трогает:
+ask блокирует задачу и ждёт владельца; answer (Пульт или Вера) статус не трогает:
 задача остаётся blocked, пока исполнитель не подтвердит ответ через ack.
 Правка, событие журнала и сообщение комнаты — в одной транзакции.
 """
@@ -97,6 +97,14 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             return {"standing_release_policy": True,
                     "instruction": "Штатный выпуск порученных изменений заранее согласован. "
                                    "Продолжай через CI, проверь прод и запиши результат в этой карточке."}
+        # held_row serializes retries after a caller lost its response.
+        existing = await s.scalar(select(RoomTaskQuestionRow).where(
+            RoomTaskQuestionRow.room == room, RoomTaskQuestionRow.task_id == task_id,
+            RoomTaskQuestionRow.asked_by == agent, RoomTaskQuestionRow.question == question,
+            RoomTaskQuestionRow.status.in_(("open", "answered")),
+        ).order_by(RoomTaskQuestionRow.qid))
+        if existing:
+            return question_dict(existing, await _answers_of(s, existing))
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=agent,
                                 question=question, status="open")
         s.add(q)
