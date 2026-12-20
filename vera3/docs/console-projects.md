@@ -11,6 +11,6 @@
 
 ## Контракт
 
-`GET /console/api/office-projects` отдаёт каталог с инструкциями только владельцу. Для группировки списков служат `project_index`, `project_areas` и `project_groups`. `PUT /console/api/office-projects/{key}?scope=...` вызывает `update_project` с проверкой источника, ревизии описания и ранее прочитанного текста. Профиль `office_project_profile` и прежний документ `inbox_project_rules` сохраняются в одной транзакции Studio. При конфликте 409 нужно перечитать актуальные данные. Секреты и токены в описания и инструкции не включать.
+`GET /console/api/office-projects` отдаёт каталог с инструкциями только владельцу. Для группировки списков служит `project_index`. `PUT /console/api/office-projects/{key}?scope=...` вызывает `update_project` с проверкой источника, ревизии описания и ранее прочитанного текста. Профиль `office_project_profile` и прежний документ `inbox_project_rules` сохраняются в одной транзакции Studio. При конфликте 409 нужно перечитать актуальные данные. Секреты и токены в описания и инструкции не включать.
 
 Проверки — `tests/unit/test_office_project_profiles.py` и `tests/unit/test_office_projects_browser.py`. Проверяются прямой вход, редактирование, перезагрузка, конфликт версий, область правил, отличие группировки от прав доступа и три ширины экрана.

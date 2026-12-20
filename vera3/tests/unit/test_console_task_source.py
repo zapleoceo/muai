@@ -103,6 +103,7 @@ async def test_source_safe_content_and_unavailable(served, chromium, sqlite_db):
             await route.fulfill(json={"source": "Telegram", "at": "2026-11-12T01:20:00Z",
                 "text": "<img src=x onerror=alert(1)> javascript:alert(1) https://a:b@example.org",
                 "transcript": "Запись", "attachments": [{"name": "Файл.pdf", "size": 1200}]})
+            return None
 
         await page.route("**/api/inbox/*/message", respond)
         source = page.locator(".task-source").first

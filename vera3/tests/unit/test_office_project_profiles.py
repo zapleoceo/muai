@@ -16,7 +16,7 @@ async def test_profile_authorization_and_conflict(sqlite_db):
         assert (await guest.get(ROOT)).status_code == 401
     doc = rules_document("itstep")
     await save_rules(doc, "Сохранённое правило")
-    draft = dict(area="work", rules="Тест", description="Описание", expected_rules="Сохранённое правило", rev=0)
+    draft = {"area": "work", "rules": "Тест", "description": "Описание", "expected_rules": "Сохранённое правило", "rev": 0}
     async with client(app) as owner:
         assert (await owner.put(URL, json=draft, headers={"origin": "https://wrong.invalid"})).status_code == 403
         view = await owner.get(ROOT)
@@ -38,8 +38,8 @@ async def test_profile_authorization_and_conflict(sqlite_db):
 async def test_area_has_no_effect_on_agent_rules(sqlite_db):
     before = await load_policy("veranda", "finance")
     async with client(console_app()) as owner:
-        result = await owner.put(ROOT + "/veranda?scope=veranda", json=dict(
-            area="work", description="Только справка", rules="", expected_rules="", rev=0))
+        result = await owner.put(ROOT + "/veranda?scope=veranda", json={
+            "area": "work", "description": "Только справка", "rules": "", "expected_rules": "", "rev": 0})
         assert result.status_code == 200
     areas, groups = await projects.project_index()
     assert areas["веранда"] == areas["veranda"] == "work"

@@ -39,14 +39,6 @@ async def project_index() -> tuple[dict[str, str], dict[str, str]]:
     return ({name: profiles.get(key, defaults.get(key, "personal")) for name, key in groups.items()}, groups)
 
 
-async def project_areas() -> dict[str, str]:
-    return (await project_index())[0]
-
-
-async def project_groups() -> dict[str, str]:
-    return (await project_index())[1]
-
-
 async def _catalog() -> dict[str, Group]:
     result = dict(BY_KEY)
     aliases = {name for group in GROUPS for name in group.aliases}
