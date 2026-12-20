@@ -40,11 +40,15 @@ async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | No
     return await s.get(RoomTaskRow, (room, task_id))
 
 
-async def task_events(s: AsyncSession, room: str, task_id: str) -> list[RoomTaskEventRow]:
-    q = (select(RoomTaskEventRow)
-         .where(RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id)
-         .order_by(RoomTaskEventRow.id).limit(EVENTS_LIMIT))
-    return list((await s.execute(q)).scalars().all())
+async def task_events(s: AsyncSession, room: str, task_id: str, *,
+                      recent_story: bool = False) -> list[RoomTaskEventRow]:
+    event = RoomTaskEventRow
+    q = select(event).where(event.room == room, event.task_id == task_id)
+    if recent_story:
+        # The console hides heartbeats. They must not displace a recent proposal or receipt.
+        q = q.where(event.kind != "heartbeat").order_by(event.id.desc()).limit(EVENTS_LIMIT)
+        return list(reversed((await s.execute(q)).scalars().all()))
+    return list((await s.execute(q.order_by(event.id).limit(EVENTS_LIMIT))).scalars().all())
 
 
 async def events_of_tasks(s: AsyncSession, keys: list[tuple[str, str]]) -> list[RoomTaskEventRow]:

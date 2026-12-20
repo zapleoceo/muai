@@ -189,6 +189,7 @@ async def test_receipt_offers_handoff_keeps_vera_lease_and_no_more_posts():
     (row,) = await tasks_in(ROOM)
     assert row.status == "in_progress" and row.lease_holder == "vera"
     assert row.pending_handoff_to == "dot"
+    assert row.estimate_hours is None
     assert any(r["ref"] == "handoff_offered: dot" for r in row.refs)
     assert row.lease_until > utc_naive_now() + timedelta(seconds=dispatcher.LEASE_S)
     assert await dispatch_one() is False

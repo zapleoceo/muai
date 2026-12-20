@@ -51,9 +51,10 @@ export const api = {
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
-  inboxRules: () => request("api/inbox/rules"),
-  saveInboxRules: text => put("api/inbox/rules", {text}),
-  revertInboxRules: () => post("api/inbox/rules/revert", {}),
+  inboxRuleProjects: () => request("api/inbox/rules/projects"),
+  inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
+  saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
+  revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
@@ -76,6 +77,8 @@ export const api = {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
+  handoff: (room, id, to, hours, version) => post(taskPath(room, id) + "/handoff",
+    {to, estimate_hours: hours, expected_fencing_token: version}),
   closeQuestion: (room, id, qid, reason, version) =>
     post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
