@@ -39,6 +39,8 @@ class QueueItem(BaseModel):
     state: str
     state_label: str
     state_since: datetime | None
+    waiting_until: datetime | None = None
+    wait_elapsed: bool = False
     # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
     closed_24h: bool = False
     created_at: datetime | None = None

@@ -144,6 +144,8 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                     "next": item.next_step, "progress": item.progress_text,
                     "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
                     "checkpoint": _iso(checkpoint) if checkpoint else None,
+                    "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
+                    "wait_elapsed": item.wait_elapsed,
                     "handoff": bool(row.pending_handoff_to),
                     "state": item.state, "state_label": item.state_label,
                     "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)

@@ -8,7 +8,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
-from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
+from vera_shared.room.attention import CANCELLED, DONE, LEASE_EXPIRED, NEEDS_OWNER, STALE_PROGRESS, UNASSIGNED, WAITING
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
@@ -52,11 +52,15 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
                     account=row.holder_account, lease_until=row.lease_until) if live else None
+    # У задачи без аренды тоже может быть действующий срок ожидания.
+    until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
+        UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=item.attention.state,
         state_label=item.attention.label_ru, state_since=item.attention.since,
+        waiting_until=until, wait_elapsed=until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
