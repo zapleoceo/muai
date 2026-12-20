@@ -86,13 +86,13 @@ function editorKey(actor) {
   return actor.kind;
 }
 
-export function settingsPanel(actor, flow, connected) {
+export function settingsPanel(actor, flow, connected, rights) {
   const active = !!actor;
   const key = actor && editorKey(actor);
   const show = active && (actor.person || actor.service || actor.profile || actor.hub ||
     actor.kind === "dispatcher" || actor.kind === "financier");
   const panel = h("div", {class:"ag-settings", "data-key":"settings", "data-active":active && actor.kind !== "group",
-    "data-editor":key, hidden:active && !show}, flow, connected);
+    "data-editor":key, hidden:active && !show}, rights, flow, connected);
   if (!active) return panel;
   let found = false;
   for (const child of connected.children) {

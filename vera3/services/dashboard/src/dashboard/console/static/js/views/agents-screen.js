@@ -10,6 +10,7 @@ import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
+import { connectorAccess } from "./agent-connectors.js";
 import { accountView } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
@@ -297,6 +298,7 @@ export function agentsView(root, ctx) {
   };
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
+  const access = connectorAccess(redraw);
   let pendingAgent = ctx.params?.agent;
   let actors;
   function go(params) {
@@ -310,9 +312,7 @@ export function agentsView(root, ctx) {
   let hub;
   const refreshAgents = () => { hub = null; return view.refresh({keepInput:true}); };
   const saved = () => { cached = sniffer = null; return refreshAgents(); };
-  let cached = null;
-  let sniffer = null;
-  let selection = null;
+  let cached = null, sniffer = null, selection = null;
   const choose = (id, force = false) => {
     const previous = root.querySelector(".am-panel [data-selected-editor]");
     if (previous && selection !== id) previous.open = false;
@@ -321,6 +321,7 @@ export function agentsView(root, ctx) {
     revealSettings(root);
   };
   const view = liveView(root, async () => {
+    if (root.querySelector(".ag-access[open]")) void access.refresh();
     const positions = staff.load();
     const team = teamData().catch(() => null);
     if (!hub || Date.now() >= hub.expires) {
@@ -370,7 +371,7 @@ export function agentsView(root, ctx) {
               t.id === (service.id === "session-parser" ? "claude-session" : service.id)) &&
               (!service.project || service.project===actor.role.project));
             const controls = connectedAgents({...data,managed:related,profiles:[]},ctx,refreshAgents,saved,mounted,finance,registry);
-            return staff.panel(actor.role,registry,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group");
+            return staff.panel(actor.role,registry,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group",access);
           }
           const managed = directory.managed.filter(service=>!directory.roles.some(role=>
             role.project === (service.project || "vera") && role.tools.some(t=>
@@ -381,7 +382,7 @@ export function agentsView(root, ctx) {
           }
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
-            ctx,refreshAgents,saved,mounted,finance,registry));
+            ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
         }))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.

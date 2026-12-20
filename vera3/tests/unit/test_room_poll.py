@@ -1,8 +1,10 @@
 """Режим poll слушателя: повторы при обрывах, выход при отказе токена, общий срок, SSE."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import sys
 import threading
 import urllib.error
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import room_mcp_client as client  # noqa: E402
 import room_poll as rp  # noqa: E402
+import room_registration as reg
 
 URL = "https://vera.test/mcp"
 
@@ -40,6 +43,7 @@ def _http(code: int) -> urllib.error.HTTPError:
 def _script(steps: list[Any], clock: Clock, calls: list[dict[str, Any]]):
     def call(_url, _token, name, args, timeout):
         assert name == "room_inbox_wait"
+        assert args["instance"] == "mine"
         assert timeout > args["timeout_s"]
         calls.append(args)
         clock.now += args["timeout_s"] if not steps else 0.5
@@ -54,7 +58,7 @@ def test_returns_first_batch_and_keeps_after_fixed() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [{"messages": [], "timed_out": True},
                         {"messages": [{"id": 7}], "timed_out": False}]
-    code, res = rp.poll(URL, "t", 5, 600, call=_script(steps, clock, calls),
+    code, res = rp.poll(URL, "t", 5, 600, instance="mine", rules_path=Path("unused"), call=_script(steps, clock, calls),
                         sleep=clock.sleep, clock=clock)
     assert code == rp.EXIT_OK and res["messages"] == [{"id": 7}]
     assert [c["after_id"] for c in calls] == [5, 5]
@@ -65,7 +69,7 @@ def test_network_drops_and_overload_are_retried_with_backoff() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [urllib.error.URLError("reset"), ConnectionResetError(), _http(429),
                         _http(502), TimeoutError(), {"messages": [{"id": 1}]}]
-    code, _ = rp.poll(URL, "t", None, 600, call=_script(steps, clock, calls),
+    code, _ = rp.poll(URL, "t", None, 600, instance="mine", rules_path=Path("unused"), call=_script(steps, clock, calls),
                       sleep=clock.sleep, clock=clock)
     assert code == rp.EXIT_OK
     assert clock.sleeps == [1.0, 2.0, 5.0, 10.0, 30.0]
@@ -76,7 +80,7 @@ def test_backoff_resets_after_success() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [ConnectionResetError(), {"messages": []}, ConnectionResetError(),
                         {"messages": [{"id": 2}]}]
-    rp.poll(URL, "t", None, 600, call=_script(steps, clock, calls),
+    rp.poll(URL, "t", None, 600, instance="mine", rules_path=Path("unused"), call=_script(steps, clock, calls),
             sleep=clock.sleep, clock=clock)
     assert clock.sleeps == [1.0, 1.0]
 
@@ -84,14 +88,14 @@ def test_backoff_resets_after_success() -> None:
 @pytest.mark.parametrize("code", [401, 403])
 def test_rejected_token_exits_without_retry(code: int) -> None:
     clock, calls = Clock(), []
-    result = rp.poll(URL, "t", None, 600, call=_script([_http(code)], clock, calls),
+    result = rp.poll(URL, "t", None, 600, instance="mine", rules_path=Path("unused"), call=_script([_http(code)], clock, calls),
                      sleep=clock.sleep, clock=clock)
     assert result == (rp.EXIT_AUTH, None) and len(calls) == 1
 
 
 def test_overall_timeout_caps_each_request() -> None:
     clock, calls = Clock(), []
-    code, _ = rp.poll(URL, "t", None, 100, call=_script([], clock, calls),
+    code, _ = rp.poll(URL, "t", None, 100, instance="mine", rules_path=Path("unused"), call=_script([], clock, calls),
                       sleep=clock.sleep, clock=clock)
     assert code == rp.EXIT_TIMEOUT
     assert [c["timeout_s"] for c in calls] == [80, 20]
@@ -177,3 +181,75 @@ def test_env_file_fills_only_missing_keys(tmp_path, monkeypatch) -> None:
     room_env.load_env(tmp_path / "missing.env")
     with pytest.raises(SystemExit, match="ROOM_MCP_TOKEN"):
         room_env.require("ROOM_MCP_TOKEN")
+
+
+def _rules(version):
+    text = f"Памятка {version}\n"
+    return {"version": version, "text": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def test_register_and_poll_refresh_rules_before_returning_messages(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "Acer_Tests")
+    monkeypatch.setenv("ROOM_EXECUTOR_MODEL", "test-model-1")
+    monkeypatch.setattr(reg.Path, "home", lambda: tmp_path)
+    calls = []
+
+    def wire(url, token, name, args, timeout=None):
+        calls.append((name, args))
+        if name == "room_executor_register":
+            assert args == {"label": "Acer_Tests", "session": "Acer_Tests",
+                            "model": "test-model-1", "resume": None}
+            return {"ok": True, "instance": "mine~handle", "rules": _rules(7)}
+        if name == "room_rules_ack":
+            rules = _rules(args["version"])
+            saved, = tmp_path.rglob("*.md")
+            assert saved.read_bytes() == rules["text"].encode()
+            if os.name != "nt":
+                assert not saved.stat().st_mode & 0o077
+            assert args["sha256"] == rules["sha256"]
+            return {"ok": True, "version": args["version"]}
+        assert args["instance"] == "mine~handle" and args["session"] == "Acer_Tests"
+        if len(calls) == 3:
+            return {"ok": False, "required": "room_rules_ack", "rules": _rules(8)}
+        return {"messages": [{"id": 12}]}
+
+    monkeypatch.setattr(reg, "call_tool", wire)
+    instance, path = reg.register_listener(URL, "t")
+    code, result = rp.poll(URL, "t", 5, 15, instance=instance, rules_path=path, session="Acer_Tests", call=wire)
+    assert code == 0 and result["messages"] == [{"id": 12}]
+    assert [name for name, _ in calls] == ["room_executor_register", "room_rules_ack",
+                                            "room_inbox_wait", "room_rules_ack", "room_inbox_wait"]
+    assert calls[2] == calls[4]
+
+
+@pytest.mark.parametrize("reason", ["bad_hash", "refused", "register"])
+def test_unverified_rules_never_expose_messages_or_loop(tmp_path, reason):
+    calls = []
+    rules = _rules(8)
+    if reason == "bad_hash":
+        rules["text"] += "!"
+    required = "room_executor_register" if reason == "register" else "room_rules_ack"
+
+    def wire(url, token, name, args, timeout):
+        calls.append(name)
+        if name == "room_rules_ack":
+            return {"ok": False, "rules_outdated": True}
+        return {"ok": False, "required": required, "rules": rules, "messages": [{"id": 9}]}
+
+    assert rp.poll(URL, "t", 5, 10, instance="mine", rules_path=tmp_path / "rules.md",
+                   call=wire) == (rp.EXIT_AUTH, None)
+    assert calls == ["room_inbox_wait"] + (["room_rules_ack"] if reason == "refused" else [])
+
+
+def test_post_retry_is_bounded_and_keeps_id(tmp_path):
+    calls = []
+
+    def wire(name, args):
+        calls.append((name, args))
+        if name == "room_rules_ack":
+            return {"ok": True, "version": 7}
+        return {"ok": False, "required": "room_rules_ack", "rules": _rules(7)}
+
+    with pytest.raises(reg.RegistrationError):
+        reg.checked_call(wire, "room_post", {"instance": "s", "message_id": "one"}, tmp_path / "rules.md")
+    assert len(calls) == 3 and calls[0] == calls[2]

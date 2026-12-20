@@ -255,3 +255,7 @@
   .ov .inbox-totals button { padding-inline:2px; }
   .inbox-options .inbox-view-options { grid-template-columns:minmax(0,1fr); }
 }
+
+.iq-reread { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; padding:8px }
+.iq-reread small { flex:1 1 180px; color:var(--muted); overflow-wrap:anywhere }
+.iq-reread button { color:var(--accent); white-space:normal; min-height:36px }

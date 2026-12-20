@@ -42,9 +42,10 @@ from pathlib import Path
 from typing import Any
 
 from room_env import load_env, require
-from room_mcp_client import call_tool
+from room_mcp_client import ToolError, call_tool
 from room_poll import poll
 from room_push_inbox import Inbox
+from room_registration import RegistrationError, checked_call, register_listener
 
 TOLERANCE_S = 300
 MAX_BODY = 262_144
@@ -143,13 +144,17 @@ def wait(port: int, after: int | None, timeout: float) -> int:
 
 
 def room_post(url: str, token: str, body: str, to: str, room: str) -> dict[str, Any]:
-    return call_tool(url, token, "room_post", {
+    instance, path = register_listener(url, token)
+    return checked_call(lambda n, a: call_tool(url, token, n, a), "room_post", {
+        "instance": instance, "session": require("ROOM_EXECUTOR_SESSION"),
         "body": body, "to": to, "room": room,
-        "message_id": f"listener-{uuid.uuid4().hex[:16]}"})
+        "message_id": f"listener-{uuid.uuid4().hex[:16]}"}, path)
 
 
 def run_poll(url: str, token: str, after: int | None, timeout: float, to: str | None) -> int:
-    code, result = poll(url, token, after, timeout, to)
+    instance, path = register_listener(url, token)
+    code, result = poll(url, token, after, timeout, to, instance=instance, rules_path=path,
+                        session=require("ROOM_EXECUTOR_SESSION"))
     if result is not None:
         for message in result["messages"]:
             print(format_message({"payload": {"message": message}}))
@@ -183,9 +188,10 @@ def main() -> None:
     if args.cmd == "serve":
         serve(args.port, inbox)
         return
-    if args.cmd == "wait":
-        sys.exit(wait(args.port, args.after, min(args.timeout, MAX_WAIT_S)))
     url = os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL)
+    if args.cmd == "wait":
+        register_listener(url, require("ROOM_MCP_TOKEN"))
+        sys.exit(wait(args.port, args.after, min(args.timeout, MAX_WAIT_S)))
     if args.cmd == "poll":
         sys.exit(run_poll(url, require("ROOM_MCP_TOKEN"), args.after, args.timeout, args.to))
     result = room_post(url, require("ROOM_MCP_TOKEN"), args.text, args.to, args.room)
@@ -193,4 +199,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ToolError, RegistrationError):
+        sys.exit("Room request refused, check registration")

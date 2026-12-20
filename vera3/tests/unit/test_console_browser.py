@@ -794,8 +794,7 @@ async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, w
     # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
     await switch.get_by_role("button", name="Работа").click()
     await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
-    await summary.locator("details[data-key=history]").evaluate("el => el.open=true")
-    await summary.locator("[data-area-note]").wait_for()
+    assert not await summary.locator("details[data-key=history]").count()
     assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
     await go(page, "office", "tasks")
     board = view(page, "tasks").locator(".board")
@@ -806,7 +805,7 @@ async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, w
     await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
     await switch.get_by_role("button", name="Все").click()
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
-    assert await summary.locator("[data-area-note]").count() == 0
+    assert await summary.get_by_text("Задачи за 24 часа").count() == 0
     assert problems == []
 
 

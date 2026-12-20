@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import (
+    agent_connectors,
     agent_prompts,
     deps,
     live,
@@ -53,6 +54,7 @@ from dashboard.console.task_source import task_source
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+api.include_router(agent_connectors.router)
 api.include_router(projects.router)
 api.include_router(prompt_proposals.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу

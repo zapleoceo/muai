@@ -181,7 +181,7 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         assert (first["status"], first["workspace_access"]) == ("ready", "ok")
         assert client.instance == state.load()
         assert wire.calls == [
-            "room_executor_register", "office_hello", "office_wait", "office_probe_result",
+            "room_executor_register", "room_rules_ack", "office_hello", "office_wait", "office_probe_result",
             "office_access_probe", "office_access_result",
         ]
         old_handle = client.instance

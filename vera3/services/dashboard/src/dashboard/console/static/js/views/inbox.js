@@ -10,7 +10,7 @@ import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
 import { icon, toast } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
-import { preparations, proposalLink, showQuestions } from "./inbox-questions.js";
+import { preparations, proposalLink, rereadQuestions, showQuestions } from "./inbox-questions.js";
 import { recovery } from "./inbox-recovery.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
 
@@ -109,7 +109,7 @@ export function inboxView(root, ctx) {
   const review = h("span", {class:"iq-review"}, "Разобрать");
   const questionCount = h("summary", {}, questionTotal,
     h("span", {class:"iq-overview"}, "Вопросы к вам", questionInfo), review);
-  const pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, questions);
+  const pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, rereadQuestions(), questions);
   pending.ontoggle = () => { review.textContent = pending.open ? "Свернуть" : "Разобрать"; };
   questions.hidden = preparing.hidden = true;
   root.replaceChildren(div("screen", header, notice, pending, preparing, backlog,

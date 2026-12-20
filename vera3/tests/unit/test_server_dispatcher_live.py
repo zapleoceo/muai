@@ -340,3 +340,17 @@ async def test_late_worker_may_only_finish_delegated_work(sqlite_db, monkeypatch
 def _agent_input(text="inbox event"):
     from server_dispatcher.prompt import GOAL
     return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
+
+
+@pytest.mark.asyncio
+async def test_owner_reread_after_archive_window_uses_current_project_rules(sqlite_db):
+    queue = FakeQueue(ok_result())
+    old = item(occurred_at=T0 - timedelta(days=20))
+    decision = await decide(old, ports(queue, Clock(T0)), live=True, project="personal",
+                            renew_budget=True, idem_prefix="owner-reread",
+                            related_example={"current_question": "Что уточнить?", "examples": []})
+    assert decision.reaction == "reply_needed"
+    assert len(queue.calls) == 1
+    assert "Что уточнить?" in str(queue.calls[0][0])
+    ordinary = await decide(old, ports(queue, Clock(T0)), live=True, project="personal", idem_prefix="normal")
+    assert ordinary.decided_by == "rule:archive" and len(queue.calls) == 1

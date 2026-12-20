@@ -49,12 +49,12 @@ def _terms(text):
                             "проекту", "проект", "отнести", "сделать", "поступать", "поступить", "всегда"}}
 
 
-def eligible(event, question, chats):
+def eligible(event, question, chats, *, independent=False):
     meta = event.get("meta") or {}
     return bool(visible(event) and not linked_history(event) and not work(event, chats)
                 and not question.get("answer") and question.get("delivery") != "sending"
                 and not (event.get("receipt") or {}).get("task_id")
-                and source_identity(event["source"], event.get("account") or "", meta))
+                and (independent or source_identity(event["source"], event.get("account") or "", meta)))
 
 
 def matches(left, source, right, candidate):

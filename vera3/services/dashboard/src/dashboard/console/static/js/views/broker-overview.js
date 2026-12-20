@@ -1,3 +1,4 @@
+import {activity} from "./broker-activity.js";
 /** Данные всех проектов. Результаты запросов и попытки у провайдеров считаются отдельно. */
 import {api, box, button, h, number, span, stamp, sub, svg, tabs, tool, usd} from "../kit.js";
 
@@ -7,63 +8,19 @@ const ratio = (n, total) => total ? n*100/total : null;
 const ms = n => n == null ? "—" : number(Math.round(n))+" мс";
 const sum = list => list.reduce((s,n)=>s+n,0);
 const colors = ["var(--accent)","var(--green)","#9865db","#e3a041","#398aa3","#ce679d","var(--muted)"];
-const fmt = (ts, hourly) => hourly ? ts.slice(11,16) : ts.slice(8,10)+"."+ts.slice(5,7);
-let selected = "24h";
+import {chartGroup,plot,spark} from "./broker-plot.js";
+let selected="24h", metric="calls";
 
-function plot(data, name, lines, palette, format) {
-  const hourly = data.bucket === "hour", points = data.series;
-  const totals = points.map((_,i)=>lines[0][i] == null ? null : sum(lines.map(line=>line[i])));
-  const max = Math.max(0,...totals.filter(Number.isFinite));
-  const graph = svg("svg",{viewBox:"0 0 600 96",preserveAspectRatio:"none","aria-hidden":true},
-    svg("path",{d:"M0 4H600M0 49H600M0 94H600",stroke:"var(--line)","stroke-dasharray":"4 4"}));
-  const step = 600/points.length;
-  const current = sub("Пик · "+(totals.every(v=>v==null) ? "—" : format(max)));
-  const marks = points.map((point,i)=>{
-    let y = 94;
-    const mark = svg("g",{},svg("rect",{x:i*step,y:0,width:step,height:96,fill:"transparent"}));
-    lines.forEach((line,index)=>{
-      const height = max ? line[i]*90/max : 0;
-      if (height>0) {
-        y-=height;
-        mark.append(svg("rect",{x:i*step+step*.1,width:step*.8,y,height,rx:2,fill:palette[index]}));
-      }
-    });
-    graph.append(mark);
-    return mark;
-  });
-  let cursor = -1;
-  const caption = i => (hourly ? fmt(points[i].ts,false)+" " : "")+fmt(points[i].ts,hourly)+" UTC · "+format(totals[i]);
-  const show = i => {
-    marks[cursor]?.classList.remove("bm-focus");
-    cursor = Math.max(0,Math.min(i,points.length-1));
-    marks[cursor].classList.add("bm-focus");
-    current.textContent = caption(cursor);
-    wrap.setAttribute("aria-valuenow",cursor);
-    wrap.setAttribute("aria-valuetext",caption(cursor));
-  };
-  const wrap = h("div",{class:"bm-plot",role:"slider",tabIndex:0,"aria-label":name,
-    "aria-valuemin":0,"aria-valuemax":points.length-1,"aria-valuenow":0,"aria-valuetext":caption(0),
-    onfocus:()=>show(Math.max(cursor,0)),
-    onkeydown:e=>{
-      const move={ArrowRight:cursor+1,ArrowUp:cursor+1,ArrowDown:cursor-1,ArrowLeft:cursor-1,Home:0,End:points.length-1};
-      if(Object.hasOwn(move,e.key)){ e.preventDefault(); show(move[e.key]); }
-    },
-    onpointermove:e=>{if (e.pointerType==="mouse") pointAt(e);},onpointerdown:e=>pointAt(e)},graph);
-  function pointAt(e){
-    const bounds=graph.getBoundingClientRect();
-    show(Math.floor((e.clientX-bounds.left)/bounds.width*points.length));
-  }
-  return box("bm-track",wrap,box("row between",sub(fmt(points[0].ts,hourly)),current,sub(fmt(points.at(-1).ts,hourly))));
-}
-
-function traffic(data) {
+function traffic(data,group) {
   const lines = ["requests","errors"].map(key=>data.series.map(p=>p[key]));
   const [requests,errors]=lines.map(sum);
-  const card = (title,value,values,color,format=number) => box("tile bm-card",
-    box("row between wrap",sub(title),h("strong",{},value)),plot(data,title,[values],[color],format));
-  return box("bm-traffic",card("Запросы",number(requests),lines[0],"var(--accent)"),
-    card("Ошибки",number(errors),lines[1],"var(--red)"),
-    card("Доля ошибок",pct(ratio(errors,requests)),lines[0].map((v,i)=>ratio(lines[1][i],v)),"var(--serious)",pct));
+  return box("bm-traffic",
+    box("tile bm-card",box("row between wrap",
+      box("row",sub("Запросы"),h("strong",{class:"bm-volume"},number(requests))),
+      box("row",sub("Ошибки"),h("strong",{class:"bm-failed"},number(errors)))),
+      plot(data,"Запросы и ошибки",[lines[0]],["var(--accent)"],number,group,[],lines[1])),
+    box("tile bm-card",box("row between wrap",sub("Доля ошибок"),h("strong",{},pct(ratio(errors,requests)))),
+      plot(data,"Доля ошибок",[lines[0].map((v,i)=>ratio(lines[1][i],v))],["var(--serious)"],pct,group)));
 }
 
 function attempts(data) {
@@ -80,18 +37,21 @@ function attempts(data) {
     stat("Доля кэша",pct(a.cache_hit),number(a.cache_read)+" из кэша"));
 }
 
-function models(data) {
+function models(data,group) {
   const body=box("bm-model"), options=[["calls","Попытки"],["spend","Расходы"]];
   function draw(key) {
+    metric=key;
     const {names,series} = data.models[key], value = key==="calls" ? number : usd;
     body.replaceChildren(box("row between wrap",h("h3",{},"По моделям"),tabs(options,key,draw)));
     if (!series.length) { body.append(sub(key==="calls" ? "Нет попыток за период" : "Нет списаний за период")); return; }
-    body.append(plot(data,"Использование моделей",series,colors,value),
+    const labels=series.map(line=>h("b",{},value(sum(line))));
+    const samples={...data,series:data.models.buckets?.map(ts=>({ts})) ?? data.series};
+    body.append(plot(samples,"Использование моделей",series,colors,value,group,labels),
       box("bm-legend",...names.map((label,i)=>box("row between",box("bm-key",
         svg("svg",{width:10,height:10,"aria-hidden":true},svg("circle",{cx:5,cy:5,r:5,fill:colors[i]})),
-        span(label==="other"?"Остальные":label)),h("b",{},value(sum(series[i])))))));
+        span(label==="other"?"Остальные":label)),spark(series[i],colors[i]),labels[i]))));
   }
-  draw("calls");
+  draw(metric);
   return box("tile",body);
 }
 
@@ -117,7 +77,7 @@ function operations(ctx,data) {
     button("К проектам",()=>ctx.open("broker","broker-admin"),"text")),
     ...data.projects.map(p=>box("bm-line",box("bm-name",h("b",{},p.name),sub(number(p.calls)+" попыток")),h("b",{},usd(p.spend)))),
     !data.projects.length && sub("Нет попыток по проектам"));
-  return box("bm-columns",box("stack",models(data),projects),box("stack",queue,health));
+  return box("bm-columns",box("stack",projects),box("stack",queue,health));
 }
 
 function journal(ctx,filters) {
@@ -127,20 +87,26 @@ function journal(ctx,filters) {
 export function brokerOverview(ctx) {
   const body=box("bm-body"), picker=box("row"), time=sub("");
   let epoch=0;
-  async function load() {
+  const expanded={};
+  async function load(quiet=false) {
+    const auto=quiet===true;
     const version=++epoch, period=selected;
-    time.textContent="Обновление…";
+    if(!auto) time.textContent="Обновление…";
     body.setAttribute("aria-busy","true");
     try {
       const data=await api("studio/broker/overview?period="+period);
       if (version!==epoch) return;
       if (!data?.series?.length || data.period!==period || data.series.some(p=>
           !Number.isInteger(p.requests)||!Number.isInteger(p.errors)||p.errors<0||p.errors>p.requests)) throw Error();
-      body.replaceChildren(traffic(data),sub("Ошибка — итоговый сбой запроса. Доля от всех запросов за интервал. Время UTC, крайние интервалы неполные."),
-        box("row between wrap",h("h2",{},"Попытки у провайдеров"),sub("Включая повторы")), attempts(data), operations(ctx,data));
+      if(auto && body.contains(document.activeElement)) return;
+      const group=chartGroup();
+      const micro=activity(data,group,expanded);
+      body.replaceChildren(traffic(data,group),sub("Ошибка — итоговый сбой запроса. Доля от всех запросов за интервал. Время UTC, крайние интервалы неполные."),
+        ...(micro?[micro]:[]),box("row between wrap",h("h2",{},"Попытки у провайдеров"),sub("Включая повторы")), box("bm-columns",models(data,group),attempts(data)), operations(ctx,data));
       time.textContent="Все проекты · обновлено "+stamp(data.end);
     } catch {
       if(version!==epoch) return;
+      if(auto){time.textContent="Данные устарели · повтор через минуту";return;}
       time.textContent="";
       body.replaceChildren(box("row between wrap",sub("Мониторинг Брокера временно недоступен."),
         button("Повторить",load,"plain")));
@@ -155,5 +121,10 @@ export function brokerOverview(ctx) {
   const ready=load();
   const node=box("pad br bm",box("row between wrap",box("bm-name",h("h1",{},"Обзор Брокера"),time),picker),
     box("row between wrap bm-caption",h("h2",{class:"bm-subhead"},"Запросы клиентов"),button("Журнал ошибок",()=>journal(ctx,{status:"failed"}),"text","jobs")),body);
+  const timer=setInterval(()=>{
+    if(!node.isConnected) return clearInterval(timer);
+    if(!document.hidden && node.getClientRects().length && !body.hasAttribute("aria-busy") &&
+      !body.contains(document.activeElement) && !node.querySelector(".bm-plot:hover,.bm-micro:hover")) void load(true);
+  },60000);
   return {node,ready};
 }

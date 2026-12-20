@@ -58,11 +58,13 @@ export function brokerQueues(root, ctx) {
     status.textContent = text;
     status.classList.toggle("bq-error", error);
   }
-  async function run(label, fn) {
+  async function run(label, fn, origin) {
     if (busy) return;
     busy = true;
     say(label);
-    try { await fn(); } catch (err) { say(err.message, true); } finally { busy = false; }
+    try { await fn(); } catch (err) {
+      if (!origin || detail.contains(origin)) say(err.message, true);
+    } finally { busy = false; }
   }
   function renderList() {
     if (fixed) return;
@@ -106,6 +108,7 @@ export function brokerQueues(root, ctx) {
     });
   }
   async function select(name) {
+    say("");
     current = queues.find(q => q.name === name) || null;
     renderList();
     await loadStats(current);
@@ -119,9 +122,10 @@ export function brokerQueues(root, ctx) {
     stats = result;
     detail.querySelector(".bq-stats")?.replaceWith(statsBlock());
   }
-  function apply(updated, text) {
+  function apply(updated, text, origin) {
     queues = queues.some(q => q.name === updated.name)
       ? queues.map(q => q.name === updated.name ? updated : q) : [...queues, updated];
+    if (!detail.contains(origin)) return renderList();
     current = updated;
     renderList();
     void loadStats(updated);
@@ -164,7 +168,7 @@ export function brokerQueues(root, ctx) {
     };
     const videoDraft = {
       steps: sourceIsVideo && initialSteps.length ? initialSteps :
-        [{ provider: "gemini", tier: "paid", timeout_ms: VIDEO_TIMEOUT_MS }],
+        [{ provider: "", tier: "paid", timeout_ms: VIDEO_TIMEOUT_MS }],
       deadline: (sourceIsVideo ? source.deadline_ms : VIDEO_TIMEOUT_MS) / 1000,
       kind: "request_type",
     };
@@ -193,7 +197,16 @@ export function brokerQueues(root, ctx) {
     const timeouts = box("bq-timeouts");
     const manualSteps = box("bq-manual-steps");
     const add = button("Добавить шаг", () => {
-      draft.steps.push({ provider: "", timeout_ms: 8000 });
+      if (draft === videoDraft) {
+        const used = draft.steps.reduce((sum,s)=>sum + s.timeout_ms, 0);
+        const timeout = Math.min(VIDEO_TIMEOUT_MS, 3600000 - used);
+        if (!(timeout >= 200)) return say("Уменьшите таймауты в параметрах. Общий предел — 3600 с.", true);
+        draft.steps.push({provider:"", tier:"paid", timeout_ms:timeout});
+        if (deadline.valueAsNumber * 1000 < used + timeout) {
+          deadline.value = (used + timeout) / 1000;
+          say("Дедлайн увеличен до " + deadline.value + " с по сумме таймаутов.");
+        }
+      } else draft.steps.push({ provider: "", timeout_ms: 8000 });
       drawSteps();
     }, "bq-add", "plus");
     const concurrencyField = h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно."));
@@ -215,7 +228,7 @@ export function brokerQueues(root, ctx) {
     function drawSteps() {
       const { steps } = draft;
       const video = draft === videoDraft;
-      add.disabled = video || steps.length >= (system ? 20 : 6);
+      add.disabled = steps.length >= (system ? 20 : 6);
       const manualRows = [];
       rows.replaceChildren(...steps.map((s, i) => {
         const pick = stepModelSelect(cap.value, s, i, model => {
@@ -230,7 +243,11 @@ export function brokerQueues(root, ctx) {
             updateFollow();
           }
         });
-        if (video) return box("bq-edit-step bq-edit-video", pick.control);
+        const row = box("bq-edit-step", stepHandle(i, rows, move),
+          pick.control, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
+            "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); } },
+          icon("close", 16)), pick.note);
+        if (video) return row;
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
           onchange: event => {
             if (event.target.checked) s.follow_latest = true;
@@ -258,10 +275,7 @@ export function brokerQueues(root, ctx) {
           "aria-label": "ID модели", oninput: applyManual });
         manualRows.push(box("bq-manual-step", h("b", {}, "Шаг " + (i + 1)),
           box("bq-fields", h("label", {}, "Поставщик", provider), h("label", {}, "ID модели", modelId)), follow));
-        return box("bq-edit-step", stepHandle(i, rows, move),
-          pick.control, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
-            "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); } },
-          icon("close", 16)));
+        return row;
       }));
       manualSteps.replaceChildren(...manualRows);
       timeouts.replaceChildren(...steps.map((s, i) => h("label", {}, "Шаг " + (i + 1),
@@ -276,10 +290,10 @@ export function brokerQueues(root, ctx) {
       deadline.step = video ? "any" : "1";
       deadline.max = video ? "3600" : "";
       deadline.required = video;
-      deadlineHelp.textContent = video ? "Время первоначальной попытки." : "Максимальное время всей цепочки.";
-      [add, concurrencyField, budgetField, formatField, policyField, manual].forEach(field => { field.hidden = video; });
+      deadlineHelp.textContent = "Максимальное время всей цепочки.";
+      [concurrencyField, budgetField, formatField, policyField, manual].forEach(field => { field.hidden = video; });
       stepHelp.textContent = video
-        ? "Таймаут охватывает запуск и получение клипа. Действуют бюджет проекта и лимиты платного ключа."
+        ? "Брокер выбирает подходящий шаг до платной отправки. После отправки на другую модель не переключается."
         : "Таймаут задаёт максимальное время отдельного шага, прежде чем цепочка перейдёт к следующему.";
       if (nameInput) {
         nameInput.placeholder = video ? "video.generate" : "agent.triage";
@@ -288,6 +302,7 @@ export function brokerQueues(root, ctx) {
       drawSteps();
     }
     cap.onchange = () => {
+      say("");
       draft.deadline = deadline.value;
       if (kindSelect) draft.kind = kindSelect.value;
       draft = cap.value === "video" ? videoDraft : otherDraft;
@@ -304,9 +319,12 @@ export function brokerQueues(root, ctx) {
       if (!existing && queues.some(chain => chain.name === target)) return say("Цепочка с таким именем уже есть.", true);
       const { steps } = draft;
       const video = draft === videoDraft;
-      if (video && !steps[0].model) return say("Выберите модель Gemini для генерации видео.", true);
+      if (video && steps.some(s=>!s.model)) return say("Выберите видеомодель для каждого шага.", true);
+      if (video && new Set(steps.map(s=>s.model)).size !== steps.length)
+        return say("Выберите разные видеомодели для каждого шага.", true);
       const deadlineMs = Math.round(Number(deadline.value) * 1000);
-      if (video && steps[0].timeout_ms > deadlineMs) return say("Таймаут шага должен укладываться в дедлайн.", true);
+      if (video && steps.reduce((sum,s)=>sum+s.timeout_ms,0) > deadlineMs)
+        return say("Сумма таймаутов шагов должна укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
       const body = {
         expected_current: queue?.active_version ?? null,
@@ -326,9 +344,9 @@ export function brokerQueues(root, ctx) {
       try {
         await run("Проверяем и сохраняем цепочку…", async () => {
           const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
-          apply(saved, "Цепочка сохранена и включена");
+          apply(saved, "Цепочка сохранена и включена", saveButton);
           ctx?.onQueueSaved?.(saved);
-        });
+        }, saveButton);
       } finally {
         saveButton.disabled = false;
       }
@@ -350,6 +368,7 @@ export function brokerQueues(root, ctx) {
       saveButton);
   }
   function newQueue() {
+    say("");
     current = null;
     renderList();
     detail.replaceChildren(stepsForm());

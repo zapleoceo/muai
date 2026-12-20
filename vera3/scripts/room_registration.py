@@ -1,0 +1,79 @@
+"""Private Room registration for listener sessions and the Office executor."""
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from executor_state import StateFile
+from room_env import require
+from room_mcp_client import ToolError, call_tool
+
+Call = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+
+class RegistrationError(RuntimeError):
+    """Do not retry protected calls on a failed registration."""
+
+
+def save_and_ack(call: Call, instance: str, rules: Any, path: Path) -> None:
+    if not isinstance(rules, dict) or not isinstance(rules.get("text"), str):
+        raise RegistrationError("missing rules")
+    data = rules["text"].encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    version = rules.get("version")
+    if not data or type(version) is not int or version < 1 or digest != rules.get("sha256"):
+        raise RegistrationError("invalid rules")
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise RegistrationError("saved rules changed")
+    ack = call("room_rules_ack", {"instance": instance, "version": version, "sha256": digest})
+    if ack.get("ok") is not True or ack.get("version") != version:
+        raise RegistrationError("rules not acknowledged")
+
+
+def checked_call(call: Call, name: str, args: dict[str, Any], path: Path) -> dict[str, Any]:
+    result = call(name, args)
+    if result.get("ok") is False and result.get("required") == "room_rules_ack":
+        save_and_ack(call, args["instance"], result.get("rules"), path)
+        result = call(name, args)
+    if result.get("required") or result.get("ok") is False:
+        raise RegistrationError("Room request refused, check registration")
+    return result
+
+
+def register_listener(url: str, token: str, session: str | None = None) -> tuple[str, Path]:
+    session = session or require("ROOM_EXECUTOR_SESSION")
+    model = require("ROOM_EXECUTOR_MODEL")
+    key = hashlib.sha256(f"{url}\n{session}".encode()).hexdigest()
+    root = Path.home() / ".vera" / "room-sessions"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root / f"{key}.md"
+
+    def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return call_tool(url, token, name, args)
+
+    with StateFile(root / f"{key}.json") as state:
+        args = {"model": model, "label": session, "session": session}
+        resume = state.load()
+        try:
+            result = call("room_executor_register", {**args, "resume": resume})
+        except ToolError as exc:
+            if not resume or "stale_instance" not in str(exc):
+                raise
+            result = call("room_executor_register", args)
+        if result.get("ok") is not True or not result.get("instance"):
+            raise RegistrationError("registration failed")
+        instance = result["instance"]
+        state.save(instance)
+        save_and_ack(call, instance, result.get("rules"), path)
+        return instance, path

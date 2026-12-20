@@ -126,7 +126,9 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         if not policy.allowed or policy.project != project or policy.agent != "dispatcher":
             return done("needs_owner", "rule:unknown_project")
         trace.add("policy", "ok", project)
-    if hit := by_rule(item, ports.clock()):
+    hit = by_rule(item, ports.clock())
+    # An explicit owner reread includes older open questions. Age alone is not a verdict.
+    if hit and not (hit.rule == "archive" and related_example and "examples" in related_example):
         trace.add("rule", "ok", hit.rule)
         return done(hit.reaction, f"rule:{hit.rule}")
     trace.add("rule", "skip")

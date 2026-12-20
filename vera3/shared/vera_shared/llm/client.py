@@ -142,6 +142,7 @@ async def chat_async(
     interactive: bool = False,
     redact_input: bool = True,
     queue: str | None = None,
+    no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
     connection open — a slow provider delays the poll loop, not the caller.
@@ -167,6 +168,7 @@ async def chat_async(
             free_only=free_only,
             interactive=interactive,
             queue=queue,
+            **({"no_shell": True} if no_shell else {}),
         )
     except BrokerJobPending as e:
         # Не авария пула — брокер работает, просто медленно. Circuit не

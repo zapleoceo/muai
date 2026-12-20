@@ -1,4 +1,4 @@
-"""Owner-enabled jobs only. A unique ticket reserves one model call and one daily slot."""
+"""Owner-enabled jobs only. A ticket reserves one daily job, including its optional source lookup."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared.hub.connector_reads import read_context
 from vera_shared.inbox.policy import load_policy
 
 from dashboard.console import studio_broker
@@ -94,6 +95,13 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
         return {"job_id": record["job_id"]}
     try:
         model = await studio_broker.resolve_model(agent["model"])
+        # Department decisions carry untrusted event data and can trigger actions.
+        # Only ordinary Studio jobs expose their original instruction to the isolated selector.
+        if before_submit is None:
+            observation = await read_context("persona:" + key, prompt, model=model["id"], capability=model["chat"])
+            if observation.text:
+                prompt += observation.context()
+                agent = {**agent, "connector_read": True}
         context, source = await _context(policy, previous)
         if context:
             prompt += "\n\nДанные для анализа (JSON)\n" + json.dumps(context, ensure_ascii=False, default=str)

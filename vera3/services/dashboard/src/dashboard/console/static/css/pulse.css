@@ -38,10 +38,9 @@
   border-radius:var(--radius-widget); padding:var(--space-3); min-width:0; }
 .desktop .desk-kanban { grid-row:3; grid-column:1/-1; }
 .desktop .desk-actions { grid-column:2; grid-row:4; overflow:hidden; container-type:inline-size; }
-.desktop .desk-actions .lead { margin-bottom:12px; }
-.desktop .desk-actions .lead h2 { margin-bottom:10px; }
+.desktop .desk-actions .lead:only-child { margin:0; }
+.desktop .desk-actions .lead:only-child h2 { margin:0; }
 .desktop .desk-actions .asks { max-height:340px; overflow:auto; scrollbar-width:thin; }
-.desktop .desk-actions details { margin-top:9px; }
 .desktop .now { grid-row:4; grid-column:1; }
 .desktop .now { border-radius:var(--radius-widget); }
 .desktop .desk-timeline { max-height:365px; }
