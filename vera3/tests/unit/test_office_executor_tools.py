@@ -89,7 +89,8 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
 
     policy = office_rules.INBOX_POLICY
     rules = office_rules.snapshot()
-    assert rules["version"] >= 4
+    assert rules["version"] >= 5
+    assert "owner_result" in rules["text"] and "доказательства оставь в note" in rules["text"]
     assert f"Версия {rules['version']}." in rules["text"]
     assert ROOM_INSTRUCTIONS.startswith(policy)
     assert rules["text"].count(policy) == 1
