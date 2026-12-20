@@ -162,7 +162,7 @@ async def test_people_graph_card_and_merge_preview(served, chromium):
     await dialog.get_by_text("Останется главной").wait_for()
     await dialog.get_by_role("button", name="Объединить", exact=True).click()
     await dialog.get_by_text("Карточки объединены").wait_for()
-    await dialog.get_by_role("button", name="Вернуть").click()
+    await dialog.get_by_role("button", name="Вернуть", exact=True).click()
     await page.wait_for_function("() => document.querySelector('#toast')?.textContent === 'Возвращено'")
     assert problems == []
 

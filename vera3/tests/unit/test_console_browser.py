@@ -728,7 +728,8 @@ async def test_kanban_all_tasks_and_sla_without_filters(served, chromium, width)
     await board.locator("[data-task='T-work']").wait_for()
     await board.locator("[data-task='T-held']").wait_for()
     assert not await view(page, "tasks").get_by_role("group", name="Область").count()
-    assert not await view(page, "tasks").get_by_label("Проект", exact=True).count()
+    for label in ("Тип", "Проект"):
+        assert await view(page, "tasks").get_by_label(label, exact=True).input_value() == ""
     assert not await window(page, "office").locator("[data-tab='sla']:visible").count()
     await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).wait_for()
     await page.reload()

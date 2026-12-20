@@ -46,6 +46,7 @@ async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):
     broker = AsyncMock(return_value=(json.dumps(dict.fromkeys(office_pm.FIELDS, "Check it")), {}))
     monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
     row = {"project": "vera", "title": "test", "goal": "check", "event_id": 51, "trusted": False}
+    row.update(broker_context=[], broker_job=None, broker_key="test-pm", prompt_version="v1")
     await office_pm._prepare(row, "pm-policy")
     system, data = _context(broker, "pm")
     assert "pm-policy" in system and "внешние действия запрещены" in system
