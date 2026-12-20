@@ -31,6 +31,7 @@ STUCK = "stuck"
 # Порядок и подписи групп на дашборде; «stuck» первой, остальное — то, что в неё не входит.
 GROUPS: tuple[tuple[str, str], ...] = (
     (STUCK, "застряли"), ("fresh", "в работе, свежие"), ("owner", "ждут владельца"),
+    ("progress", "проверить прогресс"),
     ("until", "ждут срока"), ("card", "ждут другую карточку"), ("paused", "на паузе"),
     ("blocked", "заблокированы"), ("handoff", "ждут приёма"), ("answered", "ответ получен"))
 _CANDIDATES = {UNASSIGNED, IN_PROGRESS, STALE_PROGRESS, LEASE_EXPIRED}
@@ -69,7 +70,10 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
     if att.state not in _CANDIDATES:
         return "fresh"
     last = _last_event(item)
-    return STUCK if last is not None and now - last >= STUCK_AFTER else "fresh"
+    if last is None or now - last < STUCK_AFTER:
+        return "fresh"
+    # Живую аренду проверяет сторож. На столе отделяем её от задач без исполнителя.
+    return "progress" if att.state in (IN_PROGRESS, STALE_PROGRESS) else STUCK
 
 
 def assign(items: list[TaskItem], now: datetime) -> list[tuple[TaskItem, str]]:

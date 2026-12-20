@@ -37,7 +37,7 @@ function ask({ card, q }, reload) {
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
-const NOT_STUCK = ["owner", "until", "card", "paused", "blocked", "handoff"];
+const NOT_STUCK = ["owner", "until", "card", "paused", "blocked", "handoff", "progress"];
 
 /** Всё, что не вошло в «Застряли», названо своим именем: «ждут срока 2 · ждут другую карточку 1». */
 function waitingNote({ groups }) {
@@ -59,7 +59,7 @@ function board(groups, closed, open, area, stuck) {
     return h("section", { class: "lane", "data-key": group, "data-lane": group },
       h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
         h("span", {}, title), h("b", {}, unknown ? "—" : String(total))),
-      waiting && h("small", { class: "lane-note", title: "Эти карточки не застряли: у каждой есть причина ждать" }, waiting),
+      waiting && h("small", { class: "lane-note", title: "Другие задачи по состояниям" }, waiting),
       ...cards.slice(0, 2).map(item => {
         const owner = item.holder ? actorName(item.holder) : item.responsible;
         return h("button", { class: "ticket", type: "button", title: item.title,

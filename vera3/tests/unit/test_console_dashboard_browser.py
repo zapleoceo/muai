@@ -48,14 +48,17 @@ async def seed_limits(monkeypatch) -> None:
 
 
 async def seed_cards(sqlite_db) -> None:
-    for name, title in (("T-silent", "Молчит три часа"), ("T-waiting", "Ждёт срока")):
+    for name, title in (("T-silent", "Молчит три часа"), ("T-waiting", "Ждёт срока"),
+                        ("T-active", "С живой арендой")):
         await tasks.claim(room="main", task_id=name, agent="codex", lease_seconds=36000,
                           session="s-2", title=title)
     now = utc_naive_now()
     async with sqlite_db() as db:
-        for name, until in (("T-silent", None), ("T-waiting", now + timedelta(hours=5))):
+        for name, until in (("T-silent", None), ("T-active", None), ("T-waiting", now + timedelta(hours=5))):
             card = await db.get(RoomTaskRow, ("main", name))
             card.last_progress_at, card.waiting_until = now - timedelta(hours=3), until
+            if name == "T-silent":
+                card.lease_until = now - timedelta(hours=2)
         await db.commit()
 
 
@@ -82,14 +85,16 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     lane = summary.locator("[data-lane=stuck]")
     await lane.locator("[data-key='[\"main\",\"T-silent\"]']").wait_for()
     assert await lane.locator(".lane-head b").inner_text() == "1"
+    assert "проверить прогресс 1" in await lane.locator(".lane-note").inner_text()
     assert await lane.locator("[data-key='[\"main\",\"T-waiting\"]']").count() == 0
     assert "ждут срока 1" in await lane.locator(".lane-note").inner_text()
     assert problems == []
 
 
-async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite_db):
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite_db, width):
     await seed_cards(sqlite_db)
-    page, problems = await open_console(chromium, served, 1280)
+    page, problems = await open_console(chromium, served, width)
     summary = view(page, "summary")
     await summary.locator("[data-lane=stuck] .ticket").first.wait_for()
     await page.wait_for_timeout(300)
@@ -106,7 +111,7 @@ async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite
         button.click();
         setTimeout(() => done(-1), 3000);
     })""")
-    assert elapsed <= FILTER_BUDGET_MS
+    assert 0 <= elapsed <= FILTER_BUDGET_MS
     assert problems == []
 
 
