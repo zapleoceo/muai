@@ -3,6 +3,8 @@
  * поэтому набранный текст не теряется при переключении. Разделы Брокера, Веры и Агентов
  * рисуются заново модулями Vera Studio (`static/js/views/`). Ключ раздела уникален на всё
  * приложение: он же адрес в `#hash` (`#tasks`, `#settings`, `#hub`). */
+import { snifferRoute } from "./sniffer-route.js";
+
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
 // изменения и переходы адресуются тому же экземпляру представления.
 const sheets = new Map();
@@ -170,11 +172,8 @@ export function parseRoute(key) {
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
-  const sniffer = /^sniffer:(database|session|(request|user):([1-9][0-9]{0,18}))$/.exec(key);
-  if (sniffer && (!sniffer[3] || BigInt(sniffer[3]) <= 9223372036854775807n)) {
-    return { app: "vera", section: "sniffer", params: { routeKey: key, page: sniffer[2] ?? sniffer[1], id: sniffer[3] } };
-  }
-  if (key === "sniffer") return { app: "vera", section: "sniffer", params: { routeKey: key, page: "overview" } };
+  const sniffer = snifferRoute(key);
+  if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

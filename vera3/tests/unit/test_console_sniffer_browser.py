@@ -77,3 +77,54 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     assert "01234" not in page.url and FLOW not in page.url
     assert errors == []
     await context.close()
+
+
+async def test_sniffer_login_stores_only_valid_bookmarks(served, chromium):
+    context = await chromium.new_context()
+    try:
+        page = await context.new_page()
+        expected = ("#sniffer", "#sniffer:database", "#sniffer:session",
+                    "#sniffer:request:41", "#sniffer:user:9223372036854775807")
+        rejected = ("#sniffer:request:0", "#sniffer:user:9223372036854775808",
+                    "#sniffer:request:1?next=https://example.invalid", "#sniffer:unknown")
+        for fragment in expected + rejected:
+            await page.goto(f"{served}/console/{fragment}")
+            await page.evaluate("document.querySelector('a[href=login]').addEventListener('click', e => e.preventDefault())")
+            await page.get_by_text("Войти через Telegram").click()
+            assert await page.evaluate("sessionStorage.getItem('office.returnCard')") == (
+                fragment if fragment in expected else None
+            )
+
+        await page.goto(f"{served}/console/#sniffer:request:41")
+        await page.evaluate("document.querySelector('a[href=login]').addEventListener('click', e => e.preventDefault())")
+        await page.get_by_text("Войти через Telegram").click()
+        await context.add_cookies([{"name": session.NONCE_COOKIE, "value": "sniffer-test", "url": served}])
+        code = session.issue_code(session.state_of("sniffer-test"))
+        await page.route(re.compile(r"/console/api/sniffer/chain$"), lambda route: route.fulfill(json={"status": "missing"}))
+        await page.route(re.compile(r"/console/api/sniffer/requests/41$"), lambda route: route.fulfill(
+            json={"item": {"row": ROW, "user": USER, "calls": [], "dialog": []}},
+        ))
+        await page.goto(f"{served}/console/auth/callback#code={code}")
+        await page.get_by_role("heading", name="Запрос №41").wait_for()
+        assert page.url.endswith("#sniffer:request:41")
+        assert await page.evaluate("sessionStorage.getItem('office.returnCard')") is None
+    finally:
+        await context.close()
+
+
+async def test_sniffer_bookmark_restored_when_widget_lands_at_root(served, chromium):
+    context = await chromium.new_context()
+    try:
+        page = await context.new_page()
+        await page.goto(f"{served}/console/#sniffer:database")
+        await page.evaluate("document.querySelector('a[href=login]').addEventListener('click', e => e.preventDefault())")
+        await page.get_by_text("Войти через Telegram").click()
+        await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+        await page.route(re.compile(r"/console/api/sniffer/chain$"), lambda route: route.fulfill(json={"status": "missing"}))
+        await page.route(re.compile(r"/console/api/sniffer/inventory$"), lambda route: route.fulfill(json={}))
+        await page.goto(f"{served}/console/")
+        await page.get_by_role("heading", name="Чаты реестра").wait_for()
+        assert page.url.endswith("#sniffer:database")
+        assert await page.evaluate("sessionStorage.getItem('office.returnCard')") is None
+    finally:
+        await context.close()
