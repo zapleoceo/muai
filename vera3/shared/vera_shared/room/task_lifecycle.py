@@ -168,7 +168,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             if flip:
                 await record_event(s, room=room, task_id=task_id, kind=flip, agent=agent,
                                    session=row.holder_session, account=row.holder_account,
-                                   fencing_token=fencing_token, data={"status": status})
+                                   fencing_token=fencing_token, text=note if flip == "blocked" else None,
+                                   data={"status": status})
         else:
             kind = "heartbeat"
         data: dict[str, Any] | None = {"status": status} if status is not None else None
