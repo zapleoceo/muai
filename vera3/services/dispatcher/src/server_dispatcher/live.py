@@ -23,6 +23,7 @@ POLL_S = 1
 PULSE_INTERVAL = timedelta(seconds=10)
 LEASE_RENEW_S = 4
 TARGET_S = SLA_MS / 1000
+OWNER_PAUSED = "owner_paused"
 
 
 class LiveLeaseLost(RuntimeError):
@@ -73,13 +74,15 @@ def _route(decision: Decision) -> Row:
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
                  room_status: str | None, error: str | None) -> None:
+    paused = error == OWNER_PAUSED
     await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, {
-        "mode": "live", "queue": ports.queue.queue, "status": "error" if error else "ok",
+        "mode": "live", "queue": ports.queue.queue, "status": "paused" if paused else "error" if error else "ok",
+        "control_version": live_dispatcher.CONTROL_VERSION,
         "host": os.getenv("DISPATCHER_HOST", "Vera 3 / vera3-dispatcher"), "target_s": TARGET_S,
         "checked_at": utc_naive_now().isoformat(),
         "last_result_at": last_result.isoformat() if last_result else None,
         "last_item_id": last_item_id, "room_status": room_status,
-        "error": error,
+        "error": None if paused else error,
     })
 
 
@@ -119,6 +122,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     room_status: str | None = None
     previous_fault: str | None = None
     checked_at: datetime | None = None
+    control_change: str | None = None
     route_fault: str | None = None
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
@@ -138,14 +142,20 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
             if stop.is_set():
                 break
             try:
+                control = await live_dispatcher.read_control()
+                if control.get("changed_at") != control_change:
+                    control_change = control.get("changed_at")
+                    checked_at, last_pulse = None, None
                 cfg = await studio.find("inbox", "config")
                 if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch"):
                     route_fault, checked_at = "queue_disabled", None
+                elif control.get("mode") == "paused":
+                    route_fault, checked_at = OWNER_PAUSED, None
                 elif fault is None and (checked_at is None or utc_naive_now() - checked_at >= PULSE_INTERVAL):
                     route_fault = await ports.queue.readiness_error()
                     checked_at = utc_naive_now()
 
-                if route_fault:
+                if route_fault and route_fault != OWNER_PAUSED:
                     for job in processing:
                         job.cancel()
                     await asyncio.gather(*processing, return_exceptions=True)
@@ -164,7 +174,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
                     await _pulse(ports, last_result, last_item_id, room_status, fault)
                     last_pulse, previous_fault = now, fault
-                    if not fault:
+                    if fault in (None, OWNER_PAUSED):
                         await asyncio.to_thread(heartbeat.touch)
             except Exception as exc:
                 log.warning("live dispatcher unavailable: %s", type(exc).__name__)
