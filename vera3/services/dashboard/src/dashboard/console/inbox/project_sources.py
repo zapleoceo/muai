@@ -9,7 +9,7 @@ from vera_shared.ingest.envelope import message_body
 from vera_shared.projects.source_identity import is_sepay_sender
 
 from dashboard.console.inbox import markers, payments
-from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox.policy import Row, veranda_mail
 
 _TRANSACTION_LINK = re.compile(r"https://my\.sepay\.vn/transactions/details/[0-9]+")
 _RECEIPT_FIELD = re.compile(r"^-\s*[^:：\n]{1,40}[:：]")
@@ -32,7 +32,7 @@ def _plain(line: str) -> str:
 
 def known_inbox_project(row: Row) -> str | None:
     project = inbox_project_key(row.get("project"))
-    if project != "itstep" and is_sepay_sender(row.get("source"), row.get("meta")):
+    if project != "itstep" and (veranda_mail(row) or is_sepay_sender(row.get("source"), row.get("meta"))):
         return "veranda"
     return project
 

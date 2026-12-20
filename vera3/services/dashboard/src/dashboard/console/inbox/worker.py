@@ -11,8 +11,22 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, markers, repo, selection
-from dashboard.console.inbox.policy import Row, visible, work
+from dashboard.console.inbox import (
+    ci,
+    context,
+    dispatch,
+    markers,
+    repo,
+    security,
+    selection,
+)
+from dashboard.console.inbox.policy import (
+    VERANDA_REASON,
+    Row,
+    veranda_mail,
+    visible,
+    work,
+)
 from dashboard.console.inbox.project_sources import (
     is_veranda_sepay,
     known_inbox_project,
@@ -59,7 +73,11 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
     waiting = 0
     for row in personal:
         ident = row["id"]
-        if ident in linked:
+        if veranda_mail(row):
+            facts: Row = {"project": "veranda", "project_rule": "veranda_mail", "save": True, "reaction": "memory"}
+            await security.annotate(row, facts, budget=security.HINT_SECONDS)
+            await dispatch.save_decision(ident, "memory", VERANDA_REASON, **facts)
+        elif ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
         elif markers.own_service_notice(row):
             await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice")

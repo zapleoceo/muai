@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 from aiogram import Bot
-from vera_shared.db import react_feed, react_log, react_rules
+from vera_shared.db import react_context, react_feed, react_log, react_rules
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
 from vera_shared.telegram_react import settings, urgent
@@ -50,6 +50,12 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
             return None
         if match(await react_rules.enabled_rules(), item) != rule:
             return None
+        if not urgent.directed_urgency(item.text):
+            history = await react_context.chat_lines(item.chat_id, event.id, urgent.CONTEXT_LINES,
+                                                     after=timedelta(0))
+            if urgent.dialog_reply(history, event.id).question:
+                await react_feed.claim(event, rule.id, rule.action, react_feed.CONTEXT_PENDING)
+            return None
     if rule.action == "digest":
         return react_feed.QUEUED if await react_feed.claim(
             event, rule.id, rule.action, react_feed.QUEUED) else None
@@ -70,6 +76,35 @@ async def _react(bot: Bot, owner_id: int, event: EventRow, rules: list[Rule],
     return outcome
 
 
+async def _finish_context(bot: Bot, owner_id: int) -> list[str]:
+    sent = []
+    for event, rule_id in await react_feed.urgent_due(utc_naive_now() - urgent.BURST, BATCH):
+        item = incoming_from_event(event)
+        rule = match(await react_rules.enabled_rules(), item) if item else None
+        if (not item or not rule or rule.id != rule_id or rule.instructions != settings.URGENT_PRIVATE
+                or not urgent.eligible(event, item, rule, owner_id)
+                or not await urgent.personal(item.chat_id, item.text)):
+            if claimed := await react_feed.take_context((event.id,), rule_id):
+                await react_feed.settle(claimed, react_feed.DROPPED)
+            continue
+        history = await react_context.chat_lines(item.chat_id, event.id, urgent.CONTEXT_LINES,
+                                                 after=urgent.BURST)
+        reply = urgent.dialog_reply(history, event.id)
+        claimed = await react_feed.take_context(reply.event_ids, rule_id)
+        if claimed is None:
+            continue
+        outcome = react_feed.DROPPED
+        if reply.summary:
+            try:
+                outcome = await react_notify.notify(bot, owner_id, item, rule, answer=reply.summary)
+                sent.append(outcome)
+            except Exception:
+                log.exception("telegram react: event %s, delivery unknown", claimed)
+                outcome = react_feed.UNKNOWN
+        await react_feed.settle(claimed, outcome)
+    return sent
+
+
 async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[str]:
     """One pass: outcomes of the reactions it made. With the switch off it does nothing."""
     if not settings.enabled():
@@ -88,6 +123,7 @@ async def tick(bot: Bot, owner_id: int, draft: DraftHook | None = None) -> list[
             outcomes.append(outcome)
         await react_log.advance(event.id)
     await react_notify.send_due_digests(bot, owner_id, rules)
+    outcomes.extend(await _finish_context(bot, owner_id))
     return outcomes
 
 
