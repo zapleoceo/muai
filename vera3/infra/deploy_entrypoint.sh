@@ -2,20 +2,26 @@
 # Forced command for the Vera release key. The SSH argument is a commit, never a command.
 set -euo pipefail
 
+DEPLOYED_REF=refs/vera3/deployed
+
 valid_target() {
     [[ "$1" =~ ^[0-9a-f]{40}$ ]]
 }
 
 deploy_checkout() {
-    local target="$1" deployed
+    local target="$1" deployed previous
+    if ! previous=$(git rev-parse --verify --quiet "$DEPLOYED_REF^{commit}"); then
+        echo "Initialize $DEPLOYED_REF from the verified production checkout." >&2
+        return 19
+    fi
     echo "--- git fetch ---"
     git fetch --quiet origin master
     if ! git merge-base --is-ancestor "$target" origin/master; then
         echo "Commit $target is not on origin/master." >&2
         return 13
     fi
-    if ! git merge-base --is-ancestor HEAD "$target"; then
-        echo "Commit $target does not contain the current checkout." >&2
+    if ! git merge-base --is-ancestor "$previous" "$target"; then
+        echo "Commit $target does not contain the last healthy release $previous." >&2
         return 14
     fi
     git reset --hard --quiet "$target"
@@ -25,6 +31,7 @@ deploy_checkout() {
         echo "Verified checkout differs from $target." >&2
         return 18
     fi
+    git update-ref "$DEPLOYED_REF" "$deployed" "$previous"
     echo "deployed-sha: $deployed"
 }
 

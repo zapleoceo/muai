@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ENTRYPOINT = Path(__file__).resolve().parents[2] / "infra" / "deploy_entrypoint.sh"
+DEPLOYED_REF = "refs/vera3/deployed"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs Bash")
 
 
@@ -43,6 +44,7 @@ def release_refs(tmp_path):
     _git(origin, "commit", "--allow-empty", "-qm", "outside master")
     other = _git(origin, "rev-parse", "HEAD")
     _git(checkout, "fetch", "-q", "origin", "unreviewed")
+    _git(checkout, "update-ref", DEPLOYED_REF, old)
     return checkout, old, verified, other
 
 
@@ -61,12 +63,13 @@ def test_release_uses_tested_commit_when_master_has_advanced(release_refs):
     assert f"deployed-sha: {verified}" in result.stdout.splitlines()
     assert _git(checkout, "rev-parse", "HEAD") == verified
     assert _git(checkout, "rev-parse", "origin/master") != verified
+    assert _git(checkout, "rev-parse", DEPLOYED_REF) == verified
 
 
 def test_release_refuses_older_or_outside_master(release_refs):
     checkout, old, verified, other = release_refs
-    _git(checkout, "fetch", "-q", "origin", "master")
-    _git(checkout, "reset", "--hard", verified)
+    next_release = _deploy(checkout, verified)
+    assert next_release.returncode == 0, next_release.stderr
     for target, expected_status in ((old, 14), (other, 13)):
         result = _deploy(checkout, target)
         assert result.returncode == expected_status, result.stderr
@@ -74,11 +77,27 @@ def test_release_refuses_older_or_outside_master(release_refs):
         assert _git(checkout, "rev-parse", "HEAD") == verified
 
 
-def test_failed_health_has_no_release_acknowledgement(release_refs):
-    checkout, _, verified, _ = release_refs
+def test_failed_health_preserves_the_last_healthy_release_for_recovery(release_refs):
+    checkout, old, verified, _ = release_refs
     result = _deploy(checkout, verified, health_status=12)
     assert result.returncode == 12, result.stderr
     assert "deployed-sha:" not in result.stdout
+    assert _git(checkout, "rev-parse", "HEAD") == verified
+    assert _git(checkout, "rev-parse", DEPLOYED_REF) == old
+
+    recovered = _deploy(checkout, old)
+    assert recovered.returncode == 0, recovered.stderr
+    assert f"deployed-sha: {old}" in recovered.stdout.splitlines()
+    assert _git(checkout, "rev-parse", DEPLOYED_REF) == old
+
+
+def test_release_requires_the_bootstrapped_healthy_commit(release_refs):
+    checkout, old, verified, _ = release_refs
+    _git(checkout, "update-ref", "-d", DEPLOYED_REF)
+    result = _deploy(checkout, verified)
+    assert result.returncode == 19
+    assert "git fetch" not in result.stdout
+    assert _git(checkout, "rev-parse", "HEAD") == old
 
 
 @pytest.mark.parametrize("command", ("", "a" * 39, "A" * 40, "a" * 40 + " "))
