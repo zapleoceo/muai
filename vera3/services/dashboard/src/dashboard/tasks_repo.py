@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
@@ -27,6 +27,30 @@ async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow
     t = RoomTaskRow
     q = select(t).where(t.status == "done", t.updated_at >= since)
     return list((await s.execute(q)).scalars().all())
+
+
+async def board_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
+    t = RoomTaskRow
+    # Только недавнее завершение может ещё показывать результат как ожидающий доставки.
+    q = select(t).where(or_(t.status.notin_(("done", "cancelled")),
+                            and_(t.status == "done", t.updated_at >= since)))
+    return list(await s.scalars(q))
+
+
+async def count_completed(s: AsyncSession) -> int:
+    return (await s.scalar(select(func.count()).select_from(RoomTaskRow)
+                           .where(RoomTaskRow.status == "done"))) or 0
+
+
+async def completed_rows(s: AsyncSession, before: tuple[datetime, str, str] | None,
+                         limit: int) -> list[RoomTaskRow]:
+    t = RoomTaskRow
+    q = select(t).where(t.status == "done")
+    if before is not None:
+        at, room, task_id = before
+        q = q.where(or_(t.updated_at < at,
+                        and_(t.updated_at == at, tuple_(t.room, t.task_id) > (room, task_id))))
+    return list(await s.scalars(q.order_by(t.updated_at.desc(), t.room, t.task_id).limit(limit)))
 
 
 async def tasks_by_keys(s: AsyncSession, keys: list[tuple[str, str]]) -> list[RoomTaskRow]:

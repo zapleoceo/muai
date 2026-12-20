@@ -6,6 +6,7 @@ import { face, icon } from "../kit.js";
 import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { snifferChainState } from "./sniffer-overview.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
@@ -147,6 +148,15 @@ function routeNode(label, detail, symbol, open) {
     h("span", { class: "ag-node-copy" }, h("strong", {}, label), h("small", {}, detail)), icon("next", 14));
 }
 
+function snifferAgent(chain, open) {
+  const evidence = [snifferChainState(chain), chain.name];
+  if (chain.last_served_model) evidence.push("модель · " + chain.last_served_model);
+  if (chain.jobs_24h != null) evidence.push(`заданий за 24 ч · ${chain.jobs_24h}`);
+  return h("section", { class: "ag-people", "aria-label": "Подключённые агенты" },
+    h("h2", {}, "Подключённые агенты"),
+    routeNode("SnifferBot", evidence.filter(Boolean).join(" · "), "search", () => open("sniffer")));
+}
+
 function dispatcherSwitch(data, reload) {
   if (!data.available || !data.owner_control_available) return null;
   const enabled = data.requested_mode === "live";
@@ -190,8 +200,13 @@ function agentFlow(data, active, old, now, open, reload) {
 export function agentsView(root, { open, teamData }) {
   void teamData().catch(() => null);
   let cached = null;
+  let sniffer = null;
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
+    if (!sniffer || Date.now() >= sniffer.expires) {
+      sniffer = {data: api.sniffer("chain", AbortSignal.timeout(1500)).catch(() => ({status:"unavailable"})),
+        expires: Date.now() + CHAIN_TTL_MS};
+    }
     const data = await api.agents();
     const name = data.dispatcher.queue_name;
     if (name && (cached?.name !== name || Date.now() >= cached.expires)) {
@@ -200,7 +215,7 @@ export function agentsView(root, { open, teamData }) {
     }
     const room = await overview;
     return {...data, people: room?.executors || [], roomAvailable: room !== null,
-      dispatcherChain:cached && cached.name === name ? cached.chain : null};
+      dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, (data, reload) => {
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
@@ -208,7 +223,7 @@ export function agentsView(root, { open, teamData }) {
     const old = people.filter(p => !p.alive);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
-      agentFlow(data, active, old, now, open, reload))];
+      agentFlow(data, active, old, now, open, reload), snifferAgent(data.sniffer, open))];
   });
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {

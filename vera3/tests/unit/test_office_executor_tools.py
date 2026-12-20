@@ -89,7 +89,7 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
 
     policy = office_rules.INBOX_POLICY
     rules = office_rules.snapshot()
-    assert rules["version"] == 2
+    assert rules["version"] == 3
     assert f"Версия {rules['version']}." in rules["text"]
     assert ROOM_INSTRUCTIONS.startswith(policy)
     assert rules["text"].count(policy) == 1

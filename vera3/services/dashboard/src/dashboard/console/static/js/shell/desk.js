@@ -239,9 +239,10 @@ export function desktop({ render, mount, onChange, layout }) {
     raise(id);
     const chosen = typeof section === "string" && sectionOf(id, section);
     if (chosen) {
+      if (section === "sniffer" && !params) params = { routeKey: "sniffer", page: "overview" };
       hide();
       w.section = section;
-      if (section === "vera-journal") w.journalId = params?.key;
+      w.routeKey = params?.routeKey ?? null;
     }
     if (isNew || chosen || w.mounted.has(w.section)) refresh(id, !chosen && !isNew, params);
     else if (!w.panel.open && Date.now() - w.updated > 30000) refresh(id, true);
@@ -254,7 +255,7 @@ export function desktop({ render, mount, onChange, layout }) {
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
     const slot = w.mounted.get(w.section);
     if (slot) {
-      if ((params?.group || params?.search !== undefined || params?.key) && slot.view.aim) slot.view.aim(params);
+      if ((params?.group || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim) slot.view.aim(params);
       else slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });

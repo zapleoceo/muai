@@ -12,13 +12,18 @@ from dashboard.console.areas import load_rules
 from dashboard.console.contracts import QueueChanges
 from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, done_projects, queue_item
-from dashboard.tasks_service import load_items, load_recent_done
+from dashboard.tasks_service import (
+    classify,
+    completed_count,
+    load_items,
+    load_recent_done,
+)
 
 # Больше событий — клиенту дешевле перечитать очередь целиком (`full`).
 MAX_EVENTS = 500
 
 
-async def queue_changes(since: int, now: datetime | None = None) -> QueueChanges:
+async def queue_changes(since: int, now: datetime | None = None, *, active_only: bool = False) -> QueueChanges:
     now = now or utc_naive_now()
     # id журнала выдаётся до коммита: окно ниже курсора перечитывается, повтор задачи безвреден
     async with get_session() as s:
@@ -27,11 +32,15 @@ async def queue_changes(since: int, now: datetime | None = None) -> QueueChanges
         return QueueChanges(generated_at=now, cursor=cursor, full=True)
     rules = load_rules()
     items = await load_items(keys, now)
+    if active_only:
+        items = [item for item in items if classify(item.attention) != "done"]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
     found = {(i.row.room, i.row.task_id) for i in items}
-    projects = done_projects(await load_recent_done(now, now - DONE_DAY), now, rules)
+    recent = await load_recent_done(now, now - DONE_DAY)
+    projects = done_projects(recent, now, rules)
     return QueueChanges(
         generated_at=now, cursor=cursor,
         items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id))) for i in items],
         removed=[[room, task_id] for room, task_id in keys if (room, task_id) not in found],
-        done_day=done_day(projects), done_projects=projects)
+        done_day=done_day(projects), done_projects=projects,
+        completed_count=await completed_count(recent) if active_only else None)

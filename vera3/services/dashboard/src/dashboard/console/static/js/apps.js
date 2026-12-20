@@ -48,7 +48,6 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
-const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
@@ -74,6 +73,7 @@ const journalView = lazy(() => import("./views/vera-journal.js"), "journalView",
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
+const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
 const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
 
 export const APPS = {
@@ -85,8 +85,6 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
-      // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
-      ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
     ],
@@ -133,14 +131,14 @@ export const APPS = {
       ["vera-journal", "Журнал правок", "clock", journalView],
       ["vera-approvals", "Согласования", "check", approvalsView],
       ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
-      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView],
+      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView], ["sniffer", "SnifferBot", "search", snifferView],
     ],
   },
 };
 
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
-  sla: "tasks", events: "settings",
+  sla: "tasks",
   department: "agents-live", disconnected: "agents-live", people: "agents-live",
   org: "agents-live", duties: "agents-live",
   models: "pool", assignment: "pool",
@@ -170,13 +168,19 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "executors") key = "people";
   if (key === "cloudflare") key = "sites";
+  if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const edit = /^vera-journal:([1-9][0-9]{0,18})$/.exec(key);
   if (edit && BigInt(edit[1]) <= 9223372036854775807n) {
-    return { app: "vera", section: "vera-journal", params: { key: edit[1] } };
+    return { app: "vera", section: "vera-journal", params: { key: edit[1], routeKey: key } };
   }
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
+  const sniffer = /^sniffer:(database|session|(request|user):([1-9][0-9]{0,18}))$/.exec(key);
+  if (sniffer && (!sniffer[3] || BigInt(sniffer[3]) <= 9223372036854775807n)) {
+    return { app: "vera", section: "sniffer", params: { routeKey: key, page: sniffer[2] ?? sniffer[1], id: sniffer[3] } };
+  }
+  if (key === "sniffer") return { app: "vera", section: "sniffer", params: { routeKey: key, page: "overview" } };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

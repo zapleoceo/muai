@@ -75,7 +75,7 @@ function directory(ctx, profiles, sessions, everything, now) {
     const people = sessions.filter(e => (!group || group === "office") &&
       (!state || (state === "online" && e.online) || (state === "busy" && e.tasks.length) ||
         (state === "offline" && !e.online && !e.tasks.length)) &&
-      matches([e.label, e.runtime, e.machine, ...[...e.tasks, ...(e.assigned || [])].flatMap(t => [t.title, t.task_id])]));
+      matches([e.label, e.session, e.runtime, e.machine, ...[...e.tasks, ...(e.assigned || [])].flatMap(t => [t.title, t.task_id])]));
     const agents = profiles.filter(a => (!group || group === "studio" || group === "dept:" + a.policy.department) &&
       (!state || state === (a.active ? "enabled" : "draft")) &&
       matches([a.agent_def_id, a.name, a.model, a.zone, a.policy.role, a.policy.department]));

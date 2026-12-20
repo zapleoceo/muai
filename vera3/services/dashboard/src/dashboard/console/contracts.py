@@ -39,6 +39,8 @@ class QueueItem(BaseModel):
     state: str
     state_label: str
     state_since: datetime | None
+    waiting_until: datetime | None = None
+    wait_elapsed: bool = False
     # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
     closed_24h: bool = False
     created_at: datetime | None = None
@@ -62,6 +64,7 @@ class QueueView(BaseModel):
     # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
     done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
+    completed_count: int | None = None
     # курсор журнала до чтения: дельта `queue/changes?since=` начинается с него
     cursor: int | None = None
 
@@ -75,6 +78,12 @@ class QueueChanges(BaseModel):
     removed: list[list[str]] = []
     done_day: dict[str, int] = {}
     done_projects: dict[str, dict[str, int]] = {}
+    completed_count: int | None = None
+
+
+class CompletedQueue(BaseModel):
+    items: list[QueueItem]
+    next: str | None = None
 
 
 class EventView(BaseModel):

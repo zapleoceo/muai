@@ -69,6 +69,27 @@ async def test_server_issues_distinct_instances_for_one_token(pg_db):
     assert a["instance"] != b["instance"]
 
 
+async def test_two_instances_racing_for_one_session_bind_it_once(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.room.lease_instances import SESSION_KEY, register_instance
+
+    first, second = await _hello(), await _hello()
+    results = await asyncio.gather(
+        register_instance(principal="claude", resume=first["instance"], session="Acer_Broker"),
+        register_instance(principal="claude", resume=second["instance"], session="acer_broker"),
+        return_exceptions=True,
+    )
+    accepted = [result for result in results if isinstance(result, dict)]
+    refused = [result for result in results if isinstance(result, ValueError)]
+    assert len(accepted) == len(refused) == 1
+    assert "session label is already bound" in str(refused[0])
+    async with pg_db() as db:
+        rows = (await db.execute(select(RoomLeaseInstanceRow))).scalars().all()
+        bound = [row for row in rows if SESSION_KEY in row.client_info]
+        assert len(rows) == 2 and len(bound) == 1
+        assert bound[0].instance_id == accepted[0]["instance_id"]
+
+
 async def test_two_instances_of_one_agent_racing_claim_one_wins(pg_db):
     from vera_shared.room.tasks import TaskBusy
 

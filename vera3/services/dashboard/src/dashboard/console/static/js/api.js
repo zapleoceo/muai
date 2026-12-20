@@ -32,6 +32,19 @@ const put = (path, payload) => request(path, {
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
+async function queueRequest(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    return await request(path, { signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const api = {
   connectors: () => request("api/connectors"),
   telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
@@ -56,22 +69,17 @@ export const api = {
   saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
   revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
-  queue: async (tab, area = null, project = null) => {
+  queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
     if (project !== null) query.set("project", project);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    try {
-      return await request(`api/queue?${query}`, { signal: controller.signal });
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return queueRequest(`api/queue?${query}`);
   },
-  queueChanges: (since) => request(`api/queue/changes?since=${enc(since)}`),
+  boardQueue: () => queueRequest("api/queue/board"),
+  queueCompleted: (before = null) => queueRequest(
+    before === null ? "api/queue/completed" : `api/queue/completed?before=${enc(before)}`),
+  queueChanges: (since, activeOnly = false) =>
+    request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),
   setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
@@ -84,6 +92,11 @@ export const api = {
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
+  sniffer: (part, signal) => request("api/sniffer/" + part, { signal, cache: "no-store", redirect: "error" }),
+  snifferRetry: (key, op) => post("api/sniffer/reject-retry", { key, request_id: op }),
+  snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
+  snifferSessionVerify: (flowId, code, password) =>
+    post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
   stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),

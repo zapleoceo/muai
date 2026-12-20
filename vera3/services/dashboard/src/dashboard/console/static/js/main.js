@@ -24,8 +24,7 @@ function routeKey() {
   const w = desk.windows.get(id);
   if (!w) return "";
   if (id === "office" && w.panel.open && card && w.panel.contains(card.root)) return card.key;
-  if (w.section === "vera-journal" && w.journalId) return "vera-journal:" + w.journalId;
-  return w.section;
+  return w.routeKey ?? w.section;
 }
 
 function mark() {
