@@ -140,8 +140,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
 
 
 async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
-                       previous_epoch: int | None, ranked: tuple[str, ...],
-                       retry_after: timedelta) -> bool:
+                       previous_epoch: int | None, ranked: tuple[str, ...]) -> bool:
     """Offer a stalled delivery again while its still-unclaimed task row is locked."""
     if not _waiting(task, now) or not is_canary(task.project):
         return False
@@ -154,15 +153,10 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
     await _expire(s, offers, now)
     if any(o.state == "sent" for o in offers):
         return False
-    recent = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
-        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
-        OfficeOfferRow.expires_at > now - retry_after)))
-    # A returned lease already explained why this instance cannot work on the task.
-    returned = await offers_repo.earlier_acceptors(
-        s, room, task_id, (previous_epoch or START_EPOCH) + 1
-    )
-    unavailable = recent | returned
-    target = next((executor_id for executor_id in ranked if executor_id not in unavailable), None)
+    # A running executor's heartbeat alone does not make it a new recipient.
+    tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
+    target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
     if target is None:
         return False
     dispatch = await offers_repo.dispatch_row(s, room, task_id)

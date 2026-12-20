@@ -185,7 +185,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
             return False
         task.responsible = selection.PM
     if details.get("escalated_at"):
-        jobs.finish(item, details["state"], due=now + timedelta(seconds=30))
+        state = "escalated" if details["state"] == "offered" else details["state"]
+        jobs.finish(item, state, due=now + timedelta(seconds=30))
         return task.auto_pickup and is_canary(task.project)
     if task.responsible not in PRINCIPALS:
         # No guessing an account from a label. Alert the known coordinator once.
@@ -238,7 +239,7 @@ async def _recover_offer(room: str, task_id: str) -> None:
         if not task or task.updated_at != updated_at or not await _safe(db, task):
             return
         await live.reopen_offer(db, task, utc_naive_now(), previous_epoch=epoch,
-                                ranked=result.executor_ids, retry_after=ACK)
+                                ranked=result.executor_ids)
 
 
 async def deliver(ticket: Row) -> None:
