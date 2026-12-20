@@ -25,7 +25,7 @@ function decision(row) {
 function taskView(task) {
   const assigned = person(task.responsible);
   const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
-  const owner = assigned || held;
+  const owner = checkpointText(task) ? assigned || held : held || assigned;
   const state = task.state;
   const describe = (label, next, tone) => ({label, next, owner, held, tone});
   if (["done","cancelled"].includes(state))

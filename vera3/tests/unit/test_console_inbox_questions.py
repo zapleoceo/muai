@@ -58,6 +58,7 @@ async def test_task_signals_in_inbox(sqlite_db):
 
 async def test_inbox_answer_browser(chromium, served):
     ident = await _question("manual")
+    await snooze_by_owner(room="main", task_id="T-free", reason="позже")
     page, problems = await open_console(chromium, served, 375)
     try:
         await page.route("**/api/inbox/recovery**", lambda route: route.fulfill(json={"items": [], "more": False}))
@@ -67,6 +68,8 @@ async def test_inbox_answer_browser(chromium, served):
         panel = view(page, "inbox")
         await panel.get_by_text("PM готовит ТЗ · Сборка").wait_for()
         await panel.get_by_label("Ответ диспетчеру").wait_for(state="visible")
+        await panel.locator('[data-id="office:main:T-free"] .inbox-stage', has_text="◷ Отложено вами").wait_for()
+        await panel.locator('[data-id="office:main:T-held"] .inbox-stage', has_text="? Нужен ваш ответ").wait_for()
         await panel.get_by_label("Ответ диспетчеру").fill("Проект А")
         await panel.get_by_text("Ответить в Пульте").click()
         await panel.get_by_label("Ответ диспетчеру").wait_for(state="detached")

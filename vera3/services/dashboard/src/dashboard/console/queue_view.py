@@ -233,7 +233,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         estimate_hours=row.estimate_hours,
-        handoff=None if owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
+        handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
         item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),

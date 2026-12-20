@@ -33,7 +33,7 @@ export function preparations(root) {
   return async () => {
     const mine = ++sequence;
     try {
-      const {items} = await api("studio/pm-preparations");
+      const {items = []} = await api("studio/pm-preparations");
       if (mine !== sequence) return;
       root.hidden = !items.length;
       root.replaceChildren(...items.map(item => h("p", {class:"muted"},
