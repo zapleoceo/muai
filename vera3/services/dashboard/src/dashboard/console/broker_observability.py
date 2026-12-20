@@ -11,7 +11,7 @@ from dashboard.console import broker_management, session
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
 _REQUEST_FILTERS = frozenset({
     "range", "from", "to", "project", "workflow", "capability", "provider", "model",
-    "status", "type", "q", "label", "sort", "dir", "page",
+    "status", "type", "q", "label", "sort", "dir", "page", "tz",
 })
 _AUDIT_FILTERS = frozenset({"before", "actor", "action"})
 _UNAVAILABLE = "Не удалось получить данные Брокера. Попробуйте позже."
@@ -86,9 +86,9 @@ async def audit_list(request: Request) -> dict[str, Any]:
 
 @router.get("/holds")
 async def holds_list(request: Request) -> dict[str, Any]:
-    return await _read("/holds", request, frozenset({"page"}))
+    return await _read("/holds", request, frozenset({"page", "project", "kind", "aged"}))
 
 
 @router.get("/settings")
 async def broker_settings(request: Request) -> dict[str, Any]:
-    return await _read("/settings", request)
+    return await _read("/settings", request, frozenset({"tz"}))

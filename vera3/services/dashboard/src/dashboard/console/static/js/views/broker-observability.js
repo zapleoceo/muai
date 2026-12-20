@@ -1,6 +1,7 @@
 import { api, box, button, empty, errorPanel, h, input, label, modal, number, select, stamp, sub, usd } from "../kit.js";
 
 const base = "studio/broker/";
+const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const states = {
   ok: "Успешно", done: "Готово", failed: "Ошибка", error: "Ошибка",
   pending: "В очереди", running: "В работе", cancelled: "Отменён",
@@ -34,8 +35,8 @@ function listView(root, { title, path, buildFilters, renderRow, nextField, curso
     event.preventDefault();
     load();
   } }, ...controls,
-    h("button", { type: "submit" }, "Применить"),
-    button("Сбросить", () => { form.reset(); load(); }));
+    box("row wrap bo-filter-actions", h("button", { type: "submit" }, "Применить"),
+      button("Сбросить", () => { form.reset(); load(); })));
   const heading = box("row between bo-heading", h("h2", {}, title),
     button("Обновить", () => load(), "plain", "refresh"));
   const strip = box("row bo-queue");
@@ -65,6 +66,7 @@ function listView(root, { title, path, buildFilters, renderRow, nextField, curso
   async function load(token) {
     const request = ++sequence;
     const params = filters(form);
+    if (queue && timeZone) params.set("tz", timeZone);
     const pageParams = new URLSearchParams(params);
     if (token != null) pageParams.set(cursor, token);
     notice.textContent = "Загрузка…";
@@ -127,11 +129,15 @@ export function brokerRequests(root) {
     title: "Запросы", path: "requests", renderRow: requestRow, nextField: "next_page", cursor: "page", queue: true,
     buildFilters: () => [
       pick("Период", "range", [["today", "Сегодня"], ["7d", "7 дней"], ["30d", "30 дней"], ["all", "Всё"]]),
-      field("С даты", "from", "date"), field("По дату", "to", "date"), field("ID запроса", "q"),
-      field("ID проекта", "project"), field("Сценарий", "workflow"), field("Способность", "capability"),
-      field("Провайдер", "provider"), field("Модель", "model"), field("Метка", "label"),
+      field("ID запроса", "q"),
       pick("Статус", "status", [["", "Все"], ...["ok", "failed", "pending", "running", "cancelled"].map(k => [k, state(k)])]),
-      pick("Тип", "type", [["", "Все"], ["job", "Очередь"], ["direct", "Прямой"], ["agent", "Агент"]]),
+      h("details", { class: "bo-more" }, h("summary", {}, "Дополнительные фильтры"),
+        box("bo-filters", field("С даты", "from", "date"), field("По дату", "to", "date"),
+          field("ID проекта", "project"), field("Сценарий", "workflow"), field("Возможность", "capability"),
+          field("Провайдер", "provider"), field("Модель", "model"), field("Метка", "label"),
+          pick("Тип", "type", [["", "Все"], ["job", "Очередь"], ["direct", "Прямой"], ["agent", "Агент"]]),
+          pick("Сортировка", "sort", [["time", "Время"], ["cost", "Расход"], ["latency", "Задержка"], ["tokens", "Токены"]]),
+          pick("Порядок", "dir", [["desc", "По убыванию"], ["asc", "По возрастанию"]]))),
     ],
     actions: (heading, params) => {
       heading.querySelector(".bo-export")?.remove();
@@ -153,7 +159,11 @@ export function brokerAudit(root) {
 
 export function brokerHolds(root) {
   return listView(root, {
-    title: "Резервы", path: "holds", nextField: "next_page", cursor: "page", buildFilters: () => [],
+    title: "Резервы", path: "holds", nextField: "next_page", cursor: "page",
+    buildFilters: () => [
+      field("ID проекта", "project", "number"),
+      pick("Длительность", "aged", [["", "Все"], ["true", "Длительные"], ["false", "Недавние"]]),
+    ],
     renderRow: row => box("record bo-row",
       box("copy", h("b", {}, row.project || row.ref), sub([row.model, stamp(row.since)].filter(Boolean).join(" · "))),
       box("copy", sub((Array.isArray(row.guidance) ? row.guidance[1] : row.guidance)
@@ -170,11 +180,17 @@ export function brokerSettings(root) {
   async function load() {
     root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"), sub("Загрузка…")));
     try {
-      const settings = await api(base + "settings");
+      const params = new URLSearchParams(timeZone ? { tz: timeZone } : {});
+      const settings = await api(base + "settings?" + params);
       root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"),
         box("bo-summary", info(settings.version, "Версия"), info(settings.time_zone, "Часовой пояс"),
           info(settings.public_host, "Адрес"), info(cost(settings.global_daily_cap_usd), "Дневной лимит"),
-          info(number(settings.usage_retention_days), "Хранение запросов, дней"))));
+          info(number(settings.usage_retention_days), "Хранение запросов, дней")),
+        h("details", {}, h("summary", {}, "Права API"), box("row wrap",
+          ...(settings.scopes ?? []).map(scope => h("code", { class: "tag" }, scope)))),
+        box("row wrap",
+          h("a", { href: "https://aib.zapleo.com/docs", target: "_blank", rel: "noopener noreferrer" }, "Документация API"),
+          h("a", { href: "https://aib.zapleo.com/v1/health", target: "_blank", rel: "noopener noreferrer" }, "Статус Брокера"))));
     } catch (err) {
       root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"), errorPanel(err, load)));
     }

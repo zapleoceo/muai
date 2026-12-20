@@ -10,7 +10,8 @@ const checkbox = (text, checked) => {
 function choices(title, options, current) {
   const controls = options.map(option => {
     const value = typeof option === "string" ? option : option.value;
-    return [value, checkbox(typeof option === "string" ? option : option.label, current.includes(value))];
+    const title = typeof option === "string" ? option : [option.label, option.provider].filter(Boolean).join(" · ");
+    return [value, checkbox(title, current.includes(value))];
   });
   return {
     view: h("details", {}, h("summary", {}, title), box("stack", ...controls.map(([, [node]]) => node))),
