@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from vera_shared.ingest.envelope import message_body
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.ingest.envelope import message_body
 from vera_shared.projects.source_identity import is_sepay_sender
 
 from dashboard.console.inbox import markers, payments

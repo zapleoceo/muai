@@ -13,7 +13,10 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import ci, context, dispatch, markers, repo, selection
 from dashboard.console.inbox.policy import Row, visible, work
-from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
+from dashboard.console.inbox.project_sources import (
+    is_veranda_sepay,
+    known_inbox_project,
+)
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)

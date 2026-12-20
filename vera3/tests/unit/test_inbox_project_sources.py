@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import pytest
-from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
+from dashboard.console.inbox.project_sources import (
+    is_veranda_sepay,
+    known_inbox_project,
+)
 
 _LINK = "https://my.sepay.vn/transactions/details/123456"
 _SENDER = {"sender_id": 5683180860, "sender_username": "Autopay_Telebot", "direction": "received"}
