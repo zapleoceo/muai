@@ -29,7 +29,7 @@ export const GROUPS = [
   ["done", "Готово за 24 ч"],
 ];
 
-const NAMES = { claude: "Claude", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
+const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };
 
@@ -43,10 +43,13 @@ export const agentName = (agent) => NAMES[agent] ?? agent;
 export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
   ? `${session} (${agentName(agent)})` : agentName(agent);
 
+/** Имя, которое владелец дал исполнителю; составное — только если имя не передано при входе. */
+export const executorName = (e) => e.name || e.session || e.label || agentName(e.agent);
+
 export function executorLabels(executors) {
   const shared = new Set(executors.filter((e) => e.session).map((e) => e.agent));
   return executors.map((e) => ({
-    ...e, label: actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
+    ...e, label: e.name || actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
   }));
 }
 
