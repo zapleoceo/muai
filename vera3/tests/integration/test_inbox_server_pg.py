@@ -679,6 +679,89 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
 
 
 @pytest.mark.asyncio
+async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_schema_reset, monkeypatch, tmp_path):
+    from dashboard.console.agents_dispatcher import set_dispatcher_mode
+    from server_dispatcher.context_client import ContextResult
+    from server_dispatcher.decide import Ports
+    from server_dispatcher.live import run_live
+    from server_dispatcher.owner_rules import OwnerRules
+    from server_dispatcher.queue_client import QueueResult
+    from vera_shared.inbox import live_dispatcher
+
+    url = _test_url()
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    stop = asyncio.Event()
+    runner = None
+    calls = []
+
+    class Context:
+        async def event(self, event_id, budget_ms):
+            return ContextResult({"thread": [{"text": "synthetic office task"}]}, "ok")
+
+    class Queue:
+        queue = "agent.office"
+
+        async def readiness_error(self):
+            return None
+
+        async def ask(self, messages, deadline_s, idem_key):
+            calls.append(idem_key)
+            return QueueResult("ok", 1, text=json.dumps({"reaction": "memory"}),
+                               route={"queue": self.queue, "version": 1})
+
+    async def rules():
+        return OwnerRules(text="", version="test", origin="test")
+
+    async def fallback(rows, **kw):
+        return {rows[0]["id"]: {"route": "ops", "importance": 80, "brief": "synthetic fallback"}}
+
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
+            sql = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await worker.configure(True)
+        assert await jobs.activate()
+        monkeypatch.setattr(dispatch, "decide", fallback)
+        heartbeat = tmp_path / "dispatcher-heartbeat"
+        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, heartbeat))
+        async with asyncio.timeout(4):
+            while not heartbeat.exists():
+                await asyncio.sleep(0.02)
+            await set_dispatcher_mode("paused")
+            while (await live_dispatcher.read_state())["status"] != "paused":
+                await asyncio.sleep(0.02)
+        assert (await live_dispatcher.read_state())["status"] == "paused"
+        assert not await live_dispatcher.active()
+        paused = (await _event("during-owner-pause"))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.DELIVERY)
+        assert (await st.find(repo.RECEIPT, str(paused)))["decision"] == "action"
+        assert not calls
+
+        await set_dispatcher_mode("live")
+        async with asyncio.timeout(5):
+            while not await live_dispatcher.active():
+                await asyncio.sleep(0.02)
+            resumed = (await _event("after-owner-resume"))[0]["event_id"]
+            while (receipt := await st.find(repo.RECEIPT, str(resumed))) is None:
+                await asyncio.sleep(0.02)
+        assert receipt["decision"] == "memory" and len(calls) == 1
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
+    finally:
+        if runner is not None:
+            stop.set()
+            await asyncio.wait_for(runner, 3)
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
 async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
     """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта прежним путём."""
     from dashboard.console.inbox import api, feed

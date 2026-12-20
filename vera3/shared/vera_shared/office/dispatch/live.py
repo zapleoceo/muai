@@ -12,7 +12,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import TypeGuard
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -56,7 +61,7 @@ def current_round(created_at: datetime, now: datetime) -> int | None:
     return None
 
 
-def _waiting(row: RoomTaskRow | None, now: datetime) -> bool:
+def _waiting(row: RoomTaskRow | None, now: datetime) -> TypeGuard[RoomTaskRow]:
     return bool(row is not None and row.status == "open"
                 and not (row.lease_until and row.lease_until > now))
 
@@ -94,11 +99,7 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
             epoch = offers_repo.advance_epoch(dispatch, now)
             log.info("office dispatch: %s/%s reopened, offer epoch %s", room, task_id, epoch)
             offers = []
-        for o in offers:
-            if o.state == "sent" and o.expires_at <= now:
-                o.state, o.answered_at = "expired", now
-                await record_event(s, room=room, task_id=task_id, kind="offer_expired",
-                                   data=_data(o))
+        await _expire(s, offers, now)
         start = row.created_at if epoch == START_EPOCH else dispatch.updated_at
         round_no = current_round(start, now)
         if (any(o.state == "sent" for o in offers) or round_no is None
@@ -133,14 +134,55 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
             return 0
         tried = {o.executor_id for o in offers}
         target = next((e for e in eligible if e not in tried), eligible[0])
-        offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=room,
-                               task_id=task_id, executor_id=target, round=round_no,
-                               offer_epoch=epoch, state="sent", sent_at=now,
-                               expires_at=_expires(start, round_no))
-        s.add(offer)
-        await record_event(s, room=room, task_id=task_id, kind="offer_sent", data=_data(offer))
+        await _issue(s, row, target, epoch, round_no, start, now)
         await s.commit()
     return 1
+
+
+async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
+                       previous_epoch: int | None, ranked: tuple[str, ...]) -> bool:
+    """Offer a stalled delivery again while its still-unclaimed task row is locked."""
+    if not _waiting(task, now) or not is_canary(task.project):
+        return False
+    room, task_id = task.room, task.task_id
+    if await offers_repo.dispatch_epoch(s, room, task_id, create=False) != previous_epoch:
+        return False
+    offers = (
+        await offers_repo.task_offers(s, room, task_id, previous_epoch) if previous_epoch else ()
+    )
+    await _expire(s, offers, now)
+    if any(o.state == "sent" for o in offers):
+        return False
+    # A running executor's heartbeat alone does not make it a new recipient.
+    tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
+    target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
+    if target is None:
+        return False
+    dispatch = await offers_repo.dispatch_row(s, room, task_id)
+    epoch = offers_repo.advance_epoch(dispatch, now)
+    await _issue(s, task, target, epoch, 1, now, now)
+    return True
+
+
+async def _expire(s: AsyncSession, offers: Iterable[OfficeOfferRow], now: datetime) -> None:
+    for offer in offers:
+        if offer.state == "sent" and offer.expires_at <= now:
+            offer.state, offer.answered_at = "expired", now
+            await record_event(s, room=offer.room, task_id=offer.task_id, kind="offer_expired",
+                               data=_data(offer))
+
+
+async def _issue(s: AsyncSession, task: RoomTaskRow, target: str, epoch: int,
+                 round_no: int, start: datetime, now: datetime) -> None:
+    offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=task.room,
+                           task_id=task.task_id, executor_id=target, round=round_no,
+                           offer_epoch=epoch, state="sent", sent_at=now,
+                           expires_at=_expires(start, round_no))
+    s.add(offer)
+    await record_event(
+        s, room=task.room, task_id=task.task_id, kind="offer_sent", data=_data(offer)
+    )
 
 
 def _data(o: OfficeOfferRow) -> dict[str, object]:

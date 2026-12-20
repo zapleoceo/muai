@@ -60,6 +60,9 @@ const teamView = async (...args) => {
 };
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
+const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
+const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
+const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
@@ -91,10 +94,7 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["department", "Команда", "team"], ["agents-live", "Исполнители", "exec", agentsScreenView],
-      ["disconnected", "Отключились", "clock"],
-      ["people", "Участники", "overview"], ["org", "Проекты", "zones"],
-      ["duties", "Роли и дежурства", "links"],
+      ["agents-live", "Агенты", "team", agentsScreenView],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
@@ -104,10 +104,14 @@ export const APPS = {
     symbol: "broker",
     render: brokerView,
     sections: [
-      ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
+      ["usage", "Обзор", "broker"],
+      ["broker-requests", "Запросы", "jobs", brokerRequests],
+      ["broker-admin", "Проекты", "zones", brokerAdmin],
+      ["pool", "Провайдеры", "cloud", brokerProviders],
+      ["models", "Модели", "zones"],
+      ["assignment", "Назначения Studio", "team"],
+      ["broker-subscriptions", "Подписки", "exec", brokerSubscriptions],
       ["queues", "Цепочки", "links", brokerQueues],
-      ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
-      ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],
   },
   finance: {
@@ -133,7 +137,9 @@ export const APPS = {
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
   sla: "tasks", events: "settings",
-  disconnected: "department", people: "department", org: "department", assignment: "models",
+  department: "agents-live", disconnected: "agents-live", people: "agents-live",
+  org: "agents-live", duties: "agents-live",
+  models: "pool", assignment: "pool",
   processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
   hublog: "hub", connected: "hub", "vera-hub-edit": "hub",
 };
@@ -141,6 +147,8 @@ export const parentOf = key => PARENT[key] ?? key;
 
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [
+  ["department", "Команда", "team"], ["disconnected", "Отключились", "clock"],
+  ["people", "Участники", "overview"], ["org", "Проекты", "zones"], ["duties", "Роли и дежурства", "links"],
   ["dispatch", "Журнал агентов", "jobs"], ["tools", "Инструменты", "settings"],
   ["knowledge", "Центр правды", "links"], ["flows", "Процессы", "links"],
 ];
@@ -158,6 +166,7 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "executors") key = "people";
   if (key === "cloudflare") key = "sites";
+  if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   if (key.startsWith("task:")) {

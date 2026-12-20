@@ -23,6 +23,12 @@ const post = (path, payload) => request(path, {
   body: JSON.stringify(payload ?? {}),
 });
 
+const put = (path, payload) => request(path, {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload ?? {}),
+});
+
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
@@ -41,6 +47,7 @@ async function queueRequest(path) {
 
 export const api = {
   connectors: () => request("api/connectors"),
+  telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
     {...target, confirmed:action === "start" || action === "revoke"}),
   listener: (mode, id, data) => post("api/connectors/listener/" +
@@ -53,9 +60,13 @@ export const api = {
     return request("api/inbox?" + query);
   },
   inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
+  inboxDispatcherRoute: signal => request("api/inbox/dispatcher-route", {signal}),
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
+  inboxRules: () => request("api/inbox/rules"),
+  saveInboxRules: text => put("api/inbox/rules", {text}),
+  revertInboxRules: () => post("api/inbox/rules/revert", {}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
@@ -81,6 +92,7 @@ export const api = {
   stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
+  setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),

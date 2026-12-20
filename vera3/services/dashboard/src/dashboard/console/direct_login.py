@@ -28,7 +28,7 @@ router = APIRouter()
 TG_NONCE_COOKIE = "vera3_console_tg"
 DASHBOARD_CODE_TTL_S = 60
 # куда мост может вести на дашборде: страницы подключения источников и главная
-_NEXT = re.compile(r"/(?:sources/[a-z0-9_-]{1,40}/connect)?")
+_NEXT = re.compile(r"/(?:sources/[a-z0-9_-]{1,40}/connect|sources/telegram/connect/(?:primary|new|[a-f0-9]{16}))?")
 
 WIDGET_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; script-src 'self' https://telegram.org; "

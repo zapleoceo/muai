@@ -1,0 +1,49 @@
+.breq-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start }
+.breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(264px,32%) }
+.breq-list { min-width:0 }
+.breq-heading { flex-wrap:wrap; gap:8px }
+.bo-export { color:var(--br-color); padding:4px 8px }
+.breq-form,.breq-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
+.breq-form .field { min-width:0 }
+.breq-form input,.breq-form select { width:100%; min-width:0 }
+.breq-more,.breq-actions { grid-column:1 / -1 }
+.breq-more summary { cursor:pointer; width:max-content }
+.breq-fields { margin-top:8px }
+.breq-range { display:grid; grid-column:span 2; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.breq-status:empty,.breq-paging:empty { display:none }
+.breq-status,.breq-paging { display:flex; flex-wrap:wrap; gap:8px }
+.breq-notice { margin:0; color:var(--muted) }
+.breq-scroll { max-width:100%; overflow:auto; border:1px solid var(--line); border-radius:10px; overscroll-behavior:contain }
+.breq-table { width:100%; min-width:1030px; border-collapse:collapse; table-layout:fixed; font-size:12px }
+.breq-table th,.breq-table td { padding:7px 9px; text-align:left; vertical-align:middle; border-bottom:1px solid var(--line) }
+.breq-table th { background:var(--bg) }
+.breq-table th:nth-child(2),.breq-table th:nth-child(7) { width:15% }
+.breq-table th:nth-child(4),.breq-table th:nth-child(9) { width:7% }
+.breq-table td { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.breq-table tbody tr:last-child td { border-bottom-width:0 }
+.breq-table tbody tr:hover,.breq-table tbody tr.selected { background:var(--bg) }
+.breq-table tbody tr[data-key] { cursor:pointer }
+.breq-table .breq-sort,.breq-table .breq-id { display:inline-block; padding:3px 0; max-width:100%; min-height:24px;
+  border:0; background:none; box-shadow:none; color:inherit; font:inherit; text-align:left; cursor:pointer;
+  vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.breq-table .breq-id { color:var(--br-color); text-decoration:underline }
+.breq-table .breq-sort { font-weight:600 }
+.breq-table th > span { margin-left:4px; color:var(--br-color) }
+.breq-state { display:inline-block; max-width:100%; padding:2px 6px; border:1px solid currentColor; border-radius:8px }
+.breq-state:is([data-state="done"],[data-state="ok"]) { color:#087b5b }
+.breq-state:is([data-state="error"],[data-state="failed"]) { color:#b23950 }
+.breq-state:is([data-state="pending"],[data-state="running"]) { color:var(--br-color) }
+.breq-drawer { position:sticky; top:0; min-width:0; padding:12px; border:1px solid var(--line); border-radius:10px;
+  background:var(--bg); max-height:min(74vh,720px); overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere }
+.breq-drawer-head { gap:8px; align-items:flex-start }
+.breq-drawer h2 { min-width:0; margin:0; font-size:16px }
+.breq-drawer h3 { margin:14px 0 5px }
+.breq-facts { display:grid; grid-template-columns:minmax(90px,1fr) minmax(0,1.4fr); margin:10px 0 0; gap:7px; font-size:12px }
+.breq-facts dt { color:var(--muted) }
+.breq-facts dd { margin:0 }
+.breq-attempt { display:grid; gap:3px; padding:7px 0; border-bottom:1px solid var(--line) }
+@container(max-width:710px) {
+  .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) }
+  .breq-drawer { grid-row:1; position:static; max-height:none }
+  .breq-form,.breq-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}

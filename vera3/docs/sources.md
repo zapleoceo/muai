@@ -190,6 +190,11 @@ FROM sample
   `instagram_start`, `instagram_verify`). Username/password login with
   inline 2FA/challenge-code handling (same flow shape as Stepan2's
   `ig_client.py`, no proxy — this is a personal account, not multi-tenant).
+  Use the username shown in the Instagram profile. The form explains
+  international phone format, and shows the verification code field when
+  Instagram requests a second step. The dashboard stores a session only
+  after Instagram returns an account ID. Login errors use short messages
+  without displaying or logging the provider's response.
   On success the session (`cl.get_settings()`) is encrypted and upserted
   into `instagram_sessions`, `is_active=True`. The password is held only
   in an in-memory flow dict for the duration of the 2FA round-trip (TTL

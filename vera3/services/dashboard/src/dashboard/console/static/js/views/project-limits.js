@@ -1,4 +1,4 @@
-import { api, box, button, h, icon, number } from "../kit.js";
+import { api, box, h, icon, number } from "../kit.js";
 
 const path = "studio/broker/projects";
 const fields = [
@@ -7,126 +7,91 @@ const fields = [
   ["total_request_cap", "Всего запросов"],
 ];
 
-export function projectLimits(root) {
-  let projects = [], active = null, busy = false, dirty = false, conflict = false;
-  const status = h("div", {class: "bl-status", role: "status", "aria-live":"polite"});
-  const hint = h("small", {}, "Чтобы снять лимит, очистите поле и подтвердите изменение. Ноль сохраняется как ограничение.");
+export function projectLimits(project, onUpdate) {
+  let row = project, busy = false, dirty = false, conflict = false;
+  const status = h("div", { class: "bl-status", role: "status" });
+  const hint = h("small", {}, "Ноль сохраняется как ограничение. Пустое поле снимает лимит после подтверждения.");
   const feedback = box("bl-feedback", hint);
-  const picker = h("select", {"aria-label":"Проект", onchange: () => {
-    if (!allowDiscard()) { picker.value = String(active.id); return; }
-    show(projects.find(p => String(p.id) === picker.value));
-  }});
-  const enabled = h("span", {class:"bl-state"});
   const used = h("strong");
-  const meter = h("progress", {"aria-label": "Использовано запросов"});
-  const save = h("button", {class:"bl-save", type:"submit"}, icon("check"), "Сохранить");
-  const refresh = button("Обновить", () => { if (allowDiscard()) load(); }, "bl-reload", "refresh");
+  const meter = h("progress", { "aria-label": "Использовано запросов" });
+  const save = h("button", { class: "bl-save", type: "submit" }, icon("check"), "Сохранить");
   const inputs = new Map();
-  const form = h("form", {class:"bl-sheet", onsubmit:submit},
-    box("bl-top", h("label", {}, "Проект", picker), enabled),
+  const view = h("form", { class: "bl-sheet", onsubmit: submit },
     box("bl-volume", box("bl-row", "Запросы за всё время", used), meter),
     h("h3", {}, "Лимиты"),
     box("bl-fields", ...fields.map(([name, title]) => {
       const count = name === "total_request_cap";
-      const el = h("input", {type:"number", name, min:"0", step:count ? "1" : "any",
-        max:count ? "2147483647" : null, inputMode:count ? "numeric":"decimal",
-        placeholder:"Без лимита", "aria-label": title, oninput: () => {
+      const control = h("input", { type: "number", name, min: "0", step: count ? "1" : "any",
+        max: count ? "2147483647" : null, inputMode: count ? "numeric" : "decimal", placeholder: "Без лимита",
+        oninput: () => {
           dirty = true;
           if (!conflict) message("");
-          buttons();
-        }});
-      inputs.set(name,el);
-      return h("label", {}, title, el);
-    })),
-    feedback,
-    box("bl-actions", save, refresh));
-  const retry = button("Повторить", () => load(), "bl-reload", "refresh");
-  root.replaceChildren(box("bl-content", form, status, retry));
-  form.hidden = retry.hidden = true;
+          controls();
+        } });
+      inputs.set(name, control);
+      return h("label", {}, title, control);
+    })), feedback, box("bl-actions", save));
 
-  function allowDiscard() {
-    return !dirty || window.confirm("Отменить несохранённые изменения?");
-  }
-  function message(text, error=false) {
-    if (!form.hidden) {
-      feedback.replaceChildren(text ? status : hint);
-    } else {
-      retry.before(status);
-    }
+  function message(text, error = false) {
+    feedback.replaceChildren(text ? status : hint);
     status.textContent = text;
-    status.classList.toggle("bl-error",error);
-    if (text && !form.hidden) status.scrollIntoView({block:"nearest"});
+    status.classList.toggle("bl-error", error);
   }
-  function buttons() {
+
+  function controls() {
     save.disabled = busy || !dirty || conflict;
-    refresh.disabled = picker.disabled = busy;
-    inputs.forEach(el => el.disabled = busy);
+    inputs.forEach(control => { control.disabled = busy; });
   }
-  function show(row, text = "") {
-    active = row;
-    form.hidden = !row;
+
+  function show(project, text = "") {
+    row = project;
     dirty = conflict = false;
-    message(text);
-    if (!row) return;
-    picker.value = String(row.id);
-    enabled.textContent = row.is_active ? "Активен" : "Отключён";
-    enabled.classList.toggle("bl-on", row.is_active);
     const cap = row.total_request_cap;
-    used.textContent = number(row.total_requests_used) + (cap === null ? " · без лимита" : " из " + number(cap));
-    meter.hidden = !cap;
-    meter.max = cap || 1;
+    used.textContent = number(row.total_requests_used) + (cap == null ? "" : " из " + number(cap));
+    meter.hidden = !(cap > 0);
+    meter.max = cap > 0 ? cap : 1;
     meter.value = row.total_requests_used;
-    inputs.forEach((el, key) => el.value = row[key] ?? "");
-    buttons();
+    inputs.forEach((control, key) => { control.value = row[key] ?? ""; });
+    message(text);
+    controls();
   }
-  async function load() {
-    if (busy) return;
-    busy = true;
-    buttons();
-    retry.hidden = true;
-    message("Загружаем проекты…");
-    try {
-      projects = await api(path);
-      if (!Array.isArray(projects)) throw Error("Не удалось загрузить проекты.");
-      picker.replaceChildren(...projects.map(item => h("option", {value:String(item.id)}, item.name)));
-      show(projects.find(item => item.id === active?.id) || projects[0],
-           projects.length ? "" : "Проектов пока нет");
-      retry.hidden = projects.length > 0;
-    } catch (err) {
-      retry.hidden = !!active;
-      message(err.message, true);
-    } finally { busy = false; buttons(); }
-  }
+
   async function submit(event) {
     event.preventDefault();
-    if (busy || conflict || !active || !dirty) return;
+    if (busy || conflict || !dirty) return;
     const changed = {}, cleared = [];
     for (const [name, title] of fields) {
-      const el = inputs.get(name);
-      const value = el.value === "" ? null : el.valueAsNumber;
-      if (value === active[name]) continue;
+      const control = inputs.get(name);
+      const value = control.value === "" ? null : control.valueAsNumber;
+      if (value === row[name]) continue;
       if (value === null) cleared.push(title);
       changed[name] = value;
     }
-    if (!Object.keys(changed).length) return show(active, "Изменений нет");
+    if (!Object.keys(changed).length) return show(row, "Изменений нет");
     if (cleared.length) {
       if (!window.confirm("Снять лимит «" + cleared.join("», «") + "»?")) return;
       changed.confirm_clear = true;
     }
     busy = true;
-    buttons();
+    controls();
     message("Сохраняем…");
     try {
-      const updated = await api(path + "/" + active.id + "/limits", {version:active.version, ...changed});
-      projects = projects.map(item => item.id === updated.id ? updated : item);
-      show(updated, "Лимиты сохранены");
+      const project = await api(path + "/" + row.id + "/limits", { version: row.version, ...changed });
+      show(project, "Лимиты сохранены");
+      onUpdate(project);
     } catch (err) {
       conflict = true;
       message(err.message, true);
-    } finally { busy = false; buttons(); }
+    } finally {
+      busy = false;
+      controls();
+    }
   }
-  load();
-  return {refresh: ({keepInput}) => {
-    if (!keepInput && !dirty && !busy && !form.contains(document.activeElement)) return load();
-  }};
+
+  show(row);
+  return {
+    view,
+    mayLeave: () => !busy && (!dirty || window.confirm("Отменить несохранённые изменения?")),
+    editing: () => busy || dirty || view.contains(document.activeElement),
+  };
 }

@@ -19,6 +19,7 @@ from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
 from dashboard.console.areas import area_of, load_rules
@@ -51,8 +52,9 @@ async def work_chats() -> set[str]:
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
-                 unified_since: datetime | None = None, specialists_only: bool = False,
-                 detail: bool = False, wa: str | None = None) -> list[Row]:
+                 unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
+                 oldest: bool = False, project: str = "", ids: list[int] | None = None,
+                 specialists_only: bool = False, tg: str | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -63,6 +65,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if tg:
+        stmt = stmt.where(E.source == "telegram", func.coalesce(E.account, "userbot") == telegram_account(tg))
     if wa:
         # Pre-multi-account history belongs to the original slot.
         slot = func.coalesce(E.metadata_["whatsapp_slot"].as_string(), "primary")
@@ -71,11 +75,16 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.occurred_at >= since)
     if before:
         at, key = before
-        stmt = stmt.where(or_(E.occurred_at < at, and_(E.occurred_at == at, E.id < key)))
+        comparison = (E.occurred_at > at, E.id > key) if oldest else (E.occurred_at < at, E.id < key)
+        stmt = stmt.where(or_(comparison[0], and_(E.occurred_at == at, comparison[1])))
     if term:
         stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
     if ident is not None:
         stmt = stmt.where(E.id == ident)
+    if ids is not None:
+        stmt = stmt.where(E.id.in_(ids))
+    if project:
+        stmt = stmt.where(E.project.is_(None) if project == "-" else E.project == project)
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
                               receipt.body["decision"].as_string() == "pending"))
@@ -94,7 +103,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(or_(receipt.body.is_(None), receipt.body["decision"].as_string() == "pending"),
                           E.triage_status == "done", candidate)
     async with get_session() as s:
-        result = await s.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(limit))
+        ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
+        result = await s.execute(stmt.order_by(*ordering).limit(limit))
         return [dict(r) for r in result.mappings()]
 
 

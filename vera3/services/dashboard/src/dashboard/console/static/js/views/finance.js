@@ -1,6 +1,7 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
 import { unifiedHistory, unifiedSources } from "./finance-unified.js";
 import { financeCalendar } from "./finance-calendar.js";
+import { obligationsPanel } from "./finance-obligations.js";
 import { balanceChart } from "./finance-balances.js";
 import { balanceLines } from "./finance-lines.js";
 import { feedPanel, feedState } from "./finance-feed.js";
@@ -232,7 +233,7 @@ function editor(record, draft, data, save, back, undo) {
 export function financeView(root,ctx) {
   let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
-  let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false;
+  let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false,obligations=null;
   const filters={account:"",direction:"",visible:50};
   let primary="history",feedOn=null;
   async function history(){
@@ -276,7 +277,7 @@ export function financeView(root,ctx) {
   const visible=()=>!document.hidden && page.isConnected && !!page.getClientRects().length;
   root.replaceChildren(page);
   const go = name=>{
-    jumpFilter=null;tab=name;day="";editing=false;
+    jumpFilter=null;tab=name;day="";editing=false;obligations=null;
     if (name==="legacy" && drafts?.length && !Object.keys(data.summaries).length &&
       !Object.keys(data.balances?.currencies||{}).length) code=drafts[0].currency;
     draw();
@@ -546,7 +547,7 @@ export function financeView(root,ctx) {
       onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";jumpFilter=null;if(tab==="history")tab="home";refresh();}}});
     const currency=choose(Object.fromEntries(available.map(k=>[k,k])),code,{"aria-label":"Валюта",
       onchange:ev=>{code=ev.target.value;jumpFilter=null;draw();}});
-    const tabs={home:"Баланс и история",legacy:"Обзор",book:"Журнал",plan:"Календарь и долги",budget:"Бюджет",review:"Источники"};
+    const tabs={home:"Баланс и история",legacy:"Обзор",book:"Журнал",plan:"Календарь и долги",obligations:"Обязательства",budget:"Бюджет",review:"Источники"};
     const stamp = new Date(month+"-01T12:00:00Z").toLocaleDateString("ru-RU",
       {month:"long",year:"numeric",timeZone:"UTC"}).replace(/ г\.$/,"");
     const periodPicker = h("label",{class:"fin-month"},h("span",{},stamp),icon("down",14),period);
@@ -560,11 +561,12 @@ export function financeView(root,ctx) {
       tab==="review"&&monoPanel({finance,month,today:data.today,refresh}),
       tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),
       sourceError&&tab!=="review"&&div("warning",sourceError),
-      ({home,legacy:home,book,plan:schedule,budget:budgets,review,history:historyPanel})[tab]()
+      ({home,legacy:home,book,plan:schedule,budget:budgets,review,history:historyPanel,
+        obligations:()=>(obligations??=obligationsPanel({finance}))})[tab]()
     ].filter(Boolean));
   }
   function repaint() {
-    if (editing || ["plan","budget","history"].includes(tab)) return;
+    if (editing || ["plan","obligations","budget","history"].includes(tab)) return;
     if (tab==="book") {updateReviewLink();return;}
     if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus,.fin-lines-plot:focus")) return;
     preserve(page,draw);

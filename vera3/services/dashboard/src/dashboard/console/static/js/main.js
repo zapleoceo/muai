@@ -104,7 +104,7 @@ await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 
 const desk = desktop({
   layout,
   render: (id, section) => APPS[id].render(ctx, section),
-  mount: (section, view, root, params) => view(root, { params, open: officeOpen }),
+  mount: (section, view, root, params) => view(root, { params, open: officeOpen, teamData: ctx.teamData }),
   onChange: mark,
 });
 const ctx = studioContext(desk, { task: openTask });
