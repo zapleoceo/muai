@@ -1,4 +1,4 @@
-"""Owner console to Broker route queues (T1 §5.3, part B2): list, draft, check, activate, roll back.
+"""Owner console to Broker route queues: list, statistics, and save checked settings.
 
 Same facade rules as broker_management: the owner session only, the management key stays on the
 server, the Broker's own validation is authoritative (its problem list is shown to the owner as text).
@@ -19,11 +19,10 @@ router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(se
 _NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 _NAME = Path(pattern=_NAME_PATTERN)
 _UNAVAILABLE = "Цепочки пока недоступны. Попробуйте позже."
-_READ_PENDING = "Просмотр и проверка цепочек ещё не подключены."
+_READ_PENDING = "Просмотр цепочек ещё не подключён."
 _EDIT_PENDING = "Редактирование цепочек включится после выпуска."
-_ERRORS = {404: "Цепочка или версия не найдены. Обновите список.",
-           409: ("Действие недоступно: цепочка системная или выключена, "
-                 "либо отсутствует версия для отката.")}
+_ERRORS = {404: "Цепочка не найдена. Обновите список.",
+           409: "Настройки уже изменились или цепочка закрыта для правок. Обновите список."}
 
 
 class _Step(BaseModel):
@@ -35,8 +34,10 @@ class _Step(BaseModel):
     follow_latest: bool | None = None
 
 
-class _Draft(BaseModel):
+class _Save(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    expected_current: int | None = Field(ge=0, le=2**31 - 1)
+    op: str = Field(pattern=r"^[0-9a-f]{32}$")
     kind: Literal["request_type", "agent", "system"] | None = None
     capability: str = Field(min_length=1, max_length=30)
     steps: list[_Step] = Field(min_length=1, max_length=20)
@@ -46,18 +47,6 @@ class _Draft(BaseModel):
     data_policy: Literal["personal_ok", "no_personal"] = "personal_ok"
     json_required: bool = False
     note: str | None = Field(default=None, max_length=2000)
-
-
-class _Activate(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
-
-
-class _Rollback(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    expected_current: int = Field(ge=0, le=2**31 - 1)
-    to: int = Field(ge=0, le=2**31 - 1)
-    op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 async def _call(method: str, path: str, json: Any = None, params: dict | None = None,
@@ -109,27 +98,8 @@ async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(g
     return await _call("GET", f"/queues/{name}/stats", params={"hours": hours})
 
 
-@router.post("/queues/{name}/versions", dependencies=[Depends(require_same_origin)])
-async def queue_draft(name: Annotated[str, _NAME], body: _Draft) -> Any:
-    draft = body.model_dump()
-    for step in draft["steps"]:
-        if step["follow_latest"] is None:
-            del step["follow_latest"]
-    return await _call("POST", f"/queues/{name}/versions", json=draft, write=True)
-
-
-@router.post("/queues/{name}/versions/{version}/check", dependencies=[Depends(require_same_origin)])
-async def queue_check(name: Annotated[str, _NAME], version: Annotated[int, Path(gt=0, le=2**31 - 1)]) -> Any:
-    return await _call("POST", f"/queues/{name}/versions/{version}/check")
-
-
-@router.post("/queues/{name}/versions/{version}/activate", dependencies=[Depends(require_same_origin)])
-async def queue_activate(name: Annotated[str, _NAME], version: Annotated[int, Path(gt=0, le=2**31 - 1)],
-                         body: _Activate | None = None) -> Any:
-    return await _call("POST", f"/queues/{name}/versions/{version}/activate",
-                       json=body.model_dump() if body else None, write=True)
-
-
-@router.post("/queues/{name}/rollback", dependencies=[Depends(require_same_origin)])
-async def queue_rollback(name: Annotated[str, _NAME], body: _Rollback) -> Any:
-    return await _call("POST", f"/queues/{name}/rollback", json=body.model_dump(exclude_none=True), write=True)
+@router.post("/queues/{name}/save", dependencies=[Depends(require_same_origin)])
+async def queue_save(name: Annotated[str, _NAME], body: _Save) -> Any:
+    settings = body.model_dump(exclude_none=True)
+    settings["expected_current"] = body.expected_current
+    return await _call("POST", f"/queues/{name}/save", json=settings, write=True)
