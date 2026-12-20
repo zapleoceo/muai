@@ -69,6 +69,8 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     assert re.fullmatch("[0-9a-f]{32}", writes[0][1]["request_id"])
     assert await browser.no_sideways_scroll(page)
     await panel.get_by_role("link", name="Сессия Telegram").click()
+    await page.wait_for_url("**/#agents-live")
+    panel = page.locator('[data-key="managed:sniffer"]')
     await panel.get_by_role("button", name="Получить код").click()
     await panel.get_by_role("textbox", name="Код из Telegram").fill("01234")
     await panel.get_by_role("button", name="Подтвердить").click()

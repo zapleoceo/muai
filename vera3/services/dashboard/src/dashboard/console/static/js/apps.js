@@ -179,6 +179,9 @@ export function parseRoute(key) {
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   const sniffer = snifferRoute(key);
+  if (sniffer?.page === "session") {
+    return { app: "team", section: "agents-live", params: { agent: "sniffer", routeKey: "agents-live" } };
+  }
   if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");

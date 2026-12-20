@@ -6,8 +6,9 @@
 
 ## SnifferBot
 
-Адрес `https://my.zapleo.com/#sniffer` открывает обзор запросов, клиентов и расходов. Вкладки
-`#sniffer:database` и `#sniffer:session` открывают базу и состояние Telegram.
+Адрес `https://my.zapleo.com/#sniffer` открывает обзор запросов, клиентов и расходов. Вкладка
+`#sniffer:database` открывает базу. Настройки агентов находятся в `#agents-live`.
+Прежняя ссылка `#sniffer:session` выбирает там карточку SnifferBot и его подключение Telegram.
 Ссылки `#sniffer:request:<id>` и `#sniffer:user:<id>` ведут к переписке и деталям записи.
 Пульт возобновляет переход по этим ссылкам после входа владельца через Telegram.
 Сервис Sniffer сохраняет собственную базу, сборщики, Telegram-бота и MCP.
