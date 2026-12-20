@@ -72,6 +72,22 @@ async def test_agents_screen_owner_only(sqlite_db):
         assert (await api.put(URL)).status_code == 405
 
 
+async def test_managed_services_do_not_create_fake_executor_sessions(sqlite_db, monkeypatch):
+    monkeypatch.setenv("SNIFFER_OWNER_HUB_TOKEN", "private-test-grant")
+    response = await _get()
+    assert response.status_code == 200 and "private-test-grant" not in response.text
+    data = response.json()
+    managed = {a["id"]: a for a in data["managed"]}
+    assert len(managed) == len(data["managed"])
+    assert {k: a["queue_name"] for k, a in managed.items()} == {
+        "sniffer": "agent.sniffer", "finance": "agent.office", "triage": "agent.triage",
+        "media-vision": "agent.media-vision", "session-parser": "agent.session-parser",
+    }
+    assert managed["sniffer"]["name"] == "SnifferBot"
+    assert managed["sniffer"]["enabled"] is None
+    assert data["counters"]["total"] == 0 and data["accounts"] == []
+
+
 async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
     await _session("A", "first@example.invalid", work=2)
     await _session("B", "first@example.invalid")

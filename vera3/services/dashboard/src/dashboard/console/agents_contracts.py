@@ -93,6 +93,18 @@ class AgentCounters(BaseModel):
     unassigned_cards: int = 0
 
 
+class ManagedAgent(BaseModel):
+    """Configured service bindings, separate from reported executor sessions."""
+
+    id: str
+    name: str
+    description: str
+    queue_name: str
+    hub_name: str | None = None
+    enabled: bool | None = None
+    status: str = "unknown"
+
+
 class AgentsScreen(BaseModel):
     generated_at: datetime
     pulse_ttl_s: int
@@ -100,3 +112,4 @@ class AgentsScreen(BaseModel):
     counters: AgentCounters
     dispatcher: DispatcherCard
     accounts: list[AccountGroup]
+    managed: list[ManagedAgent] = []
