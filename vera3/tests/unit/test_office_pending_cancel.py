@@ -57,10 +57,17 @@ async def _get(path: str, *, owner: bool = True) -> httpx.Response:
         return await c.get(path)
 
 
-async def _post(*, owner: bool = True, headers: dict | None = None) -> httpx.Response:
+async def _post(*, owner: bool = True, headers: dict | None = None, revision: str = "scope-1",
+                ids: tuple[str, ...] = ("A", "B")) -> httpx.Response:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
                                  cookies=_cookie() if owner else {}) as c:
-        return await c.post("/office/hourly/apply-cancellations", headers=headers or {})
+        return await c.post("/office/hourly/apply-cancellations", headers=headers or {},
+                            data={"revision": revision, "task_id": list(ids)})
+
+
+async def _status(task_id: str) -> str:
+    async with get_session() as s:
+        return (await s.get(RoomTaskRow, ("main", task_id))).status
 
 
 async def test_page_lists_open_pending_cancellations_escaped(sqlite_db):
@@ -73,6 +80,8 @@ async def test_page_lists_open_pending_cancellations_escaped(sqlite_db):
     assert "scope-1" in r.text and "room:12" in r.text and "&lt;b&gt;x" in r.text
     assert "<b>x</b>" not in r.text and 'action="/office/hourly/apply-cancellations"' in r.text
     assert "GONE" not in r.text and "B</a>" not in r.text and "A</a>" in r.text
+    assert 'name="revision" value="scope-1"' in r.text
+    assert 'name="task_id" value="A"' in r.text and 'name="task_id" value="B"' not in r.text
 
 
 async def test_page_without_scope_record_says_coverage_unknown(sqlite_db):
@@ -93,17 +102,76 @@ async def test_page_with_nothing_pending(sqlite_db):
     assert "ожидающих записи отмен нет" in r.text and "Отменить все" not in r.text
 
 
-async def test_apply_cancels_every_open_decision_with_its_source(sqlite_db):
+async def test_apply_cancels_the_shown_list_with_its_source(sqlite_db):
     await _task("A")
     await _task("B")
     await _scope(["A", "B"])
     r = await _post(headers=SAME)
     assert r.status_code == 303 and r.headers["location"] == PAGE
-    async with get_session() as s:
-        rows = {t.task_id: t for t in (await s.execute(RoomTaskRow.__table__.select())).all()}
-    assert {k: v.status for k, v in rows.items()} == {"A": "cancelled", "B": "cancelled"}
+    assert (await _status("A"), await _status("B")) == ("cancelled", "cancelled")
     assert await load_pending() == ("scope-1", [])
-    assert await apply_pending_cancellations() == {"cancelled": 0, "failed": 0}
+    assert await apply_pending_cancellations("scope-1", []) == {"cancelled": 0, "failed": 0}
+
+
+async def test_list_changed_after_viewing_gives_409_and_cancels_nothing(sqlite_db):
+    await _task("A")
+    await _task("B")
+    await _scope(["A", "B"])  # владелец видел A и B по записи scope-1
+    await _scope(["A"], "scope-2")  # потом dot записал новое решение
+    r = await _post(headers=SAME)
+    assert r.status_code == 409 and "список изменился, обновите" in r.text.lower()
+    assert (await _status("A"), await _status("B")) == ("open", "open")
+
+
+async def test_a_shown_task_that_left_the_list_gives_409_and_cancels_nothing(sqlite_db):
+    await _task("A")
+    await _task("B")
+    await _scope(["A", "B"])
+    await cancel_by_owner(room="main", task_id="B", reason="закрыта другим путём")
+    r = await _post(headers=SAME)
+    assert r.status_code == 409
+    assert await _status("A") == "open"
+
+
+async def test_a_task_that_was_not_shown_is_never_cancelled(sqlite_db):
+    await _task("A")
+    await _task("B")
+    await _scope(["A", "B"])
+    r = await _post(headers=SAME, ids=("A",))
+    assert r.status_code == 303
+    assert (await _status("A"), await _status("B")) == ("cancelled", "open")
+    r = await _post(headers=SAME, ids=("OTHER",))  # чужой id, которого нет в записи
+    assert r.status_code == 409 and await _status("B") == "open"
+
+
+
+async def test_a_conflict_during_apply_rolls_back_the_whole_list(sqlite_db, monkeypatch):
+    from dashboard import office_pending_cancel
+    from vera_shared.room.tasks import TaskBusy
+
+    await _task("A")
+    await _task("B")
+    await _scope(["A", "B"])
+    original = office_pending_cancel.cancel_locked_by_owner
+
+    async def cancel_until_conflict(session, row, **kwargs):
+        if row.task_id == "B":
+            raise TaskBusy("unavailable for owner cancellation")
+        return await original(session, row, **kwargs)
+
+    monkeypatch.setattr(office_pending_cancel, "cancel_locked_by_owner", cancel_until_conflict)
+    r = await _post(headers=SAME)
+    assert r.status_code == 409
+    assert (await _status("A"), await _status("B")) == ("open", "open")
+
+
+async def test_post_needs_revision_and_ids(sqlite_db):
+    await _task("A")
+    await _scope(["A"])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                 cookies=_cookie()) as c:
+        r = await c.post("/office/hourly/apply-cancellations", headers=SAME)
+    assert r.status_code == 422 and await _status("A") == "open"
 
 
 async def test_page_and_apply_are_owner_only_and_same_origin(sqlite_db):
