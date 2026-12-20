@@ -117,7 +117,7 @@ export function showQuestions(root, questions = []) {
 export function proposalLink() {
   const count = h("strong");
   const link = h("a", {href:"#prompt-proposals", class:"iq-proposals", title:"Предложения правил"},
-    icon("vera", 16), "Предложения правил", count);
+    icon("vera", 16), h("span", {}, "Предложения правил"), count);
   let sequence = 0;
   async function refresh() {
     const mine = ++sequence;

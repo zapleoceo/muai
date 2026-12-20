@@ -99,7 +99,7 @@ export function inboxView(root, ctx) {
   }, {"aria-expanded":"false", "aria-controls":options.id, title:"Источник, исполнитель, проект, сортировка и правила"});
   const proposals = proposalLink();
   const header = div("header", h("h1", {}, "Входящие"), sla, proposals.link,
-    h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
+    h("button", {type:"button", class:"primary", title:"Новая задача", onclick:() => ctx.open("new-task")}, icon("plus", 16), h("span", {}, "Новая задача")));
   const columns = div("columns", ...["Номер", "Задача или сообщение", "Статус и исполнитель", "Что дальше", "Дата"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");

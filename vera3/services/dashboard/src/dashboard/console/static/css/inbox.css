@@ -213,7 +213,13 @@
 .iq-revisit input[type=checkbox] { flex:none; width:18px; height:18px; }
 .inbox-questions textarea { width:100%; resize:vertical; }
 @container (max-width:610px) {
-  .iq-proposals { order:3; min-height:30px; }
+  .iq-proposals { position:relative; justify-content:center; min-width:36px; min-height:36px; gap:2px; }
+  .iq-proposals > span, .inbox-header > button.primary span {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+  }
+  .inbox-header > button.primary { min-width:36px; min-height:36px; justify-content:center; }
+  .inbox-header > button.primary svg { display:block; }
+  .inbox-header { gap:4px; }
   .inbox-pending summary { gap:8px; padding:8px; }
   .inbox-questions [data-group] details { margin-inline-start:8px; }
   .iq-body { padding-inline:8px; gap:8px; }
