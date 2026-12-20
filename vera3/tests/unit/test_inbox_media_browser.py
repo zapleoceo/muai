@@ -164,7 +164,7 @@ async def test_broker_link_survives_login(served, chromium, fragment, expected):
         await page.goto(f"{served}/console/auth/callback#code={code}")
         app = browser.window(page, "broker")
         titles = {"#usage": "Расходы API", "#models": "Каталог моделей", "#jobs": "Запуски агентов",
-                  "#pool": "Провайдеры", "#queues": "Цепочки Брокера", "#broker-requests": "Запросы",
+                  "#pool": "Провайдеры", "#queues": "Цепочки", "#broker-requests": "Запросы",
                   "#broker-subscriptions": "Подписки"}
         if expected in titles:
             await app.get_by_role("heading", name=titles[expected], exact=True).wait_for()
