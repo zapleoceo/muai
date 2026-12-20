@@ -13,6 +13,7 @@ from dashboard.console.finance import (
     ledger,
     mono_sync,
 )
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 
@@ -42,7 +43,7 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
 
 
 async def read(before_day: str = "", before_id: str = "") -> dict:
-    rows = [row for row in await st.rows(ledger.STORE) if row.get("kind")]
+    rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
     through = today.isoformat()

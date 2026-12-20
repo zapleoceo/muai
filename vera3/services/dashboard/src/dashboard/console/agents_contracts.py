@@ -1,0 +1,87 @@
+"""Типы экрана «Агенты»: карточка Сервер-диспетчера, группы по аккаунтам, счётчики. Только чтение."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel
+
+
+class AgentError(BaseModel):
+    """Одна неудачная попытка шага очереди; текста ответа провайдера здесь нет."""
+    item_id: int
+    at: datetime
+    queue: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    error_kind: str | None = None
+
+
+class DispatcherCard(BaseModel):
+    """`alive` — None, пока нет пульса (таблицы dispatcher_state ещё нет): это «нет данных», а не «не жив»."""
+    alive: bool | None = None
+    pulse_at: datetime | None = None
+    pulse_source: str = "none"
+    model: str | None = None
+    queue: int = 0
+    window_h: int = 24
+    total: int = 0
+    within: int = 0
+    share_pct: float | None = None
+    p50_s: float | None = None
+    p90_s: float | None = None
+    target_s: int = 15
+    misses: dict[str, int] = {}
+    errors: list[AgentError] = []
+    available: bool = True
+
+
+class LimitBar(BaseModel):
+    window: str
+    percent_used: float | None = None
+    resets_at: datetime | None = None
+    measured_at: datetime | None = None
+    mismatch: bool = False
+
+
+class AgentSession(BaseModel):
+    reference: str
+    label: str
+    machine: str | None = None
+    runtime: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    status: str
+    alive: bool
+    reported_at: datetime | None = None
+    stale: bool = True
+    cards_in_work: int = 0
+    subagents: int = 0
+    passport_complete: bool = False
+    passport_missing: list[str] = []
+
+
+class AccountGroup(BaseModel):
+    """key=None — сессии без подтверждённого аккаунта."""
+    key: str | None = None
+    label: str | None = None
+    provider: str | None = None
+    plan: str | None = None
+    limits_source: str | None = None
+    windows: list[LimitBar] = []
+    sessions: list[AgentSession] = []
+
+
+class AgentCounters(BaseModel):
+    total: int = 0
+    alive: int = 0
+    busy: int = 0
+    unassigned_cards: int = 0
+
+
+class AgentsScreen(BaseModel):
+    generated_at: datetime
+    pulse_ttl_s: int
+    stale_after_s: int
+    counters: AgentCounters
+    dispatcher: DispatcherCard
+    accounts: list[AccountGroup]

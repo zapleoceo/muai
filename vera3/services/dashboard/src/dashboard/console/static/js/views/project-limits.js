@@ -1,4 +1,4 @@
-import { api, box, button, h, icon, number } from "../../studio/ui.js";
+import { api, box, button, h, icon, number } from "../kit.js";
 
 const path = "studio/broker/projects";
 const fields = [

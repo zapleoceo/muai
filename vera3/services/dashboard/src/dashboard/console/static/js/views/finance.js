@@ -3,12 +3,13 @@ import { unifiedHistory, unifiedSources } from "./finance-unified.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { balanceChart } from "./finance-balances.js";
 import { balanceLines } from "./finance-lines.js";
+import { feedPanel, feedState } from "./finance-feed.js";
 import { monoPanel } from "./finance-mono.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 
 const kinds = {expense:"Расход", refund:"Возврат", income:"Доход", transfer:"Перевод", bill:"Платёж по плану",
   payable:"Я должен", receivable:"Мне должны", budget:"Бюджет", opening:"Начальный остаток"};
@@ -233,7 +234,7 @@ export function financeView(root,ctx) {
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false;
   const filters={account:"",direction:"",visible:50};
-  let primary="history";
+  let primary="history",feedOn=null;
   async function history(){
     const seq=generation;
     tab="history";report=null;editing=false;draw();
@@ -513,13 +514,13 @@ export function financeView(root,ctx) {
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items,...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
-    const switcher=div("tabs",...[["history","История"],["calendar","Календарь"],["unresolved","Неразобранные"],["sources","Источники"]].map(
+    const switcher=div("tabs",...[["history","История"],["calendar","Календарь"],["unresolved","Неразобранные"],...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]].map(
       ([key,label])=>btn(label,()=>{primary=key;filters.visible=50;draw();},"",{"aria-pressed":String(primary===key)})));
     page.replaceChildren(...[div("head fin-head-unified",pair(h("h1",{},"Финансы"),btn(icon("refresh",15),()=>refresh(),"",
       {"aria-label":"Обновить финансы"}))),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
-      primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
+      primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit(drafts?.find(item=>item.id===row.id)||row,true),redraw:()=>preserve(page,draw),
         async loadOlder() {
           const prev=unified;
@@ -661,6 +662,7 @@ export function financeView(root,ctx) {
   const observer=new ResizeObserver(resume);
   observer.observe(page);
   document.addEventListener("visibilitychange",resume);
+  feedState(finance).then(s=>{feedOn=s;if(s.enabled&&tab==="home"&&!editing&&data)draw();});
   refresh();
   return {refresh};
 }

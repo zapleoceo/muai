@@ -4,7 +4,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
@@ -40,6 +50,9 @@ class HubUpstreamRow(Base):
     cache_ttl_s: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Меняется триггером БД (миграция 109) при смене enabled/url/transport: см. hub/telegram.py.
+    access_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0,
+                                                   server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
@@ -68,6 +81,9 @@ class HubAgentRow(Base):
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Меняется триггером БД (миграция 109) при смене enabled/allow: см. hub/telegram.py.
+    access_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0,
+                                                   server_default="0")
 
 
 class HubCallRow(Base):
@@ -84,6 +100,32 @@ class HubCallRow(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class HubSourceStatRow(Base):
+    """Подсказка helps_with (миграция 104): свой счёт у каждого агента, цели и коннектора."""
+    __tablename__ = "hub_source_stats"
+
+    agent: Mapped[str] = mapped_column(String(32), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connector: Mapped[str] = mapped_column(String(40), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    useful: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    avg_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_useful_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class HubSourceReportRow(Base):
+    """Отметка прогона «источник пригодился» (миграция 104): повтор того же прогона пуст."""
+    __tablename__ = "hub_source_reports"
+
+    agent: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connector: Mapped[str] = mapped_column(String(40), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
+    useful: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 

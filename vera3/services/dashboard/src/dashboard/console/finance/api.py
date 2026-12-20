@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     bybit_setup,
     bybit_sync,
     calendar_api,
+    feed_api,
     fx_api,
     history,
     ledger,
@@ -19,19 +20,21 @@ from dashboard.console.finance import (
     overview,
     sources,
 )
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
 router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
 router.include_router(fx_api.router)
+router.include_router(feed_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
 Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 
 
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
-    return ledger.dashboard(await st.rows(ledger.STORE), month)
+    return ledger.dashboard(await fr.rows(ledger.STORE), month)
 
 
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])

@@ -130,3 +130,7 @@
 .inbox-newer { height:32px; padding:0 14px; border-radius:16px; background:var(--accent); color:#fff;
   box-shadow:0 2px 8px rgb(0 0 0 / .2) }
 .inbox-newer[hidden] { display:none }
+
+.inbox-security { color: var(--danger, #b3261e); font-weight: 600; }
+.inbox-security[data-expected="true"] { color: inherit; font-weight: 400; }
+.inbox-expected { margin-top: .5rem; }

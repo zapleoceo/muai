@@ -40,6 +40,14 @@ reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
 `AnswerResponse.cost_usd: float`, and every `vera_recall` failed with 500
 "brain-search error" (Room #7895).
 
+`_chat_meta` also carries `cache_read_tokens` and `cache_write_tokens` from the
+broker response (the subset of `tokens_in` read from / written to the provider's
+prompt cache, B1; missing, null or non-numeric → `0`, via `_count`). They are not written to Vera's
+`usage_log`; server agents read them per call for the H2 cache share
+(`cache_share`, [agent-runtime.md](agent-runtime.md)). `embed_via_broker` remembers the
+model of the last embedding answer in the process (`last_embed_model`); brain-search keys
+its query-vector cache by it.
+
 If broker returns non-2xx or network error → `BrokerCallFailed` →
 re-raised as `LLMCallFailed`. Caller decides:
 - **brain-triage** worker: returns event to `pending` status; next tick
@@ -330,9 +338,13 @@ Triage, media vision and the Claude-session parser call the broker with
 queue of its `merge_capability`, which exists in the broker already). It is
 **opt-in**: only `AGENT_QUEUES=on` in the service env turns it on; unset or
 anything else means the capability route everywhere (exact rollback, no code
-deploy). A call falls back to its old `capability=` only when the broker answers
-404 `unknown route queue` or 503 `route queues are switched off`; the absence
-is remembered for 60 s. Any other refusal or error is raised and never retried
+deploy). A call falls back to its old `capability=` only on the broker's structured
+refusal sent before any job exists: HTTP 404 with `error.type=queue_absent` or
+HTTP 503 with `error.type=queues_off`, and `error.stage=before_job`. Crossed
+pairs, another or missing stage, or any other type: raised, no second POST, no
+text matching. Only an older broker with no `error` object is matched by its
+text, as a pair (404 `unknown route queue`, 503 `route queues are switched off`).
+The absence is remembered for 60 s. Any other refusal or error is raised and never retried
 on another route, so no job is submitted twice. Step 1 ships the client only;
 step 2, after B2, defines the queues with measured steps. A queue is defined in
 the broker (`/management/queues`, part B2), not here; a non-system queue has at
@@ -340,7 +352,11 @@ most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
 `chat:fast` — measure before activating.
 
 Helpers in `queue_route.py`: `queues_enabled()` reads the `AGENT_QUEUES`
-switch; `is_queue_absent(status, message)` is the only fallback test;
+switch; `is_queue_absent(status, message, refusal)` is the only fallback test;
 `system_queue_for(capability)` names the built-in queue of a capability; `queue_usable(queue)` is false while the queue is switched off or
 remembered absent; `mark_absent(queue)` starts the 60 s memory;
 `reset_absent()` clears it (tests).
+
+The decision tables are `STRUCTURED_ABSENT` (404 `queue_absent`, 503
+`queues_off`, stage `STAGE_BEFORE_JOB`) and `LEGACY_ABSENT` (older broker text
+pairs) in `queue_route.py`.

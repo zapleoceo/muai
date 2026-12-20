@@ -7,7 +7,7 @@ import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
-import { icon } from "../../studio/ui.js";
+import { icon } from "../kit.js";
 import { decisions, inboxItem } from "./inbox-item.js";
 
 const ROW = Symbol("row");
@@ -68,6 +68,10 @@ export function inboxView(root, ctx) {
 
   const creating = new Set();
   const open = task => ctx.open("task", {room:task.room, taskId:task.task_id});
+  async function markExpected(id) {
+    await api.inboxExpected(id);
+    await store.refresh("inbox");
+  }
   async function enqueue(id) {
     if (creating.has(id)) return;
     creating.add(id);
@@ -210,7 +214,7 @@ export function inboxView(root, ctx) {
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, rowName(row, titles), {open, enqueue});
+      const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected});
       item[ROW] = row;
       return item;
     };

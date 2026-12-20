@@ -89,7 +89,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, область
   `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба
   несёт `hub_challenge()` — клиент сам находит OAuth-сервер. Гранты комнаты, памяти и
-  Telegram хаб не принимает; грант хаба не открывает ни комнату, ни память напрямую.
+  Telegram хаб не принимает (к Telegram у хаба свой внутренний путь, раздел ниже); грант хаба не открывает ни комнату, ни память напрямую.
   OAuth-грант не кэшируется (`cacheable`): грант, `enabled` и `allow` читаются из БД на
   каждом запросе, так что отзыв гранта, отключение агента и снятие права действуют со
   следующего вызова, и на уже открытом соединении. Кэш 30 с остаётся только у `vhub_…`.
@@ -173,6 +173,59 @@ stateless, JSON-ответы), за которым стоят все серве�
 `last_ok_at` и `latency_ms` (время последнего успеха и длительность последней
 проверки, пишет `set_health`). Имена инструментов `проект__апстрим__инструмент` не
 меняются: категория — группировка в каталоге, а не часть имени.
+
+### Режим каталога и кеш ответов (H2)
+
+Часть H2 «Логика агентов» (T1 §18.3). Оба переключателя по умолчанию выключены и
+меняют поведение только своих агентов.
+
+- **Режим каталога** — `HUB_CATALOG_MODE=on` (`catalog_mode_on`, `vera_hub/lazy.py`).
+  Агент с `tools_mode = catalog` получает в `tools/list` три инструмента
+  (`META_TOOLS`): `hub_catalog` — коннекторы по категориям, `hub_tools(connector)` —
+  описания инструментов одного коннектора, `hub_call(name, arguments, purpose?)` —
+  вызов по полному имени. Флаг выключен — такой агент видит полный список, как
+  раньше; агенты `full` (Claude Code, Codex, Duet, DOT) не меняются и `hub_*` не
+  вызывают. Ответ `hub_catalog` (`catalog_view`) содержит только разрешённые агенту
+  и пригодные к вызову коннекторы (`ok`/`down`), без адресов, секретов, задержек и
+  времени проверки — он входит в неизменную часть промпта и побайтно стабилен. Поля
+  коннектора: `id`, `summary`, `direct_for`, `state`, `tools`, `helps_with`. При 20
+  коннекторах ответ укладывается в 1500 токенов (приёмка H1 п.2). Обработчики —
+  `MetaTools` (`vera_hub/meta.py`, `fresh`, `hub_catalog`, `hub_tools`;
+  `tool_result` упаковывает ответ; подсказки `helps_with` — `helps_for`, см. ниже). Права и `enabled` агента режим каталога читает из БД на каждом вызове
+  (`agent_rights` в `repo_agents.py`): снятое право, выключение агента или перевод в
+  `full` действуют со следующего вызова, без 30 с кэша входа. Так же и обычный
+  `tools/call` по полному имени от такого агента (`_direct`): права свежие на обоих путях. Если права из БД
+  прочитать не удалось, режим каталога отказывает («hub catalog is unavailable»), а не
+  отвечает по старым правам. Чужой и несуществующий коннектор дают одну ошибку.
+- **Кеш ответов на чтение** — `HUB_RESPONSE_CACHE=on` (`response_cache_on`,
+  `ResponseCache` в `vera_hub/response_cache.py`). Работает только для `hub_call`.
+  Кешируется успешный ответ инструмента с явной отметкой `annotations.readOnlyHint
+  = true` (`read_only`; без отметки вызов считается записью) у коннектора с
+  `cache_ttl_s > 0` на `cache_ttl_s` секунд. Ответы личных и своих коннекторов Веры не
+  кешируются никогда (`PRIVATE_PROJECTS`: проекты `vera` и `personal` — память, комната,
+  Telegram, Google, финансы; а также любой адрес из `HUB_INTERNAL_HOSTS`): они зависят от
+  агента и от скрытого владельцем, а кеш хаба скрытие не видит. Ключ (`cache_key`): агент, коннектор,
+  версия настроек коннектора (`updated_at`), инструмент, аргументы — ответ одному
+  агенту другому не отдаётся (внутренние коннекторы отвечают по имени агента), а
+  правка коннектора в пульте сама обнуляет его записи. Любой вызов не-чтения
+  через хаб (и `hub_call`, и обычный `tools/call` любого агента) сбрасывает кеш
+  коннектора у всех агентов; чтение, начатое до записи, в кеш уже не кладётся
+  (номер поколения коннектора). Права проверяются до кеша. Ответ `hub_call` несёт
+  `_meta["vera.hub"] = {"cache": "hit"|"miss", "ms": …}`, попадание пишется в
+  `hub_calls` со статусом `cache_hit` (приёмка H2 п.3). Предел — 512 записей и
+  256 КБ на ответ; ошибки не кешируются. Кеш только в памяти процесса хаба: в БД,
+  логи и журнал ответы не попадают. Описание инструмента берётся из каталога
+  (`Catalog.tool_spec`, `Catalog.ensure`, `prefixed`).
+- **Подсказки источников** — `HUB_SOURCE_STATS=on` (миграция `104_hub_source_stats.sql`;
+  до её применения флаг не включать). `purpose` из `hub_call` (через `clean_purpose`:
+  одна строка, до 64 символов) уходит фоновой задачей `record_source` → `note_call` →
+  `record_source_call` в `hub_source_stats` (`HubSourceStatRow`): вызовы и средняя
+  длительность на агента, цель и коннектор. Отметки «пригодился» агент сдаёт после
+  прогона (`report_sources`, [agent-runtime.md](agent-runtime.md)). В `hub_catalog`
+  поле `helps_with` (`helps_for` → `helps_with`) — до трёх целей, для которых
+  коннектор чаще всего пригождался **этому** агенту; чужая статистика в каталог не
+  попадает. Это подсказка, не ограничение. Без флага, без таблицы или при ошибке
+  БД `helps_with` пуст, а вызов агента проходит как обычно.
 
 ### Статус для пульта
 
@@ -260,6 +313,46 @@ stateless, JSON-ответы), за которым стоят все серве�
 `ROOM_ATTEST_ACTORS` и `ROOM_OAUTH_ACTORS` его не содержат. Адресовать такому
 агенту сообщение в комнате — `to_agent="hub/dot"`.
 
+## Telegram в хабе
+
+Личная MTProto-сессия уже на сервере (`vera3-ingestor-telegram`), поэтому апстрим
+`personal/telegram` — обычный HTTP: `http://mcp:8000/mcp/telegram-hub` (внутренний хост
+`mcp`, значит заголовок `X-Vera-Hub-Agent` уходит), bearer — сервисный токен `hub`.
+Снаружи путь закрыт в nginx (`location = /mcp/telegram-hub` → 404).
+
+- Вход (`BearerAuthMiddleware._telegram_hub`): сервисный токен `hub`. Хаб называет агента только в
+  `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
+  заголовка и проходят (они лишь открывают сессию и показывают пять инструментов), а вызов
+  без `claude-duet` или `dot` отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
+  запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
+  `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
+  `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со
+  следующего вызова; кэша нет. Остальные агенты — 403, OAuth-грант и токен комнаты — 401.
+- Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором): ровно пять —
+  `telegram_chats`, `telegram_history`, `telegram_search`, `telegram_send_prepare`,
+  `telegram_send_status`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
+- Внутренний путь `ingestor-telegram` `POST /hub/{operation}`: `X-Internal-Secret` и агент
+  хаба; права читает `hub_grant` из тех же таблиц на каждой операции (`HubCaller` в `duet_usage`
+  заменяет OAuth-токен, квоты и журнал те же, в `args` лишь имя агента, без текста).
+  `telegram_send_status` видит отправку только того агента, что её подготовил.
+- Отправка только `prepare`: владелец жмёт «Отправить» в боте Веры. Ожидающая отправка живёт в
+  семействе `hub:<агент>:<поколение строки>:<поколение агента>` (`hub_family`, `family_agent`).
+  Поколение — столбец `access_generation` (миграция 109): у строки `hub_upstreams` его меняет
+  триггер БД при смене `enabled`, `url` или `transport`, у `hub_agents` при смене `enabled` или
+  `allow`; значение берётся из общей последовательности и не повторяется (health и прочие правки его не
+  трогают). `family_may_send` для hub-семейства вызывает `family_current`: оба поколения равны
+  текущим (`connector_generation`, `agent_generation`), строка включена, права агента на месте.
+  Поэтому отзыв строки или прав агента навсегда отзывает подготовленные и согласованные отправки
+  (`revoked`): повторное включение или повторная выдача прав их не оживляет; новый `prepare` работает
+  (в `request_id` входит и семейство). Откат миграции 109 сначала помечает `revoked` все ждущие
+  (`pending`, `approved`) отправки hub-семейства и стирает их текст, затем удаляет столбцы, триггеры и
+  функцию; последовательность остаётся, повторный накат продолжает счёт и старых поколений не выдаёт.
+  Строки, агенты и прочие отправки не затрагиваются.
+- Идемпотентность: `request_id` обязателен у `telegram_send_prepare`; ключ строки —
+  `prepare_key(семейство, request_id)`, повтор возвращает первую отправку и ничего не добавляет,
+  тот же `request_id` с другим текстом — `409 request_id_reused` (`RequestIdReused`).
+  Повтор находится до `usage.reserve` (`same_request` сверяет получателя и текст): квоту не тратит и в Telegram не ходит.
+
 ## Админка `/hub`
 
 Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
@@ -285,7 +378,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 | IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
 | Personal | `personal/google` | выключен | решение Димы: собственный OAuth-клиент Google на сервере |
-| Personal | `personal/telegram` | выключен | решение Димы: перенос личной MTProto-сессии на сервер |
+| Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
 
@@ -352,16 +445,20 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
-| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
+| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `agent_rights`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
 | `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer`, `cacheable` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
-| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tools_for`) |
+| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
+| `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
+| `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result` |
+| `shared/vera_shared/hub/repo_sources.py` | `record_source_call`, `report_useful`, `helps_with` (миграция 104) |
+| `services/mcp-hub/src/vera_hub/response_cache.py` | `ResponseCache` (`get`, `put`, `generation`, `drop_upstream`), `response_cache_on`, `read_only`, `cache_key` |
 | `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
-| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `drain_calls` |
+| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
@@ -375,6 +472,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 здоровье), `test_hub_store.py` (имена, проверка настроек, шифрование,
 репозитории, CLI), `test_hub_catalog_status.py` (категории, поля каталога,
 `/hub/status` и тема `hub`), `test_hub_star.py` (право `*` видит все коннекторы),
+`test_hub_lazy.py` (режим каталога H2), `test_hub_response_cache.py` (кеш ответов H2),
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью).

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
 from vera_shared.room.source_kind import SERVICE
@@ -19,7 +20,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 
-_DISPATCHER = "Acer_Dispatcher"
+_DISPATCHER = DISPATCHER
 _GRACE = timedelta(minutes=1)
 _CONTROL = timedelta(minutes=15)
 _RESET = ("claimed", "unblocked", "resumed")

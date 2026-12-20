@@ -61,6 +61,8 @@ def broker_enabled() -> bool:
     return bool(BROKER_URL and BROKER_PROJECT_KEY)
 
 
+_embed_model = ""
+
 # Shared httpx client — TLS handshake reuse for performance
 _http: httpx.AsyncClient | None = None
 _http_lock = asyncio.Lock()
@@ -107,6 +109,15 @@ async def _log_usage(meta: dict[str, Any], workflow: str | None,
         log.warning("usage_log write failed: %s", e)
 
 
+def _refusal(r: httpx.Response) -> dict | None:
+    """The `error` object of a structured broker refusal, or None when the body has none."""
+    try:
+        error = r.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    return error if isinstance(error, dict) else None
+
+
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any]) -> dict[str, Any]:
     try:
@@ -114,7 +125,8 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
     except Exception as e:
         raise BrokerCallFailed(f"broker network: {e}") from e
     if r.status_code >= 400:
-        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code)
+        raise BrokerCallFailed(f"broker {r.status_code}: {_short(r.text)}", r.status_code,
+                               _refusal(r))
     return r.json()
 
 
@@ -134,6 +146,14 @@ def _chat_payload(messages: list[dict[str, Any]], max_tokens: int, temperature: 
     return payload
 
 
+def _count(value: Any) -> int:
+    """Счётчик токенов из ответа Брокера: мусор или отрицательное — 0, а не падение вызова."""
+    try:
+        return max(0, int(float(value or 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "provider": data.get("provider"),
@@ -144,6 +164,9 @@ def _chat_meta(data: dict[str, Any]) -> dict[str, Any]:
         "latency_ms": data.get("latency_ms", 0),
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
+        # подмножество tokens_in, прочитанное из кеша провайдера и записанное в него (B1)
+        "cache_read_tokens": _count(data.get("cache_read_tokens")),
+        "cache_write_tokens": _count(data.get("cache_write_tokens")),
     }
 
 
@@ -231,7 +254,7 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
         try:
             return await _post(c, "/v1/jobs", {"queue": queue}, payload)
         except BrokerCallFailed as e:
-            if not is_queue_absent(e.status, str(e)):
+            if not is_queue_absent(e.status, str(e), e.refusal):
                 raise
             mark_absent(queue)
             log.info("queue %s absent on broker (HTTP %s) — falling back to %s", queue,
@@ -264,5 +287,12 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
         "request_id": data.get("request_id"),
         "key_label": data.get("key_label"),
     }
+    global _embed_model
+    _embed_model = str(data.get("model") or "")
     await _log_usage(meta, "embed", None, "embedding")
     return data.get("embeddings", [])
+
+
+def last_embed_model() -> str:
+    """Модель последнего ответа /v1/embed в этом процессе ("" — ещё не было)."""
+    return _embed_model

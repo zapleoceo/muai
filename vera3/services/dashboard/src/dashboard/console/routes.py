@@ -8,6 +8,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
 from dashboard.console.activity import ActivityView, activity_view
+from dashboard.console.agents_contracts import AgentsScreen
+from dashboard.console.agents_screen import agents_screen
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
@@ -28,6 +30,7 @@ from dashboard.console.queue_view import queue_view, task_card
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
+from dashboard.console.stuck_view import StuckView, stuck_view
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
@@ -98,9 +101,19 @@ async def get_sites(
         raise HTTPException(502, str(e)) from e
 
 
+@api.get("/agents", response_model=AgentsScreen)
+async def get_agents() -> AgentsScreen:
+    return await agents_screen()
+
+
 @api.get("/overview", response_model=Overview)
 async def get_overview() -> Overview:
     return await overview()
+
+
+@api.get("/stuck", response_model=StuckView)
+async def get_stuck() -> StuckView:
+    return await stuck_view()
 
 
 @api.get("/stream", response_class=StreamingResponse)

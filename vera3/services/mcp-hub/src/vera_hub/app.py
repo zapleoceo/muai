@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -18,6 +18,7 @@ from vera_hub.auth import AgentAuth
 from vera_hub.calls import drain_calls
 from vera_hub.catalog import Catalog
 from vera_hub.health import health_loop
+from vera_hub.meta import MetaTools
 from vera_hub.rpc import INVALID_REQUEST, PARSE_ERROR, HubRpc, error
 from vera_hub.upstreams import Registry
 
@@ -33,10 +34,11 @@ def _deny(status: int, message: str, headers: dict[str, str] | None = None) -> J
 
 
 def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
-              background: bool = True) -> Starlette:
+              background: bool = True,
+              meta: Callable[[Registry, Catalog], MetaTools] = MetaTools) -> Starlette:
     reg = registry or Registry()
     catalog = Catalog(reg)
-    rpc = HubRpc(reg, catalog)
+    rpc = HubRpc(reg, catalog, meta(reg, catalog))
     gate = auth or AgentAuth()
 
     async def mcp_endpoint(request: Request) -> Response:

@@ -1,5 +1,5 @@
 /** «Подключить источник»: токен Slack проверяется до записи и не возвращается на экран. */
-import { api, box, h, input, label, form, toast, sub } from "../../studio/ui.js";
+import { api, box, h, input, label, form, toast, sub } from "../kit.js";
 
 export function connectView(root) {
   const token = input("xoxb-…", { type: "password", autocomplete: "off", maxLength: 300, required: true });
