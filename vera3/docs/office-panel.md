@@ -174,7 +174,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
 | `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
-| `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и порядком шагов | `office_dispatcher_route` → `dispatcher_runtime` и `queue_detail` |
+| `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
 | `POST /console/api/guards/{key}` | `GuardBody` | `set_guard` → `set_mode` |
