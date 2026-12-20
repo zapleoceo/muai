@@ -40,6 +40,7 @@ from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
 from dashboard.console.stuck_view import StuckView, stuck_view
+from dashboard.console.task_source import task_source
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
@@ -95,6 +96,9 @@ async def get_task(room: str, task_id: str) -> TaskCard:
     if card is None:
         raise HTTPException(404, "задача не найдена")
     return card
+
+
+api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
 
 
 @api.get("/executors", response_model=ExecutorsView)
