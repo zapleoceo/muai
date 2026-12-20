@@ -1,7 +1,7 @@
 /** Сессии Офиса в общем справочнике Агентов. Метка подключения не определяет руководителя. */
 import { details } from "./agent-data.js";
 import { bars } from "../charts.js";
-import { agentColor, agentName } from "../ui.js";
+import { agentColor, agentName, executorName } from "../ui.js";
 import { passportFacts } from "../shell/accounts.js";
 import { box, button, h, icon, modal, span, stamp, sub } from "../kit.js";
 
@@ -99,7 +99,7 @@ export function registrationPassport(r) {
 }
 
 export function sessionNode(ctx, e, grouped = false) {
-  const label = e.session || e.label;
+  const label = executorName(e);
   const info = [!grouped && e.session && agentName(e.agent), e.runtime, e.machine, status(e),
     e.tasks.length, e.assigned?.length && "Назначено · " + e.assigned.length].filter(Boolean);
   return h("button", {
