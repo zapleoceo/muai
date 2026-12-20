@@ -16,7 +16,8 @@ async def test_live_agent_timeline(served, chromium):
         await page.evaluate("""async () => {
             const {timeline} = await import('./static/js/shell/timeline.js');
             const log = window.timelineActions = [];
-            const view = timeline({openExecutor:r=>log.push(r.reference),task:(room,id)=>log.push([room,id])});
+            const view = timeline({openExecutor:r=>log.push(r.reference),task:(room,id)=>log.push([room,id]),
+                open:(app,section,params)=>log.push([app,section,params.agent])});
             document.querySelector('.desk-timeline-panel').replaceWith(view);
             const live = {alive:true,status:'ready',reference:'a',label:'Вера · Разработка',
                 last_seen_at:'2026-12-20T17:59:56',activity:[
@@ -52,7 +53,7 @@ async def test_live_agent_timeline(served, chromium):
             await browser.shot(page, f"timeline-{width}")
         await rows.first.locator(".tl-person").click()
         await rows.first.locator(".tl-track").click()
-        await panel.evaluate("el => el.update(window.timelineData)")
+        await panel.evaluate("el => el.update({...window.timelineData,generated_at:'2026-12-20T18:00:00.500Z'})")
         detail = panel.locator(".tl-detail")
         await expect(detail).to_be_visible()
         await expect(detail).not_to_contain_text("Слишком рано")
@@ -60,8 +61,22 @@ async def test_live_agent_timeline(served, chromium):
         await expect(detail.get_by_role("button").filter(has_text="Рабочая задача")).to_have_count(0)
         await detail.get_by_role("button").filter(has_text="Настроить уведомления").click()
         assert await page.evaluate("window.timelineActions") == ["a", ["main", "fixture"]]
+        await panel.evaluate("""el => el.update({...window.timelineData, registrations:[], role_activity:[
+            {role:'pm',label:'Менеджер проекта',activity:[{at:'2026-12-20T17:55:00Z',kind:'error',
+                title:'Проверка ТЗ',label:'Ошибка запроса'}]},
+            {role:'finance',label:'Финансист',activity:[{at:'2026-12-20T16:59:00Z',kind:'done'}]}]})""")
+        await expect(rows).to_have_count(1)
+        await expect(rows.first).to_contain_text("Брокер")
+        await expect(rows.first.locator('[data-tone="pulse"]')).to_have_count(0)
+        await expect(rows.first.locator('[data-tone="blocked"]')).to_have_count(1)
+        await browser.shot(page, "timeline-role-375")
+        await rows.first.locator(".tl-track").click()
+        await expect(detail).to_contain_text("Проверка ТЗ")
+        await expect(detail.get_by_role("button")).to_have_count(0)
+        await rows.first.locator(".tl-person").click()
+        assert await page.evaluate("window.timelineActions.at(-1)") == ["team", "agents-live", "pm"]
         await panel.evaluate("el => el.update({...window.timelineData, registrations:[]})")
-        await expect(panel).to_contain_text("Сейчас никто не на связи")
+        await expect(panel).to_contain_text("Нет подключений и событий за час")
         await panel.evaluate("el => el.update(null)")
         await expect(panel).to_contain_text("Сводка недоступна")
         assert not errors

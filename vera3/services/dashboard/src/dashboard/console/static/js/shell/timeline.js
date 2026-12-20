@@ -7,11 +7,11 @@ import { confirmedExecutors, connectedSession, linkedExecutors } from "./account
 const HOUR = 3600000;
 const clock = new Intl.DateTimeFormat("ru-RU",{hour:"2-digit",minute:"2-digit"});
 const precise = new Intl.DateTimeFormat("ru-RU",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
-const legend = [["activity","Событие"],["done","Готово"],["blocked","Блокировка"],["pulse","Пульс"]];
+const legend = [["activity","Событие"],["done","Готово"],["blocked","Проблема"],["pulse","Пульс"]];
 
 function dots(record, end) {
   const events = (record.activity || []).map(e=>({...e,stamp:+parseUtc(e.at),
-    tone:e.kind==="done" ? "done" : e.kind==="blocked" ? "blocked" : "activity"}));
+    tone:e.kind==="done" ? "done" : ["blocked","error"].includes(e.kind) ? "blocked" : "activity"}));
   if (record.last_seen_at) events.push({stamp:+parseUtc(record.last_seen_at),tone:"pulse",label:"Последний пульс"});
   return events.filter(e=>e.stamp >= end-HOUR && e.stamp <= end).sort((a,b)=>b.stamp-a.stamp);
 }
@@ -25,8 +25,7 @@ function detail(ctx, event) {
     linked ? h("button",{type:"button",onclick:()=>ctx.task(event.room,event.task_id)}, caption) : h("span",{},caption));
 }
 
-function track(ctx, record, tasks, end, expanded, toggle) {
-  const marks = dots(record,end);
+function track(ctx, {record,marks,tasks,key,broker}, end, expanded, toggle) {
   const activity = marks.filter(e=>e.tone!=="pulse");
   const latest = activity[0];
   const name = record.label || record.principal || "Исполнитель";
@@ -34,17 +33,18 @@ function track(ctx, record, tasks, end, expanded, toggle) {
   const description = latest ? latest.label : record.activity ? "Нет событий" : "Нет данных";
   const line = h("button",{class:"tl-track",type:"button","aria-expanded":String(expanded),
     "aria-label":"События · "+name+" · "+activity.length, onclick:toggle},
-    h("span",{class:"tl-axis"}, ...marks.map(e=>{
+    h("span",{class:"tl-axis","data-key":JSON.stringify([end,marks.map(e=>e.stamp)])}, ...marks.map(e=>{
       const dot = h("i",{"data-tone":e.tone, title:[precise.format(e.stamp),e.label,e.title].filter(Boolean).join(" · ")});
       dot.style.left = (100*(e.stamp-end+HOUR)/HOUR)+"%";
       return dot;
     })),
     h("span",{class:"tl-last"},h("b",{},latest && clock.format(latest.stamp)),description),
     icon("down",13));
-  return h("li",{"data-key":record.reference,class:"tl-row"},
+  return h("li",{"data-key":key,class:"tl-row"},
     h("button",{type:"button",class:"tl-person",title:[name,work].filter(Boolean).join(" · "),
-      onclick:()=>ctx.openExecutor(record)},h("strong",{},name),
-      h("small",{},work || (record.status==="quota" ? "Пауза по квоте" : "На связи"))),
+      onclick:()=>broker ? ctx.open("team","agents-live",{agent:record.role,routeKey:"agents-live"}) : ctx.openExecutor(record)},
+      h("strong",{},name),
+      h("small",{},broker ? "Брокер" : work || (record.status==="quota" ? "Пауза по квоте" : "На связи"))),
     line,
     expanded && h("div",{class:"tl-detail"},
       ...tasks.map(task=>h("button",{type:"button",class:"tl-task", onclick:()=>ctx.task(task.room,task.task_id)},
@@ -66,15 +66,26 @@ export function timeline(ctx) {
   function draw(data) {
     const end = +parseUtc(data?.generated_at);
     const linked = linkedExecutors(confirmedExecutors(data?.executors || []));
-    const live = new Map((data?.registrations || []).filter(connectedSession).map(r=>[r.reference,r]));
-    if (!live.has(selected)) selected = null;
+    const tracks = new Map();
+    for (const record of (data?.registrations || []).filter(connectedSession)) {
+      const key = "live:"+record.reference;
+      const tasks = linked.get(record.reference)?.tasks || [];
+      tracks.set(key,{key,record,marks:dots(record,end),tasks});
+    }
+    for (const record of data?.role_activity || []) {
+      const marks = dots({activity:record.activity},end).map(e=>({...e,room:null,task_id:null}));
+      if (!record.role || !marks.length) continue;
+      const key = "broker:"+record.role;
+      tracks.set(key,{key,record,marks,broker:true,tasks:[]});
+    }
+    if (!tracks.has(selected)) selected = null;
     const available = Number.isFinite(end);
-    scale.hidden = !available || !live.size;
+    scale.hidden = !available || !tracks.size;
     if (available) patchChildren(axis, Array.from({length:7},(_,i)=>
       h("span",{},clock.format(end-HOUR+i*HOUR/6))));
-    const nodes = available ? [...live.values()].map(record=>{
-      const key = record.reference;
-      return track(ctx,record,linked.get(key)?.tasks || [],end,selected===key,()=>{
+    const nodes = available ? [...tracks.values()].map(row=>{
+      const {key} = row;
+      return track(ctx,row,end,selected===key,()=>{
         selected = selected===key ? null : key;
         draw(data);
         const node = [...rows.children].find(row=>row.dataset.key===key);
@@ -82,7 +93,7 @@ export function timeline(ctx) {
       });
     }) : [];
     patchChildren(rows, nodes.length ? nodes : [h("li",{class:"tl-empty",role:"status"},
-      data===undefined ? "Загрузка…" : available ? "Сейчас никто не на связи" : "Сводка недоступна")],true);
+      data===undefined ? "Загрузка…" : available ? "Нет подключений и событий за час" : "Сводка недоступна")],true);
   }
   root.update = draw;
   draw();
