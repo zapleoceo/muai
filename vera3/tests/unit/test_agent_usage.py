@@ -216,3 +216,9 @@ async def test_only_validated_broker_amounts_are_counted(sqlite_db, amount):
     row, = (await accounting.agent_usage(1, 0))["rows"]
     assert row["billing"] == "paid" and row["usd"] == 0
     assert row["priced"] == int(amount == 0)
+
+
+async def test_nominally_free_openrouter_key_may_serve_paid_routes(sqlite_db):
+    await save_receipt("triage", 1, {"provider": "openrouter", "key_tier": "free", "cost_usd": 0.1})
+    row, = (await accounting.agent_usage(1, 0))["rows"]
+    assert row["billing"] == "unknown" and row["priced"] == row["usd"] == 0

@@ -33,8 +33,10 @@ def billing_evidence(data: dict[str, Any], provider: str | None = None) -> tuple
         amount = None
     tier = data.get("key_tier")
     mode = data.get("billing_type")
-    subscription = (provider or data.get("provider")) in ("codex-sub", "claude-sub") or mode == "subscription"
-    free = tier in ("free", "trial") or mode == "free"
+    serving = provider or data.get("provider")
+    subscription = serving in ("codex-sub", "claude-sub") or mode == "subscription"
+    # AIbroker's bills_on_free_key: OpenRouter can debit a paid route even on a free key.
+    free = (serving != "openrouter" and tier in ("free", "trial")) or mode == "free"
     paid = tier == "paid" or mode == "paid" or (amount is not None and amount > 0)
     if sum((subscription, free, paid)) != 1:
         return "unknown", None
