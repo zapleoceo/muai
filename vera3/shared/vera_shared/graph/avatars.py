@@ -25,6 +25,16 @@ async def get_avatar(entity_id: int) -> tuple[bytes, str] | None:
     return bytes(row[0]), row[1]
 
 
+async def available_avatar_ids(entity_ids: list[int]) -> set[int]:
+    if not entity_ids:
+        return set()
+    async with get_session() as s:
+        rows = await s.execute(text(
+            "SELECT entity_id FROM entity_avatars WHERE entity_id IN :ids AND image IS NOT NULL"
+        ).bindparams(bindparam("ids", expanding=True)), {"ids": entity_ids})
+        return set(rows.scalars())
+
+
 async def upsert_avatar(
     entity_id: int, *, image: bytes | None, mime: str = "image/jpeg",
     missing: bool = False,

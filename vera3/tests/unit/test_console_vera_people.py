@@ -13,6 +13,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityRow, MergeSuggestionRow
 from vera_shared.graph import repo
+from vera_shared.graph.avatars import upsert_avatar
 from vera_shared.graph.suggestions import propose_merge
 
 pytestmark = pytest.mark.asyncio
@@ -32,9 +33,16 @@ async def _pair() -> tuple[int, int, int]:
 
 async def test_people_graph_card_search_and_avatar(sqlite_db):
     a, _, c = await _pair()
+    await upsert_avatar(a, image=b"synthetic-photo", mime="image/png")
     async with client(console_app()) as owner:
         graph = (await owner.get(f"{PREFIX}/people/graph", params={"min_degree": 1})).json()
         assert {n["id"] for n in graph["nodes"]} >= {a, c} and graph["predicates"]
+        avatar_flags = {n["id"]: n["has_avatar"] for n in graph["nodes"]}
+        assert avatar_flags[a] and not avatar_flags[c]
+        photo = await owner.get(f"{PREFIX}/people/{a}/avatar")
+        assert photo.headers["content-type"] == "image/png"
+        assert photo.headers["cache-control"] == "no-store"
+        assert photo.content == b"synthetic-photo"
         focused = (await owner.get(f"{PREFIX}/people/graph", params={"q": "Boris"})).json()
         assert focused["focus_id"] == c
         found = (await owner.get(f"{PREFIX}/people/search", params={"q": "Anna", "exclude": a})).json()
@@ -42,7 +50,7 @@ async def test_people_graph_card_search_and_avatar(sqlite_db):
         card = (await owner.get(f"{PREFIX}/people/{a}", params={"all": "true"})).json()
         assert card["connections"] and "owner_id" in card
         assert (await owner.get(f"{PREFIX}/people/{a}/events")).json()["events"] == []
-        avatar = await owner.get(f"{PREFIX}/people/{a}/avatar")
+        avatar = await owner.get(f"{PREFIX}/people/{c}/avatar")
         assert avatar.status_code == 200 and avatar.headers["content-type"].startswith("image/svg")
 
 
