@@ -1772,6 +1772,8 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     board = view(page, "tasks")
     row = board.locator("[data-task=T-held]")
     await row.wait_for()
+    # Project options and SLA load independently of the board. Observe only the later patch.
+    await page.wait_for_load_state("networkidle")
     await page.evaluate("emit('hello', 10)")
     await row.focus()
     await page.evaluate("""() => {
