@@ -8,7 +8,15 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
-from vera_shared.room.attention import CANCELLED, DONE, LEASE_EXPIRED, NEEDS_OWNER, STALE_PROGRESS, UNASSIGNED, WAITING
+from vera_shared.room.attention import (
+    CANCELLED,
+    DONE,
+    LEASE_EXPIRED,
+    NEEDS_OWNER,
+    STALE_PROGRESS,
+    UNASSIGNED,
+    WAITING,
+)
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
