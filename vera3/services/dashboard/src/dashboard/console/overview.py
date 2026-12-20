@@ -9,6 +9,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.pm_presence import connected
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -123,12 +124,12 @@ async def overview() -> Overview:
     day, week = now - WINDOW, now - timedelta(days=7)
     # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
     # и ответ ждёт самое долгое из них, а не сумму.
-    (created, done, seen, kinds, registered, pairs, names,
+    (created, done, seen, kinds, registered, pairs, names, sessions,
      (live, environments, assigned_rows)) = await asyncio.gather(
         _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
         _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
         _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _read(overview_repo.display_names, week), _tasks(now))
+        _read(overview_repo.display_names, week), _read(overview_repo.current_sessions), _tasks(now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                           last_progress_at=r.last_progress_at,
@@ -138,12 +139,18 @@ async def overview() -> Overview:
                            responsible=redact_view(r.responsible))
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned)
+    alive = {r.reference for r in registered if connected(r.status, r.last_seen_at, now)}
     for person in people:
         person.name = names.get(overview_repo.name_key(person.agent, person.session))
         env = environments.get(actor(person.agent, person.session))
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
             person.registration_reference = env[2]
+        ref = sessions.get(actor(person.agent, person.session))
+        ref = ref or (env[2] if env else None)
+        if ref and ref in alive and (not env or env[2] == ref):
+            person.registration_reference = ref
+            person.confirmed = True
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
         executors=people, registrations=registered,

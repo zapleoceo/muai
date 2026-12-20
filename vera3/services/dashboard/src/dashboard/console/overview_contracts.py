@@ -29,6 +29,7 @@ class Executor(BaseModel):
     session: str | None = None
     name: str | None = None
     online: bool
+    confirmed: bool = False
     assigned: list[ActiveTask]
     state: str
     last_seen_at: datetime | None
@@ -67,6 +68,7 @@ class PassportView(BaseModel):
 class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
+    alive: bool = False
     configured_model: str | None = None
     label: str
     principal: str

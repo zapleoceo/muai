@@ -121,3 +121,16 @@ async def writer_kinds(s: AsyncSession, since: datetime) -> dict[str, frozenset[
     for agent, kind in (await s.execute(q)).all():
         kinds.setdefault(agent, set()).add(kind)
     return {agent: frozenset(found) for agent, found in kinds.items()}
+
+
+async def current_sessions(s: AsyncSession) -> dict[Actor, str]:
+    """Only explicit session bindings. Ambiguous or absent identities prove nothing."""
+    inst = RoomLeaseInstanceRow
+    query = select(inst.principal, inst.client_info["session"].as_string(), inst.instance_id, inst.epoch).where(
+        inst.client_info["session"].as_string().is_not(None))
+    matches = {}
+    for principal, session, ident, epoch in await s.execute(query):
+        if session:
+            key = actor(principal, session)
+            matches[key] = registration_reference(ident, epoch) if key not in matches else None
+    return {key: value for key, value in matches.items() if value}

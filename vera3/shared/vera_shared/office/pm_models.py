@@ -11,7 +11,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_access
+from vera_shared.office import pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
 
@@ -43,7 +43,11 @@ async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
         if not isinstance(session, str) or not session:
             continue
         model = info.get("executor_model") if now - timedelta(minutes=15) <= inst.last_seen_at <= now else None
-        if reg and reg.epoch == inst.epoch and reg.principal == inst.principal:
+        current = reg and reg.epoch == inst.epoch and reg.principal == inst.principal
+        seen = max(inst.last_seen_at, reg.last_seen_at) if current else inst.last_seen_at
+        if pm_presence.detached(info, inst.epoch, seen):
+            continue
+        if current:
             if reg.status in {"disabled", "offline", "sleeping", "quota"} or reg.quota_state == "exhausted":
                 continue
             if at and now - timedelta(minutes=30) <= at <= now and isinstance(reg.model, dict):

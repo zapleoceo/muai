@@ -19,6 +19,7 @@ from vera_shared.office.pick.discipline import discipline_pass
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.pm_presence import check_presence
 from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
 
@@ -33,6 +34,10 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
                         clip_retention_every: int = CLIP_RETENTION_EVERY) -> None:
     tick = 0
     while True:
+        try:
+            await check_presence()
+        except Exception:
+            log.exception("PM presence check failed")
         try:
             await run_once()
         except asyncio.CancelledError:
