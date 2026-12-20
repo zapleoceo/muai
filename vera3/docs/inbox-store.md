@@ -76,6 +76,9 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
   Доставка «хотя бы раз»: потребитель обновляет элемент по `id`. Курсор
   сдвигается только по странице, поэтому пачка больше `limit` дочитывается,
   а старое входящее, изменённое позже, приходит снова.
+- `repo.after(after_id, since=…, limit)` — только чтение: новые элементы по
+  возрастанию `id`, полученные не раньше `since`. Им читает тень Сервер-диспетчера
+  (`docs/server-dispatcher.md`).
 - `repo.add_step(item_id, step, state, ms)` — шаг разбора в `steps`.
 - `attempts.add_attempt(...)`, `attempts.attempts(item_id)` — журнал
   обращений к очереди; номер выдаётся под блокировкой строки входящего, так
