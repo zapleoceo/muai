@@ -186,11 +186,13 @@ async def test_post_reads_error_type_from_the_body():
     body = {"detail": "unknown route queue 'q'", "error": {"type": "queue_absent",
                                                            "stage": "before_job"}}
     with pytest.raises(BrokerCallFailed) as e:
-        await bc._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"}, {})
+        await bc._post(C(_resp(404, body)), "/v1/jobs", {"queue": "q"},
+                       {"labels": {"agent": "studio", "prompt_version": "0"}})
     assert (e.value.status, e.value.refusal) == (404, body["error"])
     for other in ({"error": "request_cap_exhausted"}, {"detail": "x"}, ["not", "a", "dict"]):
         with pytest.raises(BrokerCallFailed) as e:
-            await bc._post(C(_resp(429, other)), "/v1/jobs", {}, {})
+            await bc._post(C(_resp(429, other)), "/v1/jobs", {},
+                           {"labels": {"agent": "studio", "prompt_version": "0"}})
         assert e.value.refusal is None
 
 
