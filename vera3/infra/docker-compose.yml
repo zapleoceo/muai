@@ -612,6 +612,8 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       # кнопка «подтянуть участников групп» → tools-сервер юзербота
       TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
+      # Ключ Dashboard → MCP Hub с единственным грантом sniffer/owner.
+      SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
     ports:

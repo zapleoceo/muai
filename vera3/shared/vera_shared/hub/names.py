@@ -57,6 +57,7 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
 
 
 ALL = "*"
+EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner"})
 
 
 def normalize_allow(entries: Iterable[str]) -> list[str]:
@@ -67,14 +68,20 @@ def normalize_allow(entries: Iterable[str]) -> list[str]:
         if not entry:
             continue
         if entry == ALL:
-            return [ALL]
+            out.add(ALL)
+            continue
         project, _, upstream = entry.partition("/")
         if project not in PROJECTS or (upstream and not valid_slug(upstream)):
             raise HubNameError(f"invalid grant {entry!r}: use project or project/upstream")
         out.add(entry)
+    if ALL in out:
+        return [ALL, *sorted(out & EXACT_GRANT_UPSTREAMS)]
     return sorted(out)
 
 
 def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     grants = set(allow)
-    return ALL in grants or project in grants or f"{project}/{upstream}" in grants
+    scope = f"{project}/{upstream}"
+    if scope in EXACT_GRANT_UPSTREAMS:
+        return scope in grants
+    return ALL in grants or project in grants or scope in grants

@@ -93,9 +93,14 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                      {"provider": "gemini", "model": "configured-fallback", "tier": "free"}]},
         ]}])
 
+    async def sniffer_chain(route):
+        await route.fulfill(json={"name": "agent.sniffer", "status": "configured", "active": True,
+                                  "last_served_model": "observed-sniffer-model", "jobs_24h": 3})
+
     await context.route(re.compile(r"/console/api/agents$"), agents)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
+    await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
     page = await context.new_page()
     page.set_default_timeout(8000)
     try:
@@ -136,5 +141,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await page.reload()
         await card.locator("summary").click()
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
+        connected = view.get_by_role("region", name="Подключённые агенты")
+        sniffer = connected.get_by_role("button", name=re.compile(r"SnifferBot.*agent\.sniffer.*observed-sniffer-model"))
+        await expect(sniffer).to_be_visible()
+        await expect(view.locator(".ag-counters")).to_contain_text("2 на связи")
+        await sniffer.click()
+        await expect(page).to_have_url(re.compile(r"#sniffer$"))
     finally:
         await context.close()
