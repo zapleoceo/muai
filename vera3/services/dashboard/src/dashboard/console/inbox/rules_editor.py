@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.policy import AGENT_RULES_KIND
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
@@ -60,7 +59,7 @@ async def revert_rules_document(doc: tuple[str, str]) -> None:
 
 
 async def rule_projects() -> list[dict[str, str]]:
-    async with get_session() as session:
+    async with state._use() as session:
         names = await session.scalars(select(RoomTaskRow.project).where(
             RoomTaskRow.room == office_room(), RoomTaskRow.project.is_not(None),
         ).distinct())

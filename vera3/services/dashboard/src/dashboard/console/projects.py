@@ -14,10 +14,19 @@ from dashboard.console import actions
 from dashboard.console.areas import Area, load_rules
 from dashboard.console.inbox import rules_editor
 from dashboard.console.project_catalog import BY_KEY, GROUPS, Group
+from dashboard.console.project_transfers import (
+    PROFILE,
+    ConfirmTransfer,
+    CreateProject,
+    PreviewTransfer,
+    create_profile,
+    display_groups,
+    transfer_preview,
+    transfer_profile,
+)
 from dashboard.console.studio_team import state
 
 router = APIRouter(prefix="/office-projects")
-PROFILE = "office_project_profile"
 
 
 class Change(BaseModel):
@@ -31,12 +40,9 @@ class Change(BaseModel):
 
 async def project_index() -> tuple[dict[str, str], dict[str, str]]:
     """All display names and keys, including old tags. No model or project prompt content."""
-    profiles = {row["id"]: row["area"] for row in await state.rows(PROFILE)}
-    groups = {alias: g.key for g in GROUPS for alias in (g.key, *g.aliases)}
-    defaults = {g.key: g.area for g in GROUPS}
-    for key in profiles:
-        groups.setdefault(key, key)
-    return ({name: profiles.get(key, defaults.get(key, "personal")) for name, key in groups.items()}, groups)
+    catalog = await display_groups(BY_KEY)
+    groups = {alias: g.key for g in catalog.values() for alias in (g.key, *g.aliases)}
+    return {name: catalog[key].area for name, key in groups.items()}, groups
 
 
 async def _catalog() -> dict[str, Group]:
@@ -48,7 +54,7 @@ async def _catalog() -> dict[str, Group]:
         if key not in result and key not in aliases:
             area = "work" if rules.is_work_project(key) else "personal"
             result[key] = Group(key, item["label"], "", area)
-    return result
+    return await display_groups(result)
 
 
 async def _counts() -> dict[str, int]:
@@ -75,24 +81,41 @@ async def directory(response: Response) -> dict:
         keys = [key, *group.aliases]
         scopes = dict.fromkeys(k for name in keys if (k := inbox_project_key(name))
                                and (k == key or name in counts or k in instructions))
-        items.append({"key": key, "label": group.label, "aliases": list(group.aliases),
+        items.append({"key": key, "label": group.label, "can_transfer": True, "aliases": list(group.aliases),
                       "area": doc.get("area", group.area), "description": doc.get("description", group.description),
                       "rev": doc.get("rev", 0), "active": sum(counts.get(k, 0) for k in keys),
                       "rules": {k: instructions.get(k, "") for k in scopes}})
     return {"projects": items, "default_rule": DEFAULT_PROJECT, "work_rule": WORK_RULE}
 
 
+@router.post("/create", dependencies=[Depends(actions.require_same_origin)])
+async def add_project(body: CreateProject) -> dict:
+    async with state.atomic():
+        return await create_profile(body, await _catalog())
+
+
+@router.post("/preview", dependencies=[Depends(actions.require_same_origin)])
+async def preview_project(body: PreviewTransfer) -> dict:
+    return await transfer_preview(body, await _catalog())
+
+
+@router.post("/transfer", dependencies=[Depends(actions.require_same_origin)])
+async def transfer_project(body: ConfirmTransfer) -> dict:
+    async with state.atomic():
+        return await transfer_profile(body, await _catalog())
+
+
 @router.put("/{key}", dependencies=[Depends(actions.require_same_origin)])
 async def update_project(key: str, scope: str, body: Change) -> dict:
-    group = (await _catalog()).get(key)
-    if not group or scope not in {inbox_project_key(k) for k in (key, *group.aliases)}:
-        raise HTTPException(404, "Неизвестный проект или область правил")
-    doc = rules_editor.rules_document(scope)
     async with state.atomic():
+        group = (await _catalog()).get(key)
+        if not group or scope not in {inbox_project_key(k) for k in (key, *group.aliases)}:
+            raise HTTPException(404, "Неизвестный проект или область правил")
+        doc = rules_editor.rules_document(scope)
         if await rules_editor.read_rules(doc) != body.expected_rules:
             raise HTTPException(409, "Правила изменились. Скопируйте правки и обновите страницу.")
         profile = await state.edit(PROFILE, key, body.rev, {
-            "area": body.area, "description": body.description.strip(),
+            "label": group.label, "area": body.area, "description": body.description.strip(),
         })
         await rules_editor.save_rules(doc, body.rules.strip())
     return {"rev": profile["rev"], "description": profile["description"], "area": body.area,
