@@ -1,12 +1,29 @@
 /* Лента входящих дашборда: размеры заданы, содержимое не прыгает. */
 .inbox-feed { display: flex; flex-direction: column; gap: 8px; min-height: 260px; }
 .inbox-feed .feed-list { list-style: none; margin: 0; padding: 0; max-height: 360px; min-height: 200px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; }
-.feed-row { flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--pane); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-height: 66px; }
-.feed-title { margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.feed-title small { margin-right: 8px; }
-.feed-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.feed-row { flex: none; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--pane); }
+.feed-row summary { list-style: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; min-height: 42px; padding: 8px 10px; cursor: pointer; }
+.feed-row summary::-webkit-details-marker { display: none; }
+.feed-row summary > svg { flex: none; color: var(--muted); }
+.feed-row details[open] > summary > svg { transform: rotate(90deg); }
+.feed-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
+.feed-title, .feed-result, .feed-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.feed-title { color: var(--ink); font-size: 14px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.feed-result { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.feed-author, .feed-time, .feed-reason, .feed-origin { color: var(--muted); }
+.feed-author, .feed-time { font-size: 12px; white-space: nowrap; }
+.feed-time { font-variant-numeric: tabular-nums; }
+.feed-summary > :not(:first-child)::before { content: "·"; display: inline-block; padding-inline-end: 8px; color: var(--muted); }
+.feed-details { display: grid; gap: 8px; padding: 0 10px 10px; font-size: 13px; }
+.feed-origin, .feed-task { display: flex; flex-wrap: wrap; gap: 3px 12px; overflow-wrap: anywhere; }
+.feed-task a { color: var(--accent); }
+.feed-steps { list-style: none; margin: 0; padding: 0; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: 4px; }
 .feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .feed-step b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-step-detail { overflow-wrap: anywhere; }
 .feed-step[data-state=done] { color: var(--green); border-color: var(--green); }
 .feed-step[data-state=active] { color: var(--accent); border-color: var(--accent); background: var(--tint); }
 .feed-step[data-state=failed] { color: var(--red); border-color: var(--red); }
