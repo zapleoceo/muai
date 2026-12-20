@@ -67,7 +67,7 @@ export function plot(data,name,lines,palette,format,group,legend=[],errors=null)
       const move={ArrowRight:cursor+1,ArrowUp:cursor+1,ArrowDown:cursor-1,ArrowLeft:cursor-1,Home:0,End:n-1};
       if(Object.hasOwn(move,e.key)){e.preventDefault();group.show(Math.max(0,Math.min(n-1,move[e.key])));}
     },onpointerdown:pointAt,onpointermove:pointAt,
-    onpointerleave:e=>{if(e.pointerType==="mouse" && document.activeElement!==wrap) group.show(null);}},graph);
+    onpointerleave:e=>{if(e.pointerType==="mouse" && !document.activeElement?.matches(".bm-plot,.bm-micro")) group.show(null);}},graph);
   group.listen(name,i=>{
     marker.setAttribute("opacity",i==null?0:.13);
     current.textContent=i==null?initial:caption(i);

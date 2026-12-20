@@ -34,7 +34,7 @@ function micro(row,data,group,key) {
   const track=h("div",{class:"bm-micro",tabIndex:0,role:"slider","aria-label":name,
     "aria-valuemin":0,"aria-valuemax":n-1,"aria-valuenow":0,"aria-valuetext":description(0),
     onpointerdown:point,onpointermove:point,onfocus:()=>group.show(cursor),onblur:()=>group.show(null),
-    onpointerleave:e=>{if(e.pointerType==="mouse") group.show(null);},
+    onpointerleave:e=>{if(e.pointerType==="mouse" && !document.activeElement?.matches(".bm-plot,.bm-micro")) group.show(null);},
     onkeydown:e=>{
       const i={Home:0,End:n-1,ArrowLeft:cursor-1,ArrowRight:cursor+1,Escape:null}[e.key];
       if(i!==undefined){e.preventDefault(); group.show(i==null?null:Math.max(0,Math.min(n-1,i)));}
