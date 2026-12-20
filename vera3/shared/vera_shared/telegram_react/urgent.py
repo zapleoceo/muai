@@ -27,6 +27,7 @@ _NEGATED = re.compile(
     rf"[\s-]+{_MARKER}\b", re.I)
 _CALL = re.compile(r"\b(?:(?:пере|по|на|со)?звон\w*|набери|call|ring)\b", re.I)
 BURST = timedelta(minutes=2)
+QUESTION_WINDOW = timedelta(minutes=30)
 CONTEXT_LINES = 20
 _TIME = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
 _REQUEST = re.compile(
@@ -79,7 +80,9 @@ def dialog_reply(lines: list[ChatLine], event_id: int) -> DialogReply:
     while end < len(lines) and (following := lines[end]).at is not None and not following.own \
             and following.at - stamp <= BURST:
         end += 1
-    question = start > 0 and lines[start - 1].own and "?" in lines[start - 1].text
+    previous = lines[start - 1] if start else None
+    question = (previous is not None and previous.own and "?" in previous.text
+                and previous.at is not None and timedelta(0) <= stamp - previous.at <= QUESTION_WINDOW)
     batch = lines[start:end]
     ids = tuple(line.event_id for line in batch if line.event_id is not None)
     text = "\n".join(line.text for line in batch)

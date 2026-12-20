@@ -16,6 +16,7 @@ from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
+from vera_shared.db.react_context import ChatLine
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 
@@ -229,3 +230,28 @@ def test_an_echo_from_vera_does_not_create_another_office_item(monkeypatch):
     assert not visible(event)
     assert visible({**event, "meta": {"sender_id": 201}})
     assert visible({**event, "content": "Сообщение другой темы"})
+
+
+def test_old_question_does_not_classify_unrelated_time_as_an_answer():
+    now = utc_naive_now()
+    result = urgent.dialog_reply([
+        ChatLine(True, "Владелец", "Успеешь сегодня?", 1, now - timedelta(days=6)),
+        ChatLine(False, "Собеседник", "Смогу в 19:00 после срочной работы.", 2, now),
+    ], 2)
+    assert not result.question and result.summary is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prior", "winner"), [
+    (react_feed.DROPPED, 2), (react_feed.CLAIMED, None), (react_feed.UNKNOWN, None),
+])
+async def test_notice_claim_distinguishes_dropped_from_delivery_started(sqlite_db, prior, winner):
+    now = utc_naive_now()
+    async with get_session() as db:
+        db.add_all([
+            TelegramReactLog(event_id=1, rule_id=3, action="notify", outcome=prior, created_at=now),
+            TelegramReactLog(event_id=2, rule_id=3, action="notify",
+                             outcome=react_feed.CONTEXT_PENDING, created_at=now),
+        ])
+    assert await react_feed.take_context((1, 2), 3) == winner
+    assert await react_feed.take_context((1, 2), 3) is None

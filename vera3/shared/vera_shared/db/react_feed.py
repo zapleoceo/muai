@@ -18,6 +18,9 @@ QUEUED = "queued"
 DIGESTED = "digested"
 DROPPED = "dropped"
 CONTEXT_PENDING = "context_pending"
+NOTIFIED = "notified"
+RATE_LIMITED = "rate_limited"
+_NOTICE_HANDLED = (CLAIMED, UNKNOWN, NOTIFIED, RATE_LIMITED)
 # Ids are handed out before commit: a row younger than this may still have an older,
 # uncommitted neighbour, and moving the cursor past it would lose that neighbour.
 SETTLE = timedelta(seconds=3)
@@ -105,12 +108,17 @@ async def take_context(event_ids: tuple[int, ...], rule_id: int) -> int | None:
             TelegramReactLog.action == "notify",
         ).order_by(TelegramReactLog.event_id).with_for_update()))
         candidates = [row for row in rows if row.outcome == CONTEXT_PENDING]
-        for row in candidates:
-            row.outcome = "grouped"
-        if not candidates or len(candidates) != len(rows):
+        if not candidates:
             return None
-        candidates[0].outcome = CLAIMED
-        return candidates[0].event_id
+        if any(row.outcome in _NOTICE_HANDLED for row in rows):
+            for row in candidates:
+                row.outcome = "grouped"
+            return None
+        first, *duplicates = candidates
+        first.outcome = CLAIMED
+        for row in duplicates:
+            row.outcome = "grouped"
+        return first.event_id
 
 
 async def take_digest(event_ids: list[int]) -> list[int]:

@@ -16,8 +16,8 @@ log = logging.getLogger(__name__)
 EXCERPT_CHARS = 200
 DIGEST_LINE_CHARS = 100
 DIGEST_CHATS = 20
-NOTIFIED = "notified"
-RATE_LIMITED = "rate_limited"
+NOTIFIED = react_feed.NOTIFIED
+RATE_LIMITED = react_feed.RATE_LIMITED
 LIMIT_NOTE = ("Лимит уведомлений о новых сообщениях на этот час исчерпан — остальные "
               "пропускаю молча. Сами сообщения сохранены.")
 
