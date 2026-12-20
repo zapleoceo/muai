@@ -7,7 +7,9 @@ const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "cha
   "structured", "prefilter", "translate", "vision"];
 const STATUS = { active: "включена", draft: "черновик", retired: "снята", builtin: "встроенная" };
 const percent = share => Math.round(share * 100) + "%";
-const stepText = s => s.provider + (s.model ? "/" + s.model : "") + " " + s.timeout_ms / 1000 + " с";
+const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
+const stepText = s => s.provider + (s.model ? "/" + s.model : "") + " " + s.timeout_ms / 1000 + " с"
+  + (s.follow_latest ? " · Автообновление" : "");
 
 const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
 
@@ -150,14 +152,27 @@ export function brokerQueues(root) {
     function drawSteps() {
       rows.replaceChildren(...steps.map((s, i) => {
         const set = (key, val) => { if (val === "" || val == null) delete s[key]; else s[key] = val; };
+        const follow = h("label", { class: "bq-check-label bq-follow", hidden: !subscription(s.provider) },
+          h("input", { type: "checkbox", checked: !!s.follow_latest,
+            onchange: e => set("follow_latest", e.target.checked ? true : null) }),
+          "Автообновление в рамках семейства");
         return box("bq-edit-step", h("b", {}, String(i + 1)),
-          h("input", { value: s.provider, placeholder: "поставщик", "aria-label": "Поставщик", oninput: e => set("provider", e.target.value.trim()) }),
+          h("input", { value: s.provider, placeholder: "поставщик", "aria-label": "Поставщик",
+            oninput: e => {
+              set("provider", e.target.value.trim());
+              follow.hidden = !subscription(s.provider);
+              if (follow.hidden) {
+                follow.querySelector("input").checked = false;
+                set("follow_latest", null);
+              }
+            } }),
           h("input", { value: s.model || "", placeholder: "модель (любая)", "aria-label": "Модель", oninput: e => set("model", e.target.value.trim()) }),
           h("select", { "aria-label": "Ключи", onchange: e => set("tier", e.target.value) },
             ...[["", "любые ключи"], ["free", "free"], ["paid", "paid"]].map(([v, t]) => h("option", { value: v, selected: (s.tier || "") === v }, t))),
           h("input", { type: "number", min: "0.2", step: "0.1", value: s.timeout_ms / 1000, "aria-label": "Таймаут шага, с",
             oninput: e => { s.timeout_ms = Math.round(Number(e.target.value) * 1000); } }),
-          steps.length > 1 ? button("", () => { steps.splice(i, 1); drawSteps(); }, "bq-del", "close") : null);
+          steps.length > 1 ? button("", () => { steps.splice(i, 1); drawSteps(); }, "bq-del", "close") : null,
+          follow);
       }));
     }
     drawSteps();

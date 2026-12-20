@@ -60,6 +60,9 @@ const teamView = async (...args) => {
 };
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
+const brokerData = key => lazy(() => import("./views/broker-observability.js"), key, "broker-observability");
+const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
+const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions");
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
@@ -104,10 +107,17 @@ export const APPS = {
     symbol: "broker",
     render: brokerView,
     sections: [
-      ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
+      ["usage", "Обзор", "broker"],
+      ["broker-requests", "Запросы", "jobs", brokerData("brokerRequests")],
+      ["broker-admin", "Проекты", "zones", brokerAdmin],
+      ["pool", "Провайдеры", "cloud", brokerProviders],
+      ["broker-subscriptions", "Подписки", "exec", brokerSubscriptions],
+      ["models", "Модели", "zones"],
       ["queues", "Цепочки", "links", brokerQueues],
-      ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
-      ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
+      ["broker-holds", "Резервы", "wallet", brokerData("brokerHolds")],
+      ["broker-audit", "Аудит", "lock", brokerData("brokerAudit")],
+      ["broker-settings", "Настройки", "settings", brokerData("brokerSettings")],
+      ["assignment", "Назначения Studio", "team"], ["jobs", "Запуски Studio", "jobs"],
     ],
   },
   finance: {

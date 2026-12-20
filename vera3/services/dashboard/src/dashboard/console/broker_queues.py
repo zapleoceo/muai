@@ -30,6 +30,7 @@ class _Step(BaseModel):
     model: str | None = Field(default=None, max_length=120)
     tier: Literal["free", "paid"] | None = None
     timeout_ms: int = Field(gt=0, le=3_600_000)
+    follow_latest: bool | None = None
 
 
 class _Draft(BaseModel):
@@ -101,7 +102,11 @@ async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(g
 
 @router.post("/queues/{name}/versions", dependencies=[Depends(require_same_origin)])
 async def queue_draft(name: Annotated[str, _NAME], body: _Draft) -> Any:
-    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump(), write=True)
+    draft = body.model_dump()
+    for step in draft["steps"]:
+        if step["follow_latest"] is None:
+            del step["follow_latest"]
+    return await _call("POST", f"/queues/{name}/versions", json=draft, write=True)
 
 
 @router.post("/queues/{name}/versions/{version}/check", dependencies=[Depends(require_same_origin)])

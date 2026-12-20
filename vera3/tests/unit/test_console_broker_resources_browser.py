@@ -1,0 +1,63 @@
+"""Exercise owner operations in the broker window with synthetic records."""
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+import pytest
+import test_console_browser as shared
+
+served = shared.served
+chromium = shared.chromium
+pytestmark = pytest.mark.asyncio
+
+KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "scopes": ["llm:chat"],
+       "is_active": True, "status": "alive"}
+CATALOGUE = [{"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"}]
+ACCOUNT = {"provider": "codex-sub", "account_id": "owner", "name": "Fixture Codex", "state": "logged_out"}
+LOGIN = {"id": 4, "state": "awaiting_user", "wants_code": True, "active": True,
+         "auth_url": "https://auth.openai.com/fixture"}
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_provider_and_subscription_actions(served, chromium, sqlite_db, width):
+    page, errors = await shared.open_console(chromium, served, width, "#pool")
+    writes = []
+
+    async def data(route):
+        path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
+        posting = route.request.method == "POST"
+        if posting:
+            writes.append((path, route.request.post_data_json))
+        result = {
+            "providers": {"providers": [{"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]}],
+                          "catalogue": CATALOGUE},
+            "provider-keys/1/test": {"verdict": "alive", "http_status": 200},
+            "subscriptions": {"accounts": [ACCOUNT]},
+            "subscriptions/codex-sub/owner/login": LOGIN if posting else {},
+            "subscription-logins/4/code": {"id": 4, "state": "done"},
+        }.get(path, {"ok": True})
+        await route.fulfill(json=result)
+
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.reload()
+    page.set_default_timeout(8000)
+    await page.get_by_role("button", name="Fixture key", exact=False).click()
+    await page.get_by_role("button", name="Проверить ключ").click()
+    await page.get_by_text("Работает · HTTP 200").wait_for()
+    await page.get_by_role("button", name="Изменить").click()
+    await page.get_by_label("Название").fill("Fixture edited key")
+    await page.get_by_role("button", name="Сохранить").click()
+    await page.get_by_text("Ключ обновлён").wait_for()
+    assert writes[-1][0] == "provider-keys/1/edit"
+    assert writes[-1][1]["label"] == "Fixture edited key"
+    assert "token" not in writes[-1][1]
+    await page.evaluate("location.hash = 'broker-subscriptions'")
+    await page.get_by_role("button", name="Fixture Codex", exact=False).click()
+    await page.get_by_role("button", name="Войти", exact=True).click()
+    assert await page.get_by_role("link", name="Открыть страницу входа").get_attribute("href") == LOGIN["auth_url"]
+    await page.get_by_label("Адрес из браузера после входа").fill("fixture-code")
+    await page.get_by_role("button", name="Передать подтверждение").click()
+    await page.get_by_text("Вход выполнен").wait_for()
+    assert writes[-1] == ("subscription-logins/4/code", {"code": "fixture-code"})
+    assert not errors
+    await page.context.close()
