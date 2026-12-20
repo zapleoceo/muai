@@ -1,4 +1,4 @@
-"""Один вызов очереди Брокера `agent.server-dispatcher` на входящее (T1 §4.3, §5.2).
+"""Один вызов очереди Брокера `agent.office` на входящее (T1 §4.3, §5.2).
 
 Три шага разных поставщиков проходит сам Брокер внутри очереди. Клиент отправляет
 задание ровно один раз: ни повтора, ни отката на capability или другую очередь. Отказ по
@@ -25,7 +25,7 @@ from vera_shared.llm.broker_errors import (
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
 
-DEFAULT_QUEUE = "agent.server-dispatcher"
+DEFAULT_QUEUE = "agent.office"
 MAX_TOKENS = 400
 OUTCOMES = ("ok", "timeout", "refused_policy", "refused_budget", "queue_absent", "error")
 # Точные коды и тексты Брокера: 429 {"error": "request_cap_exhausted"} и cap_message()
