@@ -511,6 +511,14 @@ FROM sample
 - `scripts/import_perplexity.py` — imports Perplexity MD exports as events.
 - Source name = `perplexity`. Run once when there's a new bundle.
 
+## Квитанции SePay для Veranda
+
+`is_veranda_sepay` проверяет метаданные входящего из Telegram по числовому ID
+и имени бота `@autopay_telebot`. Обычная квитанция содержит поля операции и
+отдельную ссылку на транзакцию на `my.sepay.vn`. Для такого сообщения используется
+проект Veranda и сохранение в памяти без поручения или ответа. Сообщения об ошибках
+и безопасности идут на обычный разбор.
+
 ## Ingest denylist (в мозг не пишем)
 
 `vera_shared.ingest_policy` — два уровня, оба применяются в
