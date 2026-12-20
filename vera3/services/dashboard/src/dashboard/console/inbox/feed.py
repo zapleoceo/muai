@@ -36,6 +36,7 @@ from dashboard.console.inbox.problem_details import explain_problems
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.project_filter import DisplayScope, display_scope
 from dashboard.console.queue_view import queue_item
+from dashboard.console.repo import prior_claims
 from dashboard.console.studio_team import state as st
 from dashboard.tasks_service import TaskItem, load_tabs
 
@@ -141,8 +142,10 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
                     and not item.holder.session)
     holder = (item.holder.session or item.holder.agent) if item.holder and not delivery else None
     group = _group(item.state, delivery) if tab != "done" else None
-    if group and item.owner_signal:
+    if group and (item.owner_signal or (not delivery and item.waiting_until and item.waiting_until > now)):
         group = "waiting"
+    elif group and item.state == "answered" and not holder:
+        group = "unclaimed"
     checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
     task = {"task_id": key, "room": item.room, "title": item.title,
             "owner_signal": item.owner_signal,
@@ -165,7 +168,7 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                   include_archive: bool, link_messages: bool) -> tuple[list, dict]:
     tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     decisions = await repo.direct_decisions()
-    rows, lookup, problems = [], {}, {}
+    rows, lookup, problems, free = [], {}, {}, {}
     rules = load_rules()
     room = office_room()
     for tab in ("me", "work", "done"):
@@ -190,6 +193,10 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                 continue
             item, task = _summary(raw, now, rules, tab)
             group = task["group"]
+            if item.owner_signal:
+                task["checkpoint"] = None
+            if group == "unclaimed":
+                free[item.room, key] = task
             if group == "stuck":
                 problems[item.room, key] = (task, item.state_since)
             if item.room == room:
@@ -209,6 +216,8 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                          "decision": "action", "importance": None, "project": item.project,
                          "topics": [], "context": [], "reason": decisions.get(key, item.state_label),
                          "memory": "Ход работы сохранён в карточке Офиса", "task": task, "can_create": False})
+    for ref in await prior_claims(list(free)):
+        free[ref]["returned"] = True
     await explain_problems(problems)
     return rows, lookup
 

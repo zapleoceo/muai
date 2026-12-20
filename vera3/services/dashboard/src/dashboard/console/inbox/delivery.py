@@ -11,19 +11,20 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.dispatch.wiring import shadow_router
-from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
+from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
@@ -40,7 +41,7 @@ PRINCIPALS.update({"DOT": "codex", "dot": "dot", "PM_Astra_Cloud": "pm_astra_clo
 
 
 async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = False) -> None:
-    target = selection.PM if reserve else task.responsible
+    target = DISPATCHER if reserve else task.responsible
     if not target or target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
     payload = selection.pickup_request(
@@ -62,15 +63,7 @@ async def _safe(db: AsyncSession, task: Task) -> bool:
         or await attestation_for(db, task.room, task.task_id)
     ):
         return False
-    if await db.scalar(
-        select(Question.qid)
-        .where(
-            Question.room == task.room,
-            Question.task_id == task.task_id,
-            Question.status.in_(("open", "answered")),
-        )
-        .limit(1)
-    ):
+    if await check_new_lease(db, task, utc_naive_now(), agent="vera", via="next") or await under_review(db, task):
         return False
     deps = set(task.depends_on)
     if deps:
@@ -143,6 +136,9 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
 async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
     details = item.body
     origin = datetime.fromisoformat(details["at"])
+    if task.status in ("done", "cancelled"):
+        jobs.finish(item, task.status)
+        return False
     if proof := await _accepted(db, task, now):
         jobs.finish(
             item,
@@ -189,7 +185,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
         jobs.finish(item, state, due=now + timedelta(seconds=30))
         return task.auto_pickup and is_canary(task.project)
     if task.responsible not in PRINCIPALS:
-        # No guessing an account from a label. Alert the known coordinator once.
+        # No guessing an account from a label. Alert the dispatcher once.
         await issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
             item, "unroutable", target=task.responsible, due=now + timedelta(seconds=30),
@@ -207,9 +203,10 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
             )
             .limit(1)
         )
-        if not prior:
-            await issue(db, task, 0)
-        await _record_sent(db, item, task, now, 0)
+        attempt = details.get("attempt", 0)
+        if not prior or attempt:
+            await issue(db, task, attempt)
+        await _record_sent(db, item, task, now, attempt)
         return False
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:

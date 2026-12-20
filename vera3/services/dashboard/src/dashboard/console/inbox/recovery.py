@@ -128,7 +128,8 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
             if reason:
                 items.append({"event_id": ident, "reason": reason,
                               "received_at": row["received_at"].isoformat(),
-                              "can_retry": bool(cfg.get("enabled") and cfg.get("fast_dispatch"))})
+                              "can_retry": bool(cfg.get("enabled") and cfg.get("fast_dispatch")
+                                                and not cfg.get("fast_paused"))})
     return {"since": cutoff, "items": items, "more": len(page) > 50,
             "next": page[49][0] if len(page) > 50 else None}
 

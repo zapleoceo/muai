@@ -205,7 +205,7 @@ export function inboxView(root, ctx) {
         () => selectDecision(key), {"aria-pressed":String(decision === key), "aria-label":title + ": " + count,
           "data-filter":key, title});
     };
-    patchChildren(totals, [total("Без исполнителя", "unclaimed", "Не взяты"), total("В работе", "working"),
+    patchChildren(totals, [total("Без исполнителя", "unclaimed"), total("В работе", "working"),
       total("Ждут", "waiting"), total("Проблемы", "stuck")]);
     const mode = isTasks() ? "open" : decision === "history" ? "history" : "";
     patchChildren(modes, [["open","Очередь · "+counts.open], ["","Лента"], ["history","История"]].map(([id,label]) =>

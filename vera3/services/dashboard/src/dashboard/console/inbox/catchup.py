@@ -10,7 +10,7 @@ from sqlalchemy import text
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, recovery, repo
+from dashboard.console.inbox import delivery_recovery, jobs, recovery, repo
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -98,7 +98,13 @@ async def recover_missing_jobs() -> int:
 
 async def loop() -> None:
     first = True
+    cursor = ""
     while True:
+        try:
+            if _since(await st.find("inbox", "config")):
+                cursor = await delivery_recovery.recover_deliveries(cursor)
+        except Exception as exc:
+            log.warning("inbox delivery recovery unavailable: %s", type(exc).__name__)
         try:
             count = await recover_missing_jobs()
             if not first:
