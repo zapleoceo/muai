@@ -9,8 +9,16 @@ from sqlalchemy import select
 from vera_mcp import office_executor_tools as tools
 from vera_mcp import room_enrollment, room_instance_tools
 from vera_mcp.auth import CLIENT_SCOPE_KEY
+from vera_shared.db.models_office_registry import (
+    OfficeExecutorEventRow,
+    OfficeExecutorRow,
+)
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.room.lease_instances import SESSION_KEY
+from vera_shared.room.lease_instances import (
+    MAX_CLIENT_INFO_KEYS,
+    SESSION_KEY,
+    register_instance,
+)
 
 
 def _ctx(principal: str) -> SimpleNamespace:
@@ -33,15 +41,15 @@ async def test_every_entry_point_keeps_the_owner_given_name_and_session(sqlite_d
     assert (row.label, row.client_info[SESSION_KEY]) == ("Acer Broker", "Acer_Broker")
 
     again = await room_enrollment.room_executor_register(
-        _ctx("dot"), model="gpt-6.1", resume=first["instance"], session="Acer_Broker")
+        _ctx("dot"), model="gpt-6.1", resume=first["instance"])
     row = await _row(sqlite_db, first["instance_id"])
     assert row.label == "Acer Broker"
     assert row.client_info == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
 
     resumed = await room_instance_tools.room_instance_hello(
-        _ctx("dot"), resume=again["instance"], session="Acer_Broker_2")
+        _ctx("dot"), resume=again["instance"], session="acer_broker")
     row = await _row(sqlite_db, first["instance_id"])
-    assert row.client_info == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker_2"}
+    assert row.client_info == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
 
     await tools.office_hello(_ctx("dot"), resumed["instance"], "codex", "acer",
                              name="Acer Broker GPT", session="Acer_Broker")
@@ -52,12 +60,81 @@ async def test_every_entry_point_keeps_the_owner_given_name_and_session(sqlite_d
 
 
 @pytest.mark.asyncio
+async def test_full_legacy_info_keeps_all_fields_when_binding_session(sqlite_db, monkeypatch):
+    monkeypatch.setenv(tools.ENV, "dot")
+    full = {f"legacy_{i}": f"value_{i}" for i in range(MAX_CLIENT_INFO_KEYS)}
+    first = await register_instance(principal="dot", client_info=full)
+
+    await tools.office_hello(_ctx("dot"), first["instance"], "codex", "acer",
+                             name="Acer Broker", session="Acer_Broker")
+
+    row = await _row(sqlite_db, first["instance_id"])
+    assert row.label == "Acer Broker"
+    assert row.client_info == {**full, SESSION_KEY: "Acer_Broker"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, "Acer Broker"])
+async def test_reserved_session_refuses_hello_without_registry_writes(sqlite_db, monkeypatch, name):
+    monkeypatch.setenv(tools.ENV, "dot")
+    issued = await register_instance(principal="dot", label="Acer")
+
+    with pytest.raises(ValueError, match="session label is reserved"):
+        await tools.office_hello(_ctx("dot"), issued["instance"], "codex", "acer",
+                                 name=name, session="dispatcher:test")
+
+    async with sqlite_db() as db:
+        assert (await db.execute(select(OfficeExecutorRow))).scalars().all() == []
+        assert (await db.execute(select(OfficeExecutorEventRow))).scalars().all() == []
+    row = await _row(sqlite_db, issued["instance_id"])
+    assert (row.label, row.client_info) == ("Acer", {})
+
+
+@pytest.mark.asyncio
+async def test_bound_session_belongs_to_its_instance_within_shared_principal(sqlite_db, monkeypatch):
+    monkeypatch.setenv(tools.ENV, "dot")
+    first = await register_instance(principal="dot", label="Acer Broker", session="Acer_Broker")
+    second = await register_instance(principal="dot", label="Acer")
+
+    with pytest.raises(ValueError, match="already bound"):
+        await tools.office_hello(_ctx("dot"), second["instance"], "codex", "acer",
+                                 name="Acer", session="acer_broker")
+    with pytest.raises(ValueError, match="does not match"):
+        await register_instance(principal="dot", resume=first["instance"], session="another")
+    with pytest.raises(ValueError, match="already bound"):
+        await register_instance(principal="dot", session="Acer_Broker")
+    await register_instance(principal="claude", session="Acer_Broker")
+
+    async with sqlite_db() as db:
+        assert (await db.execute(select(OfficeExecutorRow))).scalars().all() == []
+        assert (await db.execute(select(OfficeExecutorEventRow))).scalars().all() == []
+    row = await _row(sqlite_db, first["instance_id"])
+    assert (row.label, row.epoch, row.client_info) == (
+        "Acer Broker", first["epoch"], {SESSION_KEY: "Acer_Broker"})
+    row = await _row(sqlite_db, second["instance_id"])
+    assert (row.label, row.client_info) == ("Acer", {})
+
+
+@pytest.mark.asyncio
+async def test_enrollment_rejection_rolls_back_label_and_session(sqlite_db, monkeypatch):
+    monkeypatch.setenv(tools.ENV, "dot")
+    issued = await register_instance(principal="dot", label="Acer")
+    args = (_ctx("dot"), issued["instance"], "codex", "acer")
+    await tools.office_hello(*args, registration_version=2, account="dot")
+
+    with pytest.raises(ValueError, match="registration downgrade"):
+        await tools.office_hello(*args, name="Acer Broker", session="Acer_Broker")
+
+    row = await _row(sqlite_db, issued["instance_id"])
+    assert (row.label, row.client_info) == ("Acer", {})
+
+
+@pytest.mark.asyncio
 async def test_team_shows_the_latest_given_name_and_falls_back_to_the_session(sqlite_db):
     from vera_shared.room import messages
-    from vera_shared.room.lease_instances import register_instance
 
-    await register_instance(principal="dot", label="Старое имя", session="acer_broker")
-    await register_instance(principal="dot", label="Acer Broker", session="Acer_Broker")
+    first = await register_instance(principal="dot", label="Старое имя", session="acer_broker")
+    await register_instance(principal="dot", label="Acer Broker", resume=first["instance"])
     await register_instance(principal="claude-duet", label="Duet")
     for agent, session in (("dot", "Acer_Broker"), ("dot", "PM_Astra_Acer"),
                            ("claude-duet", None)):
