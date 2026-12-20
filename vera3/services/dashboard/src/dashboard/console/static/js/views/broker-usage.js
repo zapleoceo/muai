@@ -65,13 +65,13 @@ function limit(name, amount, cap) {
     sub(usd(amount) + (cap > 0 ? " из " + usd(cap) : "")));
 }
 
-function details(title, r, openModels, owner) {
+function details(title, r, openModels, openRequests, owner) {
   const row = (label, val) => box("row between", sub(label), h("b",{},val));
   modal(title, box("stack", owner && ownerDetails(r), row("Расходы API", usd(r.cost_usd)), row("Попытки у провайдеров", number(r.calls)),
     row("Входящие токены", number(r.tokens_in)), row("Исходящие токены", number(r.tokens_out)),
     row("Из кэша", number(r.cache_read_tokens)), row("Доля кэша на входе", percent(r.cache_hit_ratio)),
-    !owner && r.capability && box("tile stack",sub("Одна операция может использоваться в разных сценариях Веры. Каталог показывает поддержку операции. Фактический маршрут виден в цепочке попыток."),
-      button("Модели для "+r.capability,()=>openModels(r.capability),"plain","zones"))));
+    box("row wrap", button("Запросы по этой строке", openRequests, "plain", "jobs"),
+      !owner && r.capability && button("Модели для "+r.capability,()=>openModels(r.capability),"plain","zones"))));
 }
 
 function exportDays(days, owner) {
@@ -130,7 +130,11 @@ export async function usageView(ctx, chart, openModels) {
     for (const row of rows) {
       const name = selected === "day" ? row.day : row[selected] || "Без сценария";
       const detail = metric === "calls" ? usd(row.cost_usd) : "Попытки · "+number(row.calls);
-      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row,openModels,owner)},
+      const openRequests = () => ctx.open("broker", "broker-requests", { key: "usage", requestFilters: {
+        from: row.day || data.from, to: row.day || iso(Date.parse(data.to) - DAY),
+        project_name: owner ? row.project : "vera", workflow: row.workflow, capability: row.capability,
+      }});
+      list.append(h("button",{class:"record",type:"button",onclick:() => details(name,row,openModels,openRequests,owner)},
         box("copy", h("b",{title:name},name),sub(detail)),
         box("br-amount", h("b",{},fmt(row[metric])),
           row[metric] != null && h("progress",{max:t[metric] || 1,value:row[metric],"aria-label":title}))));

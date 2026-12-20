@@ -2,8 +2,7 @@
 
 Только чтение финансовых таблиц и только личные счета: счета матери (owner=mother) не попадают.
 Берутся проводки (fin_postings) — деньги, ушедшие со счёта или пришедшие на него; журналы биржи
-повторяют те же деньги и во Входящие не идут. Курсор — id операции, окно — последние сутки-двое:
-«новая» операция, а не дозаполнение истории.
+повторяют те же деньги и во Входящие не идут. Принимаются ещё не записанные операции за последние двое суток.
 """
 
 from __future__ import annotations
@@ -66,25 +65,46 @@ class FinanceSource:
         stmt = text(
             "SELECT t.id, t.at, a.source FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
             f" WHERE t.id > :after AND t.op_type IN ({KINDS}) AND {PERSONAL}"
-            " AND t.at >= :since ORDER BY t.id LIMIT :limit"
+            " AND t.at >= :since AND NOT EXISTS ("
+            "SELECT 1 FROM inbox_items i WHERE i.source_kind = 'transaction' AND i.source_ref = CAST(t.id AS TEXT))"
+            " ORDER BY t.id LIMIT :limit"
         ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
         async with get_session() as s:
             # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.
             bound = since.replace(tzinfo=UTC) if s.bind.dialect.name == "postgresql" else since
             rows = (await s.execute(stmt, {"after": after_cursor, "since": bound, "limit": limit, "refs": refs})).all()
-        return [
-            InboxCandidate(
-                source_kind="transaction",
-                source_ref=str(r.id),
-                cursor=r.id,
-                source=r.source,
-                received_at=utc_naive_now(),
-                occurred_at=_naive(r.at),
-                kind="transaction",
-                tx_id=r.id,
-            )
-            for r in rows
-        ]
+        now = utc_naive_now()
+        return [_candidate(r.id, r.source, r.at, now) for r in rows]
+
+    async def pending(self, limit: int) -> list[InboxCandidate]:
+        """Восстановить прежние входящие только по всё ещё подтверждённым счетам."""
+        refs = sorted(await self._refs())
+        if not refs:
+            return []
+        stmt = text(
+            "SELECT t.id, t.at, a.source, i.received_at FROM inbox_items i"
+            " JOIN fin_transactions t ON t.id = i.tx_id AND i.source_ref = CAST(t.id AS TEXT)"
+            " JOIN fin_accounts a ON a.id = t.account_id"
+            " WHERE i.source_kind = 'transaction' AND i.status = 'new' AND i.reaction IS NULL"
+            " AND i.decided_at IS NULL AND i.owner_action_id IS NULL"
+            f" AND t.op_type IN ({KINDS}) AND {PERSONAL} ORDER BY i.id LIMIT :limit"
+        ).columns(at=DateTime(timezone=True), received_at=DateTime()).bindparams(bindparam("refs", expanding=True))
+        async with get_session() as s:
+            rows = (await s.execute(stmt, {"refs": refs, "limit": limit})).all()
+        return [_candidate(r.id, r.source, r.at, r.received_at) for r in rows]
+
+
+def _candidate(tx_id: int, source: str, at: datetime, received: datetime | None) -> InboxCandidate:
+    return InboxCandidate(
+        source_kind="transaction",
+        source_ref=str(tx_id),
+        cursor=tx_id,
+        source=source,
+        received_at=received,
+        occurred_at=_naive(at),
+        kind="transaction",
+        tx_id=tx_id,
+    )
 
 
 def _naive(at: datetime) -> datetime:

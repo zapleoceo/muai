@@ -1,6 +1,5 @@
-/** Брокер: расходы Веры, каталог моделей, назначения сотрудников, запуски и пул ключей. */
-import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast,tabs} from "../kit.js";
-import {touched} from "../preserve.js";
+/** Брокер: расходы Веры, каталог моделей, назначения сотрудников и детали отдельных запусков. */
+import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast} from "../kit.js";
 import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 
@@ -26,6 +25,7 @@ function price(m) {
   if (m.billing_type === "subscription") return "Входит в подписку";
   if (m.billing_type === "local") return "Локальный запуск";
   if (p.usd_per_minute != null) return number(p.usd_per_minute)+" $ за минуту";
+  if (p.usd_per_kchar != null) return number(p.usd_per_kchar)+" $ за 1 000 знаков";
   if (p.input_usd_per_mtok == null && p.output_usd_per_mtok == null) return "Цена не указана";
   return number(p.input_usd_per_mtok)+" / "+number(p.output_usd_per_mtok)+" $ за 1 млн · вход / выход";
 }
@@ -45,6 +45,10 @@ function showModel(ctx,m) {
     m.output_modalities?.length > 0 && line("Выход",m.output_modalities.join(", ")),
     box("row wrap",...(m.capabilities||[]).map(c=>span(c,"tag"))),
     m.also_served_by?.length > 0 && box("tile stack",sub("Другие маршруты"),...m.also_served_by.map(id=>h("code",{},id))),
+    m.billing_type === "api" && m.owned_by && button("Ключи провайдера", () => {
+      hide();
+      ctx.open("broker", "pool", { key: m.owned_by, provider: m.owned_by, addKey: true });
+    }, "plain", "lock"),
     m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
       sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }
@@ -62,8 +66,7 @@ function modelList(ctx,models) {
   const provider = menu("Провайдер",options("Все провайдеры",models.map(m=>m.owned_by)));
   const capability = menu("Возможность",options("Все возможности",[selectedOperation,...models.flatMap(m=>m.capabilities||[])]),selectedOperation);
   const filter = menu("Тип модели",[["","Все модели"],["yes","Для агентов"],["subscription","Подписка"],["api","API"],["local","Локальные"]]);
-  const list = box(""), count = sub(""), switcher = box("");
-  let view = "models";
+  const list = box(""), count = sub("");
   const controls = [q,provider,capability,filter];
   function refresh() {
     const matches = models.filter(m=>
@@ -72,24 +75,7 @@ function modelList(ctx,models) {
       (!filter.value || (filter.value==="yes" ? m.eligible : m.billing_type===filter.value)) &&
       [m.id,m.name,m.owned_by].join(" ").toLowerCase().includes(q.value.trim().toLowerCase()))
       .sort((a,b)=>Number(b.eligible)-Number(a.eligible));
-    switcher.replaceChildren(tabs([["models","Модели"],["providers","Провайдеры"]],view,v=>{view=v;refresh();}));
-    const groups = new Map();
-    for (const m of matches) {
-      if (!groups.has(m.owned_by)) groups.set(m.owned_by,[]);
-      groups.get(m.owned_by).push(m);
-    }
-    count.textContent = "Модели · "+matches.length+" из "+models.length+"   /   Провайдеры · "+groups.size;
-    if (view === "providers" && matches.length) {
-      list.replaceChildren(...Array.from(groups,([name,rows])=>{
-        const caps = new Set(rows.flatMap(m=>m.capabilities||[]));
-        const types = [...new Set(rows.map(m=>billing[m.billing_type]).filter(Boolean))];
-        const ready = rows.filter(m=>m.eligible).length;
-        return h("button",{class:"record",onclick:()=>{provider.value=name;touched(provider);view="models";refresh();}},
-          box("copy",h("b",{},name),sub(types.join(" · ")+" · возможностей "+caps.size),
-            ready>0 && sub("Для агентов · "+ready)),span("Модели · "+rows.length,"tag"),icon("next",14));
-      }));
-      return;
-    }
+    count.textContent = "Модели · "+matches.length+" из "+models.length;
     list.replaceChildren(...matches.map(m=>h("button",{class:"record",onclick:()=>showModel(ctx,m)},
       box("copy",h("b",{},m.name||m.id),sub(m.owned_by+" · "+price(m))),
       span(m.eligible ? "Для агентов" : m.available===false ? "Недоступна" : billing[m.billing_type]||"—","tag "+(m.eligible?"ok":"")),
@@ -98,11 +84,9 @@ function modelList(ctx,models) {
   }
   controls.forEach(c=>c.oninput=()=>{selectedOperation=capability.value;refresh();});
   refresh();
-  return box("stack",box("row between wrap",switcher,
-    button("Ключи и лимиты",()=>ctx.open("broker","pool"),"text","settings")),
-    box("br-tools",...controls),box("row between wrap",count,
+  return box("stack",box("br-tools",...controls),box("row between wrap",count,
     button("Сбросить",()=>{controls.forEach(c=>c.value="");selectedOperation="";refresh();},"text","refresh")),
-    sub("Каталог показывает возможности моделей. Доступность проверяется только для подписок."),list);
+    list);
 }
 
 function jobInfo(j,row) {
@@ -154,83 +138,13 @@ export async function jobCard(ctx,id,attempt,row){
   await poll();
 }
 
-let status = "", cursors = [""], term = "";
-async function jobList(ctx) {
-  const params = new URLSearchParams();
-  if (status) params.set("status",status);
-  if (cursors.at(-1)) params.set("cursor",cursors.at(-1));
-  const path = "studio/jobs"+(params.size ? "?"+params : "");
-  const data = params.size ? await api(path) : await ctx.load(path);
-  if (!status && !term.trim() && cursors.length === 1 && !data.next_cursor && !data.more && !data.jobs.length) {
-    return box("stack", box("tile stack",
-      h("h2",{},"В Vera Studio ещё нет запусков"),
-      sub("Здесь появятся задания, которые профили Vera Studio отправят в AIbroker. Общая очередь всех проектов здесь недоступна."),
-      sub("Сводка по проектам доступна в разделе «Расходы» после входа в AIbroker."),
-      box("row wrap",button("Открыть расходы",()=>ctx.open("broker","usage"),"plain","broker"),
-        button("Обновить",()=>ctx.reload(),"text","refresh"))));
-  }
-  const q = input("№, агент или модель",{type:"search","aria-label":"Поиск запусков на странице",value:term});
-  const filter = menu("Статус запуска",[["","Все статусы"], ...Object.entries(statuses)],status);
-  function change(value) {
-    status = value;
-    cursors = [""];
-    term = "";
-    ctx.refresh("broker");
-  }
-  filter.onchange = () => change(filter.value);
-  const list = box(""), total = sub(""), summary = box("br-stats");
-  function render() {
-    term = q.value;
-    const jobs = data.jobs.filter(j=>[j.job_id,j.agent,j.requested_model,j.model,j.capability].join(" ")
-      .toLowerCase().includes(term.trim().toLowerCase()));
-    const finished = jobs.filter(j=>["done","error"].includes(j.status));
-    const success = finished.filter(j=>j.status==="done").length;
-    total.textContent = "На странице · "+jobs.length+(finished.length ? "   /   Успех · "+Math.round(100*success/finished.length)+"%" : "");
-    summary.replaceChildren(...["pending","running","done","error"].map(key=>h("button",{
-      "aria-pressed":String(status===key), onclick:()=>change(status===key ? "" : key)},
-      sub(statuses[key]), h("strong",{},number(jobs.filter(j=>j.status===key).length)))));
-    list.replaceChildren(...jobs.map(j=>h("button",{class:"record",onclick:()=>jobCard(ctx,j.job_id,null,j)},
-      box("copy",h("b",{},"№"+j.job_id+" · "+(j.agent||"Агент")),sub(j.model||j.requested_model||j.capability||"—"),
-        sub([stamp(j.created_at),elapsed(j.started_at,j.completed_at),j.retry_count ? "повторы · "+j.retry_count : null].filter(Boolean).join(" · "))),
-      span(jobStatus(j),"tag "+(j.status==="done"?"ok":j.status==="error"?"warn":"")),icon("next",15))));
-    if (!jobs.length) list.append(empty("Нет запусков по этим условиям"));
-  }
-  q.oninput = render;
-  render();
-  return box("stack",sub("Только Vera Studio"),
-    box("cols",q,filter), box("row between wrap",total,button("Сбросить",()=>change(""),"text","refresh")),summary,list,
-    box("row between wrap",cursors.length>1 && button("Назад",()=>{cursors.pop();ctx.refresh("broker");},"plain"),
-      sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
-}
-
-function poolCard(ctx,pool) {
-  const items = [["alive","Доступны"],["cooldown","На паузе"],["dead","Отключены"]];
-  const limits = () => ctx.open("broker","broker-admin",{key:"projects"});
-  return box("dual",box("stack",box("tile stack",h("h3",{},"Пул ключей · "+number(pool.total)),
-    ...items.map(([k,title])=>box("br-limit "+k,box("row between",span(title),h("b",{},number(pool[k]))),
-      h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
-    h("a",{href:"https://aib.zapleo.com/v1/health",class:"text",target:"_blank",rel:"noopener noreferrer"},
-      "Статус AIbroker",icon("external",15))),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
-    box("tile stack",h("h3",{},"Проекты и лимиты"),
-      sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
-      button("Управление в пульте",limits,"plain","settings")));
-}
-
 export async function brokerView(ctx,current) {
   if (current==="assignment") return assignments(ctx);
   if (current==="usage") return usageView(ctx,chart,operation=>{
     selectedOperation = operation;
     ctx.open("broker","models");
   });
-  const titles = {models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
-  const root = box("pad br", h("h1",{},titles[current]));
-  if (current==="jobs") root.append(await jobList(ctx));
-  if (current==="models") root.append(modelList(ctx,await ctx.load("studio/models")));
-  if (current==="pool") {
-    try { root.append(poolCard(ctx,await ctx.load("studio/pool"))); }
-    catch(err) { root.append(errorPanel(err,()=>ctx.reload()),button("Управление в пульте",()=>ctx.open("broker","broker-admin",{key:"projects"}),"plain","settings")); }
-  }
-  return root;
+  return box("pad br", h("h1",{},"Каталог моделей"), modelList(ctx, await ctx.load("studio/models")));
 }
 
 async function assignments(ctx){

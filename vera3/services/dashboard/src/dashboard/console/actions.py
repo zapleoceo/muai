@@ -6,11 +6,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from vera_shared.room.handoff import HandoffError
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
-from dashboard.console import deps, protected, session
-from dashboard.console.contracts import GuardMode
+from dashboard.console import deps, pm_handoff, protected, session
+from dashboard.console.agents_contracts import DispatcherMode
+from dashboard.console.agents_dispatcher import set_dispatcher_mode
+from dashboard.console.contracts import GuardMode, TaskCard
 from dashboard.console.ports import (
     GuardConflict,
     GuardNotFound,
@@ -33,13 +36,14 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "cross-origin request refused")
 
 
-async def writable_task(room: str, task_id: str) -> None:
+async def writable_task(room: str, task_id: str) -> TaskCard:
     """Every owner write to a task, classic console and Studio alike, passes here first."""
     task = await task_card(room, task_id)
     if task is None:
         raise HTTPException(404, "задача не найдена")
     if protected.is_protected_task(task.item.project, task_id):
         raise HTTPException(403, protected.TASK_REFUSED)
+    return task
 
 
 def editable_guard(key: str) -> None:
@@ -77,12 +81,16 @@ class RollbackBody(ReasonBody):
     expected_version: int = Field(ge=0)
 
 
+class DispatcherModeBody(BaseModel):
+    mode: DispatcherMode
+
+
 async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     try:
         await call()
     except (TaskNotFound, QuestionNotFound, GuardNotFound) as e:
         raise HTTPException(404, str(e)) from e
-    except (TaskBusy, StaleLease, QuestionState, GuardConflict, NotAvailable) as e:
+    except (TaskBusy, StaleLease, HandoffError, QuestionState, GuardConflict, NotAvailable) as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
@@ -92,6 +100,21 @@ async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
 @router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)
 async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
     return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
+
+
+@router.put("/agents/dispatcher-mode")
+async def dispatcher_mode(body: DispatcherModeBody) -> dict[str, bool]:
+    return await _run(lambda: set_dispatcher_mode(body.mode))
+
+
+@router.post("/tasks/{room}/{task_id}/handoff")
+async def offer_task(room: str, task_id: str, body: pm_handoff.OfferBody,
+                     card: Annotated[TaskCard, Depends(writable_task)]) -> dict[str, bool]:
+    if not card.handoff or not card.item.holder:
+        raise HTTPException(409, "Нет доступной для передачи аренды PM")
+    if body.to not in card.handoff.recipients:
+        raise HTTPException(422, "Выберите другого исполнителя")
+    return await _run(lambda: pm_handoff.send(room, task_id, body, card.item.holder.agent))
 
 
 @router.post("/tasks/{room}/{task_id}/close-question", dependencies=TASK_WRITE)

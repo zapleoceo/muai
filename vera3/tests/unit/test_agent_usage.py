@@ -1,0 +1,154 @@
+"""Usage receipts, exact linkage, partial coverage, owner boundary and Office work time."""
+
+from datetime import datetime, timedelta
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console import agent_usage as accounting
+from server_dispatcher.queue_client import QueueClient
+from sqlalchemy import select
+from vera_shared.db.models import UsageLogRow
+from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.llm.usage_receipts import save_receipt
+from vera_shared.office.executors.broker_runs import ActiveRun
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+URL = "/console/api/agent-usage"
+
+
+async def test_multiple_turns_and_replayed_usage():
+    run = ActiveRun("main", "work", 1, 22)
+    run.add_usage(3, {"input_tokens": 20, "output_tokens": 2})
+    run.add_usage(3, {"input_tokens": 20, "output_tokens": 2})
+    run.add_usage(4, {"input_tokens": 10, "output_tokens": 3, "cache_read_tokens": 5})
+    assert run.usage == {"tokens_in": 30, "tokens_out": 5, "cache_read_tokens": 5}
+
+
+async def test_link_only_verified_event_jobs(sqlite_db):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="27", task_id="linked"))
+        for operation in ("triage", "media_vision"):
+            db.add(
+                UsageLogRow(
+                    provider="api",
+                    model="x",
+                    capability="chat:fast",
+                    event_id=27,
+                    workflow=operation,
+                    cost_usd=0.02,
+                    created_at=utc_naive_now(),
+                )
+            )
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
+    assert rows["media_vision"]["task"] == "linked" and not rows["triage"]["task"]
+
+
+@pytest.mark.parametrize(
+    "provider_ms,run_ms,expected",
+    [(None, 350, 350), (0, 350, 0), (4, 350, 4), (None, -1, None), (None, True, None)],
+)
+async def test_subscription_job_time_excludes_queue_wait(sqlite_db, provider_ms, run_ms, expected):
+    data = {"latency_ms": provider_ms, "run_ms": run_ms, "queued_ms": 520}
+    receipt = QueueClient._done(data, 999, 17).usage
+    assert receipt["latency_ms"] == expected
+    await save_receipt("server-dispatcher", 17, receipt, agent="D1", item=2)
+    report = await accounting.agent_usage(7, 0)
+    row, = report["rows"]
+    assert row["timed"] == int(expected is not None)
+    assert row["latency_ms"] == (expected or 0)
+    assert not row["priced"] and not row["model"]
+
+
+async def test_access_and_period(sqlite_db):
+    async with client(console_app(), signed_in=False) as api:
+        assert (await api.get(URL)).status_code == 401
+    async with client(console_app()) as api:
+        assert (await api.post(URL)).status_code == 405
+        assert (await api.get(URL + "?days=31")).status_code == 422
+        assert (await api.get(URL + "?offset_minutes=-721")).status_code == 422
+        assert (await api.get(URL)).json()["rows"] == []
+
+
+async def test_receipt_replay_cache_and_missing_cost(sqlite_db):
+    data = {
+        "text": "private",
+        "model": "declared",
+        "cost_usd": None,
+        "tokens_in": 700,
+        "cache_read_tokens": 400,
+        "tokens_out": 50,
+        "latency_ms": 81,
+        "api_key": "private",
+    }
+    receipt = QueueClient._done(data, 100, 123).usage
+    assert "private" not in str(receipt) and receipt["job_id"] == 123
+    for job in [123, 123, 124]:
+        await save_receipt("server-dispatcher", job, receipt, agent="D1", task_id="example", item=10)
+    await save_receipt("office-run", 123, {"cost_usd": 0}, agent="runner", task_id="other")
+    async with sqlite_db() as db:
+        entries = (await db.scalars(select(UsageLogRow))).all()
+        assert len(entries) == 3
+        assert "private" not in str([e.meter for e in entries])
+    async with client(console_app()) as api:
+        response = await api.get(URL)
+    assert "private" not in response.text and "declared" not in response.text
+    assert "job:" not in response.text and "item" not in response.text
+    rows = {r["agent"]: r for r in response.json()["rows"]}
+    d1 = rows["D1"]
+    assert d1["task"] == "example" and d1["operation"] == "server-dispatcher"
+    assert d1["input"] == 1400 and d1["cache"] == 800 and d1["output"] == 100
+    assert d1["repeats"] == 1 and d1["repeat_tokens"] == 750 and d1["latency_ms"] == 162
+    assert not d1["model"] and d1["priced"] == 0 and d1["measured"] == 2
+    assert rows["runner"]["priced"] == 1 and rows["runner"]["measured"] == 0
+
+
+async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeypatch):
+    now = datetime(2026, 12, 20, 18)
+    monkeypatch.setattr(accounting, "utc_naive_now", lambda: now)
+    async with sqlite_db() as db:
+        for room in ["main", "private"]:
+            db.add(
+                RoomTaskRow(room=room, task_id="sample", title="private", created_by="test", updated_at=now)
+            )
+            for minutes, kind in [(100, "claimed"), (70, "paused"), (30, "resumed"), (10, "done")]:
+                db.add(
+                    RoomTaskEventRow(
+                        room=room,
+                        task_id="sample",
+                        kind=kind,
+                        text="private",
+                        session="worker",
+                        agent="bot",
+                        at=now - timedelta(minutes=minutes),
+                    )
+                )
+    body = await accounting.agent_usage(2, 420)
+    rows = {r["day"]: r for r in body["rows"]}
+    assert list(rows) == ["2026-12-20", "2026-12-21"]
+    assert rows["2026-12-20"]["work_ms"] == 30 * 60000
+    assert rows["2026-12-21"]["work_ms"] == 20 * 60000
+    assert "private" not in str(body)
+    assert (await accounting.agent_usage(1, 420))["rows"] == [rows["2026-12-21"]]
+
+
+async def test_legacy_unlinked_cost_and_distinct_operations(sqlite_db):
+    async with sqlite_db() as db:
+        for op in ["triage", "triage", "inbox-dispatch"]:
+            db.add(
+                UsageLogRow(
+                    provider="api",
+                    model="not-attested",
+                    capability="chat:fast",
+                    tokens_in=50,
+                    tokens_out=2,
+                    event_id=9,
+                    workflow=op,
+                    cost_usd=0,
+                    created_at=utc_naive_now(),
+                )
+            )
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(7, 0))["rows"]}
+    assert rows["triage"]["repeats"] == 1 and not rows["inbox-dispatch"]["repeats"]
+    assert not any(r["priced"] or r["model"] or r["task"] for r in rows.values())

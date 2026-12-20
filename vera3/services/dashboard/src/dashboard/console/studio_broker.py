@@ -72,7 +72,7 @@ async def models() -> list[dict[str, Any]]:
                                 "available", "supports_tools", "modalities", "output_modalities",
                                 "intelligence_index", "also_served_by")),
                     "price": fields(price, ("kind", "input_usd_per_mtok", "output_usd_per_mtok",
-                                            "usd_per_minute")) if isinstance(price, dict) else {},
+                                            "usd_per_minute", "usd_per_kchar")) if isinstance(price, dict) else {},
                     "eligible": usable, "chat": cap})
     return out
 
@@ -189,7 +189,7 @@ async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
         raise HTTPException(404, "Запуск студии не найден")
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
-    return {**brief(row), **fields(row, ("provider", "model", "tokens_in", "tokens_out", "latency_ms",
+    return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
                                         "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
                                         "billing_type", "cost_usd")),
             "text": redact_view(row["text"]) if row.get("text") else None}

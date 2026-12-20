@@ -1,0 +1,76 @@
+"""Owner console usage report on desktop and mobile. All receipts are synthetic."""
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.agent_usage import _bucket
+from playwright.async_api import expect
+
+served = browser.served
+chromium = browser.chromium
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 1000)])
+async def test_agent_usage_filters_and_charts(served, chromium, width, height):
+    context = await chromium.new_context(viewport={"width": width, "height": height})
+    await context.add_cookies(
+        [{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}]
+    )
+    days = [f"2026-12-{i}" for i in range(14, 21)]
+    rows = []
+    for i, n in enumerate([9, 16, 12, 23, 15, 30, 19]):
+        for model, price in [("Basic", 0.01), ("Pro", 0.04)]:
+            rows.append(
+                {
+                    **_bucket((days[i], "D1", "sample-12", "server-dispatcher", model)),
+                    "calls": n,
+                    "measured": n,
+                    "priced": n,
+                    "timed": n,
+                    "latency_ms": 420 * n,
+                    "usd": price * n,
+                    "input": n * 240,
+                    "output": n * 30,
+                    "cache": n * 80,
+                    "cached": n,
+                    "repeats": 1,
+                    "repeat_tokens": 270,
+                }
+            )
+    rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000})
+    requests = []
+
+    async def handle(route):
+        requests.append(route.request.method)
+        await route.fulfill(json={"as_of": "2026-12-20T10:00:00Z", "days": days, "rows": rows})
+
+    await context.route(re.compile(r"/console/api/agent-usage\?"), handle)
+    page = await context.new_page()
+    page.set_default_timeout(8000)
+    try:
+        await page.goto(served + "/console/#agent-usage")
+        view = page.locator(".au-screen")
+        await expect(view.locator(".au-bars button")).to_have_count(7)
+        await expect(view.locator(".au-reviews")).to_contain_text("Pro")
+        assert await view.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+        assert len(requests) == 1
+        if path := os.getenv("AGENT_USAGE_SCREENSHOTS"):
+            await page.screenshot(path=Path(path) / f"agents-{width}.png")
+            await view.locator(".au-chart").scroll_into_view_if_needed()
+            await page.screenshot(path=Path(path) / f"chart-{width}.png")
+            await view.locator(".au-reviews").scroll_into_view_if_needed()
+            await page.screenshot(path=Path(path) / f"reviews-{width}.png")
+        await view.get_by_label("Агенты", exact=True).select_option("Review")
+        await view.get_by_role("button", name=re.compile("^Работа")).click()
+        await expect(view.locator(".au-chart")).to_contain_text("1 ч 15 мин")
+        await view.get_by_text("Сбросить", exact=True).click()
+        await view.get_by_label("Карточки", exact=True).select_option("sample-12")
+        await view.get_by_role("button", name="Операции", exact=True).click()
+        await expect(view.locator(".au-ranks")).to_contain_text("Разбор D1")
+        assert requests == ["GET"]
+    finally:
+        await context.close()

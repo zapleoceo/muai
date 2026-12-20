@@ -31,6 +31,7 @@ from vera_shared.llm.broker_errors import (
 )
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent, mark_absent, queue_usable
+from vera_shared.llm.usage_receipts import usage_fields, usage_meter
 
 __all__ = [
     "BrokerCallFailed",
@@ -100,13 +101,15 @@ async def _log_usage(meta: dict[str, Any], workflow: str | None,
                 cost_usd=float(meta.get("cost_usd") or 0),
                 latency_ms=int(meta.get("latency_ms") or 0),
                 success=True,
+                meter=meta.get("meter") or usage_meter(meta),
+                receipt_key=meta.get("receipt_key"),
                 workflow=workflow or "",
                 event_id=event_id,
                 request_id=(str(rid) if (rid := meta.get("request_id")) is not None else None),
                 key_label=meta.get("key_label"),
             ))
     except Exception as e:
-        log.warning("usage_log write failed: %s", e)
+        log.warning("usage_log write failed: %s", type(e).__name__)
 
 
 def _refusal(r: httpx.Response) -> dict | None:
@@ -186,7 +189,7 @@ async def chat_via_broker(
                             response_format)
     data = await _post(await _client(), "/v1/chat", {"capability": capability}, payload)
     meta = _chat_meta(data)
-    await _log_usage(meta, workflow, event_id, capability)
+    await _log_usage({**meta, "meter": usage_meter(data)}, workflow, event_id, capability)
     return data.get("text", ""), meta
 
 
@@ -268,7 +271,10 @@ async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
     data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s,
                           interactive=interactive)
     meta = _chat_meta(data)
-    await _log_usage(meta, workflow, event_id, capability)
+    receipt = f"job:{job_id}" if type(job_id) is int and 0 < job_id < 2**63 else None
+    await _log_usage({**meta, "meter": usage_meter(data), "receipt_key": receipt,
+                      "latency_ms": usage_fields(data)["latency_ms"]},
+                     workflow, event_id, capability)
     return data.get("text", ""), meta
 
 
@@ -289,7 +295,10 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
     }
     global _embed_model
     _embed_model = str(data.get("model") or "")
-    await _log_usage(meta, "embed", None, "embedding")
+    meter = usage_meter({"tokens_in": data.get("tokens_in"), "tokens_out": 0,
+                         "cost_usd": data.get("cost_usd"), "latency_ms": data.get("latency_ms"),
+                         "model_served": data.get("model_served")})
+    await _log_usage({**meta, "meter": meter}, "embed", None, "embedding")
     return data.get("embeddings", [])
 
 

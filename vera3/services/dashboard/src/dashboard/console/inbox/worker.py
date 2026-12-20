@@ -11,8 +11,12 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, repo, selection
+from dashboard.console.inbox import ci, context, dispatch, markers, repo, selection
 from dashboard.console.inbox.policy import Row, visible, work
+from dashboard.console.inbox.project_sources import (
+    is_veranda_sepay,
+    known_inbox_project,
+)
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -57,6 +61,11 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
         ident = row["id"]
         if ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
+        elif markers.own_service_notice(row):
+            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice")
+        elif is_veranda_sepay(row):
+            await dispatch.save_decision(ident, "memory", "Veranda · штатное уведомление SePay об оплате",
+                                         reaction="notice", project="veranda")
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
@@ -72,13 +81,21 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
     if cfg.get("ids"):
         by_id = {r["id"]: r for r in rows}
         if all(n in by_id for n in cfg["ids"]):
-            return [by_id[n] for n in cfg["ids"]]
+            resume = [by_id[n] for n in cfg["ids"]]
+            projects = {known_inbox_project(row) for row in resume}
+            if len(projects) == 1 and (not cfg.get("job") or projects == {cfg.get("job_project")}):
+                return resume
         cfg.pop("job", None)
+        cfg.pop("job_project", None)
+    if not rows:
+        return []
     # Соседние сообщения одного диалога попадают в одну группу при разборе истории.
     first = {}
     for i, row in enumerate(rows):
         first.setdefault(context.thread(row), i)
-    return sorted(rows, key=lambda row: first[context.thread(row)])[:cfg.get("batch", BATCH)]
+    ordered = sorted(rows, key=lambda row: first[context.thread(row)])
+    project = known_inbox_project(ordered[0])
+    return [row for row in ordered if known_inbox_project(row) == project][:cfg.get("batch", BATCH)]
 
 
 async def tick(*, specialists_only: bool = False) -> int:
@@ -97,12 +114,14 @@ async def tick(*, specialists_only: bool = False) -> int:
             delay = 2
         cfg["detail"] = (f"Осталось разобрать {cfg['pending']} · контроль {selection.PM}"
                          if cfg["pending"] else f"Разбор включён · контроль {selection.PM}")
-        for key in ("job", "ids", "batch", "error"):
+        for key in ("job", "job_project", "ids", "batch", "error"):
             cfg.pop(key, None)
     except LLMJobPending as exc:
-        cfg.update(job=exc.job_id, detail="Диспетчер ждёт результат от Брокера")
+        project = known_inbox_project(rows[0]) if rows else None
+        cfg.update(job=exc.job_id, job_project=project, detail="Диспетчер ждёт результат от Брокера")
     except Exception as exc:
         cfg.pop("job", None)
+        cfg.pop("job_project", None)
         cfg.pop("ids", None)
         cfg.update(error=type(exc).__name__, detail="Повтор разбора через минуту · входящие сохранены",
                    batch=max(1, cfg.get("batch", BATCH) // 2))

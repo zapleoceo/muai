@@ -7,6 +7,7 @@ import os
 
 from fastapi import HTTPException
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.project_rules import load_project_rules
 from vera_shared.llm.client import chat_async
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import office_room
@@ -22,6 +23,7 @@ from dashboard.console.inbox.policy import (
     classify,
     visible,
 )
+from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as st
 
 ROLES = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
@@ -62,17 +64,53 @@ async def owner_rules() -> str:
 
 
 async def set_owner_rules(text: str) -> Row:
+    """Последняя запись побеждает; прежнее значение хранится одно, повтор того же текста ничего не меняет."""
     async with st.atomic():
-        return await st.put("inbox", "rules", {"text": text.strip()})
+        row, fresh = await st.find("inbox", "rules"), text.strip()
+        current = await owner_rules()
+        if row and fresh == current:
+            return row
+        return await st.put("inbox", "rules", {"text": fresh, "previous": current})
+
+
+async def revert_owner_rules() -> Row:
+    """Меняет местами действующие и прежние правила; второй вызов возвращает всё обратно."""
+    async with st.atomic():
+        row = await st.find("inbox", "rules")
+        previous = row.get("previous") if row else None
+        if not isinstance(previous, str):
+            raise HTTPException(409, "Прежних правил нет")
+        return await st.put("inbox", "rules", {"text": previous, "previous": await owner_rules()})
 
 
 async def decide(rows: list[Row], job: int | str | None = None, *,
                  budget: float = 100, routing: Row | None = None) -> dict[int, Row]:
-    payload, links = await context.packet(rows)
+    groups: dict[str | None, list[Row]] = {}
+    for row in rows:
+        groups.setdefault(known_inbox_project(row), []).append(row)
+    if not groups:
+        return {}
+    if job is not None and len(groups) != 1:
+        raise ValueError("Результат Брокера относится к пакету одного проекта")
+
     available = await repo.available(utc_naive_now())
     rules = await owner_rules()
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
     prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
+    out: dict[int, Row] = {}
+    for project, batch in groups.items():
+        scoped_prompt = prompt
+        if project:
+            scoped_prompt += f"\nПроект входящих: {project}."
+            if profile := await load_project_rules(project):
+                scoped_prompt += "\nПравила этого проекта:\n" + profile
+        out.update(await _decide_project(batch, scoped_prompt, job, budget, routing))
+    return out
+
+
+async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
+                          budget: float, routing: Row | None) -> dict[int, Row]:
+    payload, links = await context.packet(rows)
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
@@ -151,8 +189,10 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
+        now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
-                                                      "task_id": task_id, "at": st.clock(), **facts, **timing})
+                                                      "task_id": task_id, "at": now, **facts, **timing,
+                                                      **({"outcome_at": now} if "at" in timing else {})})
 
 
 async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, automatic: bool = False, executor: str = "acer", summary: str = "",
@@ -182,7 +222,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         key = f"vera-inbox-{ident}"
         source = NAMES[channel(row["source"])]
         goal = context.brief(summary)
-        project = selection.project_for(row["project"], goal)
+        project = selection.project_for(known_inbox_project(row) or row["project"], goal)
         target, recipient, why = await selection.select_executor(project, role, goal, executor)
         title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
         made = await submit(

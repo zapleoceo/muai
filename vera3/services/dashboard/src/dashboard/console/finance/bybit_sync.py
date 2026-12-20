@@ -11,7 +11,7 @@ from dashboard.console.finance import balances, bybit, ledger, sources
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_bybit"
-CHANNEL = "Bybit Card"
+CHANNEL = balances.BYBIT_CARD_CHANNEL
 
 
 async def status() -> dict:

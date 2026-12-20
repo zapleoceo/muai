@@ -56,6 +56,52 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
+@pytest.mark.asyncio
+async def test_telegram_sepay_project_override_respects_trusted_work_membership(pg_db):
+    from brain_triage.project_override import apply_project_override
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow, ProjectMembershipRow
+
+    source_meta = {
+        "sender_username": "autopay_telebot",
+        "sender_id": 5683180860,
+        "direction": "received",
+        "chat_id": -1004987654321,
+    }
+    cases = (
+        ("initial-model-guess", "other", {}, "personal", "veranda"),
+        ("already-veranda", "veranda", {}, "personal", "veranda"),
+        ("different-sender", "family", {"sender_id": 123}, "personal", "family"),
+        ("untrusted-veranda", "veranda", {"sender_username": "another_bot"}, "personal", "other"),
+        ("trusted-work-chat", "veranda", {"chat_id": -1004141234567}, "personal", "itstep"),
+        ("trusted-work-account", "veranda", {}, "work@example.invalid", "itstep"),
+    )
+    now = utc_naive_now()
+    async with pg_db() as s:
+        s.add_all([
+            ProjectMembershipRow(project="itstep", kind="chat", key="4141234567", source="telegram"),
+            ProjectMembershipRow(project="itstep", kind="account", key="work@example.invalid",
+                                 source="account_rule"),
+        ])
+        events = [
+            EventRow(source="telegram", source_event_id=key, account=account, project=initial,
+                     metadata_={**source_meta, **overrides}, occurred_at=now, triage_status="done")
+            for key, initial, overrides, account, _ in cases
+        ]
+        s.add_all(events)
+        await s.flush()
+        ids = [event.id for event in events]
+
+    await apply_project_override(ids)
+    await apply_project_override(ids)
+
+    async with pg_db() as s:
+        found = await s.execute(select(EventRow.source_event_id, EventRow.project))
+        assert dict(found.tuples().all()) == {
+            key: expected for key, _, _, _, expected in cases
+        }
+
+
 # ─── dashboard.stats._compute_stats ─────────────────────────────────────────
 
 

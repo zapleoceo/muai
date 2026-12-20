@@ -7,9 +7,14 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, session, whatsapp
-from dashboard.console.inbox import feed, live_feed, message
+from dashboard.console.inbox import feed, live_feed, marks, message, rules_editor
+from dashboard.console.inbox.dispatcher_route import (
+    OfficeDispatcherRoute,
+    office_dispatcher_route,
+)
 from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
@@ -22,13 +27,21 @@ router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["
 async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
                     before: str = Query("", max_length=512), owner: str = Query("", max_length=256),
                     wa: str | None = Query(None, pattern=whatsapp.SLOT),
-                    since: str = Query("", max_length=64)) -> dict:
+                    tg: str | None = Query(None, pattern=SLOT),
+                    since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
+                    waiting: bool = False, oldest: bool = False,
+                    project: str = Query("", max_length=128)) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
+    if tg and source != "telegram":
+        raise HTTPException(422, "Выберите Telegram")
     if wa and source != "whatsapp":
         raise HTTPException(422, "Выберите WhatsApp")
-    page = await feed.inbox(source, decision, q.strip(), before, owner, wa)
+    if reaction and reaction not in marks.REACTIONS:
+        raise HTTPException(422, "Неизвестная реакция")
+    page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
+                            oldest=oldest, project=project, tg=tg)
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 
@@ -40,20 +53,49 @@ async def get_feed(since: str = Query("", max_length=64)) -> dict:
     return {"unchanged": True, "etag": page["etag"]} if since == page["etag"] else page
 
 
+@router.get("/dispatcher-route")
+async def get_dispatcher_route() -> OfficeDispatcherRoute:
+    return await office_dispatcher_route()
+
+
 @router.get("/rules")
-async def get_rules() -> dict:
-    from dashboard.console.inbox.dispatch import owner_rules
-    return {"text": await owner_rules()}
+async def get_rules(project: str | None = None) -> dict:
+    doc = rules_editor.rules_document(project)
+    return await _rules_response(doc)
+
+
+@router.get("/rules/projects")
+async def get_rule_projects() -> dict:
+    return {"projects": await rules_editor.rule_projects()}
+
+
+async def _rules_response(doc: tuple[str, str]) -> dict:
+    text = await rules_editor.read_rules(doc)
+    return {"text": text} if doc[0] == rules_editor.COMMON_KIND else {"text": text, "project": doc[1]}
+
+
+def _rules_document(body: dict) -> tuple[str, str]:
+    project = body.get("project")
+    if project is not None and not isinstance(project, str):
+        raise HTTPException(422, "Нужен ключ проекта")
+    return rules_editor.rules_document(project)
 
 
 @router.put("/rules", dependencies=[Depends(actions.require_same_origin)])
 async def put_rules(body: dict) -> dict:
-    from dashboard.console.inbox.dispatch import set_owner_rules
     text = body.get("text")
     if not isinstance(text, str) or len(text) > 2000:
         raise HTTPException(422, "Нужен текст правил до 2000 символов")
-    await set_owner_rules(text)
-    return {"text": text.strip()}
+    doc = _rules_document(body)
+    await rules_editor.save_rules(doc, text.strip())
+    return await _rules_response(doc)
+
+
+@router.post("/rules/revert", dependencies=[Depends(actions.require_same_origin)])
+async def revert_rules(body: dict | None = None) -> dict:
+    doc = _rules_document(body or {})
+    await rules_editor.revert_rules_document(doc)
+    return await _rules_response(doc)
 
 
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])

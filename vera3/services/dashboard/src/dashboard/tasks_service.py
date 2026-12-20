@@ -160,7 +160,8 @@ async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
             for r in rows for key in [(r.room, r.task_id)]]
 
 
-async def load_detail(room: str, task_id: str, now: datetime | None = None,
+async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
+                      recent_story: bool = False,
                       ) -> tuple[TaskItem, list[RoomTaskEventRow], Questions] | None:
     now = now or utc_naive_now()
     async with get_session() as s:
@@ -168,7 +169,7 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None,
         if row is None:
             return None
         amap = await attention_map(s, [row], now)
-        events = await tasks_repo.task_events(s, room, task_id)
+        events = await tasks_repo.task_events(s, room, task_id, recent_story=recent_story)
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
         closed = await tasks_repo.closed_times(s, list(delivery))

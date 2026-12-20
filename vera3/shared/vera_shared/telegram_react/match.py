@@ -35,7 +35,9 @@ def _body(content: str) -> str:
 def incoming_from_event(event: Any) -> Incoming | None:
     """Only received Telegram messages; everything else (own, other sources) is None."""
     meta = event.metadata_ or {}
-    if event.source != "telegram" or meta.get("direction") != "received":
+    # Drafts and reactions are wired only to the original Telegram client.
+    if (event.source != "telegram" or meta.get("direction") != "received"
+            or getattr(event, "account", None) not in (None, "userbot")):
         return None
     chat_id = marked_chat_id(meta)
     if chat_id is None:

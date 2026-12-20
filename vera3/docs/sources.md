@@ -190,6 +190,11 @@ FROM sample
   `instagram_start`, `instagram_verify`). Username/password login with
   inline 2FA/challenge-code handling (same flow shape as Stepan2's
   `ig_client.py`, no proxy — this is a personal account, not multi-tenant).
+  Use the username shown in the Instagram profile. The form explains
+  international phone format, and shows the verification code field when
+  Instagram requests a second step. The dashboard stores a session only
+  after Instagram returns an account ID. Login errors use short messages
+  without displaying or logging the provider's response.
   On success the session (`cl.get_settings()`) is encrypted and upserted
   into `instagram_sessions`, `is_active=True`. The password is held only
   in an in-memory flow dict for the duration of the 2FA round-trip (TTL
@@ -505,6 +510,17 @@ FROM sample
 
 - `scripts/import_perplexity.py` — imports Perplexity MD exports as events.
 - Source name = `perplexity`. Run once when there's a new bundle.
+
+## Квитанции SePay для Veranda
+
+`is_sepay_sender` узнаёт по числовому ID и имени бота `@autopay_telebot`
+во входящих из Telegram. Триаж сохраняет принадлежность этих событий к Veranda
+вне известных чат-папок. Для подтверждённого рабочего чата или аккаунта IT STEP
+сохраняется рабочий проект. `is_veranda_sepay` дополнительно проверяет формат
+квитанции. Обычная квитанция содержит поля операции и
+отдельную ссылку на транзакцию на `my.sepay.vn`. Для такого сообщения используется
+проект Veranda и сохранение в памяти без поручения или ответа. Сообщения об ошибках
+и безопасности идут на обычный разбор.
 
 ## Ingest denylist (в мозг не пишем)
 

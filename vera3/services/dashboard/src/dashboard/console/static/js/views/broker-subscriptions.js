@@ -1,0 +1,207 @@
+import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
+
+const base = "studio/broker/";
+const accountStates = {
+  ok: "Подключена", logged_out: "Требуется вход", broken: "Ошибка проверки",
+  stale: "Данные устарели", unknown: "Проверка ожидается",
+};
+const loginStates = {
+  requested: "Ожидаем исполнителя", starting: "Готовим вход", awaiting_user: "Ожидаем подтверждения",
+  code_submitted: "Подтверждение передано", verifying: "Проверяем вход", done: "Вход выполнен",
+  failed: "Вход не выполнен", expired: "Время входа истекло", cancelled: "Вход отменён",
+};
+const signInHosts = new Set(["claude.com", "claude.ai", "auth.openai.com"]);
+const accountLabel = account => account.name || account.account_id;
+const accountState = account => accountStates[account.state] ?? "Проверка ожидается";
+const priority = account => account.login?.active ? 2 : Number(account.state === "ok");
+
+function groupAccounts(accounts) {
+  const ordered = [...accounts].sort((a, b) => priority(b) - priority(a)
+    || (Date.parse(b.checked_at) || 0) - (Date.parse(a.checked_at) || 0));
+  const profiles = new Set(), groups = new Map();
+  for (const account of ordered) {
+    const profile = JSON.stringify([account.provider, account.account_id]);
+    if (profiles.has(profile)) continue;
+    profiles.add(profile);
+    const email = account.email?.trim().toLowerCase();
+    const key = email ? JSON.stringify([account.provider, email, "email"]) : profile;
+    if (!groups.has(key)) groups.set(key, { key, accounts: [] });
+    groups.get(key).accounts.push(account);
+  }
+  return [...groups.values()];
+}
+
+function modelEvidence(account) {
+  const proof = account.model_evidence;
+  const label = proof?.kind === "configured_and_completed" ? "Маршрут проверен" :
+    proof?.kind === "response" ? "Модель подтверждена" : null;
+  if (!label || typeof proof.model_id !== "string" || !proof.model_id.startsWith(account.provider + "/")) {
+    return null;
+  }
+  const at = typeof proof.verified_at === "string" && Number.isFinite(Date.parse(proof.verified_at))
+    ? " " + stamp(proof.verified_at) : "";
+  return sub(proof.model_id + " · " + label + at);
+}
+
+function authLink(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.port && !url.username && !url.password && signInHosts.has(url.hostname)) {
+      return h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", class: "plain" }, "Открыть страницу входа");
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function accountDetails(slot, accounts, refresh) {
+  let account = accounts[0], sequence = 0, timer, polling = false, stopped = false;
+  const visible = () => !stopped && slot.isConnected && !!slot.getClientRects().length;
+  const loginPath = () => base + "subscriptions/" + encodeURIComponent(account.provider) + "/" +
+    encodeURIComponent(account.account_id) + "/login";
+  const readStatus = () => read(() => api(loginPath()));
+
+  async function read(action) {
+    const current = ++sequence;
+    clearTimeout(timer);
+    timer = null;
+    try {
+      const panel = await action();
+      if (current === sequence && !stopped) paint(panel ?? {});
+    } catch (err) {
+      if (current === sequence && !stopped) view(errorPanel(err, readStatus));
+    }
+  }
+
+  function view(content) {
+    const profiles = accounts.length > 1 && select(accounts.map(item => [
+      item.account_id, item.account_id + " · " + accountState(item),
+    ]), account.account_id);
+    if (profiles) profiles.onchange = () => {
+      account = accounts.find(item => item.account_id === profiles.value);
+      polling = false;
+      view(sub("Проверяем вход…"));
+      void readStatus();
+    };
+    slot.replaceChildren(
+      sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
+      modelEvidence(account),
+      account.checked_at && sub("Проверка " + stamp(account.checked_at)),
+      profiles && label("Профиль входа", profiles), content);
+  }
+
+  function paint(panel) {
+    const sessionPath = base + "subscription-logins/" + panel.id;
+    const link = panel.wants_code && authLink(panel.auth_url);
+    const code = link && input("", { type: "password", required: true, maxLength: 4000, autocomplete: "off" });
+    const send = link && h("button", { type: "submit", class: "primary" }, "Передать подтверждение");
+    const error = h("p", { class: "error", role: "alert", hidden: true });
+    const submit = async event => {
+      event.preventDefault();
+      if (send.disabled || !code.value.trim()) return;
+      const current = ++sequence;
+      send.disabled = true;
+      error.hidden = true;
+      try {
+        const updated = await api(sessionPath + "/code", { code: code.value.trim() });
+        code.value = "";
+        if (current === sequence && !stopped) paint(updated ?? {});
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+      } finally {
+        send.disabled = false;
+      }
+    };
+    view(box("stack",
+      h("p", { role: "status" }, loginStates[panel.state] ?? accountState(account)),
+      link,
+      link && h("form", { class: "stack", onsubmit: submit },
+        label(account.provider === "codex-sub" ? "Адрес из браузера после входа" : "Код входа", code),
+        send, error),
+      link && panel.expires_at && sub("Действует до " + stamp(panel.expires_at)),
+      box("row wrap",
+        !panel.active && button(account.state === "ok" ? "Войти заново" : "Войти",
+          () => read(() => api(loginPath(), {})), "primary", "exec"),
+        panel.active && button("Отменить вход", () => read(() => api(sessionPath + "/cancel", {})), "plain"),
+        button("Обновить статус", readStatus, "plain", "refresh"))));
+    polling = panel.polling === true;
+    if (polling) timer = setTimeout(() => { timer = null; if (visible()) void readStatus(); }, 3000);
+    else if (panel.state === "done" && account.state !== "ok") refresh();
+  }
+
+  view(sub("Проверяем вход…"));
+  void readStatus();
+  return {
+    stop: () => { stopped = true; clearTimeout(timer); },
+    resume: () => { if (polling && timer === null && visible()) void readStatus(); },
+  };
+}
+
+export function brokerSubscriptions(root) {
+  let revision = 0, selected, detailsController, groups = [];
+  const list = box("bs-grid");
+  const drawer = h("aside", { class: "bs-details", "aria-label": "Настройки подписки", hidden: true });
+  const layout = box("bs-layout", list, drawer);
+  root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Подписки"),
+    button("Обновить", () => load(), "plain", "refresh")), layout));
+
+  function close() {
+    const last = selected;
+    detailsController?.stop();
+    detailsController = selected = null;
+    drawer.hidden = true;
+    drawer.replaceChildren();
+    layout.classList.remove("bs-has-details");
+    render();
+    list.children[groups.findIndex(group => group.key === last)]?.focus({ preventScroll: true });
+  }
+
+  function open(group) {
+    if (group.key === selected) return;
+    detailsController?.stop();
+    selected = group.key;
+    const title = h("h2", { tabIndex: -1 }, accountLabel(group.accounts[0]));
+    const slot = box("bs-settings");
+    drawer.replaceChildren(box("bs-details-head", title, tool("Закрыть настройки", "close", close)), slot);
+    drawer.hidden = false;
+    layout.classList.add("bs-has-details");
+    render();
+    title.focus();
+    detailsController = accountDetails(slot, group.accounts, load);
+  }
+
+  function render() {
+    list.replaceChildren(...(groups.length ? groups.map(group => {
+      const account = group.accounts[0];
+      const connected = group.accounts.some(item => item.state === "ok");
+      const status = connected ? "Подключена" : (loginStates[account.login?.state] ?? accountState(account));
+      return h("button", { type: "button", class: "bs-card", "aria-pressed": String(selected === group.key),
+        onclick: () => open(group) },
+        box("row between wrap", h("strong", {}, accountLabel(account)), sub(status)),
+        sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
+        modelEvidence(group.accounts.find(item => item.model_evidence) ?? account));
+    }) : [empty("Подписок пока нет.")]));
+  }
+
+  async function load() {
+    const current = ++revision;
+    if (!groups.length) list.replaceChildren(sub("Загрузка…"));
+    try {
+      const { accounts } = await api(base + "subscriptions");
+      if (current !== revision) return;
+      groups = groupAccounts(accounts);
+      if (selected && !groups.some(group => group.key === selected)) close();
+      else render();
+    } catch (err) {
+      if (current === revision) list.replaceChildren(errorPanel(err, load));
+    }
+  }
+  load();
+  return { refresh: ({ keepInput } = {}) => {
+    detailsController?.resume();
+    if (!keepInput) return load();
+  } };
+}

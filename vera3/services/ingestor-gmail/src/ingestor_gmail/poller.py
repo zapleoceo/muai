@@ -274,11 +274,26 @@ async def schedule(boxes: dict[int, Mailbox]) -> None:
             box.task = asyncio.create_task(poll_account(account, box))
 
 
+async def start_hub_server():
+    """Internal `/hub/{op}` for the MCP hub, on :8000 inside the Docker network only."""
+    import uvicorn
+    from fastapi import FastAPI
+
+    from ingestor_gmail.hub_http import router
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    app.include_router(router())
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000,
+                                           log_level="warning", access_log=False))
+    return asyncio.create_task(server.serve())
+
+
 async def main_loop() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     await init_engine()
     boxes: dict[int, Mailbox] = {}
+    _hub_task = await start_hub_server()
     log.info("Gmail history polling every %ss", POLL_S)
     while True:
         start = monotonic()

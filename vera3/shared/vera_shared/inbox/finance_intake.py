@@ -5,17 +5,21 @@ from __future__ import annotations
 import logging
 
 from vera_shared.inbox import repo
-from vera_shared.inbox.contracts import InboxSource
+from vera_shared.inbox.finance_source import FinanceSource
+from vera_shared.inbox.routing import TRANSACTION_RULE
 
 log = logging.getLogger(__name__)
 KIND = "transaction"
 
 
-async def run_once(source: InboxSource, limit: int = 100) -> int:
-    """Идемпотентно: повтор не создаёт второго входящего. Возвращает число обработанных операций."""
-    found = await source.pull(await repo.last_cursor(KIND), limit)
+async def run_once(source: FinanceSource, limit: int = 100) -> int:
+    """Одним атомарным приёмом передать операцию Финансисту."""
+    found = await source.pending(limit)
+    remaining = limit - len(found)
+    if remaining > 0:
+        found += await source.pull(0, remaining)
     for candidate in found:
-        await repo.admit(candidate)
+        await repo.admit(candidate, initial_rule=TRANSACTION_RULE)
     if found:
         log.info("finance inbox: admitted %d", len(found))  # только число: суммы и счета в журнал не идут
     return len(found)

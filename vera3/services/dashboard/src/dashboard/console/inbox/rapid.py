@@ -27,7 +27,9 @@ from dashboard.console.inbox import (
     delivery,
     dispatch,
     jobs,
+    markers,
     payments,
+    project_sources,
     repo,
     security,
     selection,
@@ -51,6 +53,7 @@ DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 class DispatcherReceipt:
     item_id: int
     room_status: str | None
+    task_id: str | None = None
 
 
 async def _routing() -> Row:
@@ -99,6 +102,10 @@ async def _routing() -> Row:
 
 
 async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
+    if markers.own_service_notice(row):
+        return {"route": "memory", "reaction": "notice"}
+    if project_sources.is_veranda_sepay(row):
+        return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_sepay"}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):
@@ -144,7 +151,9 @@ async def _prepare(row: Row, result: Row) -> None:
     if result["route"] not in dispatch.ROLES:
         return
     goal = (row.get("content") or "")[:1000]
-    project = selection.project_for(row["project"], goal)
+    declared = result.get("project")
+    project = (selection.PROJECTS.get(declared, declared) if declared
+               else selection.project_for(row["project"], goal))
     target, _, _ = await selection.select_executor(
         project, result["route"], goal, result.get("executor", "acer")
     )
@@ -267,6 +276,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
             decision, reason = route, dispatch.SKIP[route]
         else:
             decision, reason = "pending", "Передано профильному обработчику"
+        if result.get("project_rule") == "veranda_sepay":
+            fresh.project = "veranda"
+            reason = "Гостевая оплата Veranda сохранена"
         if result.get("review"):
             reason = "Диспетчеру нужно решение владельца"
         now = utc_naive_now()
@@ -280,6 +292,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
                 "decision": decision,
                 "reason": reason,
                 "task_id": task,
+                **({"project": result["project"]} if result.get("project") else {}),
+                **({"project_rule": result["project_rule"]} if result.get("project_rule") else {}),
                 "reaction": result.get("reaction")
                 if result.get("reaction")
                 in (
@@ -313,7 +327,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         )
         jobs.finish(job, state, task=task, **facts)
         if audit:
-            return DispatcherReceipt(audit["item_id"], "ready" if task else None)
+            return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None
 
 
@@ -346,6 +360,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         result["_failure"] = type(exc).__name__
     # Пометка тратит только остаток общего срока после разбора.
     left = target_s - (utc_naive_now() - row["received_at"]).total_seconds()
-    await security.annotate(row, result, budget=left - 0.5)
+    if not result.get("project_rule"):
+        await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
     return await _commit(ticket, row, result, target_ms=int(target_s * 1000))

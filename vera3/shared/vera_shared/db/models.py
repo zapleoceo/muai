@@ -23,6 +23,9 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy import (
+    text as sql_text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -194,6 +197,8 @@ class UsageLogRow(Base):
     __table_args__ = (
         Index("ix_usage_provider_date", "provider", "created_at"),
         Index("ix_usage_event", "event_id", "created_at"),
+        Index("ux_usage_receipt", "receipt_key", unique=True,
+              postgresql_where=sql_text("receipt_key IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
@@ -208,6 +213,8 @@ class UsageLogRow(Base):
     error_kind: Mapped[str | None] = mapped_column(String(50), nullable=True)
     workflow: Mapped[str | None] = mapped_column(String(50), nullable=True)
     event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    meter: Mapped[dict[str, Any] | None] = mapped_column(JsonType)
+    receipt_key: Mapped[str | None] = mapped_column(String(80))
     # Из ответа брокера — трейс конкретного запроса к aibroker.
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     key_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
