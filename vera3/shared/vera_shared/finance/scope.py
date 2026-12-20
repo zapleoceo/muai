@@ -13,6 +13,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 
+POSTING_KINDS = ("statement", "card", "deposit", "withdrawal")  # fin_postings: деньги счёта с внешним миром
 MONO_STORE = "finance_mono"
 OWNER_DOC = "self"
 
