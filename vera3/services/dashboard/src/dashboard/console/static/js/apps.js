@@ -54,6 +54,7 @@ const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage"
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
+const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
@@ -85,6 +86,7 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
+      ["projects", "Проекты", "links", projectsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
       ["events", "Журнал правил", "jobs", guardLogView],
