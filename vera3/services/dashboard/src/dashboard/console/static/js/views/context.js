@@ -79,11 +79,11 @@ export function studioContext(desk, { task }) {
         return show(import("./executors.js"), m => m.passport(ctx, person));
       }
     },
-    reload: async () => {
+    reload: async ({keepInput = false} = {}) => {
       cache.clear();
       invalidate();
       for (const w of ctx.windows.values()) w.updated = 0;
-      await ctx.refresh(ctx.focus(), true, null, true);
+      await ctx.refresh(ctx.focus(), true, null, !keepInput);
     },
   });
 

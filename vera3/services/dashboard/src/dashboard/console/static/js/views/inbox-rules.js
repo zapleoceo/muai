@@ -2,14 +2,14 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
-export function inboxRulesEditor() {
+export function inboxRulesEditor({standalone = false} = {}) {
   let generation = 0, ready = false, busy = false, catalogLoaded = false;
   const writes = new Map();
   const common = h("option", {value:""}, "Общие");
   const project = h("select", {onchange:() => load()}, common);
-  const scope = h("label", {class:"inbox-rule-scope", hidden:true}, "Область правил", project);
+  const scope = h("label", {class:"inbox-rule-scope field", hidden:true}, "Область правил", project);
   const catalogNote = h("span", {class:"muted", hidden:true, role:"status"});
-  const field = h("textarea", {rows:5, maxLength:2000, disabled:true, "aria-label":"Правила диспетчера"});
+  const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":"Правила диспетчера"});
   const note = h("span", {class:"muted", role:"status"});
   const save = h("button", {type:"button", class:"primary", disabled:true,
     onclick:() => write(key => api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");
@@ -74,12 +74,20 @@ export function inboxRulesEditor() {
     }
   }
 
-  const rules = h("details", {class:"inbox-rules", ontoggle:() => {
-    if (!rules.open) return;
+  function read() {
     if (!catalogLoaded) void loadCatalog();
     if (!ready && !busy) void load();
-  }}, h("summary", {}, "Правила диспетчера"),
-    h("p", {class:"muted"}, "Общие правила действуют для всех входящих. Правила проекта читаются после его определения."),
-    scope, catalogNote, field, h("div", {class:"inbox-rules-actions"}, save, revert, note));
+  }
+  const controls = [
+    h("p", {class:"muted"}, "Общие правила дополняют системный промпт для всех входящих. После определения проекта добавляются его правила."),
+    scope, catalogNote, field,
+    h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
+  ];
+  if (standalone) {
+    read();
+    return h("div", {class:"inbox-rules stack"}, ...controls);
+  }
+  const rules = h("details", {class:"inbox-rules", ontoggle:() => { if (rules.open) read(); }},
+    h("summary", {}, "Правила диспетчера"), ...controls);
   return rules;
 }
