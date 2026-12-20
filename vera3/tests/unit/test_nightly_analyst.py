@@ -116,3 +116,15 @@ async def test_invalid_input_no_network(monkeypatch):
     request.assert_not_awaited()
     blank = {"reason": "", "text": ""}
     assert na._answer(na._Propose.model_validate(_PROPOSE), json.dumps(blank)) == blank
+
+
+def test_full_batch_keeps_all_references_for_one_proposal():
+    notes = [{**_NOTE, "id": str(i)} for i in range(51)]
+    source = na._Select.model_validate({**_SELECT, "feedback": notes[:25]})
+    selected = {"targets": [{**_TARGET, "ids": [row["id"] for row in notes[:25]]}]}
+    assert na._answer(source, json.dumps(selected)) == selected
+    details = [{**row, "context": "Контекст"} for row in notes]
+    proposal = na._Propose.model_validate({**_PROPOSE, "feedback": details[:50]})
+    assert na._answer(proposal, json.dumps(_ANSWER)) == _ANSWER
+    with pytest.raises(ValueError):
+        na._Propose.model_validate({**_PROPOSE, "feedback": details})

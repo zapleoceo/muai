@@ -55,12 +55,12 @@ class _Select(_Record):
 
 class _Propose(_Record):
     prompt: _Prompt
-    feedback: list[_Detail] = Field(min_length=1, max_length=8)
+    feedback: list[_Detail] = Field(min_length=1, max_length=50)
 
 
 class _Target(_Record):
     key: _Key
-    ids: list[_Id] = Field(min_length=1, max_length=8)
+    ids: list[_Id] = Field(min_length=1, max_length=25)
 
 
 class _Targets(_Record):
@@ -179,7 +179,7 @@ async def ask(stage: str, payload: dict) -> dict:
         request = await registry.prepare_payload(_AGENT, {
             "messages": [{"role": "system", "content": registry.TEMPLATES[_AGENT]},
                          {"role": "user", "content": content}],
-            "workflow": _WORKFLOW, "max_tokens": 1200 if stage == "select" else 12000,
+            "workflow": _WORKFLOW, "max_tokens": 6000 if stage == "select" else 12000,
             "temperature": 0, "response_format": {"type": "json_object"},
         })
         system = request["messages"][0]
