@@ -21,6 +21,7 @@ from vera_shared.room.task_errors import StaleLease
 from vera_shared.timeutil import utc_naive_now
 
 SEPARATOR = "~"
+SESSION_KEY = "session"
 MAX_CLIENT_INFO_KEYS = 20
 
 
@@ -91,9 +92,16 @@ def _clean_info(client_info: dict[str, Any] | None) -> dict[str, Any]:
     return {str(k)[:64]: str(v)[:200] for k, v in info.items()}
 
 
+def _with_session(info: dict[str, Any] | None, session: str | None) -> dict[str, Any]:
+    """Сессия в комнате (from_session) связывает имя экземпляра с его сообщениями в пульте."""
+    return _clean_info({**(info or {}), SESSION_KEY: session} if session else info)
+
+
 async def register_instance(*, principal: str, label: str | None = None,
                             client_info: dict[str, Any] | None = None,
-                            resume: str | None = None) -> dict[str, Any]:
+                            resume: str | None = None,
+                            session: str | None = None) -> dict[str, Any]:
+    """label — имя, которое владелец дал исполнителю; пульт показывает его вместо составного."""
     secret = secrets.token_urlsafe(24)
     now = utc_naive_now()
     async with get_session() as s:
@@ -101,18 +109,30 @@ async def register_instance(*, principal: str, label: str | None = None,
             row = await _verified(s, principal, resume, for_update=True)
             row.epoch += 1
             row.secret_sha256, row.last_seen_at = _digest(secret), now
-            if client_info is not None:
-                row.client_info = _clean_info(client_info)
+            if client_info is not None or session:
+                base = client_info if client_info is not None else row.client_info
+                row.client_info = _with_session(base, session)
             if label is not None:
                 row.label = label
         else:
             row = RoomLeaseInstanceRow(
                 instance_id=f"li_{secrets.token_hex(8)}", principal=principal, epoch=1,
                 secret_sha256=_digest(secret), label=label,
-                client_info=_clean_info(client_info), created_at=now, last_seen_at=now)
+                client_info=_with_session(client_info, session), created_at=now, last_seen_at=now)
             s.add(row)
         issued = {"instance_id": row.instance_id, "epoch": row.epoch, "principal": principal,
                   "label": row.label, "resumed": resume is not None,
                   "instance": f"{row.instance_id}{SEPARATOR}{secret}"}
         await s.commit()
     return issued
+
+
+async def name_instance(principal: str, handle: str, name: str,
+                        session: str | None = None) -> None:
+    """Имя от владельца при каждом входе исполнителя: последнее переданное заменяет прежнее."""
+    async with get_session() as s:
+        row = await _verified(s, principal, handle, for_update=True)
+        row.label, row.last_seen_at = name, utc_naive_now()
+        if session:
+            row.client_info = _with_session(row.client_info, session)
+        await s.commit()

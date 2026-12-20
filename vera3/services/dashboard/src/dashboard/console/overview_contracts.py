@@ -21,9 +21,12 @@ class ActiveTask(BaseModel):
 
 
 class Executor(BaseModel):
-    """`state`: busy — держит задачу, online — был активен за 15 минут, offline — дольше."""
+    """`state`: busy — держит задачу, online — был активен за 15 минут, offline — дольше.
+
+    `name` — имя, которое владелец дал исполнителю и тот передал при входе в Офис."""
     agent: str
     session: str | None = None
+    name: str | None = None
     online: bool
     assigned: list[ActiveTask]
     state: str

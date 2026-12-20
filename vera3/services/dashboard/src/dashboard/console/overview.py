@@ -122,11 +122,12 @@ async def overview() -> Overview:
     day, week = now - WINDOW, now - timedelta(days=7)
     # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
     # и ответ ждёт самое долгое из них, а не сумму.
-    created, done, seen, kinds, registered, pairs, (live, environments, assigned_rows) = await asyncio.gather(
+    (created, done, seen, kinds, registered, pairs, names,
+     (live, environments, assigned_rows)) = await asyncio.gather(
         _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
         _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
         _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _tasks(now))
+        _read(overview_repo.display_names, week), _tasks(now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                           responsible=redact_view(r.responsible) if r.responsible else None))
@@ -136,6 +137,7 @@ async def overview() -> Overview:
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned)
     for person in people:
+        person.name = names.get(overview_repo.name_key(person.agent, person.session))
         env = environments.get(actor(person.agent, person.session))
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])

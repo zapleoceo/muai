@@ -11,7 +11,7 @@ from vera_shared.room.lease_instances import instance_profile, register_instance
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import Instance
+from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 
 Model = Annotated[
     str,
@@ -30,18 +30,21 @@ def _strict(actor: str) -> bool:
 async def room_executor_register(
     ctx: Context,
     model: Model,
-    label: Annotated[str | None, Field(max_length=128)] = None,
+    label: DisplayName = None,
     resume: Instance = None,
+    session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Укажи точную версию модели своего клиента. Сохрани instance, прочти rules и вызови room_rules_ack."""
+    """Укажи точную версию модели своего клиента и label — своё имя, заданное владельцем, с session — меткой сессии из room_post. Сохрани instance, прочти rules и вызови room_rules_ack."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
         raise ValueError("Provide the actual model ID with its version")
+    principal = client_of(ctx)
     issued = await register_instance(
-        principal=client_of(ctx),
+        principal=principal,
         label=label,
         resume=resume,
         client_info={"executor_model": model},
+        session=check_session(principal, session),
     )
     return {
         "ok": True,
