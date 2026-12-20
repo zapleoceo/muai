@@ -47,15 +47,15 @@ async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
     async with client(console_app()) as c:
         empty = (await c.get("/console/api/prefs")).json()
         assert empty == {"prefs": {}, "cursor": ""}
-        saved = (await c.put("/console/api/prefs/windows", json={"value": {"inbox": [10, 20, 600, 400]}})).json()
-        assert saved["prefs"] == {"windows": {"inbox": [10, 20, 600, 400]}} and saved["cursor"]
-        again = (await c.put("/console/api/prefs/windows", json={"value": {"inbox": [0, 0, 1, 1]}})).json()
-        assert again["prefs"]["windows"] == {"inbox": [0, 0, 1, 1]}
-        big = await c.put("/console/api/prefs/windows", json={"value": "x" * (prefs.MAX_BYTES + 1)})
+        saved = (await c.put("/console/api/prefs/board", json={"value": {"inbox": [10, 20, 600, 400]}})).json()
+        assert saved["prefs"] == {"board": {"inbox": [10, 20, 600, 400]}} and saved["cursor"]
+        again = (await c.put("/console/api/prefs/board", json={"value": {"inbox": [0, 0, 1, 1]}})).json()
+        assert again["prefs"]["board"] == {"inbox": [0, 0, 1, 1]}
+        big = await c.put("/console/api/prefs/board", json={"value": "x" * (prefs.MAX_BYTES + 1)})
         assert big.status_code == 413
         bad = await c.put("/console/api/prefs/Bad Key", json={"value": 1})
         assert bad.status_code == 422
-        gone = (await c.put("/console/api/prefs/windows", json={"value": None})).json()
+        gone = (await c.put("/console/api/prefs/board", json={"value": None})).json()
         assert gone["prefs"] == {}
     async with client(console_app(), signed_in=False) as c:
         assert (await c.get("/console/api/prefs")).status_code == 401
@@ -63,7 +63,7 @@ async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
 
 async def test_topic_probes_follow_prefs(sqlite_db):
     before = await live_topics.probe_all()
-    assert set(before) == {"inbox", "prefs", "hub"}
+    assert set(before) == {"inbox", "inbox_feed", "prefs", "hub"}
     async with client(console_app()) as c:
         await c.put("/console/api/prefs/area", json={"value": "work"})
     assert (await live_topics.probe_all())["prefs"] != before["prefs"]

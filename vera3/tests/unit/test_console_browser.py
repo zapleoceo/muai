@@ -154,7 +154,7 @@ async def go(page, app: str, section: str) -> None:
     await pane.locator(f"aside [data-section='{section if mobile else parent}']").click()
     if not mobile and parent != section:
         await pane.locator(f"[data-tab='{section}']").click()
-    assert await page.locator(".win:visible").count() == 1
+    assert await pane.is_visible()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -579,7 +579,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await board.locator("[data-column='new'] [data-task='T-free']").count() == 1
     assert await board.locator("[data-column='me'] .count").inner_text() == "1"
     assert await board.locator("[data-column='done'] .kempty").count() == 1
-    assert await summary.is_hidden()
+    assert await summary.is_visible()  # дашборд — нижний слой, он под окном и не прячется
     await shot(page, f"{width}-tasks")
 
     await board.locator("[data-task='T-held']").click()
@@ -811,10 +811,10 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     dock = page.locator("#dock [data-id='office']")
     assert await dock.get_attribute("aria-pressed") == "true"
 
-    # другое приложение заменяет окно: видно одно
+    # другое приложение открывается поверх: окон несколько, Офис остаётся под ним
     await page.locator("#dock [data-id='vera']").click()
     await window(page, "vera").locator(".content h1").first.wait_for()
-    assert await office.is_hidden()
+    assert await office.is_visible()
     assert await dock.get_attribute("aria-pressed") == "false"
     await dock.click()
     await office.wait_for()
@@ -838,7 +838,8 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     await page.mouse.move(bar["x"] + 20, bar["y"] + 5)
     await page.mouse.down()
     await page.mouse.move(bar["x"] - 30, bar["y"] + 25)
-    await page.mouse.up()
+    async with page.expect_response(lambda r: r.request.method == "PUT" and "api/prefs/windows" in r.url):
+        await page.mouse.up()
     moved = await office.bounding_box()
     assert moved["x"] < before["x"]
     await page.reload()
@@ -866,7 +867,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     assert await window(page, "office").is_visible()
     await page.evaluate("location.hash = 'hub'")
     await window(page, "vera").get_by_role("heading", name="Хаб MCP").wait_for()
-    assert await window(page, "office").is_hidden()
+    assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
     await view(phone, "settings").locator("[data-guard='protected_branch']").wait_for()
@@ -1094,7 +1095,15 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
         rows = items if "tab=active" in route.request.url else []
         await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
 
+    async def stuck(route):
+        # честное «Застряли» (K3): заблокированные названы отдельно и в колонку не входят
+        area = {"count": 0, "items": [], "groups": [
+            {"key": "stuck", "label": "застряли", "count": 0},
+            {"key": "blocked", "label": "заблокированы", "count": 9}]}
+        await route.fulfill(json={"after_s": 3600, "areas": {k: area for k in ("all", "work", "personal")}})
+
     await context.route("**/api/queue?*", queue)
+    await context.route("**/api/stuck", stuck)
     page = await context.new_page()
     await page.goto(f"{served}/console/#tasks")
     board = view(page, "tasks").locator(".board")
@@ -1112,7 +1121,8 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     await go(page, "office", "summary")
     figures = view(page, "summary").locator("[data-figure] b")
     await figures.first.wait_for()
-    assert await figures.all_text_contents() == ["8", "1", "0", "9", "0"]
+    assert await figures.all_text_contents() == ["8", "1", "0", "0", "0"]
+    assert "заблокированы 9" in await view(page, "summary").locator(".lane-note").inner_text()
     await shot(page, "390-summary")
     await context.close()
 

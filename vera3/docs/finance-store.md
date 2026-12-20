@@ -31,7 +31,7 @@ FinanceSource F4, понимание транзакций F5) читают та�
   биржи, повторяют те же деньги внутри Bybit; суммы считают только по
   `fin_postings`. Повторное обновление статуса события правит ту же строку
   (`external_hash` уникален).
-- `fin_tx_links` — связь операции с событием Веры (F5, D3).
+- `fin_tx_links` — связь операции с событием Веры (F5, D3); привязку чеков ведёт `finance-receipts.md`.
 - `fin_records` — ручные записи (`finance`), колонки `ledger.Record`, полный
   документ в `kv`.
 - `fin_sync_state` — по источнику, области и ручке: курсор `cursor_ms`,
@@ -162,3 +162,25 @@ JSON-теле: вариант «параметры в адресе + пусто�
 
 Откат: `FINANCE_READ=kv` (или убрать переменную) и перезапуск пульта. Данные не меняются, запись
 всё время шла в KV.
+
+## Лента транзакций и разбор (F6)
+
+Вкладка «Транзакции» в Финансах, за флагом `FINANCE_FEED=off|on` (по умолчанию `off`; неверное значение
+показывается как `off`). Новых таблиц и миграций нет: лента читает `fin_postings`-типы из `fin_transactions`
+личного контура (`scope.confirmed_refs`, как обзор и Входящие), статус и объяснение — колонки 094.
+
+- `GET /console/api/finance/feed/state` — `{enabled, review, presets}`; вкладка появляется только при `enabled`.
+- `GET /console/api/finance/feed?account=&sign=in|out&status=explained|unknown|pending&before=&limit=` —
+  страница, новые сверху, курсор `before` из `next`. `unknown` — вся очередь разбора (`unknown` и `needs_owner`),
+  `pending` — ещё не разбиралась (`status IS NULL`).
+- `POST /console/api/finance/feed/{id}/classify {explanation}` — «Разобрать» и готовый ответ для одной записи:
+  `status=explained`, `explained_by=owner`, `confidence=1`. Личный контур и статус `unknown|needs_owner` проверяет
+  сам UPDATE в той же транзакции: уже разобранная запись — 409 (`feed.AlreadyDecided`), ничего не меняется;
+  вне контура — 404. Пакетный разбор «похожих» вернётся отдельным PR по идентификатору контрагента с
+  зафиксированными проверенными id, а не по имени и знаку.
+
+Связь с F5 тонкая: F6 только читает и пишет колонки `status/explanation/explained_by/confidence`. Когда F5 хранит
+правила владельца (`fin_explanations`), пакет «для похожих» можно строить на `explain_rules.owner_rule`.
+
+Код: `vera_shared.finance.feed` (`page`, `review_count`, `classify`, исключение `NotFound` — операции нет или она вне
+контура) и `dashboard.console.finance.feed_api` (`get_feed`, тело запроса `Classify`).

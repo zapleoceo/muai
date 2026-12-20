@@ -1,13 +1,15 @@
 /** Vera OS: стол с доком, верхняя панель, адрес в #hash, карточка задачи, живые обновления, выход. */
 import { studioContext } from "./views/context.js";
 import { newTask } from "./views/office.js";
-import { modal } from "./kit.js";
+import { modal, toast } from "./kit.js";
 import { APPS, appOf, parseRoute } from "./apps.js";
 import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
 import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
+import { api } from "./api.js";
+import { createLayout } from "./shell/layout.js";
 import { watchSignOut } from "./signout.js";
 import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
@@ -88,7 +90,19 @@ function badge(state) {
   desk.badge("office", "tasks", asks);
 }
 
+/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
+const layout = createLayout({
+  read: api.prefs,
+  write: (value) => api.setPref("windows", value, { keepalive: true }),
+  onRevert: () => desk.applyLayout(),
+  onRemote: () => desk.applyLayout(),
+  fail: toast,
+});
+addEventListener("pagehide", () => { layout.flush(); });
+await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+
 const desk = desktop({
+  layout,
   render: (id, section) => APPS[id].render(ctx, section),
   mount: (section, view, root, params) => view(root, { params, open: officeOpen }),
   onChange: mark,
@@ -108,6 +122,7 @@ addEventListener(AREA_EVENT, () => {
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive((topics) => {
   const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
+  if (topics === null || topics.has("prefs")) jobs.push(layout.remote());
   if (topics === null || topics.has("tasks")) {
     invalidate();
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
