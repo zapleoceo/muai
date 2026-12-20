@@ -19,6 +19,7 @@ from vera_shared.office.pick.discipline import discipline_pass
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,10 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
             await dispatch_blocked()
         except Exception:
             log.exception("blocked task dispatch failed")
+        try:
+            await reconcile_office()
+        except Exception:
+            log.exception("Office PM reconciliation failed")
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()

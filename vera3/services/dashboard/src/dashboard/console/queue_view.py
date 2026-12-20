@@ -70,6 +70,11 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     # У задачи без аренды тоже может быть действующий срок ожидания.
     until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
         UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
+    # Older clients recorded a decision request as wait(owner). It has a dedicated
+    # wait_resolve action and must not trigger a second Telegram message.
+    legacy = (row.status not in (DONE, CANCELLED) and row.waiting_decision_owner == "owner"
+              and row.waiting_until is not None and bool(row.waiting_reason))
+    asks = (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
@@ -77,7 +82,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         state_label=item.attention.label_ru, state_since=item.attention.since,
         waiting_until=until, wait_elapsed=until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
-        asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
+        asks_owner=asks, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,
+        snoozed_until=item.attention.snoozed_until, next_checkpoint_at=row.next_checkpoint_at,
+        age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
         holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),
@@ -230,7 +237,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         estimate_hours=row.estimate_hours,
-        handoff=None if owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
+        handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
         item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),

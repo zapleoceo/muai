@@ -5,8 +5,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.policy import AGENT_RULES_KIND
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.projects.rules import PROJECTS as MEMORY_PROJECTS
 
 from dashboard.console.inbox import dispatch, selection
@@ -16,7 +18,11 @@ COMMON_KIND, COMMON_KEY = "inbox", "rules"
 LABELS = {**selection.PROJECTS, "itstep": "IT STEP", "personal": "Личное", "family": "Семья", "news": "Новости"}
 
 
-def rules_document(project: str | None) -> tuple[str, str]:
+def rules_document(project: str | None, agent: str | None = None) -> tuple[str, str]:
+    if agent is not None:
+        if project is not None or not isinstance(agent, str) or not (role := project_key_or_none(agent)):
+            raise HTTPException(422, "Укажите одного агента или один проект")
+        return AGENT_RULES_KIND, role
     if project is None or project == "":
         return COMMON_KIND, COMMON_KEY
     if (key := inbox_project_key(project)) is None:

@@ -76,7 +76,7 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
         response_format=TRIAGE_JSON_SCHEMA,
         max_tokens=1500,
         temperature=0.3,
-        workflow="triage",
+        workflow="triage", agent="triage",
         event_id=event_row.id,
     )
 
@@ -114,7 +114,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         response_format=TRIAGE_BATCH_JSON_SCHEMA,
         max_tokens=350 * len(rows) + 500,
         temperature=0.3,
-        workflow="triage",
+        workflow="triage", agent="triage-batch", template_vars={"n": len(rows)},
         event_id=rows[0].id,
     )
 

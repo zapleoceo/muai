@@ -21,7 +21,11 @@ from typing import Any
 from sqlalchemy import Numeric, bindparam, inspect, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
-from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
+from vera_shared.projects.source_identity import (
+    sepay_sender_sql,
+    veranda_mail_pattern,
+    veranda_mail_sql,
+)
 
 NOT_YET = "not available yet"
 
@@ -66,7 +70,7 @@ def personal_event_sql(session: Any) -> str:
     predicate = veranda_mail_sql("e")
     if session.get_bind().dialect.name == "sqlite":
         predicate = predicate.replace(" ~ ", " REGEXP ")
-    return f"({predicate}) IS NOT TRUE"
+    return f"({predicate} OR {sepay_sender_sql('e')}) IS NOT TRUE"
 
 
 async def money_near(amount: Decimal, currency: str | None, at: datetime, tx_id: int | None = None,

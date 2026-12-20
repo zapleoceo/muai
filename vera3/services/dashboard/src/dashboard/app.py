@@ -18,8 +18,11 @@ from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
+from dashboard.console import office_pm
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.finance import service as finance_service
+from dashboard.console.financier import flag as financier_flag
+from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
@@ -57,24 +60,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     single_executor_mode()  # неверный ROOM_SINGLE_EXECUTOR валит старт, а не каждый проход сторожа
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
+    pm_task = asyncio.create_task(office_pm.loop(), name="office-pm")
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
     finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
     app.state.bybit_wake = asyncio.Event()
     bybit_task: asyncio.Task[None] | None = None
     mono_task: asyncio.Task[None] | None = None
     fx_task: asyncio.Task[None] | None = None
+    financier_task: asyncio.Task[None] | None = None
     if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
         bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
         mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
         fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
+        if financier_flag.enabled():
+            financier_task = asyncio.create_task(financier.loop(), name="financier")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield
     finally:
+        await stop_scheduler(financier_task)
         await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
         await stop_scheduler(bybit_task)
         await stop_scheduler(finance_inbox_task)
+        await stop_scheduler(pm_task)
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)

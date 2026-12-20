@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
     BrokerJobErrored,
@@ -136,6 +137,7 @@ class QueueClient:
                    "workflow": "server-dispatcher", "priority": "interactive",
                    "response_format": {"type": "json_object"}}
         try:
+            payload = await prepare_payload("dispatcher", payload)
             r = await self._http.post(
                 f"{self._base}/v1/jobs", params={"queue": self.queue}, json=payload,
                 headers={"Idempotency-Key": idem_key}, timeout=max(0.5, deadline_s))

@@ -13,15 +13,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from vera_shared.llm.broker_client import chat_async_via_broker
+from vera_shared.llm.templates_dashboard import TEMPLATES
 
 from dashboard.console.financier import deps, flag, tools
 
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
-GOAL = ("Понимать деньги владельца: к чему относится операция, какие у него обязательства «Я должен» и "
-        "«Мне должны», какие платежи впереди. Ты только предлагаешь: денежные факты (оплату платежа, чек, "
-        "объяснение, обязательство) применяет владелец.")
+GOAL = TEMPLATES["finance"]
 GOOD = ("Предложение со ссылкой на основание: платёж плана (suggest.plan_paid), "
         "объяснение (suggest.explanation), новая договорённость (suggest.obligation). Правило владельца уже "
         "объясняет операцию — не спорь с ним. Ты видишь только суммы, даты, метки и признаки текущей операции и "
@@ -58,7 +57,7 @@ def build_messages(event: dict[str, Any], rules: str = "") -> list[dict[str, str
 def broker_ask(capability: str, workflow: str) -> Ask:
     async def ask(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         return await chat_async_via_broker(
-            messages=messages, capability=capability, response_format={"type": "json_object"},
+            agent="finance", messages=messages, capability=capability, response_format={"type": "json_object"},
             max_tokens=800, temperature=0, workflow=workflow, queue="agent.office", require_queue=True)
     return ask
 

@@ -135,3 +135,46 @@ async def test_108_suggestion_guards(db):
     assert await conn.execute(SUGGEST, "plan_paid", "1:32", 1, 32) == "INSERT 0 1"
     with pytest.raises(asyncpg.CheckViolationError):
         await conn.execute(SUGGEST, "mark_paid", "x", 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_postgres_event_before_posting(db, monkeypatch):
+    from datetime import date, datetime
+    from unittest.mock import AsyncMock
+
+    from dashboard.console.financier import event_queue, event_review
+    from dashboard.console.financier.tools import Ctx
+    from vera_shared.db.models import EventRow
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+    from vera_shared.db.models_inbox import InboxItemRow
+    from vera_shared.db.models_money import EventMoneyRow
+    from vera_shared.inbox import clarification, policy
+
+    conn, schema = db
+    await _apply(conn, schema)
+    await conn.execute("CREATE TABLE fin_tx_links(event_id bigint, tx_id bigint, kind text)")
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+    for module in (clarification, policy, event_queue, event_review):
+        monkeypatch.setattr(module, "get_session", factory.begin)
+    monkeypatch.setenv("FINANCIER", "on")
+    try:
+        async with engine.begin() as sql:
+            for model in (EventRow, InboxItemRow, ConsoleStudioItemRow, EventMoneyRow):
+                await sql.run_sync(model.__table__.create)
+        now = datetime(2026, 12, 20)
+        async with factory.begin() as session:
+            session.add(EventRow(id=81, source="telegram", source_event_id="msg", occurred_at=now,
+                                 project="personal", triage_status="done"))
+            await session.flush()
+            session.add(InboxItemRow(source_kind="event", source_ref="81", reaction="to_finance", status="decided"))
+            session.add(EventMoneyRow(event_id=81, amount=25, currency="USD", occurred_at=now))
+        ctx = Ctx(set(), date(2026, 12, 20))
+        ask = AsyncMock(return_value=('{"decision":"include","reason":"verified"}', {}))
+        assert await event_review.review_events(ctx, ask, 2) == (1, 0)
+        assert await event_review.review_events(ctx, ask, 2) == (0, 0)
+        assert "verified" in (await event_queue.event_results([81]))[81]
+        ask.assert_awaited_once()
+    finally:
+        await engine.dispose()

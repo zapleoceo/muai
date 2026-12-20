@@ -31,6 +31,8 @@ class Attention:
     since: datetime | None
     last_result_at: datetime | None
     last_result_text: str | None
+    owner_paused: bool = False
+    snoozed_until: datetime | None = None
 
 
 def humanize(delta: timedelta) -> str:
@@ -56,12 +58,17 @@ def _stale_deadline(task: Any, claimed_at: datetime | None) -> datetime | None:
 
 def attention(task: Any, now: datetime, *, open_question_at: datetime | None = None,
               paused: bool = False, claimed_at: datetime | None = None,
-              answered_at: datetime | None = None, owner_paused: bool = False) -> Attention:
+              answered_at: datetime | None = None, owner_paused: bool = False,
+              snoozed_until: datetime | None = None) -> Attention:
     """task — строка RoomTaskRow или любой объект с теми же атрибутами."""
     def make(state: str, label: str, since: datetime | None) -> Attention:
         return Attention(state, label, since, task.last_progress_at,
-                         task.last_progress_text)
+                         task.last_progress_text,
+                         (owner_paused or snoozed_until is not None) and state not in (DONE, CANCELLED),
+                         snoozed_until if state not in (DONE, CANCELLED) else None)
 
+    if snoozed_until is not None and snoozed_until <= now:
+        snoozed_until = None
     if task.status in (DONE, CANCELLED):
         label = "готово" if task.status == DONE else "отменена"
         return make(task.status, label, task.updated_at)
@@ -69,7 +76,7 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
         return make(NEEDS_OWNER, f"ждёт ответа владельца {humanize(now - open_question_at)}",
                     open_question_at)
     if getattr(task, "recovery_hold", False):
-        return make(RECOVERY_HOLD, "после recover: ждёт решения владельца о старте",
+        return make(RECOVERY_HOLD, "после recover требуется проверка запуска",
                     task.updated_at)
     if answered_at is not None:
         return make(ANSWERED,

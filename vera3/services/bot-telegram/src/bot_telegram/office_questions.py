@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
 from html import escape
 
 from aiogram.types import Message
@@ -16,14 +15,21 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.delivery_claim import classify_send_error
 
 from bot_telegram.office_followup import record_reply
+from bot_telegram.office_receipts import (
+    HEADER,
+    INCOMING,
+    KIND,
+    REPLY,
+    Delivery,
+    claim_incoming,
+    recover,
+    reserve,
+    settle,
+)
 
 log = logging.getLogger(__name__)
-KIND = "office_tg_question"
-REPLY = "office_tg_reply"
-HEADER = "Вопрос Офиса №"
 CLOSED = ("done", "cancelled")
 Send = Callable[[str, str], Awaitable[int]]
 
@@ -40,7 +46,7 @@ def _body(question: Question, title: str | None) -> str:
     return f"{heading}\n\n{prompt}{footer}"
 
 
-async def _claim() -> tuple[int, str] | None:
+async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
     now = utc_naive_now().isoformat()
     query = (select(Question, Task.title, Item)
@@ -52,35 +58,14 @@ async def _claim() -> tuple[int, str] | None:
     async with get_session() as db:
         found = (await db.execute(query)).first()
         if not found:
-            return None
+            return await claim_incoming(db, now)
         question, title, claim = found
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
             db.add(claim)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
-                      "at": now, "attempts": claim.body.get("attempts", 0) + 1}
-        return question.qid, _body(question, title)
-
-
-def _reply_key(owner: int, bot: int, mid: int) -> str:
-    return f"{owner}:{bot}:{mid}"
-
-
-async def _settle(qid: int, owner: int, bot: int, receipt: int | None, error: Exception | None) -> None:
-    async with get_session() as db:
-        claim = await db.get(Item, (KIND, str(qid)), with_for_update=True)
-        if claim is None or claim.body["state"] != "sending":
-            return
-        if type(receipt) is int and receipt > 0:
-            claim.body = {**claim.body, "state": "sent", "message_id": receipt}
-            db.add(Item(kind=REPLY, id=_reply_key(owner, bot, receipt),
-                        body={"qid": qid, "task_id": claim.body["task_id"], "room": claim.body["room"]}))
-        elif error is not None and classify_send_error(error) == "error":
-            delay = max(getattr(error, "retry_after", 0), 30 * 2 ** min(5, claim.body["attempts"] - 1))
-            retry = utc_naive_now() + timedelta(seconds=delay)
-            claim.body = {**claim.body, "state": "rejected", "retry_at": retry.isoformat()}
-        else:
-            claim.body = {**claim.body, "state": "unknown"}
+                      "at": now, "attempts": claim.body.get("attempts", 0)}
+        return reserve(claim, _body(question, title))
 
 
 async def send_next(send: Send, owner: int, bot: int) -> bool:
@@ -89,14 +74,14 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
     row = await _claim()
     if row is None:
         return False
-    qid, body = row
+    kind, qid, body = row
     try:
         receipt = await send(escape(body, quote=False), body)
     except Exception as exc:
         log.warning("Office question #%s delivery failed: %s", qid, type(exc).__name__)
-        await _settle(qid, owner, bot, None, exc)
+        await settle(kind, qid, owner, bot, None, exc)
     else:
-        await _settle(qid, owner, bot, receipt, None)
+        await settle(kind, qid, owner, bot, receipt, None)
     return True
 
 
@@ -124,17 +109,18 @@ async def handle_reply(message: Message, owner: int, bot: int) -> bool:
     if (not original or not original.from_user or original.from_user.id != bot
             or message.chat.type != "private" or message.chat.id != owner or original.chat.id != owner):
         return False
-    key = _reply_key(owner, bot, original.message_id)
+    key = f"{owner}:{bot}:{original.message_id}"
     try:
+        await recover(key, original.text or "")
         result = await _answer(key, message.message_id, message.text or "")
     except Exception as exc:
         log.warning("Office reply failed: %s", type(exc).__name__)
         result = "Не удалось проверить ответ. Повторите его сообщением в ответ на вопрос."
     if result is None:
-        if not (original.text or "").startswith(HEADER):
+        if not (original.text or "").startswith((HEADER, INCOMING)):
             return False
         # Telegram may deliver a reply before the sender has committed its receipt.
-        result = "Вопрос ещё не связан с сообщением. Повторите ответ через несколько секунд или откройте карточку."
+        result = "Не удалось связать ответ с вопросом. Ответьте в Пульте."
     if result:
         await message.reply(result, parse_mode=None)
     return True

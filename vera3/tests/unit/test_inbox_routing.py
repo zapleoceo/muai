@@ -6,9 +6,10 @@ import json
 from datetime import timedelta
 
 import pytest
-from dashboard.console import studio_tasks
+from dashboard.console import office_pm, studio_tasks
 from dashboard.console.inbox import dispatch, feed, repo, selection, worker
 from dashboard.console.studio_team import state as st
+from office_pm_helpers import subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomMessageRow as Message
@@ -67,12 +68,15 @@ async def test_profile_project_load_freshness_and_trusted_sender(sqlite_db):
     assert selection.direct_role("Сравнить результаты") == "research"
 
 
-async def test_direct_repeat_real_claim_and_close(sqlite_db):
+async def test_direct_repeat_real_claim_and_close(sqlite_db, monkeypatch):
+    subscription(monkeypatch)
     await add(sqlite_db, here("Acer_Panel"))
     data = {"title": "Исправить пульт", "goal": "Проверить на телефоне", "project": "Vera", "priority": 2}
     a, b = await asyncio.gather(*(studio_tasks.create_office_task(
         studio_tasks.NewTask(**data, client_id=ch * 32)) for ch in "ab"))
     assert a["task_id"] == b["task_id"] and a["created"] != b["created"]
+
+    assert await office_pm.tick()
 
     async def view():
         [item] = (await feed.inbox("office", "", "", ""))["items"]
@@ -119,7 +123,7 @@ def telegram(n, body, **meta):
 def agent(answer):
     async def ask(**kw):
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], **answer(r)} for r in inputs]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], **answer(r)} for r in inputs]}), {}
     return ask
 
 
@@ -182,7 +186,7 @@ async def test_free_private_text_without_flag_bot_excluded_and_delayed_triage(sq
 
     async def decide(rows, job):
         observed.extend(r["id"] for r in rows)
-        return {1: {"route": "tech", "brief": "Проверить проект"}}
+        return {1: {"route": "ops", "brief": "Проверить проект"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()

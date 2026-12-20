@@ -32,6 +32,7 @@ ASUS = ("Ваш RMA-номер: RMA 77812. Устройство получено
 
 def event(n, text, *, source="telegram", at=None, **meta):
     return EventRow(id=n, source=source, source_event_id=str(n), content_text=text, account="a",
+                    project="personal",
                     occurred_at=at or utc_naive_now(), metadata_=meta, triage_status="done", importance=50,
                     triage_metadata={"needs_action": False})
 
@@ -53,7 +54,7 @@ def agent(answer, seen=None):
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
         if seen is not None:
             seen.update({r["id"]: r for r in inputs})
-        return json.dumps({"items": [{"id": r["id"], **answer(r)} for r in inputs]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], **answer(r)} for r in inputs]}), {}
     return ask
 
 
@@ -365,7 +366,7 @@ async def test_owner_rules_reach_agent_and_work_message_makes_no_card(sqlite_db,
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
         item = {"action": "memory", "reason": "по правилу владельца"} if rule_applies else {
             "action": "new_task", "route": "tech", "brief": "Поправить сборку", "reason": "поручение"}
-        return json.dumps({"items": [{"id": r["id"], **item} for r in inputs]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], **item} for r in inputs]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ask)
     assert dispatch.DEFAULT_RULES in await dispatch.owner_rules()

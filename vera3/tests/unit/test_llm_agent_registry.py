@@ -1,0 +1,104 @@
+"""End-to-end registry contract with SQLite and an isolated broker transport."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from vera_shared.llm import agent_registry as ar
+from vera_shared.llm import broker_client as bc
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_catalog_and_compare_and_swap(sqlite_db):
+    rows = await ar.list_agents()
+    assert {r["id"] for r in rows} == set(ar.TEMPLATES)
+    assert all(r["name"] and r["workflow"] and r["version"] == 0 and r["prompt"].strip() for r in rows)
+    first = await ar.save_prompt("pm", "Задание менеджеру", 0)
+    assert first["version"] == 1
+    for key, version in [("pm", 0), ("pm", 2), ("dispatcher", 1)]:
+        with pytest.raises(RuntimeError):
+            await ar.save_prompt(key, "Другой вариант", version)
+    saved = await ar.save_prompt("pm", "Уточнять входные данные", 1)
+    assert saved == await ar.get_agent("pm")
+    assert saved in await ar.list_agents()
+    with pytest.raises(KeyError):
+        await ar.get_agent("missing")
+    for value, version in [(" ", 0), ("a" * 20001, 0), ("x", False), ("x", -1)]:
+        with pytest.raises(ValueError):
+            await ar.save_prompt("pm", value, version)
+    for invalid in ("No fields", "{n.__class__}", "{n!s}", "{n:10000000}", "{extra}", "{n"):
+        with pytest.raises(ValueError):
+            await ar.save_prompt("triage-batch", invalid, 0)
+
+
+async def test_registry_renders_dynamic_data_once(sqlite_db):
+    for agent in ar.DYNAMIC:
+        info = await ar.get_agent(agent)
+        values = {k: "data-{untouched}" for k in info["fields"]}
+        assert values
+        old = info["prompt"].format(**values)
+        await ar.save_prompt(agent, "Edited " + info["prompt"], 0)
+        payload = {"messages": [{"role": "user", "content": old}, {"role": "user", "content": old}]}
+        result = await ar.prepare_payload(agent, payload, template_vars=values)
+        assert result["labels"] == {"agent": agent, "prompt_version": "1"}
+        assert result["messages"][0]["content"] == "Edited " + old
+        assert result["messages"][1] == payload["messages"][0] == payload["messages"][1]
+        assert "data-{untouched}" not in (await ar.get_agent(agent))["prompt"]
+    with pytest.raises(ValueError):
+        await ar.prepare_payload("identity", payload)
+
+
+async def test_multimodal_and_studio_context(sqlite_db):
+    vision = "media-vision"
+    await ar.save_prompt(vision, "Describe image", 0)
+    image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}}
+    old = {"type": "text", "text": ar.TEMPLATES[vision]}
+    result = await ar.prepare_payload(vision, {"messages": [{"role": "user", "content": [old, image]}]})
+    assert result["messages"][0]["content"] == [{"type": "text", "text": "Describe image"}, image]
+    assert old["text"] == ar.TEMPLATES[vision]
+    messages = [{"role": "system", "content": "Persona"}, {"role": "user", "content": "Task"}]
+    result = await ar.prepare_payload("studio", {"labels": {"agent": "staff-x"}, "messages": messages})
+    assert result["labels"] == {"agent": "staff-x", "registry_agent": "studio", "prompt_version": "0"}
+    assert result["messages"][1:] == messages
+    for invalid in ([], messages[:1], messages):
+        with pytest.raises(ValueError):
+            await ar.prepare_payload("pm", {"messages": invalid})
+
+
+async def test_unknown_or_unbound_agent_cannot_submit(sqlite_db, monkeypatch):
+    post = AsyncMock()
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=object()))
+    monkeypatch.setattr(bc, "_post", post)
+    for agent in (None, "", "missing", "pm"):
+        with pytest.raises((KeyError, ValueError)):
+            await bc.chat_async_via_broker(agent=agent, messages=[{"role": "user", "content": "orphan"}])
+    post.assert_not_awaited()
+
+
+async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
+    sent = []
+
+    async def transport(request):
+        import json
+        sent.append(json.loads(request.content))
+        assert request.url.path == "/v1/jobs"
+        return httpx.Response(202, json={"job_id": 10})
+
+    monkeypatch.setattr(bc, "BROKER_URL", "https://example.invalid")
+    monkeypatch.setattr(bc, "poll_job", AsyncMock(return_value={"text": "done"}))
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
+        monkeypatch.setattr(bc, "_client", AsyncMock(return_value=http))
+        messages = [{"role": "system", "content": "## Цель\n" + ar.TEMPLATES["finance"] + "\nКонтекст"},
+                    {"role": "user", "content": "Предложить категорию"}]
+        for version in range(2):
+            await bc.chat_async_via_broker(agent="finance", messages=messages, workflow="financier",
+                                           queue="agent.office", require_queue=True, redact_input=True)
+            assert sent[-1]["labels"] == {"agent": "finance", "prompt_version": str(version)}
+            if version == 0:
+                await ar.save_prompt("finance", "Проверить основание", 0)
+    assert sent[0]["messages"] == messages
+    assert sent[1]["messages"][0]["content"] == "## Цель\nПроверить основание\nКонтекст"
+    assert sent[1]["messages"][1] == messages[1]

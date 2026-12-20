@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import re
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.clarification import answer_clarification
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, questions
@@ -16,7 +16,6 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 UPDATE = "office_tg_update"
-_WORK = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin|step|stepan2?|lamas)(?!\w)", re.I)
 
 
 async def _notice(db: AsyncSession, mid: int) -> str | None:
@@ -34,6 +33,15 @@ async def _notice(db: AsyncSession, mid: int) -> str | None:
 async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: int, body: str) -> str | None:
     mid = key.rsplit(":", 1)[1]
     room = office_room()
+    if link and "event_id" in link.body:
+        if link.body["room"] != room:
+            return "Вопрос недоступен в этом Офисе."
+        if link.body.get("answer_message_id") == incoming:
+            return ""
+        if not await answer_clarification(db, link.body["event_id"], body):
+            return "Ответ уже записан. Повторный разбор не требуется."
+        link.body = {**link.body, "answer_message_id": incoming}
+        return "Ответ записан. Продолжаю разбор исходного обращения."
     task_id = link.body["task_id"] if link else await _notice(db, int(mid))
     if not task_id:
         return None
@@ -50,8 +58,6 @@ async def record_reply(db: AsyncSession, link: Item | None, key: str, incoming: 
     if link and (not question or question.room != room or question.task_id != task_id
                  or question.status == "withdrawn"):
         return "Вопрос отозван или недоступен. Запись не изменена."
-    if _WORK.search(f"{task.project or ''} {task_id} {body}"):
-        return "Рабочие поручения ведутся в Jira. Карточка не изменена."
     receipt = {"room": room, "task_id": task_id, "qid": qid, "at": utc_naive_now().isoformat(),
                "reply_to_msg_id": int(mid)}
     if question and task.status != "done" and (question.status == "open" or (

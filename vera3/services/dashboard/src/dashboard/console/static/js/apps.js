@@ -172,6 +172,9 @@ export function parseRoute(key) {
   if (key === "cloudflare") key = "sites";
   if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
+  const inbox = /^inbox:([1-9][0-9]{0,18})$/.exec(key);
+  if (inbox && BigInt(inbox[1]) <= 9223372036854775807n)
+    return { app: "office", section: "inbox", params: { question: inbox[1], routeKey: key } };
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   const sniffer = snifferRoute(key);

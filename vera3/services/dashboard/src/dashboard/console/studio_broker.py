@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import HTTPException, Query
+from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.office.ports.model_gateway import ModelInfo
 from vera_shared.redact_view import redact_view
 
@@ -153,6 +154,7 @@ async def submit(agent: dict[str, Any], model: dict[str, Any], prompt: str, prio
                                               "version": str(agent["version"])}}
     if model.get("owned_by") == "codex-sub":
         payload["no_shell"] = True
+    payload = await prepare_payload("studio", payload)
     job = await request("jobs", post=payload, key=f"{SOURCE}:{request_id}",
                         capability=model["chat"])
     if not isinstance(job.get("job_id"), int):

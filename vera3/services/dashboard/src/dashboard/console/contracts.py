@@ -46,6 +46,9 @@ class QueueItem(BaseModel):
     created_at: datetime | None = None
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
+    owner_signal: Literal["question", "deferred"] | None = None
+    snoozed_until: datetime | None = None
+    next_checkpoint_at: datetime | None = None
     age_s: int | None
     progress_text: str | None
     progress_age_s: int | None

@@ -32,6 +32,7 @@ from vera_shared.graph.identity_store import (
     save_suggestion,
     set_suggestion_status,
 )
+from vera_shared.llm.templates_graph import TEMPLATES
 
 __all__ = [
     "IDENTITY_JSON_SCHEMA",
@@ -69,21 +70,7 @@ IDENTITY_JSON_SCHEMA = {
     },
 }
 
-_JUDGE_PROMPT = """Ты — Вера, память Димы. Реши, один ли это человек.
-
-Сущность A (#{a_id}):
-{a_block}
-
-Сущность B (#{b_id}):
-{b_block}
-
-Сигнал-кандидат: {signal}.
-
-Учитывай: уменьшительные и транслит имён (Маша=Мария=Masha), стиль сообщений,
-пересечение чатов/тем, проект. РАЗНЫЕ tg_id сами по себе НЕ значат разных
-людей (второй аккаунт, почта vs телеграм), но требуют более сильных улик.
-Верни СТРОГО JSON: verdict (same|different|unsure), confidence 0..1,
-reason — одна фраза на русском с главной уликой."""
+_JUDGE_PROMPT = TEMPLATES["identity"]
 
 
 def _dossier_block(d: dict) -> str:
@@ -99,12 +86,14 @@ async def judge_pair(a_id: int, b_id: int, signal: str) -> dict[str, Any]:
     chat_async (submit+poll /v1/jobs) — брокер удалил синхронный /v1/chat."""
     from vera_shared.llm.client import chat_async
     dossiers = await get_entity_dossiers([a_id, b_id])
-    prompt = _JUDGE_PROMPT.format(
-        a_id=a_id, a_block=_dossier_block(dossiers[a_id]),
-        b_id=b_id, b_block=_dossier_block(dossiers[b_id]),
-        signal=signal,
-    )
+    template_vars = {
+        "a_id": str(a_id), "a_block": _dossier_block(dossiers[a_id]),
+        "b_id": str(b_id), "b_block": _dossier_block(dossiers[b_id]),
+        "signal": signal,
+    }
+    prompt = _JUDGE_PROMPT.format(**template_vars)
     answer, _meta = await chat_async(
+        agent="identity", template_vars=template_vars,
         messages=[{"role": "user", "content": prompt}],
         capability="chat:smart", max_tokens=300, temperature=0.2,
         workflow="identity", response_format=IDENTITY_JSON_SCHEMA,

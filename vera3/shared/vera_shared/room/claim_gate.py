@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
-from vera_shared.room.owner_block import BY_HOLDER, BY_OWNER, owner_wait, pause_state
+from vera_shared.room.owner_block import BY_HOLDER, BY_OWNER, owner_wait, pause_state, snooze_until
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.single_executor import Mode, single_executor_mode
 
@@ -88,6 +88,9 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     if pauses[BY_OWNER]:
         return GateRefusal("paused", f"task {tid!r} is paused by the owner; "
                            "only the owner's resume allows a new lease")
+    until = await snooze_until(s, row.room, tid)
+    if until and until > now:
+        return GateRefusal("paused", f"task {tid!r} is deferred by the owner until {until.isoformat()}Z")
     # пауза держателя: next/accept отказывали и раньше; для claim это новое и только для `on`
     if pauses[BY_HOLDER] and (via != "claim" or mode != "off"):
         return GateRefusal("paused", f"task {tid!r} is paused; resume it before a new lease")

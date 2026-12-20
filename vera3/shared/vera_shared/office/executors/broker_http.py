@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared.llm.agent_registry import get_agent
 from vera_shared.office.executors.broker_port import (
     PROFILE,
     BrokerCapacity,
@@ -80,7 +81,13 @@ class HttpBrokerJobs:
             "profile": PROFILE, "project_key": req.project_key}
         if req.model:
             body["model"] = req.model
-        return int((await self._call("POST", "/v1/agent/runs", json=body))["run_id"])
+        entry = await get_agent("office_executor")
+        if not req.prompt.strip() or not req.task_id or not req.project_key:
+            raise ValueError("Executor requires a project, task and instructions")
+        body["prompt"] = (f"{entry['prompt']}\nКонтекст — проект {req.project_key}, карточка {req.task_id}."
+                          f"\nЗадание\n{req.prompt}")
+        headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": str(entry["version"])}
+        return int((await self._call("POST", "/v1/agent/runs", json=body, headers=headers))["run_id"])
 
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents:
         d = await self._call("GET", f"/v1/agent/runs/{int(run_id)}/events",

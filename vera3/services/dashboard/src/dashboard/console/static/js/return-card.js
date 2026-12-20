@@ -7,7 +7,7 @@ const sections = new Set(["#broker-admin", "#pool", "#models", "#usage", "#summa
   "#family-tree", "#tasks", "#inbox", "#connectors", "#processing", "#approvals", "#hub"]);
 const canReturn = hash => sections.has(hash) ||
   (hash.startsWith("#") && snifferRoute(hash.slice(1)) != null) ||
-  /^#(?:event:[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
+  /^#(?:(?:event|inbox):[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
 
 document.querySelector('a[href="login"]')?.addEventListener("click", () => {
   try {

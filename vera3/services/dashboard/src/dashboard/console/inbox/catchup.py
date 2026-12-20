@@ -10,7 +10,7 @@ from sqlalchemy import text
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, repo
+from dashboard.console.inbox import jobs, recovery, repo
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -79,11 +79,13 @@ async def recover_missing_jobs() -> int:
     if since is None:
         return 0
     cutoff = utc_naive_now() - timedelta(days=7)
+    boundary = (await st.find("inbox", "recovery") or {}).get("since")
+    start = max(since, datetime.fromisoformat(boundary)) if boundary else since
     chats = await repo.work_chats()
     before = None
     count = 0
     while True:
-        rows = await repo.events(since=cutoff, missing_job_since=since, before=before, limit=PAGE)
+        rows = await repo.events(since=cutoff, missing_job_since=start, before=before, limit=PAGE)
         personal = [r["id"] for r in rows if not linked_history(r) and visible(r) and not work(r, chats)]
         linked = await repo.existing(personal)
         ids = [ident for ident in personal if ident not in linked]
@@ -99,6 +101,8 @@ async def loop() -> None:
     while True:
         try:
             count = await recover_missing_jobs()
+            if not first:
+                count += int(await recovery.recover_one())
             if first or count:
                 log.info("inbox jobs recovered: %d", count)
                 first = False

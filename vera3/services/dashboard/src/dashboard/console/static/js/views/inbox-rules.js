@@ -2,19 +2,21 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
-export function inboxRulesEditor({standalone = false} = {}) {
+export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
   let generation = 0, ready = false, busy = false, catalogLoaded = false;
   const writes = new Map();
   const common = h("option", {value:""}, "Общие");
   const project = h("select", {onchange:() => load()}, common);
+  const agents = {dispatcher:"Диспетчер", finance:"Финансист", pm:"Менеджер проекта", otk:"ОТК"};
+  const agentKey = key => agent || (key.startsWith("@") ? key.slice(1) : "");
   const scope = h("label", {class:"inbox-rule-scope field", hidden:true}, "Область правил", project);
   const catalogNote = h("span", {class:"muted", hidden:true, role:"status"});
-  const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":"Правила диспетчера"});
+  const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
   const note = h("span", {class:"muted", role:"status"});
   const save = h("button", {type:"button", class:"primary", disabled:true,
-    onclick:() => write(key => api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");
+    onclick:() => write(key => agentKey(key) ? api.saveAgentRules(field.value, agentKey(key)) : api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");
   const revert = h("button", {type:"button", class:"plain", disabled:true,
-    onclick:() => write(api.revertInboxRules, "Возвращено")}, "Вернуть прежние");
+    onclick:() => write(key => agentKey(key) ? api.revertAgentRules(agentKey(key)) : api.revertInboxRules(key), "Возвращено")}, "Вернуть прежние");
   const setBusy = value => {
     busy = value;
     field.disabled = save.disabled = revert.disabled = busy || !ready;
@@ -28,7 +30,8 @@ export function inboxRulesEditor({standalone = false} = {}) {
     try {
       const result = await request(key);
       if (current !== generation) return;
-      if (typeof result?.text !== "string" || (result.project ?? "") !== key) {
+      const valid = agentKey(key) ? result?.agent === agentKey(key).toLowerCase() : (result?.project ?? "") === key;
+      if (typeof result?.text !== "string" || !valid) {
         throw new Error("Правила для выбранного проекта недоступны");
       }
       field.value = result.text;
@@ -47,7 +50,7 @@ export function inboxRulesEditor({standalone = false} = {}) {
     return run(async key => {
       const pending = writes.get(key);
       if (pending) await pending.catch(() => {});
-      return api.inboxRules(key);
+      return agentKey(key) ? api.agentRules(agentKey(key)) : api.inboxRules(key);
     });
   }
 
@@ -66,7 +69,8 @@ export function inboxRulesEditor({standalone = false} = {}) {
     try {
       const {projects} = await api.inboxRuleProjects();
       project.append(...projects.map(({key, label}) => h("option", {value:key}, label)));
-      scope.hidden = projects.length === 0;
+      project.append(...Object.entries(agents).map(([id, label]) => h("option", {value:"@" + id}, "Агент · " + label)));
+      scope.hidden = false;
     } catch {
       catalogLoaded = false;
       catalogNote.textContent = "Список проектов недоступен";
@@ -75,19 +79,19 @@ export function inboxRulesEditor({standalone = false} = {}) {
   }
 
   function read() {
-    if (!catalogLoaded) void loadCatalog();
+    if (!agent && !catalogLoaded) void loadCatalog();
     if (!ready && !busy) void load();
   }
   const controls = [
-    h("p", {class:"muted"}, "Общие правила дополняют системный промпт для всех входящих. После определения проекта добавляются его правила."),
-    scope, catalogNote, field,
-    h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
+    h("p", {class:"muted"}, agent ? "Действуют вместе с правилами проекта. При конфликте нужен ответ владельца." :
+      "Общие правила диспетчера дополняются правилами проекта и агента. Запрет любого уровня обязателен."),
+    scope, catalogNote, field, h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
   ];
   if (standalone) {
     read();
     return h("div", {class:"inbox-rules stack"}, ...controls);
   }
   const rules = h("details", {class:"inbox-rules", ontoggle:() => { if (rules.open) read(); }},
-    h("summary", {}, "Правила диспетчера"), ...controls);
+    h("summary", {}, agent ? "Правила агента" : "Правила диспетчера"), ...controls);
   return rules;
 }

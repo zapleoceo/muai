@@ -152,10 +152,10 @@ def test_span_fit_bounds_and_default():
     assert resolve_span(None, old, NOW) == "24h" and "по данным" in tasks_gantt(rows, NOW, "fit", "work")
 
 
-def test_recovery_hold_lands_in_the_owner_tab():
+def test_recovery_hold_without_question_stays_with_agents():
     from dashboard.tasks_service import ME_STATES
     from vera_shared.room.attention import RECOVERY_HOLD
-    assert RECOVERY_HOLD in ME_STATES
+    assert RECOVERY_HOLD not in ME_STATES
 
 
 def test_detail_shows_who_and_channel_of_owner_cancel():

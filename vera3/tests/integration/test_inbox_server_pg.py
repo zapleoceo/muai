@@ -44,6 +44,7 @@ async def _event(key, source="telegram", **kw):
                 source=source,
                 source_event_id=key,
                 account=kw.pop("account", "fixture"),
+                project=kw.pop("project", "personal"),
                 content_text=kw.pop("content_text", "synthetic input"),
                 occurred_at=utc_naive_now(),
                 received_at=utc_naive_now(),
@@ -248,7 +249,7 @@ async def _checks(conn, monkeypatch):
         assert kw["interactive"] is True
         assert kw["free_only"] is True
         calls.append(data["inputs"][0]["id"])
-        return json.dumps({"items": [{"id": calls[-1], "action": "memory", "save": True}]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": calls[-1], "action": "memory", "save": True}]}), {}
 
     with monkeypatch.context() as mp:
         mp.setattr(dispatch, "decide", _DECIDE)
@@ -263,7 +264,7 @@ async def _checks(conn, monkeypatch):
         )
         for _ in range(4):
             assert await server.run_one(jobs.INPUT)
-        assert calls == [ok]
+        assert calls == [ok, ident]
         assert (await st.find(repo.RECEIPT, str(ident)))["late"] is True
         print("PASS aggregate notifications filtered, source SLA breach, ordinary message")
 
@@ -272,7 +273,6 @@ async def _checks(conn, monkeypatch):
         await db.execute(text("UPDATE events SET triage_status='done'"))
     legacy = await repo.events(dispatch=True, unified_since=utc_naive_now() - timedelta(days=1))
     assert [r["id"] for r in legacy] == [
-        ident,  # The SLA fallback explicitly delegates this event for verification.
         await conn.fetchval("SELECT id FROM events WHERE source_event_id='no-replay'"),
     ]
     await worker.configure(False)
@@ -821,7 +821,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                     await slow_started.wait()
                     fast_started.set()
                 calls.append(idem_key)
-                return QueueResult("ok", 1, text=json.dumps({"reaction": "assign"}),
+                return QueueResult("ok", 1, text=json.dumps({"reaction": "assign", "confidence": 0.97}),
                                    route={"queue": self.queue, "version": 1})
 
         real_reserve = jobs.reserve
@@ -886,7 +886,7 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
 
         async def ask(self, messages, deadline_s, idem_key):
             calls.append(idem_key)
-            return QueueResult("ok", 1, text=json.dumps({"reaction": "memory"}),
+            return QueueResult("ok", 1, text=json.dumps({"reaction": "no_action", "confidence": 0.97}),
                                route={"queue": self.queue, "version": 1})
 
     async def rules():

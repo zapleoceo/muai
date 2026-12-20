@@ -124,7 +124,8 @@ async def test_inbox_items_once_and_inbox_not_written(sqlite_db, monkeypatch):
                          " VALUES (5, 'transaction', 'tx:1', 'decided', 'to_finance', 1, 'SIM', '[]'),"
                          " (6, 'transaction', 'tx:9', 'decided', 'to_finance', 9, 'чужая', '[]')")
     first = await passes.daily_pass(CTX)
-    assert first["inbox"] == 2 and first["inbox_cursor"] == 6
+    assert first["inbox"] == 1 and first["inbox_cursor"] == 5
+    assert await suggestions.seen("inbox:6") is None
     assert (await passes.daily_pass(CTX))["inbox"] == 0
     assert await sql(sqlite_db, "SELECT status, reason FROM inbox_items WHERE id = 5") == [("decided", None)]
 
@@ -231,3 +232,12 @@ async def test_agent_stops_on_bad_reply_and_step_limit(monkeypatch):
 
     result = await agent.run({}, CTX, loops)
     assert result.outcome == "steps_exhausted" and len(result.calls) == agent.MAX_STEPS
+
+
+async def test_daily_ignores_history_loaded_after_cursor(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch)
+    assert (await passes.daily_pass(CTX))["cursor"] == 2
+    await sql(sqlite_db, "INSERT INTO fin_transactions VALUES (10, 1, 'card', '2022-01-01 00:00:00',"
+                         " '2022-01-01', 10, 'USD', 'backfill', NULL)")
+    assert (await passes.daily_pass(CTX))["reviewed"] == 0
+    assert await suggestions.seen("tx:10") is None

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.timeutil import utc_naive_now
 
@@ -68,6 +69,7 @@ class Decision:
     project_confirmed: bool = False
     usage: list[dict[str, Any]] = field(default_factory=list)
     served_model: str | None = None
+    policy: Policy | None = None
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -99,9 +101,11 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
 
 
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
-                 project: str | None = None) -> Decision:
+                 project: str | None = None, policy: Policy | None = None,
+                 owner_answer: str | None = None, renew_budget: bool = False) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
+    budget = Trace(received_at=ports.clock(), clock=ports.clock) if renew_budget else trace
     trace.add("picked", "ok")
     project = inbox_project_key(project)
     project_confirmed = project is not None
@@ -114,24 +118,31 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         return Decision(item_id=item.id, reaction=reaction, decided_by=decided_by, decision_ms=ms,
                         sla_state=state, received_at=received, decided_at=ports.clock(),
                         steps=trace.steps, project=project, project_confirmed=project_confirmed,
-                        usage=usage, **extra)
+                        usage=usage, policy=policy, **extra)
 
+    if live:
+        policy = policy or await load_policy(project, "dispatcher")
+        if not policy.allowed or policy.project != project or policy.agent != "dispatcher":
+            return done("needs_owner", "rule:unknown_project")
+        trace.add("policy", "ok", project)
     if hit := by_rule(item, ports.clock()):
         trace.add("rule", "ok", hit.rule)
         return done(hit.reaction, f"rule:{hit.rule}")
     trace.add("rule", "skip")
-    rules = await ports.owner_rules()
+    rules = (OwnerRules(BOTH + "\nПравила агента dispatcher:\n" + policy.agent_rules,
+                        str(policy.receipt["agent_version"]), "policy") if policy else await ports.owner_rules())
     trace.add("owner_rules", "ok", f"{rules.origin}:{rules.version}")
-    context = await _context(item, trace, ports)
+    context = await _context(item, budget, ports)
     if not has_text(item, context):
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
-    profile = await ports.project_rules(project) if project and ports.project_rules else None
+    profile = (policy.project_rules if policy else
+               await ports.project_rules(project) if project and ports.project_rules else None)
     queue = ports.queue.queue
     attempts: list[dict[str, Any]] = []
     idem_key = f"{idem_prefix}-{item.id}"
     while True:
-        deadline = trace.left_s(MODEL_UNTIL_MS)
+        deadline = budget.left_s(MODEL_UNTIL_MS)
         if not live:
             deadline = min(QUEUE_DEADLINE_S, deadline)
         if deadline < MIN_MODEL_S:
@@ -140,7 +151,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
                         rules_version=rules.version, attempts=attempts)
         if project and profile:
             trace.add("project_rules", "ok", project)
-        prompt = build_prompt(rules, item, context, project=project, project_rules=profile)
+        prompt = build_prompt(rules, item, context, project=project, project_rules=profile, owner_answer=owner_answer)
         result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
         if result.usage.get("job_id"):
             usage.append(result.usage)
@@ -157,8 +168,13 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
                         rules_version=rules.version, attempts=attempts, served_model=result.served_model)
         trace.add("model", "ok", result.chosen.get("model"))
+        if live and (not verdict.valid_confidence or verdict.confidence < confidence_threshold()):
+            trace.add("model", "fail", "low_confidence")
+            return done("needs_owner", "rule:low_confidence", verdict=verdict,
+                        rules_version=rules.version, attempts=attempts, served_model=result.served_model)
         if project:
-            if not project_confirmed and verdict.project not in (None, project):
+            task_project = inbox_project_key((verdict.task or {}).get("project"))
+            if verdict.project not in (None, project) or task_project not in (None, project):
                 trace.add("project_rules", "fail", "project_conflict")
                 return done("needs_owner", "rule:project_conflict",
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)

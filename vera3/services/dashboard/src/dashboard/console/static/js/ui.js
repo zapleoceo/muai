@@ -7,7 +7,7 @@ const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
 /** Группа решает, где задача стоит на экране: сверху то, что требует владельца. */
 export const STATUS = {
   needs_owner: { word: "ждёт тебя", tone: "accent", group: "me" },
-  recovery_hold: { word: "ждёт твоего решения", tone: "accent", group: "me" },
+  recovery_hold: { word: "проверка запуска", tone: "warning", group: "stuck" },
   stale_progress: { word: "нет движения", tone: "serious", group: "stuck", since: true },
   lease_expired: { word: "исполнитель пропал", tone: "serious", group: "stuck", since: true },
   unassigned: { word: "никто не взял", tone: "warning", group: "new", since: true },
@@ -33,10 +33,18 @@ const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Cod
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };
 
-const CHECK = { word: "нужна проверка", tone: "accent", group: "me" };
+const CHECK = { word: "нужна проверка", tone: "warning", group: "stuck" };
+
+export function checkpointText(item) {
+  if (item.owner_signal || !["blocked", "stale_progress", "lease_expired", "recovery_hold", "paused"].includes(item.state)) return "";
+  const at = item.next_checkpoint_at || item.checkpoint;
+  return at ? "Контроль " + when(at) : "Контроль не назначен";
+}
 
 export function statusOf(item) {
-  if (item.state === "needs_owner" && item.asks_owner === false) return CHECK;
+  if (item.owner_signal === "question" || item.asks_owner) return { ...STATUS.needs_owner, word: "? Нужен ваш ответ" };
+  if (item.owner_signal === "deferred") return { ...STATUS.paused, word: "◷ Отложено вами" };
+  if (item.state === "needs_owner") return CHECK;
   return STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
 export const agentName = (agent) => NAMES[agent] ?? agent;
@@ -77,10 +85,11 @@ function waitStatus(item) {
 }
 
 export function statusTitle(item) {
-  return waitStatus(item) || item.state_label;
+  return item.owner_signal ? statusText(item) : waitStatus(item) || item.state_label;
 }
 
 export function statusText(item) {
+  if (item.owner_signal === "deferred") return "◷ Отложено вами" + (item.snoozed_until ? " до " + when(item.snoozed_until) : "");
   const wait = waitStatus(item);
   if (wait) return wait;
   const s = statusOf(item);

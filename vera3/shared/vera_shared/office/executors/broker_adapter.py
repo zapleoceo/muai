@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.inbox.policy import load_policy
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
@@ -146,10 +147,14 @@ class BrokerExecutor:
         w, h = self.worker, self._held()
         run = ActiveRun(task.room, task.task_id, fencing, run_id=0)
         try:
+            policy = await load_policy(task.project, w.principal)
+            if not policy.allowed:
+                await release_run(h, run, "open", "checkpoint: project or agent rules unavailable")
+                return "policy_unavailable"
             run.run_id = await self._broker.submit(BrokerRunRequest(
                 capability=w.capability, account_id=w.account_id,
                 project_key=project_key_or_none(task.project) or "",
-                task_id=task.task_id, prompt=task_prompt(task),
+                task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
                 idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}"))
         except BrokerRefused as exc:
             await release_run(h, run, "open", f"checkpoint: broker refused the run ({exc.code})")
