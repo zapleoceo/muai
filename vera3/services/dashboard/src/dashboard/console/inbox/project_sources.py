@@ -5,12 +5,11 @@ import re
 import unicodedata
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.projects.source_identity import is_sepay_sender
 
 from dashboard.console.inbox import markers, payments
 from dashboard.console.inbox.policy import Row
 
-_SEPAY_ID = "5683180860"
-_SEPAY_USERNAME = "autopay_telebot"
 _TRANSACTION_LINK = re.compile(r"https://my\.sepay\.vn/transactions/details/[0-9]+")
 _RECEIPT_FIELD = re.compile(r"^-\s*[^:：\n]{1,40}[:：]")
 _OTHER_NOTICE = re.compile(
@@ -32,13 +31,7 @@ def _plain(line: str) -> str:
 
 def is_veranda_sepay(row: Row) -> bool:
     """A payment notification from Veranda's known Telegram bot."""
-    meta = row.get("meta") or {}
-    if (
-        row.get("source") != "telegram"
-        or meta.get("direction") != "received"
-        or str(meta.get("sender_id")) != _SEPAY_ID
-        or str(meta.get("sender_username") or "").strip().removeprefix("@").casefold() != _SEPAY_USERNAME
-    ):
+    if not is_sepay_sender(row.get("source"), row.get("meta")):
         return False
 
     fresh, _ = markers.split_quote(message_body(row.get("content") or ""))
