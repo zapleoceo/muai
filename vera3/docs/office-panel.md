@@ -240,9 +240,8 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 Студия Веры (профили E9, права, процессы, запуски, Брокер) — те же `/console/api/studio/...`
-под той же сессией и same-origin, подробно в [vera-studio.md](./vera-studio.md). Записи задач и
-правил подключённых проектов (SIM, Sniffer, Veranda) пульт отклоняет 403 — одна проверка
-`writable_task` / `editable_guard` на всех путях записи, чтение не задето.
+под той же сессией и same-origin, подробно в [vera-studio.md](./vera-studio.md). Владелец управляет задачами Офиса независимо от проекта и префикса номера.
+Проверка `editable_guard` относится только к настройкам правил подключённых сервисов.
 
 `QueueItem.asks_owner` — у задачи есть настоящий вопрос владельцу (состояние `needs_owner` без
 проверки доставки голосом); только такие задачи дают кнопку «Ответить» и число на значке
