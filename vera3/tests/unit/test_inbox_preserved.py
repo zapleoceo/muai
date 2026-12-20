@@ -10,8 +10,8 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch, feed, repo, selection, worker
-from office_pm_helpers import subscription
 from dashboard.console.studio_team import state as st
+from office_pm_helpers import subscription
 from sqlalchemy import select
 from test_inbox_agent import agent, card_from, event
 from test_inbox_dispatch import add

@@ -16,7 +16,8 @@ from vera_shared.office.task_intake import submit
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, repo, routing_gate as gate, selection
+from dashboard.console.inbox import ci, context, repo, selection
+from dashboard.console.inbox import routing_gate as gate
 from dashboard.console.inbox.policy import (
     NAMES,
     VERANDA_REASON,
@@ -27,7 +28,10 @@ from dashboard.console.inbox.policy import (
     veranda_mail,
     visible,
 )
-from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
+from dashboard.console.inbox.project_sources import (
+    is_veranda_sepay,
+    known_inbox_project,
+)
 from dashboard.console.inbox.store import DELEGATED, JOB
 from dashboard.console.studio_team import state as st
 
@@ -113,7 +117,7 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     rules = await owner_rules()
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
     prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
-    for project, batch in groups.items():
+    for batch in groups.values():
         scoped_prompt = prompt + "\n" + batch[0]["_policy"].prompt
         answers = await _decide_project(batch, scoped_prompt, job, budget, routing)
         for row in batch:

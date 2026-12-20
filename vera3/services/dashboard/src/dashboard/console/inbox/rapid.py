@@ -31,9 +31,11 @@ from dashboard.console.inbox import (
     payments,
     project_sources,
     repo,
-    routing_gate as gate,
     security,
     selection,
+)
+from dashboard.console.inbox import (
+    routing_gate as gate,
 )
 from dashboard.console.inbox.policy import (
     NAMES,
