@@ -15,7 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, repo
+from dashboard.console.inbox import history_scope, jobs, repo
 from dashboard.console.inbox.policy import CHANNELS, Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -98,9 +98,10 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
         query = query.where(E.id < before)
     async with get_session() as db:
         page = (await db.execute(query)).all()
+        denied = await history_scope.excluded(db, [p[0] for p in page[:50]]) if historical and page else set()
     items = []
     if page:
-        inputs = {row["id"]: row for row in await repo.events(ids=[p[0] for p in page])}
+        inputs = {row["id"]: row for row in await repo.events(ids=[p[0] for p in page[:50] if p[0] not in denied])}
         chats = await repo.work_chats()
         linked = await repo.existing(list(inputs))
         for ident, job, receipt in page[:50]:
@@ -144,6 +145,8 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
         job = await st.find(jobs.INPUT, key) or {}
         async with st._use() as db:
             protected = await db.scalar(select(_protected(key)))
+            if tail and await history_scope.excluded(db, [event_id], lock=True):
+                raise HTTPException(409, "Проект исключён из автоматического разбора истории")
         if (protected or await _has_card(event_id) or await st.find("inbox_clarification", key)
                 or (tail and (not cutoff or row["received_at"] >= datetime.fromisoformat(cutoff)
                               or job.get("tail") or job.get("manual_review")))):

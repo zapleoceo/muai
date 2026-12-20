@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -223,6 +224,8 @@ async def chat_async_via_broker(
     model: str | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    resume_only: bool = False,
+    on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
     free_only: bool = False,
     interactive: bool = False,
     queue: str | None = None,
@@ -237,8 +240,12 @@ async def chat_async_via_broker(
     занятый free-пул дольше интерактивных.
     `resume_job_id` — джоба, оставшаяся у брокера после прошлого
     BrokerJobPending: опросить её, а не отправлять payload заново.
+    resume_only — только опрос указанного ID, без замены при ошибке или потере.
+    on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
+    if resume_only and resume_job_id is None:
+        raise ValueError("A resume-only poll needs a broker job")
     if require_queue and (not queue or model):
         raise ValueError("A required broker queue needs its name and cannot pin a model")
     payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
@@ -265,7 +272,9 @@ async def chat_async_via_broker(
                                    workflow=workflow, event_id=event_id,
                                    capability=capability)
         except (BrokerJobGone, BrokerJobErrored) as e:
-            log.info("job %s not resumable (%s) — resubmitting", resume_job_id, e)
+            if resume_only:
+                raise
+            log.info("job %s not resumable (%s) — resubmitting", resume_job_id, type(e).__name__)
 
     if not agent:
         raise ValueError("A named Vera agent is required")
@@ -274,6 +283,8 @@ async def chat_async_via_broker(
         job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
     else:
         job = await _submit_job(c, capability, queue if not model else None, payload)
+    if on_submitted is not None:
+        await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            workflow=workflow, event_id=event_id, capability=capability)
