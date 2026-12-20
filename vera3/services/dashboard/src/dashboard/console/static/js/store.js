@@ -121,6 +121,14 @@ function wake(r) {
 }
 
 export const store = {
+  promptProposals(force = false) {
+    if (force) reads.delete("prompt-proposals");
+    return read("prompt-proposals", api.promptProposals, 60000);
+  },
+  async decidePrompt(id, decision) {
+    try { return await api.decidePrompt(id, decision); }
+    finally { reads.delete("prompt-proposals"); }
+  },
   /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?} */
   define(key, spec) {
     resources.set(key, {
@@ -234,12 +242,12 @@ export async function snapshot({ archive = false } = {}) {
 const FRESH_MS = 5000;
 const reads = new Map();
 
-function read(key, load) {
+function read(key, load, fresh = FRESH_MS) {
   const current = reads.get(key);
   if (current && Date.now() < current.until) return current.promise;
   const entry = { until: Infinity };
   entry.promise = load().then((data) => {
-    entry.until = Date.now() + FRESH_MS;
+    entry.until = Date.now() + fresh;
     return data;
   }, (error) => {
     if (reads.get(key) === entry) reads.delete(key);

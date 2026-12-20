@@ -50,6 +50,7 @@ function lazy(load, key, css) {
 
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
+const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
@@ -88,6 +89,7 @@ export const APPS = {
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
       ["projects", "Проекты", "zones", projectsView],
+      ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
       ["events", "Журнал правил", "jobs", guardLogView],
