@@ -530,9 +530,12 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inbox_store", ["kv", "tables"])
-async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store):
-    from server_dispatcher.decide import Decision
-    from server_dispatcher.live import _route
+async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
+    from server_dispatcher.context_client import ContextResult
+    from server_dispatcher.decide import Decision, Ports
+    from server_dispatcher.live import _route, run_live
+    from server_dispatcher.owner_rules import OwnerRules
+    from server_dispatcher.queue_client import QueueResult
     from vera_shared.inbox import attempts
     from vera_shared.inbox import repo as inbox_repo
 
@@ -616,6 +619,60 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         assert not await st.find(repo.RECEIPT, str(legacy))
         cfg = await st.find("inbox", "config")
         assert [row["id"] for row in await worker._candidates(cfg, set())] == [legacy]
+
+        concurrent = [(await _event(name))[0]["event_id"] for name in ("slow-live", "fast-live")]
+        slow, fast = [await inbox_repo.get("event", str(key)) for key in concurrent]
+        assert slow and fast
+        slow_started, fast_started = asyncio.Event(), asyncio.Event()
+        calls, fences = [], {}
+
+        class Context:
+            async def event(self, event_id, budget_ms):
+                return ContextResult({"thread": [{"text": "synthetic concurrent task"}]}, "ok")
+
+        class Queue:
+            queue = "agent.office"
+
+            async def readiness_error(self):
+                return None
+
+            async def ask(self, messages, deadline_s, idem_key):
+                if idem_key == f"d1-live-{slow.id}":
+                    slow_started.set()
+                    await fast_started.wait()
+                else:
+                    assert idem_key == f"d1-live-{fast.id}"
+                    await slow_started.wait()
+                    fast_started.set()
+                calls.append(idem_key)
+                return QueueResult("ok", 1, text=json.dumps({"reaction": "assign"}),
+                                   route={"queue": self.queue, "version": 1})
+
+        real_reserve = jobs.reserve
+
+        async def reserve(kind):
+            picked = await real_reserve(kind)
+            if picked:
+                fences[picked["id"]] = picked["fence"]
+            return picked
+
+        async def rules():
+            return OwnerRules(text="", version="test", origin="test")
+
+        monkeypatch.setattr(jobs, "reserve", reserve)
+        stop = asyncio.Event()
+        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, tmp_path / "d1-pulse"))
+        try:
+            async with asyncio.timeout(6):
+                for key in concurrent:
+                    while (await st.find(repo.RECEIPT, str(key))) is None:
+                        await asyncio.sleep(0.02)
+        finally:
+            stop.set()
+            await asyncio.wait_for(runner, 3)
+        assert calls == [f"d1-live-{fast.id}", f"d1-live-{slow.id}"]
+        assert len(fences) == 2 and len(set(fences.values())) == 2
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 3
     finally:
         await conn.close()
         await close_engine()

@@ -15,6 +15,7 @@ from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.decide import Decision, Ports, decide
+from server_dispatcher.shadow import PARALLEL
 from server_dispatcher.trace import SLA_MS
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,35 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
     })
 
 
+async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
+    fault: str | None = None
+
+    async def agent(row: Row, budget: float) -> Row:
+        nonlocal fault
+        try:
+            async with asyncio.timeout(budget):
+                item = await repo.get("event", str(row["id"]))
+                if item is None:
+                    raise LookupError("inbox_item_missing")
+                decision = await decide(item, ports, idem_prefix="d1-live", live=True)
+        except Exception as exc:
+            fault = type(exc).__name__
+            raise
+        if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
+            fault = "queue_absent"
+        return _route(decision)
+
+    try:
+        async with asyncio.timeout(TARGET_S + 1):
+            receipt = await _process(ticket, agent)
+    except Exception as exc:
+        log.warning("live pass failed: %s", type(exc).__name__)
+        with suppress(Exception):
+            await jobs.retry(jobs.INPUT, ticket, exc)
+        return None, utc_naive_now(), type(exc).__name__
+    return receipt, utc_naive_now(), fault
+
+
 async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     last_pulse: datetime | None = None
     last_result: datetime | None = None
@@ -90,62 +120,64 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     previous_fault: str | None = None
     checked_at: datetime | None = None
     route_fault: str | None = None
-    while not stop.is_set():
-        ticket: Row | None = None
-        fault: str | None = None
-
-        async def agent(row: Row, budget: float) -> Row:
-            nonlocal fault
+    waiting_stop = asyncio.create_task(stop.wait())
+    processing: set[asyncio.Task] = set()
+    try:
+        while True:
+            fault: str | None = None
+            finished = {job for job in processing if job.done()}
+            processing.difference_update(finished)
+            for job in finished:
+                receipt, completed_at, failure = job.result()
+                if failure:
+                    fault, checked_at = failure, None
+                elif receipt and (last_result is None or completed_at >= last_result):
+                    last_result, last_item_id = completed_at, receipt.item_id
+                    room_status = receipt.room_status or room_status
+                    last_pulse = None
+            if stop.is_set():
+                break
             try:
-                async with asyncio.timeout(budget):
-                    item = await repo.get("event", str(row["id"]))
-                    if item is None:
-                        raise LookupError("inbox_item_missing")
-                    decision = await decide(item, ports, idem_prefix="d1-live", live=True)
-            except Exception as exc:
-                fault = type(exc).__name__
-                raise
-            if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
-                fault = "queue_absent"
-            return _route(decision)
-
-        try:
-            cfg = await studio.find("inbox", "config")
-            if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch"):
-                fault = "queue_disabled"
-            else:
-                if checked_at is None or utc_naive_now() - checked_at >= PULSE_INTERVAL:
+                cfg = await studio.find("inbox", "config")
+                if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch"):
+                    route_fault, checked_at = "queue_disabled", None
+                elif fault is None and (checked_at is None or utc_naive_now() - checked_at >= PULSE_INTERVAL):
                     route_fault = await ports.queue.readiness_error()
                     checked_at = utc_naive_now()
-                fault = route_fault
-                if fault is None:
-                    ticket = await jobs.reserve(jobs.INPUT)
-                    if ticket:
-                        # The route is ready and the service has acquired a current job lease.
-                        await _pulse(ports, last_result, last_item_id, room_status, None)
-                        last_pulse, previous_fault = utc_naive_now(), None
-                        await asyncio.to_thread(heartbeat.touch)
-                        async with asyncio.timeout(TARGET_S + 1):
-                            receipt = await _process(ticket, agent)
-                        if fault:
-                            checked_at = None
-                        elif receipt is not None:
-                            last_result = utc_naive_now()
-                            last_item_id = receipt.item_id
-                            room_status = receipt.room_status or room_status
-                            last_pulse = None  # publish the actual committed result
-            now = utc_naive_now()
-            if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
-                await _pulse(ports, last_result, last_item_id, room_status, fault)
-                last_pulse, previous_fault = now, fault
+
+                if route_fault:
+                    for job in processing:
+                        job.cancel()
+                    await asyncio.gather(*processing, return_exceptions=True)
+                    processing.clear()
+                fault = fault or route_fault
                 if not fault:
-                    await asyncio.to_thread(heartbeat.touch)
-        except Exception as exc:
-            log.warning("live pass failed: %s", type(exc).__name__)
-            with suppress(Exception):
-                if ticket:
-                    await jobs.retry(jobs.INPUT, ticket, exc)
-                await _pulse(ports, last_result, last_item_id, room_status, type(exc).__name__)
-            last_pulse, previous_fault = None, type(exc).__name__
-        with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), POLL_S)
+                    for _ in range(PARALLEL - len(processing)):
+                        if stop.is_set():
+                            break
+                        ticket = await jobs.reserve(jobs.INPUT)
+                        if not ticket:
+                            break
+                        processing.add(asyncio.create_task(_handle(ports, ticket)))
+
+                now = utc_naive_now()
+                if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
+                    await _pulse(ports, last_result, last_item_id, room_status, fault)
+                    last_pulse, previous_fault = now, fault
+                    if not fault:
+                        await asyncio.to_thread(heartbeat.touch)
+            except Exception as exc:
+                log.warning("live dispatcher unavailable: %s", type(exc).__name__)
+                with suppress(Exception):
+                    await _pulse(ports, last_result, last_item_id, room_status, type(exc).__name__)
+                last_pulse, checked_at, previous_fault = None, None, type(exc).__name__
+
+            await asyncio.wait({waiting_stop, *processing}, timeout=POLL_S,
+                               return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiting_stop.cancel()
+        for job in processing:
+            job.cancel()
+        await asyncio.gather(waiting_stop, *processing, return_exceptions=True)
+        with suppress(Exception):
+            await _pulse(ports, last_result, last_item_id, room_status, "stopped")

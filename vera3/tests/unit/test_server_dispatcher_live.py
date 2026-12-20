@@ -76,13 +76,17 @@ async def test_live_pulse_keeps_the_specialist_and_expiry_restores_primary(sqlit
 @pytest.mark.asyncio
 async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch, tmp_path):
     stop = asyncio.Event()
-    writes = AsyncMock()
     ticket = {"id": "501", "fence": "test"}
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
-    monkeypatch.setattr(live.studio, "put", writes)
     monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
-    monkeypatch.setattr(live.jobs, "reserve", AsyncMock(return_value=ticket))
+    pending = [ticket]
+    reserve = AsyncMock(side_effect=lambda _: pending.pop() if pending else None)
+    monkeypatch.setattr(live.jobs, "reserve", reserve)
     queue = FakeQueue(ok_result())
+
+    async def put(kind, key, body):
+        if body.get("last_item_id") == 7:
+            stop.set()
 
     async def process(picked, *, agent, target_s):
         assert picked is ticket
@@ -90,41 +94,47 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch
         verdict = await agent({"id": 501}, 6)
         assert verdict["route"] == "reply"
         assert verdict["_dispatcher"]["attempts"][-1]["model"] == "m2"
-        stop.set()
         return rapid.DispatcherReceipt(7, "ready")
 
+    writes = AsyncMock(side_effect=put)
+    monkeypatch.setattr(live.studio, "put", writes)
     monkeypatch.setattr(live.rapid, "process_event", process)
     pulse_file = tmp_path / "pulse"
     await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
-    live.jobs.reserve.assert_awaited_once_with(jobs.INPUT)
+    reserve.assert_awaited_with(jobs.INPUT)
     assert queue.calls[0][2] == "d1-live-7"
-    payload = writes.await_args.args[2]
+    payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
     assert payload["mode"] == "live" and payload["queue"] == "agent.office"
     assert payload["last_item_id"] == 7 and payload["last_result_at"] and payload["room_status"] == "ready"
     assert live_dispatcher.is_fresh(payload, live.utc_naive_now())
     assert pulse_file.exists()
+    assert writes.await_args.args[2]["error"] == "stopped"
 
 
 @pytest.mark.asyncio
 async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(monkeypatch, tmp_path):
     stop = asyncio.Event()
-    writes = AsyncMock()
     retry = AsyncMock()
     ticket = {"id": "501", "fence": "test"}
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
-    monkeypatch.setattr(live.studio, "put", writes)
-    monkeypatch.setattr(live.jobs, "reserve", AsyncMock(return_value=ticket))
+    pending = [ticket]
+    monkeypatch.setattr(live.jobs, "reserve", AsyncMock(side_effect=lambda _: pending.pop() if pending else None))
     monkeypatch.setattr(live.jobs, "retry", retry)
 
     async def broken(*args, **kwargs):
-        stop.set()
         raise OSError("test-only details")
 
+    async def put(kind, key, body):
+        if body["error"] == "OSError":
+            stop.set()
+
+    writes = AsyncMock(side_effect=put)
+    monkeypatch.setattr(live.studio, "put", writes)
     monkeypatch.setattr(live.rapid, "process_event", broken)
     pulse_file = tmp_path / "pulse"
     await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, pulse_file)
     assert retry.await_args.args[:2] == (jobs.INPUT, ticket)
-    payload = writes.await_args.args[2]
+    payload = next(call.args[2] for call in writes.await_args_list if call.args[2]["error"] == "OSError")
     assert payload["status"] == "error" and payload["error"] == "OSError"
     assert not live_dispatcher.is_fresh(payload, live.utc_naive_now())
 
@@ -139,6 +149,8 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(monkeypatch, tm
     monkeypatch.setattr(live.jobs, "reserve", reserve)
 
     async def put(kind, key, body):
+        if body["error"] == "stopped":
+            return
         assert body["status"] == "error" and body["error"] == "subscription_project_not_allowed"
         stop.set()
 
@@ -253,3 +265,32 @@ async def test_a_lost_lease_interrupts_an_inflight_decision(monkeypatch):
     with pytest.raises(live.LiveLeaseLost):
         await live._process(ticket, AsyncMock())
     assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_pulse(monkeypatch, tmp_path):
+    stop, second_done = asyncio.Event(), asyncio.Event()
+    pending = [{"id": "501", "fence": "first"}, {"id": "502", "fence": "second"}]
+    order = []
+    monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
+    monkeypatch.setattr(live.jobs, "reserve", AsyncMock(side_effect=lambda _: pending.pop(0) if pending else None))
+
+    async def process(ticket, **kwargs):
+        if ticket["id"] == "501":
+            await second_done.wait()
+        order.append((ticket["id"], ticket["fence"]))
+        if ticket["id"] == "502":
+            second_done.set()
+        return rapid.DispatcherReceipt(int(ticket["id"]), "ready")
+
+    async def put(kind, key, body):
+        if len(order) == 2:
+            stop.set()
+
+    writes = AsyncMock(side_effect=put)
+    monkeypatch.setattr(live.studio, "put", writes)
+    monkeypatch.setattr(live.rapid, "process_event", process)
+    async with asyncio.timeout(3):
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
+    assert order == [("502", "second"), ("501", "first")]
+    assert not live_dispatcher.is_fresh(writes.await_args.args[2], live.utc_naive_now())

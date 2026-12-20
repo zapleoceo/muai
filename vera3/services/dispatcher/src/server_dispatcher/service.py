@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 from datetime import timedelta
 from pathlib import Path
 
@@ -92,7 +93,14 @@ async def main() -> None:
             if mode == "live":
                 from server_dispatcher.live import run_live
 
-                await run_live(ports, stop, HEARTBEAT)
+                loop = asyncio.get_running_loop()
+                with contextlib.suppress(NotImplementedError):
+                    loop.add_signal_handler(signal.SIGTERM, stop.set)
+                try:
+                    await run_live(ports, stop, HEARTBEAT)
+                finally:
+                    with contextlib.suppress(NotImplementedError):
+                        loop.remove_signal_handler(signal.SIGTERM)
             else:
                 log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
                 await run_shadow(ports, stop)
