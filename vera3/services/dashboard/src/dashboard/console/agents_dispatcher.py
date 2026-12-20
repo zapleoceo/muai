@@ -1,13 +1,19 @@
 """Карточка Сервер-диспетчера на уже существующих данных: inbox_items и inbox_attempts (только чтение)."""
 from __future__ import annotations
 
+import os
+import re
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import DateTime, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
 
 from dashboard.console.agents_contracts import AgentError, DispatcherCard
 from dashboard.console.sla import TARGET_S, percentile
@@ -15,6 +21,7 @@ from dashboard.console.sla import TARGET_S, percentile
 WINDOW_H = 24
 ERRORS = 5
 OK_OUTCOMES = ("ok", "success")
+LEGACY_PULSE_SECONDS = 90
 
 
 def _reason(failed: dict[int, str | None], item_id: int, decided: bool) -> str:
@@ -24,7 +31,88 @@ def _reason(failed: dict[int, str | None], item_id: int, decided: bool) -> str:
     return "slow" if decided else "undecided"
 
 
+def _at(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def _label(value: object, size: int) -> str | None:
+    return value[:size] if isinstance(value, str) and value.strip() else None
+
+
+def _fault(value: object) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value) else None
+
+
+async def _live_state(s: AsyncSession) -> dict[str, Any]:
+    try:
+        from vera_shared.inbox.live_dispatcher import read_state
+    except ModuleNotFoundError as error:
+        if error.name != "vera_shared.inbox.live_dispatcher":
+            raise
+        return {}
+    return await read_state(s)
+
+
+async def _shadow_at(s: AsyncSession) -> datetime | None:
+    """Миграция 105 может ещё отсутствовать; отчёт о тени не является пульсом."""
+    try:
+        async with s.begin_nested():
+            return await s.scalar(text("SELECT max(decided_at) AS last_at FROM dispatcher_shadow")
+                                  .columns(last_at=DateTime()))
+    except SQLAlchemyError:
+        return None
+
+
+async def _runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
+    state = await _live_state(s)
+    configured = os.getenv("DISPATCHER_MODE", "").strip().lower()
+    requested = configured if configured in ("off", "shadow", "live") else None
+    shadow_at = await _shadow_at(s) if requested == "shadow" else None
+    legacy_row = await s.get(ConsoleStudioItemRow, ("inbox", "config"))
+    legacy = legacy_row.body if legacy_row and isinstance(legacy_row.body, dict) else {}
+    legacy_at = _at(legacy.get("checked"))
+    legacy_enabled = (legacy.get("enabled") is True
+                      and os.getenv("INBOX_LEGACY_TICK", "on").strip().lower() not in ("off", "0", "false", "no"))
+    legacy_alive = (legacy_enabled and legacy_at is not None and not legacy.get("error")
+                    and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
+    active = state.get("active") is True
+    checked = _at(state.get("checked_at"))
+    result: dict[str, Any] = {"requested_mode": requested, "shadow_at": shadow_at}
+    if active or (requested == "live" and not legacy_alive):
+        target = state.get("target_s")
+        result.update({
+            "name": SERVER_DISPATCHER, "host": _label(state.get("host"), 120), "mode": "live",
+            "alive": active if checked else None, "pulse_at": checked,
+            "pulse_source": "dispatcher_runtime" if checked else "none",
+            "queue_name": _label(state.get("queue"), 64), "last_result_at": _at(state.get("last_result_at")),
+            "room_status": "ready" if active and state.get("room_status") == "ready" else None,
+            "runtime_error": _fault(state.get("error")),
+            "item_id": state.get("last_item_id"),
+            "target_s": int(target) if type(target) in (int, float) and 1 <= target <= 3600 else TARGET_S,
+        })
+    elif legacy_enabled:
+        result.update({
+            "name": LEGACY_DISPATCHER, "host": "Vera 3 / vera3-dashboard", "mode": "legacy",
+            "alive": legacy_alive if legacy_at else None, "pulse_at": legacy_at,
+            "pulse_source": "inbox_worker" if legacy_at else "none",
+            "runtime_error": _fault(legacy.get("error")),
+        })
+    elif requested in ("shadow", "off"):
+        result.update({"mode": requested, "name": SERVER_DISPATCHER if requested == "shadow" else None})
+    return result
+
+
 async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
+    runtime = await _runtime(s, now)
+    target = runtime.pop("target_s", TARGET_S)
+    latest_item = runtime.pop("item_id", None)
+    latest_item = latest_item if type(latest_item) is int and latest_item > 0 else None
     since = now - timedelta(hours=WINDOW_H)
     queue = await s.scalar(select(func.count()).select_from(Item)
                            .where(Item.status.in_(("new", "deciding")))) or 0
@@ -42,27 +130,36 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
     for item_id, received, decided in items:
         if received is None:
             continue
-        late = (now - received).total_seconds() > TARGET_S
+        late = (now - received).total_seconds() > target
         if decided is None and not late:
             continue
         due += 1
         wait = max((decided - received).total_seconds(), 0.0) if decided else None
         if wait is not None:
             waits.append(wait)
-        if wait is None or wait > TARGET_S:
+        if wait is None or wait > target:
             misses[_reason(failed, item_id, decided is not None)] += 1
     waits.sort()
-    within = sum(1 for w in waits if w <= TARGET_S)
-    last_ok = (await s.execute(select(Attempt.model, Attempt.at).where(Attempt.outcome.in_(OK_OUTCOMES))
-                               .order_by(Attempt.at.desc()).limit(1))).first()
-    pulse = await s.scalar(select(func.max(Attempt.at)))
+    within = sum(1 for w in waits if w <= target)
+    attempts = select(Attempt.model, Attempt.at, Attempt.queue).where(Attempt.outcome.in_(OK_OUTCOMES))
+    if runtime.get("mode") == "live":
+        attempts = attempts.where(Attempt.item_id == latest_item, Attempt.queue == runtime.get("queue_name"))
+    elif runtime.get("mode") == "legacy":
+        attempts = attempts.join(Item, Item.id == Attempt.item_id).where(
+            Attempt.at >= since, Item.decided_by == LEGACY_DISPATCHER)
+    last_ok = (await s.execute(attempts.order_by(Attempt.at.desc(), Attempt.n.desc()).limit(1))).first()
+    if not runtime.get("pulse_at") and not runtime.get("mode"):
+        pulse = await s.scalar(select(func.max(Attempt.at)))
+        runtime.update(pulse_at=pulse, pulse_source="inbox_attempts" if pulse else "none")
+    if last_ok and runtime.get("mode") == "legacy":
+        runtime["queue_name"] = last_ok.queue
     errors = [AgentError(item_id=r.item_id, at=r.at, queue=r.queue, provider=r.provider, model=r.model,
                          error_kind=r.error_kind)
               for r in (await s.execute(select(Attempt).where(Attempt.outcome.notin_(OK_OUTCOMES))
                                         .order_by(Attempt.at.desc()).limit(ERRORS))).scalars()]
     return DispatcherCard(
-        alive=None, pulse_at=pulse, pulse_source="inbox_attempts" if pulse else "none",
-        model=last_ok[0] if last_ok else None, queue=queue, window_h=WINDOW_H, total=due,
+        **runtime, model=last_ok.model if last_ok else None, model_at=last_ok.at if last_ok else None,
+        queue=queue, window_h=WINDOW_H, total=due,
         within=within, share_pct=round(100 * within / due, 1) if due else None,
-        p50_s=percentile(waits, 50), p90_s=percentile(waits, 90), target_s=TARGET_S,
+        p50_s=percentile(waits, 50), p90_s=percentile(waits, 90), target_s=target,
         misses=dict(misses), errors=errors)

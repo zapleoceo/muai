@@ -17,7 +17,17 @@ class AgentError(BaseModel):
 
 
 class DispatcherCard(BaseModel):
-    """`alive` — None, пока нет пульса (таблицы dispatcher_state ещё нет): это «нет данных», а не «не жив»."""
+    """Паспорт действующего диспетчера, данные очереди и история последнего решения."""
+    name: str | None = None
+    mode: str = "unknown"
+    requested_mode: str | None = None
+    host: str | None = None
+    room_status: str | None = None
+    runtime_error: str | None = None
+    shadow_at: datetime | None = None
+    last_result_at: datetime | None = None
+    queue_name: str | None = None
+    model_at: datetime | None = None
     alive: bool | None = None
     pulse_at: datetime | None = None
     pulse_source: str = "none"

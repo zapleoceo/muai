@@ -57,7 +57,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["department", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "settings", "events", "agents-live", "sites"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "settings", "events", "sites"]
 
 
 @pytest_asyncio.fixture
