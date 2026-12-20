@@ -95,9 +95,17 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         ack = {"version": rule["version"], "sha256": rule["sha256"], "instance": handle}
         assert not (await tool(b, "room_rules_ack", **{**ack, "version": -1}))["ok"]
         assert (await tool(a, "room_rules_ack", **ack))["stale"]
-        # G1: a registered executor works before room_rules_ack.
+        for method in ("room_tasks", "room_task_inventory", "room_task_changes", "room_history"):
+            for params, required in [({}, "room_executor_register"), ({"instance": handle}, "room_rules_ack")]:
+                blocked = await tool(b, method, **params)
+                assert blocked["required"] == required and blocked["ok"] is False
+                assert not {"messages", "tasks", "my_tasks", "events"}.intersection(blocked)
+        sender = (await tool(a, "room_executor_register", model="fixture-3", session="trial"))["instance"]
+        assert (await tool(a, "room_rules_ack", **{**ack, "instance": sender}))["ok"]
         early = await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle)
-        assert early["ok"]
+        assert not early["ok"] and early["required"] == "room_rules_ack"
+        assert (await tool(b, "room_rules_ack", **ack))["ok"]
+        assert (await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle))["ok"]
         assert (
             await tool(b, "room_post", body="test", status="request",
                        task_id="fixture-unregistered", instance=handle)
@@ -111,12 +119,12 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         with monkeypatch.context() as changed:
             changed.setattr("vera_mcp.office_rules.VERSION", rule["version"] + 1)
             assert (await tool(b, "room_inbox", instance=handle))["rules_outdated"]
-            assert (await tool(b, "room_task_next", instance=handle))["ok"]
+            assert (await tool(b, "room_task_next", instance=handle))["required"] == "room_rules_ack"
         msg = (
             await tool(
                 a,
                 "room_post",
-                message_id="fixture-msg",
+                instance=sender, message_id="fixture-msg",
                 body="synthetic",
                 status="info",
             )
@@ -128,21 +136,24 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             (b, "other", False),
             (a, "shared", False),
         ]:
-            q = await tool(actor, "room_inbox", consumer=key)
+            q = await tool(actor, "room_inbox", consumer=key, instance=sender if actor == a else handle)
             assert (q["cursor"] == msg["id"]) == seen
         claim = await tool(
-            a, "room_task_claim", task_id="fixture-task", session="trial"
+            a, "room_task_claim", task_id="fixture-task", session="trial", instance=sender
         )
         assert claim["ok"]
         hand = await tool(
             a,
-            "room_task_handoff",
+            "room_task_handoff", instance=sender,
             task_id="fixture-task",
             fencing_token=claim["task"]["fencing_token"],
             to=b,
         )
         assert hand["ok"]
-        # G1: the registered but not yet acknowledged instance accepts the handoff.
+        blocked = await tool(b, "room_task_handoff_accept", task_id="fixture-task", session="receiver",
+                             instance=two["instance"])
+        assert not blocked["ok"] and blocked["required"] == "room_rules_ack"
+        assert (await tool(b, "room_rules_ack", **{**ack, "instance": two["instance"]}))["ok"]
         new = await tool(
             b,
             "room_task_handoff_accept",
