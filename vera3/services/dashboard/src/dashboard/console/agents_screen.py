@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
@@ -65,15 +65,21 @@ def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
 
 
 def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
-             now: datetime) -> AgentSession:
-    stale = reported_at is None or (now - reported_at).total_seconds() > STALE_AFTER_S
+             now: datetime, leases: set[str] | None = None) -> AgentSession:
+    stale = reported_at is None or not 0 <= (now - reported_at).total_seconds() <= STALE_AFTER_S
     # устаревший самоотчёт: «в работе» из него не считаем, иначе сессия вечно «занята»
     cards, subagents = (0, 0) if stale else _count(work)
+    if leases:
+        reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
+            if not stale and isinstance(work, list) else set()
+        cards += len(leases - reported)
+    alive = pm_presence.connected(r.status, r.last_seen_at, now)
+    status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
     missing = missing_passport(r, reported_at is not None)
     return AgentSession(
         reference=r.reference, label=r.label, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
-        status=r.status, alive=pm_presence.connected(r.status, r.last_seen_at, now),
+        status=status, alive=alive,
         reported_at=reported_at,
         stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
         passport_missing=missing)
@@ -110,10 +116,13 @@ GroupId = tuple[str, str, str] | None
 def _group_key(r: RegisteredExecutor) -> tuple[GroupId, str | None, str | None]:
     """Группа — пара (провайдер, ярлык), а не склеенная строка: «a:b»+«c» и «a»+«b:c» не сливаются."""
     p = r.passport
-    if p.account_label:
-        provider = p.account_provider or "unknown"
-        return ("provider", provider, p.account_label), p.account_label, p.account_provider
-    return (("office", "", r.account), r.account, None) if r.account else (None, None, None)
+    if p.account_label and p.account_provider:
+        provider = p.account_provider.casefold()
+        return ("provider", provider, p.account_label), p.account_label, provider
+    # Office principals are shared across independent subscriptions.
+    if p.account_label or p.limits or p.plan or p.account_provider:
+        return ("session", "", r.reference), p.account_label, p.account_provider
+    return None, None, None
 
 
 def _public_key(group: GroupId) -> str | None:
@@ -122,11 +131,12 @@ def _public_key(group: GroupId) -> str | None:
         return None
     kind, provider, label = group
     quoted = [quote(x, safe="@.+-_") for x in (provider, label)]
-    return f"provider:{quoted[0]}:{quoted[1]}" if kind == "provider" else label
+    return f"provider:{quoted[0]}:{quoted[1]}" if kind == "provider" else f"session:{label}"
 
 
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
-                 reported: dict[str, datetime], now: datetime) -> list[AccountGroup]:
+                 reported: dict[str, datetime], now: datetime,
+                 leases: dict[str, set[str]] | None = None) -> list[AccountGroup]:
     grouped: dict[GroupId, list[RegisteredExecutor]] = {}
     heads: dict[GroupId, tuple[str | None, str | None]] = {}
     for r in rows:
@@ -135,7 +145,7 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
         heads.setdefault(key, (label, provider))
     groups = []
     for key, members in grouped.items():
-        sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now)
+        sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now, (leases or {}).get(r.reference))
                            for r in members), key=lambda x: (not x.alive, x.label))
         sources = {r.passport.limits_source for r in members if r.passport.limits_source}
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
@@ -183,6 +193,23 @@ async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, date
     return work, reported
 
 
+async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, set[str]]:
+    """Only a live lease bound to this authenticated instance or its explicit Room session."""
+    task = RoomTaskRow
+    binding = or_(
+        and_(task.holder_instance == Instance.instance_id, task.holder_epoch == Instance.epoch),
+        and_(task.holder_instance.is_(None), task.holder_session.is_not(None),
+             task.holder_session == Instance.client_info["session"].as_string(),
+             Instance.created_at <= task.updated_at))
+    query = select(Instance.instance_id, Instance.epoch, task.task_id).join(
+        task, and_(task.lease_holder == Instance.principal, binding)).where(
+            task.room == office_room(), task.status.in_(("in_progress", "blocked")), task.lease_until > now)
+    leases: dict[str, set[str]] = {}
+    for ident, epoch, key in await s.execute(query):
+        leases.setdefault(registration_reference(ident, epoch), set()).add(key)
+    return leases
+
+
 async def _unassigned(s: AsyncSession, now: datetime) -> int:
     return await s.scalar(select(func.count()).select_from(RoomTaskRow).where(
         RoomTaskRow.room == office_room(), RoomTaskRow.status == "open",
@@ -222,9 +249,10 @@ async def agents_screen() -> AgentsScreen:
     async with get_session() as s:
         rows = await registrations(s, now)
         work, reported = await _self_reports(s)
+        leases = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
-    groups = build_groups(rows, work, reported, now)
+    groups = build_groups(rows, work, reported, now, leases)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),

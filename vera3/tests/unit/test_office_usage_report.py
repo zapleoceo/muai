@@ -114,3 +114,7 @@ def test_unhashable_label_skipped_neighbour_kept():
         {"label": "5-hour limit", "percentUsed": 3, "resetsAt": ["x"]}]}}
     body = our.build_report(usage, **KW)
     assert [(w["window"], w["percent_used"], w["resets_at"]) for w in body["limits"]] == [("5h", 3, None)]
+
+
+def test_unknown_subscription():
+    assert our.build_report(USAGE, **{**KW, "email": None})["provider_account"] is None

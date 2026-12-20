@@ -50,6 +50,8 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
         if value is not None:
             setattr(row, name, value)
     if profile.account_label is not None:
+        if (row.account_label, row.account_provider) != (profile.account_label, profile.account_provider):
+            row.limits = row.limits_source = row.limits_measured_at = None
         row.account_label, row.account_provider = profile.account_label, profile.account_provider
 
 
