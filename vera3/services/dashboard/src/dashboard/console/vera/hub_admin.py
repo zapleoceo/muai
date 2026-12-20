@@ -7,13 +7,13 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.hub.names import PROJECTS, HubNameError
-from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_agents import (
     create_agent,
     list_agents,
     rotate_agent,
     update_agent,
 )
+from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_upstreams import (
     list_upstreams,
     save_upstream,

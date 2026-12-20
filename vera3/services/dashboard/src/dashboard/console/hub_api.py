@@ -8,14 +8,13 @@ import time
 from typing import Any
 
 import httpx
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from vera_shared.hub.check_request import check_signature
-from vera_shared.hub.repo_upstreams import list_upstreams
-from vera_shared.hub.secrets import HubKeyMissing
 from vera_shared.hub.names import HubNameError
 from vera_shared.hub.repo_categories import save_category
+from vera_shared.hub.repo_upstreams import list_upstreams
+from vera_shared.hub.secrets import HubKeyMissing
 from vera_shared.hub.status import hub_status
 
 from dashboard.console import actions, session

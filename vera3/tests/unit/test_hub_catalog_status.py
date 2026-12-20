@@ -9,8 +9,8 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import live_topics
 from hub_support import HUB_KEY, SECRET, FakeUpstream, router, row
-from vera_hub.upstreams import Registry
 from vera_hub.app import STATUS_PATH, build_app
+from vera_hub.upstreams import Registry
 from vera_shared.db.models_hub import HubCategoryRow
 from vera_shared.hub.check_request import check_signature
 from vera_shared.hub.names import HubNameError
