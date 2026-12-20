@@ -66,8 +66,7 @@ STUDIO = {
                   "kind": "int", "default": "10"}],
 }
 STUDIO_SECTIONS = {
-    "broker": ["usage", "models", "assignment", "jobs", "pool", "broker-requests",
-               "broker-subscriptions", "broker-holds", "broker-audit", "broker-settings"],
+    "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["department", "agents-live", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
 }
@@ -1383,12 +1382,6 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
               {"name": "Whisper", "id": "local/whisper", "owned_by": "local", "billing_type": "local",
                "capabilities": ["transcription"]}]
     monkeypatch.setitem(STUDIO, "models", models)
-    job = {"agent": "atlas", "version": 2, "job_id": 45, "status": "done", "model": "Atlas",
-           "created_at": "2026-12-07T08:15:00Z", "started_at": "2026-12-07T08:15:02Z",
-           "completed_at": "2026-12-07T08:15:08Z", "retry_count": 1}
-    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [job, {**job, "job_id": 44, "status": "error"},
-                                                {**job, "job_id": 43, "status": "done"}], "next_cursor": "abc_2"})
-    monkeypatch.setitem(STUDIO, "jobs/45", {**job, "tokens_in": 145, "tokens_out": 31, "latency_ms": 6000})
     page, errors = await open_console(chromium, served, width, "#broker")
     page.set_default_timeout(6000)
     app = window(page, "broker")
@@ -1420,34 +1413,20 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     await content.get_by_text("Сбросить").click()
     await content.get_by_text("Orion", exact=True).wait_for()
     await shot(page, f"{width}-broker-models")
-    await content.get_by_text("Провайдеры", exact=True).click()
-    await content.get_by_role("button", name="cloud API").click()
-    assert await content.get_by_label("Провайдер", exact=True).input_value() == "cloud"
+    await app.locator("[data-tab=pool][aria-pressed=false]").wait_for()
+    await app.locator("[data-tab=models][aria-pressed=true]").wait_for()
+    await content.get_by_label("Провайдер", exact=True).select_option("cloud")
+    assert await content.locator(".record").count() == 1
     await content.get_by_text("Сбросить").click()
     await content.get_by_label("Возможность").select_option("vision")
     assert await content.locator(".record").count() == 1
     await content.get_by_text("Orion", exact=True).click()
     await panel.get_by_text("Копировать ID").wait_for()
     await panel.get_by_label("Закрыть карточку").click()
-    await app.locator("[data-section=jobs]").click()
-    await content.get_by_text("№45 · atlas").wait_for()
-    await shot(page, f"{width}-broker-jobs")
-    await content.get_by_text("№45 · atlas").click()
-    await panel.get_by_text("145 / 31").wait_for()
-    await panel.get_by_text("Ожидание", exact=True).wait_for()
-    await panel.get_by_label("Закрыть карточку").click()
-    async with page.expect_request("**/jobs?cursor=abc_2"):
-        await content.get_by_text("Дальше").click()
-    await content.get_by_text("Страница 2").wait_for()
-    async with page.expect_request("**/jobs?status=error"):
-        await content.get_by_label("Статус запуска").select_option("error")
-    await content.get_by_text("Страница 1").wait_for()
     await app.locator("[data-section=pool]").click()
-    await content.get_by_text("23 из 24 ключей работают").wait_for()
+    await content.get_by_text("23 из 24 работают", exact=True).wait_for()
     await content.get_by_role("button", name="Gemini fixture", exact=False).wait_for()
     await shot(page, f"{width}-broker-pool")
-    await app.locator("[data-section=broker-settings]").click()
-    assert await content.get_by_role("link", name="Статус Брокера").get_attribute("href") == "https://aib.zapleo.com/v1/health"
     assert not await content.locator("iframe, a[href*='/dashboard']").count()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     assert not errors
@@ -1943,7 +1922,6 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_empty_broker_sections(served, chromium, monkeypatch, width):
     monkeypatch.setitem(STUDIO, "team", {**STUDIO["team"], "agents": [], "plans": []})
-    monkeypatch.setitem(STUDIO, "jobs", {"jobs": [], "more": False})
     page, errors = await open_console(chromium, served, width, "#assignment")
     writes = []
     page.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
@@ -1959,14 +1937,10 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         await panel.get_by_label("Закрыть карточку").click()
         await content.get_by_role("button", name="Участники", exact=True).click()
         await window(page, "team").get_by_role("heading", name="Участники", exact=True).first.wait_for()
-        await go(page, "broker", "jobs")
-        await content.get_by_text("В Vera Studio ещё нет запусков").wait_for()
-        assert not await content.locator(".br-stats, a[href*='/dashboard']").count()
-        assert "На странице" not in await content.inner_text()
-        assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
-        await shot(page, f"{width}-broker-no-jobs")
-        await content.get_by_role("button", name="Открыть запросы всех проектов").click()
+        await page.evaluate("location.hash = 'jobs'")
         await content.get_by_role("heading", name="Запросы", exact=True).wait_for()
+        await content.get_by_text("Нет запросов по этим фильтрам.").wait_for()
+        assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
         assert not writes and not errors
     finally:
         await page.context.close()
