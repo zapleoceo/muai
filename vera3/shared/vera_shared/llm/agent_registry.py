@@ -24,6 +24,7 @@ ROLE_KIND = "broker_employee_prompt"
 TEMPLATES = {**CORE, **DASHBOARD, **GRAPH, **SEARCH}
 # Stable agent id -> display name, accounting workflow, explicitly selected queue.
 CATALOG = {
+    "nightly-analyst": ("Ночной анализ замечаний", "office.nightly", "agent.office.nightly"),
     "draft": ("Составление и редактирование текста", "office.draft", None),
     "choose-tool": ("Выбор инструмента", "office.tool-choice", None),
     "translate": ("Перевод текста", "office.translate", None),

@@ -53,7 +53,7 @@ _TOOLS = {
     "developer": ("office_executor",),
     "otk": ("otk",),
     "finance": ("finance",),
-    "analyst": ("studio",),
+    "analyst": ("studio", "nightly-analyst"),
 }
 ROLE_BY_TOOL = {tool: role for role, tools in _TOOLS.items() for tool in tools}
 
