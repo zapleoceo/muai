@@ -50,11 +50,11 @@ async def work_chats() -> set[str]:
 
 
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
+                 missing_job_since: datetime | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, specialists_only: bool = False,
-                 detail: bool = False, wa: str | None = None,
-                 missing_job_since: datetime | None = None) -> list[Row]:
+                 detail: bool = False, wa: str | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -65,6 +65,12 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if missing_job_since is not None:
+        # The writer still owns KV even when the dashboard reads the mirror.
+        recorded = select(Item.id).where(
+            Item.kind.in_((JOB, RECEIPT)), Item.id == cast(E.id, String)
+        ).exists()
+        stmt = stmt.where(E.received_at >= missing_job_since, receipt.body.is_(None), ~recorded)
     if wa:
         # Pre-multi-account history belongs to the original slot.
         slot = func.coalesce(E.metadata_["whatsapp_slot"].as_string(), "primary")
@@ -78,12 +84,6 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
     if ident is not None:
         stmt = stmt.where(E.id == ident)
-    if missing_job_since is not None:
-        # The writer still owns KV even when the dashboard reads the mirror.
-        recorded = select(Item.id).where(
-            Item.kind.in_((JOB, RECEIPT)), Item.id == cast(E.id, String)
-        ).exists()
-        stmt = stmt.where(E.received_at >= missing_job_since, receipt.body.is_(None), ~recorded)
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
                               receipt.body["decision"].as_string() == "pending"))
