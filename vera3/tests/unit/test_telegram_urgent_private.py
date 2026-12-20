@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bot_telegram import react_loop, react_notify
+from dashboard.console.inbox.markers import own_service_notice
 from dashboard.console.inbox.policy import visible
 from ingestor_telegram.react_private import private_proof
 from sqlalchemy import select
@@ -225,11 +226,13 @@ async def test_counterparty_urgency_is_one_contextual_answer_to_owners_question(
 
 def test_an_echo_from_vera_does_not_create_another_office_item(monkeypatch):
     monkeypatch.setenv("OWN_BOT_IDS", "200")
-    text = "Author: Vera\n---\nСрочное личное сообщение\nВариант ответа"
+    text = ("Author: Vera\n---\nОтвет на твой вопрос\nОт кого — Тест\n\nСможет в 19:00.\n\n"
+            "Вариант ответа\nСпасибо.\nСобеседнику ничего не отправлено.")
     event = {"source": "telegram", "content": text, "meta": {"sender_id": 200}}
-    assert not visible(event)
-    assert visible({**event, "meta": {"sender_id": 201}})
-    assert visible({**event, "content": "Сообщение другой темы"})
+    assert own_service_notice(event)
+    assert visible(event)
+    assert not own_service_notice({**event, "meta": {"sender_id": 201}})
+    assert not own_service_notice({**event, "content": "Ответ на твой вопрос"})
 
 
 def test_old_question_does_not_classify_unrelated_time_as_an_answer():
