@@ -11,7 +11,6 @@ from vera_shared.room.messages import _lock_room
 from vera_shared.room.owner_task_actions import cancel_locked_by_owner
 from vera_shared.room.tasks import TaskBusy
 
-from dashboard.console import protected
 from dashboard.office_scope_record import SCOPE_PREFIX, _latest_scope_record
 
 _CLOSED = ("done", "cancelled")
@@ -25,7 +24,6 @@ class PendingItem(BaseModel):
     status: str
     source: str
     updated_at: str
-    writable: bool
 
 
 class PendingCancellations(BaseModel):
@@ -73,8 +71,7 @@ async def pending_view() -> PendingCancellations:
     scope_id, pending = await load_pending()
     items = [PendingItem(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                          project=redact_view(r.project) if r.project else None, status=r.status,
-                         source=source, updated_at=r.updated_at.isoformat(),
-                         writable=not protected.is_protected_task(r.project, r.task_id))
+                         source=source, updated_at=r.updated_at.isoformat())
              for r, source in sorted(pending, key=lambda pair: pair[0].task_id)]
     return PendingCancellations(scope_id=scope_id, count=len(items), items=items)
 
@@ -89,8 +86,7 @@ async def apply_pending(revision: str, shown: dict[str, str]) -> ApplyResult:
             raise TaskBusy("scope changed")
         for row in rows:
             source = pending.get((row.room, row.task_id))
-            if (not source or row.status in _CLOSED or row.updated_at.isoformat() != shown[row.task_id]
-                    or protected.is_protected_task(row.project, row.task_id)):
+            if not source or row.status in _CLOSED or row.updated_at.isoformat() != shown[row.task_id]:
                 raise TaskBusy("task changed")
             await cancel_locked_by_owner(s, row, reason=f"Отмена владельца по решению {source}", via="console")
     return ApplyResult(cancelled=len(rows))
