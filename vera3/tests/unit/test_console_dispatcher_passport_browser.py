@@ -165,7 +165,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     try:
         entry = "team" if width == 1280 else "agents-live"
         await page.goto(f"{served}/console/#{entry}")
-        view = page.locator(".win[data-win='team'] [data-view='agents-live']")
+        window = page.locator(".win[data-win='team']")
+        view = window.locator("[data-view='agents-live']")
         card = view.locator(".ag-dispatcher")
         route_map = view.get_by_role("region", name="Маршрут входящих")
         graph = view.get_by_role("region", name="Карта связей")
@@ -213,8 +214,18 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(selected).to_contain_text("model-that-replied")
         await expect(selected).not_to_contain_text("model-from-result")
         await selected.get_by_role("button", name="Настроить диспетчер").click()
-        await expect(view.locator(".ag-rules details[open], .inspector[open] [aria-label='Правила диспетчера']").first
-                     ).to_be_visible()
+        if await view.locator("[data-dispatcher-prompt]").count():
+            prompt = window.locator("dialog.inspector")
+            await expect(prompt.get_by_role("heading", name="Промпт диспетчера")).to_be_visible()
+            await expect(prompt.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
+            await prompt.get_by_role("button", name="Закрыть карточку").click()
+            await expect(prompt).to_be_hidden()
+        else:
+            rules = view.locator(".ag-rules details")
+            await expect(rules).to_have_attribute("open", "")
+            await expect(rules.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
+            await rules.locator("summary").click()
+            await expect(rules).not_to_have_attribute("open", "")
         mapped_acer = graph.get_by_role("button", name="Acer Office", exact=True)
         await mapped_acer.press("Enter")
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
