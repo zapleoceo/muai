@@ -7,6 +7,7 @@ GET agent-usage
 GET agents
 GET agents/activity
 GET agents/prompts
+GET agents/roles
 GET connectors
 GET department
 GET department/documents
@@ -102,6 +103,8 @@ GET vera/people/{entity_id}
 GET vera/people/{entity_id}/events
 GET vera/progress
 POST agents/prompts
+POST agents/roles
+POST agents/assign
 POST connectors/listener/{uid}/disable
 POST connectors/listener/{uid}/rename
 POST connectors/telegram/revoke

@@ -21,7 +21,8 @@ async def _invoke(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, RecursionError):
         raise ToolError("Проверьте размер запроса и уберите секреты.") from None
     try:
-        async with httpx.AsyncClient(timeout=55, trust_env=False, follow_redirects=False) as http:
+        timeout = 125 if payload.get("operation") == "POST agents/assign" else 55
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as http:
             response = await http.post("http://dashboard:8000" + PATH, content=data,
                                        headers={"X-Pult-Signature": signature})
         if response.status_code == 200:

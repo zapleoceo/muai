@@ -146,6 +146,9 @@ def own_service_notice(row: Row) -> bool:
         return False
     # The userbot prefixes a Telegram link preview even for a plain closure_report.
     body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
+    if body.startswith(("⚠️ Вера\n", "✅ Вера · восстановление\n",
+                        "⚠️ Vera 3 monitor%0A", "✅ Vera 3 recovered%0A")):
+        return True
     if _office_question(body):
         return True
     if body.startswith("✅ "):

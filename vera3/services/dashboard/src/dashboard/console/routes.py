@@ -23,6 +23,7 @@ from dashboard.console.contracts import (
     SlaView,
     TaskCard,
 )
+from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
@@ -143,6 +144,9 @@ api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], depen
 @api.get("/agents", response_model=AgentsScreen)
 async def get_agents() -> AgentsScreen:
     return await agents_screen()
+
+
+api.add_api_route("/agents/assign", assign_employee, methods=["POST"], dependencies=agent_prompts.WRITE)
 
 
 @api.get("/agents/activity", response_model=AgentActivityView)

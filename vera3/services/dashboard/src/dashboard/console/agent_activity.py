@@ -13,11 +13,13 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.llm.agent_registry import CATALOG
+from vera_shared.llm.employee_roles import role_for_tool
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.employee_tasks import recent_choices
 
 WINDOW = timedelta(hours=6)
 LIMIT = 35
@@ -51,6 +53,8 @@ class BrokerActivity(BaseModel):
     at: datetime
     agent: str
     success: bool
+    role: str | None = None
+    reason: str | None = None
 
 
 class AgentActivityView(BaseModel):
@@ -160,7 +164,11 @@ async def agent_activity() -> AgentActivityView:
             .order_by(Call.id.desc()).limit(48)
         )
         broker = [
-            BrokerActivity(id=f"call:{key}", at=at.replace(tzinfo=UTC), agent=agent, success=ok)
+            BrokerActivity(id=f"call:{key}", at=at.replace(tzinfo=UTC), agent=agent, success=ok,
+                           role=role_for_tool(agent))
             for key, at, agent, ok in receipts if since <= at <= until and agent in CATALOG
         ][:16]
+    choices = await recent_choices(since.replace(tzinfo=UTC))
+    broker.extend(BrokerActivity(**row) for row in choices)
+    broker.sort(key=lambda call: call.at, reverse=True)
     return AgentActivityView(generated_at=now, items=items, broker=broker)

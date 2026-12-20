@@ -26,7 +26,7 @@ async def pult_bridge(request: Request) -> JSONResponse:
     except (PermissionError, ValueError, KeyError, TypeError):
         raise HTTPException(403) from None
     try:
-        async with asyncio.timeout(50):
+        async with asyncio.timeout(120 if payload.get("operation") == "POST agents/assign" else 50):
             result = await console_api().run(actor, payload)
     except (ValueError, KeyError, TypeError):
         result = {"ok": False, "status": 422, "error": "Проверьте параметры в pult_catalog."}
