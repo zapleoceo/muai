@@ -49,8 +49,8 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
    `needs: [docs, quality, test-shard, test, console-e2e, build]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
-   `command="/usr/local/bin/vera3-deploy"` — anything the client sends
-   is ignored.
+   `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
+   `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
@@ -64,8 +64,8 @@ never cancelled, so an in-flight deploy cannot be interrupted.
 
 ### ⚠️ Manual server edits are NOT durable
 
-`vera3-deploy` does `git reset --hard origin/master` in the checkout,
-then `rsync -az --delete` that checkout onto `/var/www/vera3/` (env files
+`vera3-deploy` resets the checkout to the tested commit from the release
+run, then `rsync -az --delete` mirrors it onto `/var/www/vera3/` (env files
 and sessions excluded, everything else replaced). Any file edited or
 `scp`'d directly onto the server **that isn't committed to `master`**
 gets silently wiped back to whatever `master` last had, the next time
@@ -205,17 +205,15 @@ up` упал на конфликте имени контейнера (`vera3-bra
 Без флага он взял бы НОВОЕ описание открытого файла и заблокировался на замке
 собственного родителя.
 
-Содержимое обёртки (она на сервере, в репозитории её нет — иначе некому было бы
-обновить чекаут, чтобы её достать):
+Обёртка хранится в `vera3/infra/deploy_entrypoint.sh`. Она принимает через
+`SSH_ORIGINAL_COMMAND` полный SHA коммита. Под действующим замком проверяет,
+что коммит входит в `origin/master` и включает текущий checkout. Затем
+передаёт управление обычному скрипту и печатает SHA только после полного smoke.
 
-```sh
-exec 9>/var/lock/vera3-deploy.lock || exit 17
-flock -n 9 || { echo "другой деплой уже идёт"; exit 15; }
-cd /var/www/muai-checkout && git fetch --quiet origin master
-git reset --hard --quiet origin/master
-export VERA3_DEPLOY_LOCK_HELD=1
-exec bash vera3/infra/deploy.sh
-```
+При переходе на эту версию установите проверенный файл как
+`/usr/local/bin/vera3-deploy` в штатном окне после завершения предыдущего
+production run. Используйте тот же путь в `authorized_keys`. Первый run с
+новым протоколом должен подтвердить точный SHA через `deployed-sha:`.
 
 ### Уборка мусора: убирает тот, кто насорил
 

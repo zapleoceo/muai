@@ -1,0 +1,92 @@
+"""Exercise the Vera release commit contract against temporary Git repositories."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ENTRYPOINT = Path(__file__).resolve().parents[2] / "infra" / "deploy_entrypoint.sh"
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs Bash")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+
+@pytest.fixture
+def release_refs(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "master")
+    _git(origin, "config", "user.email", "ci@example.test")
+    _git(origin, "config", "user.name", "Test CI")
+    _git(origin, "config", "core.autocrlf", "false")
+    script = origin / "vera3" / "infra" / "deploy.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        'test "$VERA3_DEPLOY_LOCK_HELD" = 1 || exit 20\n'
+        'exit "${TEST_RELEASE_HEALTH:-0}"\n',
+        encoding="utf-8", newline="\n",
+    )
+    _git(origin, "add", "--all")
+    _git(origin, "commit", "-qm", "previous deployment")
+    old = _git(origin, "rev-parse", "HEAD")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(origin), str(checkout))
+    _git(origin, "commit", "--allow-empty", "-qm", "tested release")
+    verified = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "commit", "--allow-empty", "-qm", "newer master")
+    _git(origin, "switch", "-qc", "unreviewed")
+    _git(origin, "commit", "--allow-empty", "-qm", "outside master")
+    other = _git(origin, "rev-parse", "HEAD")
+    _git(checkout, "fetch", "-q", "origin", "unreviewed")
+    return checkout, old, verified, other
+
+
+def _deploy(checkout: Path, sha: str, health_status: int = 0):
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; deploy_checkout "$2"', "bash", ENTRYPOINT.as_posix(), sha],
+        cwd=checkout, env={**os.environ, "TEST_RELEASE_HEALTH": str(health_status)},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+def test_release_uses_tested_commit_when_master_has_advanced(release_refs):
+    checkout, _, verified, _ = release_refs
+    result = _deploy(checkout, verified)
+    assert result.returncode == 0, result.stderr
+    assert f"deployed-sha: {verified}" in result.stdout.splitlines()
+    assert _git(checkout, "rev-parse", "HEAD") == verified
+    assert _git(checkout, "rev-parse", "origin/master") != verified
+
+
+def test_release_refuses_older_or_outside_master(release_refs):
+    checkout, old, verified, other = release_refs
+    _git(checkout, "fetch", "-q", "origin", "master")
+    _git(checkout, "reset", "--hard", verified)
+    for target, expected_status in ((old, 14), (other, 13)):
+        result = _deploy(checkout, target)
+        assert result.returncode == expected_status, result.stderr
+        assert "deployed-sha:" not in result.stdout
+        assert _git(checkout, "rev-parse", "HEAD") == verified
+
+
+def test_failed_health_has_no_release_acknowledgement(release_refs):
+    checkout, _, verified, _ = release_refs
+    result = _deploy(checkout, verified, health_status=12)
+    assert result.returncode == 12, result.stderr
+    assert "deployed-sha:" not in result.stdout
+
+
+@pytest.mark.parametrize("command", ("", "a" * 39, "A" * 40, "a" * 40 + " "))
+def test_forced_command_requires_a_full_lowercase_sha(command):
+    result = subprocess.run(
+        ["bash", ENTRYPOINT.as_posix()],
+        env={**os.environ, "SSH_ORIGINAL_COMMAND": command},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 2
+    assert "git fetch" not in result.stdout
