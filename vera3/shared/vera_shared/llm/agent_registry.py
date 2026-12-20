@@ -1,12 +1,14 @@
 """Vera's broker agents. Only static instructions are editable; inputs are never stored here."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from string import Formatter
 from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
@@ -82,7 +84,7 @@ async def get_agent(agent: str) -> dict:
         return _entry(agent, row.body if row else None)
 
 
-async def save_prompt(agent: str, prompt: str, expected_version: int) -> dict:
+async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
     original = _entry(agent, None)
     if type(expected_version) is not int or expected_version < 0:
         raise ValueError("Invalid version")
@@ -91,7 +93,7 @@ async def save_prompt(agent: str, prompt: str, expected_version: int) -> dict:
     if agent in DYNAMIC and _fields(prompt) != original["fields"]:
         raise ValueError("Required placeholders have changed")
     body = {"version": expected_version + 1, "prompt": prompt}
-    async with get_session() as db:
+    async with (nullcontext(session) if session is not None else get_session()) as db:
         if not expected_version:
             insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
             stmt = insert(Document).values(kind=KIND, id=agent, body=body).on_conflict_do_nothing()

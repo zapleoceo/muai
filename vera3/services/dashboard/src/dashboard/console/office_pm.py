@@ -147,7 +147,7 @@ async def _prepare(row: dict, prompt: str) -> str:
     scope = ("Подготовь ТЗ разработчику." if row["trusted"] else
              "Только внутренняя проверка сигнала и оценка. Любая реализация, изменение и внешние действия запрещены.")
     system = "\n".join((TEMPLATES["pm"], prompt, scope,
-                        "Верни только объект JSON, не более 1500 символов суммарно, со строковыми полями: "
+                        "Верни объект JSON. Итоговое ТЗ с заголовком и названиями полей должно поместиться в 2000 символов. Строковые поля: "
                         + ", ".join(FIELDS)))
     request = {k: row[k] for k in ("project", "title", "goal", "event_id", "trusted")}
     request["related"] = row["broker_context"]
