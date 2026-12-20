@@ -1,6 +1,6 @@
 """Подсказки агенту-диспетчеру: новый текст без цитаты, номера и суммы, кто отправитель.
 
-Здесь ничего не решается. Всё найденное уходит агенту как контекст, решение принимает он.
+Служебные отчёты Веры опознаём по отправителю и шаблону. Остальные признаки дают агенту контекст.
 """
 from __future__ import annotations
 
@@ -91,3 +91,23 @@ def sender_note(row: Row) -> str | None:
     if card:
         return f"отправитель — наш бот; похоже на уведомление Офиса о карточке {card.group(1)}"
     return "отправитель — наш бот"
+
+
+def own_service_notice(row: Row) -> bool:
+    """Only complete owner notices from our Telegram bot, never a whole conversation."""
+    if not own_bot(row):
+        return False
+    meta = row["meta"] or {}
+    if (meta.get("direction", "received") != "received" or meta.get("chat_kind", "private") != "private"
+            or meta.get("author_role") == "self" or meta.get("from_me")):
+        return False
+    # The userbot prefixes a Telegram link preview even for a plain closure_report.
+    body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
+    if body.startswith("✅ "):
+        report, _, link = body.rpartition("\n\nПодробности в карточке\n")
+        return ("\n\nИсполнитель " in report
+                and re.fullmatch(r"https://my\.zapleo\.com/#task:main:[\w.%~-]+", link) is not None)
+    heading, _, rest = body.partition("\n")
+    return (heading in ("Срочное личное сообщение", "Ответ на твой вопрос")
+            and rest.startswith("От кого — ") and "\nВариант ответа\n" in rest
+            and rest.endswith("\nСобеседнику ничего не отправлено."))

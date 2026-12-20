@@ -3,12 +3,22 @@ import json
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import context, dispatch, feed, markers, repo, worker
+from dashboard.console.inbox import (
+    context,
+    dispatch,
+    feed,
+    jobs,
+    markers,
+    rapid,
+    repo,
+    worker,
+)
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import bulk_markers
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.room.office_report import closure_report
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -69,6 +79,65 @@ async def test_context_flags_own_bot_bulk_and_new_text(sqlite_db, monkeypatch):
     assert "note" not in rows[2]
     assert rows[3]["bulk"] == ["list-id"] and rows[3]["quoted"] and rows[3]["refs"] == ["rma 77812"]
     assert "5501" not in rows[3]["excerpt"]
+
+
+def _report():
+    now = utc_naive_now()
+    task = RoomTaskRow(task_id="demo", title="Проверить план")
+    closing = RoomTaskEventRow(session="demo", at=now, text="План проверен")
+    return closure_report(task, closing, now - timedelta(minutes=1))
+
+
+def _draft(title="Срочное личное сообщение"):
+    return f"{title}\nОт кого — Тест\n\nВариант ответа\nСпасибо.\nСобеседнику ничего не отправлено."
+
+
+@pytest.mark.parametrize("fast", [True, False])
+async def test_no_echo_but_same_chat_request_reaches_office(sqlite_db, monkeypatch, fast):
+    monkeypatch.setenv("OWN_BOT_IDS", "85")
+    cfg = await worker.configure(True)
+    meta = {"chat_id": 85, "chat_kind": "private", "direction": "received", "author_role": "counterparty"}
+    await add(sqlite_db,
+              event(1, HEAD + "[messagemediawebpage] " + _report(), **meta, sender_id=85),
+              event(2, HEAD + _draft(), **meta, sender_id=85),
+              event(3, "Проверь план на завтра", **meta, sender_id=86))
+    seen = []
+
+    async def assign(rows, *args, **kwargs):
+        seen.extend(r["id"] for r in rows)
+        return {r["id"]: {"route": "ops"} for r in rows}
+
+    monkeypatch.setattr(dispatch, "decide", assign)
+    if fast:
+        await st.put("inbox", "config", {**cfg, "fast_dispatch": True})
+        for ident in ("1", "2", "3"):
+            ticket = await st.put(jobs.INPUT, ident, {"fence": "test"})
+            await rapid.process_event(ticket)
+    await worker.tick()
+    await worker.tick()
+    assert seen == [3]
+    receipts = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    for ident in ("1", "2"):
+        assert receipts[ident]["decision"] == "memory"
+        assert not receipts[ident]["task_id"]
+    assert receipts["3"]["task_id"] == "vera-inbox-3"
+    async with sqlite_db() as db:
+        assert list(await db.scalars(select(RoomTaskRow.task_id))) == ["vera-inbox-3"]
+    assert {item["id"] for item in (await feed.inbox("", "", "", ""))["items"]} == {"1", "2", "3"}
+
+
+async def test_own_service_notice_requires_sender_and_complete_template(monkeypatch):
+    monkeypatch.setenv("OWN_BOT_USERNAMES", "demo_notice_bot")
+    meta = {"sender_username": "@Demo_Notice_Bot", "chat_id": 85}
+    for body in (_report(), _draft(), _draft("Ответ на твой вопрос")):
+        row = {"source": "telegram", "content": body, "meta": meta}
+        assert markers.own_service_notice(row)
+        assert not markers.own_service_notice({**row, "source": "gmail"})
+        assert not markers.own_service_notice({**row, "meta": {"chat_id": 85, "sender_id": 86}})
+        assert not markers.own_service_notice({**row, "meta": {**meta, "direction": "sent"}})
+        assert not markers.own_service_notice({**row, "content": body + "\nПроверь это заново"})
+    for text in ("Срочное личное сообщение", "Проверь план", CLOSURE):
+        assert not markers.own_service_notice({"source": "telegram", "content": text, "meta": meta})
 
 
 async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
