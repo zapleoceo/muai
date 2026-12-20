@@ -141,5 +141,7 @@ class TestEndpoint:
     def test_card_script_offers_the_action(self):
         from dashboard.graph_script import GRAPH_SCRIPT
         for needle in ("Указать связь", "/api/graph/connection/set", "VeraUI.choose",
-                       "вернуть можно в журнале"):
+                       "afterEdit('Связь указана', res.audit_ids)", "/api/graph/undo"):
             assert needle in GRAPH_SCRIPT
+        assert "/api/journal/undo" not in GRAPH_SCRIPT
+        assert "вернуть можно в журнале" not in GRAPH_SCRIPT
