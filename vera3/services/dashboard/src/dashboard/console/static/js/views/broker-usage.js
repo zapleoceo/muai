@@ -150,8 +150,8 @@ export async function usageView(ctx, chart, openModels) {
   root.append(sub(owner ?
     "Каждый запрос учтён один раз. В попытки API входят повторы, в запросы — задания из очереди. Абонентская плата неизвестна и в расходы API не входит." :
     "Попытки у провайдеров включают повторы. Запуски по подписке учитываются отдельно."),
-    owner && Object.values(data.coverage).some(b => !b.first || b.first.slice(0,10) > data.from) &&
-      sub("Журналы охватывают часть периода. Для каждого источника ниже указаны границы доступных записей."),
+    ...(owner && Object.values(data.coverage).some(b => !b.first || b.first.slice(0,10) > data.from)
+      ? [sub("Журналы охватывают часть периода. Для каждого источника ниже указаны границы доступных записей.")] : []),
     stats, box("dual", box("stack",box("tile stack",plot,
     box("row between wrap",sub("Из кэша · "+number(t.cache_read_tokens)+" токенов"),span(percent(t.cache_hit_ratio),"tag"))),
     owner ? coveragePanel(data) : box("tile stack",h("h3",{},"Текущие лимиты"),limit("Сегодня",l.today_usd,l.daily_cap_usd),

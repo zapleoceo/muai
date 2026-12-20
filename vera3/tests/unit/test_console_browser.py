@@ -1389,6 +1389,7 @@ async def test_broker_owner_usage(served, chromium, width):
     app = window(page, "broker")
     content = app.locator(".content")
     await content.get_by_text("Beta", exact=True).wait_for()
+    assert "false" not in (await content.inner_text()).splitlines()
     assert await content.evaluate("el => el.scrollWidth <= el.clientWidth + 2")
     assert await content.locator(".br-stats strong").all_text_contents() == ["15,00 $", "13", "8", "4", "4", "2", "18", "16"]
     await content.get_by_text("Границы журналов · UTC").wait_for()
@@ -1454,6 +1455,7 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     content = app.locator(".content")
     panel = app.locator(".inspector")
     await content.locator(".chart").wait_for()
+    assert "false" not in (await content.inner_text()).splitlines()
     await shot(page, f"{width}-broker-usage")
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await content.get_by_text("Сценарии").click()

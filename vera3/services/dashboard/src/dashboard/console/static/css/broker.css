@@ -46,6 +46,7 @@
 .bp-table tr>* { padding:8px 10px; border-bottom:1px solid var(--separator); vertical-align:top }
 .bp-table tr:last-child>* { border-bottom:0 }
 .bp-table>thead th { font-size:12px; font-weight:600 }
+.bp-table>thead th, .bp-first .bp-lines small { overflow-wrap:normal; word-break:normal }
 .bp-first { min-width:7em; text-align:left }
 .bp-table code { font-size:12px; line-break:anywhere }
 .bp-pool .bp-link { display:inline-flex; align-items:center; justify-content:flex-start; gap:4px;

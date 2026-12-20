@@ -71,6 +71,13 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.get_by_text("Архив провайдеров · 1").click()
     providers = page.get_by_role("table", name="Провайдеры", exact=True)
     await providers.get_by_role("cell", name="17 / 2").wait_for()
+    for label in ("Модели", "Бесплатный"):
+        assert await providers.get_by_text(label, exact=True).evaluate("""node => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return range.getClientRects().length === 1;
+        }""")
+    assert await providers.evaluate("e => e.parentElement.scrollWidth <= e.parentElement.clientWidth + 1")
     await page.get_by_role("checkbox", name="Только с живыми ключами").check()
     assert await providers.get_by_role("row").count() == 2
     await page.get_by_role("checkbox", name="Только с живыми ключами").uncheck()
