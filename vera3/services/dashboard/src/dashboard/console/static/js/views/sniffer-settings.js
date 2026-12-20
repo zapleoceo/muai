@@ -5,7 +5,7 @@ import { api as post, box, button, h, label } from "../kit.js";
 const limits = [
   ["max_turns", "Шагов поиска", 2, 8],
   ["max_calls", "Вызовов инструментов", 1, 12],
-  ["deadline_s", "Время поиска, с", 1, 20],
+  ["deadline_s", "Время поиска, с", 1, 60],
 ];
 
 function valid(data) {
