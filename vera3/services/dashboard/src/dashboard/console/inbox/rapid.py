@@ -52,6 +52,7 @@ DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 class DispatcherReceipt:
     item_id: int
     room_status: str | None
+    task_id: str | None = None
 
 
 async def _routing() -> Row:
@@ -316,7 +317,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         )
         jobs.finish(job, state, task=task, **facts)
         if audit:
-            return DispatcherReceipt(audit["item_id"], "ready" if task else None)
+            return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None
 
 

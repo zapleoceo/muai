@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from vera_shared.db.engine import get_session
+from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_progress import (
@@ -50,6 +51,20 @@ class ActiveRun:
     run_id: int
     after_seq: int = 0
     extended_at: float = field(default_factory=time.monotonic)
+    started: float = field(default_factory=time.monotonic)
+    usage: dict[str, int] = field(default_factory=dict)
+    usage_seq: int = -1
+
+    def add_usage(self, seq: int, payload: dict) -> None:
+        """A CLI may report several turns. A replayed page never adds the same turn twice."""
+        if seq <= self.usage_seq:
+            return
+        self.usage_seq = seq
+        for key, target in (("input_tokens", "tokens_in"), ("output_tokens", "tokens_out"),
+                            ("cache_read_tokens", "cache_read_tokens")):
+            value = payload.get(key)
+            if type(value) is int and value >= 0:
+                self.usage[target] = self.usage.get(target, 0) + value
 
 
 async def report(who: LeaseHolder, run: ActiveRun, text: str) -> None:
@@ -83,6 +98,10 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                   outcome: RunOutcome) -> None:
     if outcome.kind == "quota":
         await _cancel_quietly(broker, run.run_id)  # задача уходит другому, а не ждёт сброса
+    if run.room == "main":
+        await save_receipt("office-run", run.run_id,
+                           {**run.usage, "latency_ms": round((time.monotonic() - run.started) * 1000)},
+                           agent=who.principal, task_id=run.task_id, success=outcome.kind == "completed")
     await release_run(who, run, RELEASE_STATUS.get(outcome.kind, "open"),
                       checkpoint_note(run.run_id, run.after_seq, outcome))
 
@@ -98,6 +117,8 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     batch = await broker.events(run.run_id, run.after_seq)
     now = datetime.now(UTC)
     for event in batch.events:
+        if event.type == "usage":
+            run.add_usage(event.seq, event.payload)
         seen = evidence_from(event, principal=who.principal, instance_id=who.instance_id,
                              epoch=who.epoch, capability=who.capability, run_id=run.run_id,
                              now=now)

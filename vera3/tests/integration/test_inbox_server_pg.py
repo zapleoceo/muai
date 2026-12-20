@@ -7,13 +7,14 @@ import json
 import os
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import asyncpg
 import pytest
 from dashboard.console.inbox import (
     audit,
+    catchup,
     delivery,
     dispatch,
     jobs,
@@ -42,7 +43,7 @@ async def _event(key, source="telegram", **kw):
             dict(
                 source=source,
                 source_event_id=key,
-                account="fixture",
+                account=kw.pop("account", "fixture"),
                 content_text=kw.pop("content_text", "synthetic input"),
                 occurred_at=utc_naive_now(),
                 received_at=utc_naive_now(),
@@ -490,6 +491,123 @@ async def test_final_receipt_keeps_first_reaction(pg_schema_reset, task_id, fall
 
 
 @pytest.mark.asyncio
+async def test_inbox_resume_recovers_one_receipt(pg_schema_reset, monkeypatch):
+    """Use the actual server poller, without calling a provider or switching D1."""
+    from contextlib import suppress
+
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("DISPATCHER_MODE", "off")
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        sql = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
+        await conn.execute(sql.read_text(encoding="utf8"))
+        await worker.configure(True)
+        assert await jobs.activate()
+        cfg = await st.find("inbox", "config")
+        await st.put("inbox", "config", {**cfg, "fast_paused": True, "fast_dispatch": False})
+        ident = str((await _event("during-pause", metadata_={"kind": "digest"}))[0]["event_id"])
+        assert not await jobs.activate()
+        assert await catchup.recover_missing_jobs() == 0
+        assert not await st.find(jobs.INPUT, ident)
+        assert not await st.find(repo.RECEIPT, ident)
+        await st.put("inbox", "config", {**cfg, "fast_dispatch": False})
+        runner = asyncio.create_task(server.serve())
+        try:
+            async with asyncio.timeout(8):
+                while not (receipt := await st.find(repo.RECEIPT, ident)):
+                    await asyncio.sleep(0.05)
+            assert receipt["reaction"] == "notice"
+            assert (await st.find(jobs.INPUT, ident))["state"] == "decided"
+        finally:
+            runner.cancel()
+            with suppress(asyncio.CancelledError):
+                await runner
+        assert await catchup.recover_missing_jobs() == 0
+        assert not await server.run_one(jobs.INPUT)
+        assert await st.rows(repo.RECEIPT) == [receipt]
+        assert not await conn.fetchval("SELECT count(*) FROM room_tasks")
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_missing_jobs_filter_and_recheck(pg_schema_reset, monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setattr(catchup, "PAGE", 2)
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        sql = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
+        await conn.execute(sql.read_text(encoding="utf8"))
+        await _event("before-unified")
+        await worker.configure(True)
+        assert await jobs.activate()
+        await worker.configure(False)
+        keep = (await _event("personal", account="userbot", metadata_={"summary": True}))[0]["event_id"]
+        await _event("sent", metadata_={"direction": "sent"})
+        await _event("work", source="slack")
+        await _event("history", source="whatsapp", metadata_={"history": True})
+        await _event("hidden")
+        await conn.execute("UPDATE events SET triage_status='hidden' WHERE source_event_id='hidden'")
+        await _event("archive")
+        await conn.execute("UPDATE events SET occurred_at=occurred_at-interval '8 days' "
+                           "WHERE source_event_id='archive'")
+        for key in ("active", "closed"):
+            linked = (await _event(key))[0]["event_id"]
+            await open_task(room=ROOM, task_id=key, agent="fixture", title="Test", paths=None,
+                            project="Office", refs=[{"kind": "event", "ref": str(linked)}])
+        await conn.execute("UPDATE room_tasks SET status='done' WHERE task_id='closed'")
+        prior = (await _event("prior-receipt"))[0]["event_id"]
+        await st.put(repo.RECEIPT, str(prior), {"decision": "pending"})
+        assert await catchup.recover_missing_jobs() == 0
+        cfg = await worker.configure(True)
+        since = datetime.fromisoformat(cfg["unified_since"])
+        # Telegram slot selection and missing-job filtering must both apply.
+        primary = await repo.events(tg="primary", missing_job_since=since)
+        assert [row["id"] for row in primary] == [keep]
+        await st.put("inbox", "config", {**cfg, "fast_dispatch": False})
+        assert await catchup._enqueue([keep], since) == 0
+        await st.put("inbox", "config", {**cfg, "until": "2999-01-01"})
+        assert await catchup.recover_missing_jobs() == 0
+        await st.put("inbox", "config", {**cfg, "ids": [keep]})
+        assert await catchup.recover_missing_jobs() == 0
+        await st.put("inbox", "config", cfg)
+        # Receipt committed between selection and insert must also win.
+        assert await catchup._enqueue([prior], since) == 0
+        assert sorted(await asyncio.gather(
+            catchup.recover_missing_jobs(), catchup.recover_missing_jobs()
+        )) == [0, 1]
+        assert not await repo.events(tg="primary", missing_job_since=since)
+        (job,) = await st.rows(jobs.INPUT)
+        assert job["id"] == str(keep) and job["state"] == "queued"
+        assert set(job) == {"id", "key", "at", "due", "state"}
+        assert job["key"] == await conn.fetchval("""
+            SELECT encode(sha256(convert_to(jsonb_build_array(source, account, source_event_id)::text,
+                                            'UTF8')), 'hex') FROM events WHERE id=$1
+        """, keep)
+        ticket = await jobs.reserve(jobs.INPUT)
+        assert await catchup._enqueue([keep], since) == 0
+        assert await st.find(jobs.INPUT, str(keep)) == ticket
+        await rapid.process_event(ticket)
+        assert (await st.find(repo.RECEIPT, str(keep)))["reaction"] == "notice"
+        assert (await st.find(repo.RECEIPT, str(prior)))["decision"] == "pending"
+        assert await catchup.recover_missing_jobs() == 0
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
 async def test_server_queue(pg_schema_reset, monkeypatch):
     url = _test_url()
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
@@ -586,7 +704,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                                                            "outcome": "ok", "ms": 1}]))
 
             receipt = await rapid.process_event(replacement, agent=agent, target_s=60)
-            assert receipt == rapid.DispatcherReceipt(item.id, "ready")
+            assert receipt == rapid.DispatcherReceipt(item.id, "ready", f"vera-inbox-{ident}")
         finally:
             resume.set()
             assert await late is None
@@ -620,7 +738,17 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         cfg = await st.find("inbox", "config")
         assert [row["id"] for row in await worker._candidates(cfg, set())] == [legacy]
 
-        concurrent = [(await _event(name))[0]["event_id"] for name in ("slow-live", "fast-live")]
+        await dispatch.save_decision(legacy, "memory", "fixture")
+        # An import that skipped 087 while live must rejoin the same queue and mirror.
+        await conn.execute("ALTER TABLE events DISABLE TRIGGER inbox_dispatch_event")
+        try:
+            imported = (await _event("slow-live"))[0]["event_id"]
+        finally:
+            await conn.execute("ALTER TABLE events ENABLE TRIGGER inbox_dispatch_event")
+        assert not await st.find(jobs.INPUT, str(imported))
+        assert await catchup.recover_missing_jobs() == 1
+        assert await catchup.recover_missing_jobs() == 0
+        concurrent = [imported, (await _event("fast-live"))[0]["event_id"]]
         slow, fast = [await inbox_repo.get("event", str(key)) for key in concurrent]
         assert slow and fast
         slow_started, fast_started = asyncio.Event(), asyncio.Event()

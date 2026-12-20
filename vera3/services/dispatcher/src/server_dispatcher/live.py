@@ -12,6 +12,7 @@ from dashboard.console.inbox import dispatch, jobs, rapid
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
+from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.decide import Decision, Ports, decide
@@ -88,9 +89,10 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
 
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
     fault: str | None = None
+    usage: Row = {}
 
     async def agent(row: Row, budget: float) -> Row:
-        nonlocal fault
+        nonlocal fault, usage
         try:
             async with asyncio.timeout(budget):
                 item = await repo.get("event", str(row["id"]))
@@ -102,6 +104,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
             raise
         if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
             fault = "queue_absent"
+        usage = decision.usage
         return _route(decision)
 
     try:
@@ -112,7 +115,11 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
         with suppress(Exception):
             await jobs.retry(jobs.INPUT, ticket, exc)
         return None, utc_naive_now(), type(exc).__name__
-    return receipt, utc_naive_now(), fault
+    completed = utc_naive_now()
+    if receipt and usage.get("job_id"):
+        await save_receipt("server-dispatcher", usage["job_id"], usage, agent="D1",
+                           item=receipt.item_id, task_id=receipt.task_id)
+    return receipt, completed, fault
 
 
 async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:

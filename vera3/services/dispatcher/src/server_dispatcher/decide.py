@@ -62,6 +62,7 @@ class Decision:
     attempts: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     linked_task: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -95,6 +96,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     trace.add("picked", "ok")
+    usage: dict[str, Any] = {}
 
     def done(reaction: str, decided_by: str, breach: str | None = None, **extra: Any) -> Decision:
         ms = trace.elapsed_ms()
@@ -102,7 +104,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         trace.add("decided", "ok", f"{reaction} {state}")
         return Decision(item_id=item.id, reaction=reaction, decided_by=decided_by, decision_ms=ms,
                         sla_state=state, received_at=received, decided_at=ports.clock(),
-                        steps=trace.steps, **extra)
+                        steps=trace.steps, usage=usage, **extra)
 
     if hit := by_rule(item, ports.clock()):
         trace.add("rule", "ok", hit.rule)
@@ -124,6 +126,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
                     rules_version=rules.version)
     prompt = build_prompt(rules, item, context)
     result = await ports.queue.ask(prompt.messages(), deadline, f"{idem_prefix}-{item.id}")
+    usage = result.usage
     attempts = _attempts(queue, result)
     if result.outcome != "ok":
         trace.add("model", "fail", result.outcome)
