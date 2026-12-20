@@ -16,8 +16,10 @@ function getModels() {
 function supportsCapability(model, capability) {
   if (!model.owned_by || !model.capabilities?.includes(capability)) return false;
   if (capability !== "video") return true;
-  return model.available !== false && model.owned_by === "gemini" && model.id.startsWith("gemini/") &&
-    model.output_modalities?.includes("video") &&
+  if (!model.output_modalities?.includes("video") || !model.id?.startsWith(model.owned_by + "/")) return false;
+  if (model.video_queue_eligible !== undefined) return model.video_queue_eligible === true;
+  // Older Brokers only accepted fully priced Gemini video pins.
+  return model.available !== false && model.owned_by === "gemini" &&
     Number.isFinite(model.price?.input_usd_per_mtok) && Number.isFinite(model.price?.output_usd_per_mtok);
 }
 
@@ -28,6 +30,7 @@ export function stepModelSelect(capability, step, index, chosen) {
   const saved = h("option", { hidden: true });
   const control = h("select", { class: "bq-model-picker", "aria-label": "Модель шага " + (index + 1) }, prompt, saved);
   const byKey = new Map();
+  const note = capability === "video" && h("small", {class:"bq-video-state", hidden:true, role:"status"});
   let loading = false, loaded = false;
 
   function update() {
@@ -37,6 +40,14 @@ export function stepModelSelect(capability, step, index, chosen) {
     saved.value = "__saved__";
     saved.textContent = step.model || [step.provider, "модель по умолчанию"].join(" · ");
     control.value = fallback ? saved.value : key;
+    if (note) {
+      const model = byKey.get(key);
+      note.textContent = !key ? "" : !model
+        ? (loaded ? "Сохранённой модели нет в каталоге для видео." : "Проверяем доступность модели…")
+        : model.video_queue_active === false ? "Запуск пока не активирован. Шаг можно сохранить."
+        : model.available === false ? "Модель сейчас недоступна." : "";
+      note.hidden = !note.textContent;
+    }
   }
 
   async function load() {
@@ -52,8 +63,10 @@ export function stepModelSelect(capability, step, index, chosen) {
         if (byKey.has(key)) continue;
         byKey.set(key, model);
         if (!groups.has(model.owned_by)) groups.set(model.owned_by, h("optgroup", { label: model.owned_by }));
-        const availability = model.available === false ? " · сейчас недоступна" : "";
-        groups.get(model.owned_by).append(h("option", { value: key }, (model.name || model.id) + availability));
+        const availability = note && model.video_queue_active === false ? " · настройка" :
+          model.available === false ? " · сейчас недоступна" : "";
+        const label = note ? (model.name || model.id).replace(model.owned_by + "/", "") : model.name || model.id;
+        groups.get(model.owned_by).append(h("option", { value: key, title:model.id }, label + availability));
       }
       control.append(...groups.values());
       loaded = true;
@@ -61,16 +74,20 @@ export function stepModelSelect(capability, step, index, chosen) {
       update();
     } catch {
       prompt.textContent = "Каталог недоступен · откройте список снова";
+      if (note && step.model) note.textContent = "Не удалось проверить доступность модели.";
     } finally {
       loading = false;
     }
   }
   control.onchange = () => {
     const model = byKey.get(control.value);
-    if (model) chosen(model);
+    if (model) {
+      chosen(model);
+      if (note) update();
+    }
   };
   control.onfocus = load;
   update();
   void load();
-  return { control, update };
+  return { control, update, note };
 }

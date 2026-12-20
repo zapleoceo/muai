@@ -38,7 +38,7 @@
 .bq-add, .bq-save { justify-self: start; }
 .bq-edit-step > :is(.bq-grip, .bq-del), .bq-bar > .bq-reload { min-width: 40px; min-height: 40px; padding: 0 8px; }
 .bq-edit [hidden] { display: none; }
-.bq-edit-step.bq-edit-video { grid-template-columns: minmax(0, 1fr); }
+.bq-video-state {grid-column:1 / -1; padding:0 6px 4px; color:var(--muted); overflow-wrap:anywhere}
 .bq-grip { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: grab; touch-action: none; }
 .bq-grip:active { cursor: grabbing; }
 .bq-edit-step.bq-dragging { opacity: .6; }
