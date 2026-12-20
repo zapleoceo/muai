@@ -45,9 +45,10 @@ async def _reserve() -> Row | None:
         return await st.put("inbox", "config", {**cfg, "lock": uuid4().hex, "until": until})
 
 
-async def _candidates(cfg: Row, chats: set[str]) -> list[Row]:
+async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = False) -> list[Row]:
     since = datetime.fromisoformat(cfg["since"])
-    pool = await repo.events(since=since, dispatch=True, unified_since=datetime.fromisoformat(cfg["unified_since"]))
+    pool = await repo.events(since=since, dispatch=True, unified_since=datetime.fromisoformat(cfg["unified_since"]),
+                             specialists_only=specialists_only)
     personal = [r for r in reversed(pool) if visible(r) and not work(r, chats)]
     linked = await repo.existing([r["id"] for r in personal])
     rows = []
@@ -80,7 +81,7 @@ async def _candidates(cfg: Row, chats: set[str]) -> list[Row]:
     return sorted(rows, key=lambda row: first[context.thread(row)])[:cfg.get("batch", BATCH)]
 
 
-async def tick() -> int:
+async def tick(*, specialists_only: bool = False) -> int:
     cfg = await _reserve()
     if not cfg:
         return 30
@@ -88,7 +89,7 @@ async def tick() -> int:
     rows: list[Row] = []
     try:
         chats = await repo.work_chats()
-        rows = await _candidates(cfg, chats)
+        rows = await _candidates(cfg, chats, specialists_only=specialists_only)
         if rows:
             cfg["ids"] = [r["id"] for r in rows]
             await dispatch.process(rows, cfg.get("job"), cfg["lock"])
@@ -125,7 +126,7 @@ async def tick() -> int:
 async def _legacy() -> None:
     while True:
         try:
-            delay = 2 if await live_dispatcher.active() else await tick()
+            delay = await tick(specialists_only=await live_dispatcher.active())
         except Exception as exc:
             log.warning("inbox poll: %s", type(exc).__name__)
             delay = 60

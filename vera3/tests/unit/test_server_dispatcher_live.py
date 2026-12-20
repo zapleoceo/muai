@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console.inbox import jobs, rapid
+from dashboard.console.inbox import jobs, rapid, worker
 from dashboard.console.studio_team import state
 from server_dispatcher import live
 from server_dispatcher.context_client import ContextResult
@@ -22,6 +22,8 @@ from test_server_dispatcher_core import (
     ports,
 )
 from vera_shared.inbox import live_dispatcher
+from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER
+from vera_shared.office.task_intake import route_for
 
 
 @pytest.mark.parametrize("mode,status,age,active", [
@@ -44,6 +46,30 @@ async def test_pulse_checked_against_local_mode(sqlite_db, monkeypatch):
     assert not await live_dispatcher.active()
     monkeypatch.setenv("DISPATCHER_MODE", "live")
     assert await live_dispatcher.active()
+
+
+@pytest.mark.asyncio
+async def test_live_pulse_keeps_the_specialist_and_expiry_restores_primary(sqlite_db, monkeypatch):
+    clock = Clock(T0)
+    monkeypatch.setattr(live_dispatcher, "utc_naive_now", clock)
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    await state.put(live_dispatcher.KIND, live_dispatcher.KEY, {
+        "mode": "live", "status": "ok", "checked_at": T0.isoformat(),
+    })
+    seen = []
+
+    async def tick(*, specialists_only):
+        seen.append(specialists_only)
+        assert route_for().responsible == LEGACY_DISPATCHER
+        if len(seen) == 2:
+            raise asyncio.CancelledError
+        clock.at += timedelta(seconds=61)
+        return 0
+
+    monkeypatch.setattr(worker, "tick", tick)
+    with pytest.raises(asyncio.CancelledError):
+        await worker._legacy()
+    assert seen == [True, False]
 
 
 @pytest.mark.asyncio

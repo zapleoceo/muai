@@ -529,7 +529,8 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch):
+@pytest.mark.parametrize("inbox_store", ["kv", "tables"])
+async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store):
     from server_dispatcher.decide import Decision
     from server_dispatcher.live import _route
     from vera_shared.inbox import attempts
@@ -537,6 +538,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
 
     url = _test_url()
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("INBOX_STORE", inbox_store)
     engine = await init_engine(url)
     conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
     migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
@@ -555,21 +557,61 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         ticket = await jobs.reserve(jobs.INPUT)
         assert ticket and not await server.run_one(jobs.INPUT)
         now = utc_naive_now()
-        async def agent(row, budget):
-            return _route(Decision(item.id, "assign", "queue:agent.office@4/1", 10, "in_time",
-                                   now, now, attempts=[{"queue": "agent.office", "step": 1,
-                                                       "provider": "codex-sub", "model": "fixture",
-                                                       "outcome": "ok", "ms": 1}]))
+        entered, resume = asyncio.Event(), asyncio.Event()
 
-        receipt = await rapid.process_event(ticket, agent=agent)
-        assert receipt == rapid.DispatcherReceipt(item.id, "ready")
-        assert await rapid.process_event(ticket, agent=agent) is None
+        async def late_agent(row, budget):
+            entered.set()
+            await resume.wait()
+            return {"route": "noise"}
+
+        late = asyncio.create_task(rapid.process_event(ticket, agent=late_agent))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            await conn.execute(
+                "UPDATE console_studio_items SET body=jsonb_set(body,'{due}',to_jsonb($1::text)) "
+                "WHERE kind='inbox_job' AND id=$2", jobs.stamp(now - timedelta(seconds=1)), str(ident))
+            replacement = await jobs.reserve(jobs.INPUT)
+            assert replacement and replacement["fence"] != ticket["fence"]
+
+            async def agent(row, budget):
+                return _route(Decision(item.id, "assign", "queue:agent.office@4/1", 10, "in_time",
+                                       now, now, attempts=[{"queue": "agent.office", "step": 1,
+                                                           "provider": "codex-sub", "model": "fixture",
+                                                           "outcome": "ok", "ms": 1}]))
+
+            receipt = await rapid.process_event(replacement, agent=agent)
+            assert receipt == rapid.DispatcherReceipt(item.id, "ready")
+        finally:
+            resume.set()
+            assert await late is None
         row = await inbox_repo.get("event", str(ident))
         assert row and row.task_id == f"vera-inbox-{ident}" and row.decided_by == "queue:agent.office@4/1"
         records = await attempts.attempts(item.id)
         assert len(records) == 1 and records[0]["model"] == "fixture"
         assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
         assert not await server.run_one(jobs.INPUT)
+
+        delegated = (await _event("d1-specialist"))[0]["event_id"]
+        legacy = (await _event("legacy-only"))[0]["event_id"]
+        await conn.execute("DELETE FROM console_studio_items WHERE kind='inbox_job' AND id=$1", str(legacy))
+        await conn.execute("UPDATE events SET triage_status='done' WHERE id=ANY($1::bigint[])",
+                           [delegated, legacy])
+        monkeypatch.setattr(rapid.ci, "ci_notice", lambda row: row["id"] == delegated)
+
+        async def specialist(_):
+            return {"decision": "memory", "reason": "fixture confirmed"}
+
+        monkeypatch.setattr(rapid.ci, "ci_result", specialist)
+        job = await jobs.reserve(jobs.INPUT)
+        assert job and int(job["id"]) == delegated
+        await rapid.process_event(job, agent=agent)
+        assert (await st.find(jobs.INPUT, str(delegated)))["state"] == "specialist"
+        assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "pending"
+        await worker.tick(specialists_only=True)
+        assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "memory"
+        assert not await st.find(repo.RECEIPT, str(legacy))
+        cfg = await st.find("inbox", "config")
+        assert [row["id"] for row in await worker._candidates(cfg, set())] == [legacy]
     finally:
         await conn.close()
         await close_engine()
