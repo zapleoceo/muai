@@ -4,11 +4,11 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.telegram_react.settings import vera_bot
 
 from dashboard.console.inbox.policy import Row
 
@@ -23,7 +23,6 @@ _QUOTE_HEAD = re.compile(r"^(?:on\s.{0,300}?wrote:|.{0,200}?(?:пишет|нап
                          r"|-{2,}\s*(?:original message|пересланное сообщение|forwarded message).*)\s*$",
                          re.I | re.M)
 _CARD = re.compile(r"#task:(?:[\w-]+:)?([\w.-]+)")
-DEFAULT_BOT = "Dimondra_Ai_Bot"
 
 
 def invoice_refs(body: str) -> list[str]:
@@ -58,23 +57,8 @@ def refs(text: str) -> list[str]:
     return list(dict.fromkeys(found))[:6]
 
 
-def _own_names() -> frozenset[str]:
-    raw = [os.getenv("TELEGRAM_BOT_USERNAME", DEFAULT_BOT), DEFAULT_BOT, *os.getenv("OWN_BOT_USERNAMES", "").split(",")]
-    return frozenset(x.strip().lstrip("@").casefold() for x in raw if x.strip())
-
-
-def _own_ids() -> frozenset[str]:
-    # Числовой id бота — префикс токена. Сам токен не читаем дальше двоеточия и не храним.
-    raw = [os.getenv("TELEGRAM_BOT_TOKEN", "").split(":", 1)[0], *os.getenv("OWN_BOT_IDS", "").split(",")]
-    return frozenset(x.strip() for x in raw if x.strip().isdecimal())
-
-
 def own_bot(row: Row) -> bool:
-    if row["source"] != "telegram":
-        return False
-    meta = row["meta"] or {}
-    name = str(meta.get("sender_username") or "").strip().lstrip("@").casefold()
-    return (bool(name) and name in _own_names()) or str(meta.get("sender_id")) in _own_ids()
+    return row["source"] == "telegram" and vera_bot(row["meta"] or {})
 
 
 _VOICE = {"voice": "запись обсуждения со слушателя: это контекст, а не личное поручение Дмитрия",

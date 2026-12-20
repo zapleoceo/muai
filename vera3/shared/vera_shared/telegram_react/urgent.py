@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
+from vera_shared.db.react_context import ChatLine
 from vera_shared.db.react_rules import Rule
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.projects.rules import chat_key, match_context, project_from_query, project_key
@@ -24,6 +26,15 @@ _NEGATED = re.compile(
     rf"\b(?:не|нет|без|not|isn't|isn\u2019t|no|non)(?:[\s-]+(?:очень|так|so|that|really|very))?"
     rf"[\s-]+{_MARKER}\b", re.I)
 _CALL = re.compile(r"\b(?:(?:пере|по|на|со)?звон\w*|набери|call|ring)\b", re.I)
+BURST = timedelta(minutes=2)
+CONTEXT_LINES = 20
+_TIME = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
+_REQUEST = re.compile(
+    r"\b(?:перезвони(?:те)?|позвони(?:те)?|набери(?:те)?|ответь(?:те)?|подтверди(?:те)?"
+    r"|пришли(?:те)?|проверь(?:те)?|помоги(?:те)?|сделай(?:те)?"
+    r"|(?:call|ring|reply|confirm) me|please (?:call|reply|confirm))\b", re.I)
+_CONFIRM = re.compile(r"\b(?:подтверди(?:те)?|подходит ли|confirm|does that work)\b", re.I)
+_CAN = re.compile(r"\b(?:смогу|успею|буду|I can|I will be there)\b", re.I)
 
 
 def preset() -> dict:
@@ -36,12 +47,61 @@ def urgent_text(text: str) -> bool:
     return _WORD.search(_NEGATED.sub(" ", text)) is not None
 
 
+def directed_urgency(text: str) -> bool:
+    """A request with urgency in its own clause, or after a standalone urgency marker."""
+    marker_only = False
+    for part in re.split(r"[.!?;\n]+", text):
+        clean = part.strip()
+        if not clean:
+            continue
+        if _REQUEST.search(clean) and (marker_only or urgent_text(clean)):
+            return True
+        marker_only = _WORD.fullmatch(clean) is not None
+    return False
+
+
+@dataclass(frozen=True)
+class DialogReply:
+    question: bool
+    event_ids: tuple[int, ...]
+    summary: str | None = None
+
+
+def dialog_reply(lines: list[ChatLine], event_id: int) -> DialogReply:
+    """Read the owner's recent question and the counterpart's consecutive reply."""
+    at = next((i for i, line in enumerate(lines) if line.event_id == event_id), None)
+    if at is None or lines[at].own or (stamp := lines[at].at) is None:
+        return DialogReply(False, (event_id,))
+    start, end = at, at + 1
+    while start > 0 and (previous := lines[start - 1]).at is not None and not previous.own \
+            and stamp - previous.at <= BURST:
+        start -= 1
+    while end < len(lines) and (following := lines[end]).at is not None and not following.own \
+            and following.at - stamp <= BURST:
+        end += 1
+    question = start > 0 and lines[start - 1].own and "?" in lines[start - 1].text
+    batch = lines[start:end]
+    ids = tuple(line.event_id for line in batch if line.event_id is not None)
+    text = "\n".join(line.text for line in batch)
+    times = list(dict.fromkeys(_TIME.findall(text)))
+    if not question or len(times) != 1:
+        return DialogReply(question, ids)
+    summary = f"Сможет в {times[0]}." if _CAN.search(text) else f"Указанное время — {times[0]}."
+    if _CONFIRM.search(text):
+        summary += " Просит подтвердить, подходит ли время."
+    return DialogReply(True, ids, summary)
+
+
 def suggestion(text: str) -> str:
     """A small, fixed choice of replies. No commitments, quotation or external model."""
     call = _CALL.search(text)
     if not re.search("[а-яё]", text, re.I):  # noqa: RUF001
+        if _TIME.search(text):
+            return "Thanks, I saw the time you mentioned."
         return ("I saw your message. When would be a good time to call?" if call else
                 "I saw your message. What do you need first, and by when?")
+    if _TIME.search(text):
+        return "Спасибо, время увидел."
     if call:
         return "Вижу сообщение. Когда удобно созвониться?"
     return "Вижу, что срочно. Что нужно в первую очередь и к какому времени?"

@@ -12,6 +12,7 @@ from vera_shared.ingest_policy import (
 )
 from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_react.settings import own_reaction_notice
 
 from dashboard.console.areas import load_rules
 from dashboard.event_text import describe, one_line, parse_content
@@ -44,7 +45,8 @@ def visible(row: Row) -> bool:
         return False
     if source == "telegram":
         return not (is_owner(meta.get("sender_id")) or is_ignored_sender(meta.get("sender_username") or "")
-                    or is_ignored_chat(meta.get("chat_username") or "", meta.get("chat_title") or ""))
+                    or is_ignored_chat(meta.get("chat_username") or "", meta.get("chat_title") or "")
+                    or own_reaction_notice(meta, row.get("content")))
     if source == "slack" and meta.get("channel_kind") != "im":
         extra = frozenset(x.strip().lower() for x in os.getenv("SLACK_DENY_CHANNELS", "").split(","))
         return not is_ignored_slack_channel(meta.get("channel_name") or "", extra)

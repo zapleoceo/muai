@@ -34,7 +34,7 @@ def notice_html(item: Incoming, rule: Rule) -> str:
             f"<pre>{escape(excerpt(item.text))}</pre>")
 
 
-async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
+async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule, *, answer: str | None = None) -> str:
     """One message to the owner, within the hourly limit; over it, one note per hour."""
     since = utc_naive_now() - timedelta(hours=1)
     if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
@@ -43,8 +43,10 @@ async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule) -> str:
         return RATE_LIMITED
     if rule.instructions == settings.URGENT_PRIVATE:
         sender = escape(" ".join(item.sender_name.split())[:80] or "Собеседник")
-        reply = escape(urgent.suggestion(item.text))
-        await bot.send_message(owner_id, f"<b>Срочное личное сообщение</b>\nОт кого — {sender}\n\n"
+        title = settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE
+        summary = f"{escape(answer)}\n\n" if answer else ""
+        reply = escape("Спасибо, время увидел." if answer else urgent.suggestion(item.text))
+        await bot.send_message(owner_id, f"<b>{title}</b>\nОт кого — {sender}\n\n{summary}"
                                f"Вариант ответа\n<pre>{reply}</pre>\nСобеседнику ничего не отправлено.",
                                disable_web_page_preview=True)
     else:

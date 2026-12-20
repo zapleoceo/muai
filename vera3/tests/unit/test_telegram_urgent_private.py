@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bot_telegram import react_loop, react_notify
+from dashboard.console.inbox.policy import visible
 from ingestor_telegram.react_private import private_proof
 from sqlalchemy import select
 from telethon import functions, types
@@ -180,3 +181,51 @@ async def test_rule_and_event_rechecked_before_delivery(sqlite_db, live):
     await react_rules.delete_rule(rule.id)
     await attempt()
     bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_counterparty_urgency_is_one_contextual_answer_to_owners_question(sqlite_db, live, monkeypatch):
+    rule = await react_rules.set_rule(**urgent.preset())
+    bot = SimpleNamespace(send_message=AsyncMock())
+    now = utc_naive_now()
+    clock = [now]
+    monkeypatch.setattr(react_loop, "utc_naive_now", lambda: clock[0])
+    monkeypatch.setattr(urgent, "utc_naive_now", lambda: clock[0])
+    assert await react_loop.tick(bot, OWNER) == []
+
+    async def add(number, text, at, *, sent=False, proof=False):
+        meta = {"chat_id": PEER, "chat_kind": "private", "chat_type": "user", "msg_id": number,
+                "direction": "sent" if sent else "received", "sender_id": OWNER if sent else PEER,
+                "author_role": "self" if sent else "counterparty", "author_label": "Тест"}
+        if proof:
+            meta["urgent_private_rule"] = rule.id
+        async with get_session() as db:
+            db.add(EventRow(source="telegram", account="userbot", source_event_id=f"tg:{PEER}:{number}",
+                            content_text=text, occurred_at=at, metadata_=meta))
+
+    await add(1, "Успеешь сегодня?", now - timedelta(minutes=6), sent=True)
+    await add(2, "У меня срочная работа.", now - timedelta(seconds=40), proof=True)
+    assert await react_loop.tick(bot, OWNER) == []
+    bot.send_message.assert_not_awaited()
+    await add(3, "Смогу в 19:00, сначала закончу срочную работу.",
+              now - timedelta(seconds=20), proof=True)
+    await add(4, "Подтверди, что подходит.", now - timedelta(seconds=5))
+    assert await react_loop.tick(bot, OWNER) == []
+    clock[0] = now + timedelta(minutes=2)
+    assert await react_loop.tick(bot, OWNER) == [react_notify.NOTIFIED]
+    assert await react_loop.tick(bot, OWNER) == []
+    bot.send_message.assert_awaited_once()
+    owner, html = bot.send_message.await_args.args
+    assert owner == OWNER
+    assert "Ответ на твой вопрос" in html
+    assert "Сможет в 19:00. Просит подтвердить, подходит ли время." in html
+    assert "Срочное личное сообщение" not in html and "к какому времени" not in html
+
+
+def test_an_echo_from_vera_does_not_create_another_office_item(monkeypatch):
+    monkeypatch.setenv("OWN_BOT_IDS", "200")
+    text = "Author: Vera\n---\nСрочное личное сообщение\nВариант ответа"
+    event = {"source": "telegram", "content": text, "meta": {"sender_id": 200}}
+    assert not visible(event)
+    assert visible({**event, "meta": {"sender_id": 201}})
+    assert visible({**event, "content": "Сообщение другой темы"})

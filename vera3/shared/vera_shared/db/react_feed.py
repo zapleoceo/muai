@@ -17,6 +17,7 @@ UNKNOWN = "unknown"
 QUEUED = "queued"
 DIGESTED = "digested"
 DROPPED = "dropped"
+CONTEXT_PENDING = "context_pending"
 # Ids are handed out before commit: a row younger than this may still have an older,
 # uncommitted neighbour, and moving the cursor past it would lose that neighbour.
 SETTLE = timedelta(seconds=3)
@@ -83,6 +84,33 @@ async def settle(event_id: int, outcome: str) -> None:
         await db.execute(update(TelegramReactLog).where(
             TelegramReactLog.event_id == event_id, TelegramReactLog.outcome == CLAIMED).values(
             outcome=outcome))
+
+
+async def urgent_due(before: datetime, limit: int) -> list[tuple[EventRow, int]]:
+    """Pending notifications whose private reply has had time to arrive."""
+    async with get_session() as db:
+        rows = await db.execute(select(EventRow, TelegramReactLog.rule_id).join(
+            TelegramReactLog, TelegramReactLog.event_id == EventRow.id,
+        ).where(TelegramReactLog.action == "notify", TelegramReactLog.outcome == CONTEXT_PENDING,
+                TelegramReactLog.rule_id.is_not(None), EventRow.occurred_at <= before)
+                                .order_by(EventRow.occurred_at, EventRow.id).limit(limit))
+        return [(event, rule_id) for event, rule_id in rows if rule_id is not None]
+
+
+async def take_context(event_ids: tuple[int, ...], rule_id: int) -> int | None:
+    """Take one notification for the whole reply and settle the other queued fragments."""
+    async with get_session() as db:
+        rows = list(await db.scalars(select(TelegramReactLog).where(
+            TelegramReactLog.event_id.in_(event_ids), TelegramReactLog.rule_id == rule_id,
+            TelegramReactLog.action == "notify",
+        ).order_by(TelegramReactLog.event_id).with_for_update()))
+        candidates = [row for row in rows if row.outcome == CONTEXT_PENDING]
+        for row in candidates:
+            row.outcome = "grouped"
+        if not candidates or len(candidates) != len(rows):
+            return None
+        candidates[0].outcome = CLAIMED
+        return candidates[0].event_id
 
 
 async def take_digest(event_ids: list[int]) -> list[int]:
