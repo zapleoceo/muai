@@ -79,7 +79,7 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
     if (automatic and rules.allowed and choice.project == "news" and choice.reason == "verified"
             and policy.SOURCE_KIND in choice.evidence and row.get("source") == "telegram"
             and meta.get("is_channel") is True and meta.get("is_group") is False
-            and not meta.get("is_supergroup") and not row.get("owner_answer")
+            and not row.get("owner_answer") and meta.get("author_role") != "self"
             and row.get("nature") != "my_intent" and not any(
                 s.get("type") in {"anomaly", "security_alert"} for s in signals(row))):
         # A broadcast explicitly marked news by its owner is not an assignment.

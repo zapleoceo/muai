@@ -16,7 +16,7 @@ pytestmark = pytest.mark.asyncio
 async def test_broadcast_rule_applies_before_both_dispatchers(sqlite_db):
     await _ready()
     event = _message(1, account="fixture")
-    event.metadata_.update(is_channel=True, is_group=False)
+    event.metadata_.update(is_channel=True, is_group=False, is_supergroup=True)
     await add(sqlite_db, event)
     key = policy.source_identity("telegram", "fixture", event.metadata_)
     await st.put(policy.SOURCE_KIND, key, {"project": "news", "event_id": 1})
@@ -25,6 +25,7 @@ async def test_broadcast_rule_applies_before_both_dispatchers(sqlite_db):
     assert not await routing_gate.prepare(dict(row), automatic=False)
     assert not await routing_gate.prepare({**row, "meta": {**row["meta"], "is_group": True}})
     assert not await routing_gate.prepare({**row, "triage": {"signals": [{"type": "anomaly"}]}})
+    assert not await routing_gate.prepare({**row, "nature": "my_intent"})
     assert not await routing_gate.prepare({**row, "owner_answer": "Проверить"})
     other = await routing_gate.prepare({**row, "account": "separate"})
     assert other["review"] and other["question"] == policy.QUESTION
