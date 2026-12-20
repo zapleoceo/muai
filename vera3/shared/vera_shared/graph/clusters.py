@@ -21,6 +21,7 @@ from vera_shared.control import (
     get_int_setting,
     set_control,
 )
+from vera_shared.llm.templates_graph import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -113,14 +114,7 @@ CLUSTER_LABEL_SCHEMA = {
     },
 }
 
-_LABEL_PROMPT = """Ты — Вера, память Димы. Вот одно сообщество из его графа
-связей (люди/чаты, тесно связанные между собой):
-
-{members}
-
-Дай сообществу короткий ярлык на русском (1–3 слова, без кавычек), по
-доминирующей теме: например «Команда IT STEP», «Вьетнам / Veranda»,
-«Семья», «IT-фриланс чаты», «Новости». Верни СТРОГО JSON {{"label": "..."}}."""
+_LABEL_PROMPT = TEMPLATES["graph-clusters"]
 
 
 async def name_clusters_llm(assign: dict[int, int],
@@ -146,12 +140,14 @@ async def name_clusters_llm(assign: dict[int, int],
         members.sort(key=lambda n: -(n.get("degree") or 0))
         listing = "\n".join(
             f"- {m['name']} ({m['type']})" for m in members[:25])
+        template_vars = {"members": listing}
         label = ""
         for attempt in range(retries + 1):
             try:
                 answer, _ = await chat_async(
+                    agent="graph-clusters", template_vars=template_vars,
                     messages=[{"role": "user",
-                               "content": _LABEL_PROMPT.format(members=listing)}],
+                               "content": _LABEL_PROMPT.format(**template_vars)}],
                     capability="chat:fast", max_tokens=60, temperature=0.3,
                     workflow="graph_clusters",
                     response_format=CLUSTER_LABEL_SCHEMA,
