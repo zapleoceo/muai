@@ -86,7 +86,7 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
-      ["projects", "Проекты", "links", projectsView],
+      ["projects", "Проекты", "zones", projectsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
       ["events", "Журнал правил", "jobs", guardLogView],
