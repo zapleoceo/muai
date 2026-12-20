@@ -1,122 +1,216 @@
-/** A map of observed Room events. Membership and connectivity use independent evidence. */
+﻿/** A map of observed Room events. Membership and connectivity use independent evidence. */
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { participants, orderedNodes, veraId } from "./agents-participants.js";
 
-const maxOuterNodes = 6;
-const center = { x: 500, y: 300 };
-const arrowMarker = "vera-agents-contact-arrow";
-
-function layout(vera, ordered, events, selected) {
-  const visible = ordered.slice(0, maxOuterNodes);
-  if (selected && ordered.length > maxOuterNodes) {
-    const byId = new Map(ordered.map(a => [a.id, a]));
-    const required = new Set([...visible.filter(a => a.pinned).map(a => a.id), selected]);
-    for (const {from, to} of events) {
-      if (from === selected && to) required.add(to);
-      if (to === selected && from) required.add(from);
+function layout(stage) {
+  const nodes = [...stage.querySelectorAll(".am-node")];
+  const width = stage.clientWidth;
+  const n = nodes.length - 1;
+  const columns = Math.max(2, Math.floor(width / 114));
+  const rows = Math.ceil(Math.max(0, n - 8) / columns);
+  const gap = width < 380 ? 98 : 112;
+  const height = (3 + rows + rows % 2) * gap + 18;
+  stage.style.height = height + "px";
+  const origin = height / 2;
+  const points = new Map();
+  const outer = Math.min(n, 8);
+  nodes.forEach((node, index) => {
+    let x = .5, y = 0;
+    if (index && index <= outer) {
+      // Keep three independent label lanes even in a 280px wide window.
+      const right = Math.ceil((outer - 2) / 2);
+      if (index === 1) y = -1;
+      else if (index === outer) y = 1;
+      else {
+        const east = index <= right + 1;
+        const count = east ? right : outer - right - 2;
+        y = (east ? index - 2 : outer - index - 1) - (count - 1) / 2;
+        x += (east ? 1 : -1) * (.325 - .032 * Math.abs(y));
+      }
+    } else if (index > outer) {
+      const slot = index - outer - 1;
+      const band = Math.floor(slot / columns);
+      const count = Math.min(columns, n - outer - band * columns);
+      x = (slot % columns + .5) / count;
+      y = (band % 2 ? -1 : 1) * (2 + Math.floor(band / 2));
     }
-    const priority = [...required].filter(id => byId.has(id)).slice(0, maxOuterNodes);
-    const keep = new Set(priority);
-    for (const id of priority) {
-      if (!visible.some(a => a.id === id)) visible[visible.findLastIndex(a => !keep.has(a.id))] = byId.get(id);
-    }
-  }
-  return [{ ...vera, ...center }, ...visible.map((actor, i) => {
-    const angle = i / visible.length * 2 * Math.PI - Math.PI / 2;
-    return { ...actor, x: Math.round(center.x + 354 * Math.cos(angle)), y: Math.round(center.y + 194 * Math.sin(angle)) };
-  })];
-}
-
-function connections(events, nodes, selected) {
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  const edges = new Map();
-  for (const e of events) {
-    const from = byId.get(e.from), to = byId.get(e.to);
-    if (!from || !to || from === to) continue;
-    const key = JSON.stringify([from.id, to.id]);
-    if (!edges.has(key)) edges.set(key, { key, from, to });
-  }
-  const edgeNodes = [...edges.values()].map(({ key, from, to }) => {
-    const dx = to.x - from.x, dy = to.y - from.y;
-    const length = Math.hypot(dx, dy);
-    const ux = dx / length, uy = dy / length;
-    const offset = edges.has(JSON.stringify([to.id, from.id])) ? 28 : 12;
-    const x1 = from.x + ux * 80, y1 = from.y + uy * (uy > 0 ? 100 : 49);
-    const x2 = to.x - ux * 80, y2 = to.y - uy * (uy < 0 ? 100 : 49);
-    const cx = (x1 + x2) / 2 - uy * offset, cy = (y1 + y2) / 2 + ux * offset;
-    const focused = selected && (selected === from.id || selected === to.id);
-    return svg("path", { "data-key": key, "data-selected": String(Boolean(focused)),
-      "data-muted": String(Boolean(selected && !focused)), d: `M${x1} ${y1} Q${cx} ${cy} ${x2} ${y2}`,
-      "marker-end": `url(#${arrowMarker})`, "vector-effect": "non-scaling-stroke" });
+    node.style.setProperty("--map-x", 100 * x + "%");
+    node.style.setProperty("--map-y", (100 * (origin + y * gap) / height) + "%");
+    node.style.width = Math.min(128, width / (index > outer ? columns : 3.6) - 4) + "px";
+    points.set(node.dataset.node, { x:x * width, y:origin + y * gap, r:index ? 21 : 26 });
   });
-  return svg("svg", { class: "am-lines", viewBox: "0 0 1000 600", preserveAspectRatio: "none", "aria-hidden": "true" },
-    svg("defs", {}, svg("marker", { id: arrowMarker, viewBox: "0 0 16 16", refX: 13, refY: 8,
-      markerWidth: 22, markerHeight: 22, markerUnits: "userSpaceOnUse", orient: "auto" },
-    svg("path", { d: "M3 3 L13 8 L3 13", fill: "none", stroke: "var(--am-link)", "stroke-width": "2.2",
-      "stroke-linecap": "round", "stroke-linejoin": "round" }))), ...edgeNodes);
+  return points;
 }
 
-function nodeButton(actor, selected, choose) {
-  const node = h("button", { class: "am-node", type: "button", "data-key": actor.id, "data-node": actor.id,
-    "data-live": String(actor.alive), "data-kind": actor.kind,
-    "data-primary": (actor.pinned || actor.id === veraId) ? "true" : null,
-    "aria-label": actor.label, "aria-pressed": String(actor.id === selected),
-    title: [actor.title || actor.label, actor.detail, actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
+function curve(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  const bend = Math.min(88, length * .23);
+  const cx = (a.x + b.x) / 2 - dy * bend / length;
+  const cy = (a.y + b.y) / 2 + dx * bend / length;
+  const end = p => {
+    const angle = Math.atan2(cy - p.y, cx - p.x);
+    const r = p.r + (Math.sin(angle) > .72 ? 35 : 4);
+    return [p.x + r * Math.cos(angle), p.y + r * Math.sin(angle)];
+  };
+  return `M${end(a)} Q${cx},${cy} ${end(b)}`;
+}
+
+// The same custom element survives live DOM patches. Only an arriving event can start a pulse.
+class AgentOrbit extends HTMLElement {
+  static observedAttributes = ["data-update"];
+  connectedCallback() {
+    this.parentElement.onscroll = () => { this.offset = this.parentElement.scrollTop; };
+    this.observer = new ResizeObserver(() => this.paint());
+    this.observer.observe(this);
+    this.refresh();
+  }
+  disconnectedCallback() { this.observer?.disconnect(); }
+  attributeChangedCallback() { if (this.isConnected) queueMicrotask(() => this.refresh()); }
+  refresh() {
+    if (!this.isConnected) return;
+    const ids = JSON.parse(this.dataset.events);
+    const fresh = new Set();
+    if (ids && this.seen) {
+      for (const id of ids) {
+        if (this.seen.has(id)) break;
+        fresh.add(id);
+      }
+    }
+    if (ids?.length || !this.seen) this.seen = ids && new Set(ids);
+    const focus = this.querySelector('[aria-pressed=true]')?.dataset.node;
+    if (this.focusId !== focus) {
+      this.focusId = focus;
+      this.closest(".am-shell").querySelector(".am-panel").scrollTop = 0;
+      this.offset = null;
+    }
+    this.paint(fresh);
+  }
+  paint(fresh) {
+    if (!this.clientWidth || !this.isConnected) return;
+    // Patching removes inline geometry before layout, temporarily collapsing the viewport.
+    const scroller = this.parentElement;
+    const points = layout(this);
+    const target = points.get(this.focusId) || points.get(this.dataset.scope);
+    if (this.scope !== this.dataset.scope || this.offset == null || this.width !== this.clientWidth) {
+      this.scope = this.dataset.scope;
+      this.width = this.clientWidth;
+      this.offset = target.y + 12 - scroller.clientHeight / 2;
+    }
+    scroller.scrollTop = this.offset;
+    this.offset = scroller.scrollTop;
+    for (const path of this.querySelectorAll(".am-lines > path")) {
+      const [from, to] = JSON.parse(path.dataset.key);
+      const d = curve(points.get(from), points.get(to));
+      path.setAttribute("d", d);
+      if (!fresh?.has(path.dataset.event) || document.hidden ||
+          matchMedia("(prefers-reduced-motion: reduce)").matches) continue;
+      const motion = svg("animateMotion", { path:d, dur:"1.65s", begin:"indefinite" });
+      const light = svg("circle", { class:"am-light", r:4 }, motion);
+      path.ownerSVGElement.append(light);
+      motion.addEventListener("endEvent", () => light.remove(), {once:true});
+      motion.beginElement();
+    }
+  }
+}
+if (!customElements.get("vera-agent-orbit")) customElements.define("vera-agent-orbit", AgentOrbit);
+
+let update = 0;
+function connections(events, nodes, selected, group) {
+  const edges = new Map();
+  const ids = new Set(nodes.map(node => node.id));
+  for (const e of events) {
+    if (!ids.has(e.from) || !ids.has(e.to) || e.from === e.to) continue;
+    const key = JSON.stringify([e.from, e.to]);
+    if (!edges.has(key)) edges.set(key, e);
+  }
+  const paths = [...edges].map(([key, e]) => {
+    const focused = selected && (selected === group?.id || selected === e.from || selected === e.to);
+    return svg("path", { "data-key":key, "data-event":e.id, "data-selected":String(Boolean(focused)),
+      "data-muted":String(Boolean(selected && !focused)), "marker-end":"url(#am-arrow)" });
+  });
+  return svg("svg", { class:"am-lines", "aria-hidden":"true" },
+    svg("defs", {}, svg("marker", { id:"am-arrow", viewBox:"0 0 10 10", refX:9, refY:5,
+      markerWidth:10, markerHeight:10, markerUnits:"userSpaceOnUse", orient:"auto" },
+    svg("path", { d:"M0 0 L10 5 L0 10 L2.5 5 Z", fill:"var(--am-link)" }))), ...paths);
+}
+
+function nodeButton(actor, selected, choose, centerId) {
+  const center = actor.id === centerId;
+  const size = actor.children?.length;
+  return h("button", { class:"am-node", type:"button", "data-key":actor.id, "data-node":actor.id,
+    "data-live":String(actor.alive), "data-kind":actor.kind, "data-center":String(center),
+    "data-primary":(actor.pinned || center) ? "true" : null,
+    "aria-label":actor.label, "aria-pressed":String(actor.id === selected),
+    title:[actor.title || actor.label, actor.detail, actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
       .filter(Boolean).join(" · "),
-    onclick: () => choose(actor.id) },
-  h("span", { class: "am-node-icon" }, icon(actor.symbol, 18)), h("span", { class: "am-node-label" }, actor.label));
-  node.style.setProperty("--map-x", actor.x / 10 + "%");
-  node.style.setProperty("--map-y", actor.y / 6 + "%");
-  return node;
+    onclick:() => choose(actor.id) },
+  h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 23 : 18),
+    size != null && h("small", { class:"am-size" }, String(size))),
+  h("span", { class:"am-node-label" }, actor.label));
 }
 
-function journal(events, actors, selected, data, open) {
-  const items = selected ? events.filter(e => e.from === selected || e.to === selected) : events;
+function journal(items, actors, selected, data, open) {
   if (!items.length) {
-    return h("p", { class: "am-empty muted" }, data.activity === null ? "Журнал взаимодействий недоступен."
+    return h("p", { class:"am-empty muted" }, data.activity === null ? "Журнал взаимодействий недоступен."
       : selected ? "За последние 6 часов для этого узла нет подтверждённых событий." : "Пока нет подтверждённых событий.");
   }
-  return h("ol", { class: "am-history bare", "aria-label": "События взаимодействия" },
+  return h("ol", { class:"am-history bare", "aria-label":"События взаимодействия" },
     ...items.map(e => {
       const source = actors.get(e.from);
       const target = actors.get(e.to);
-      const content = [h("span", { class: "am-event-main" },
-        h("strong", {}, e.label), h("time", { dateTime: e.at }, when(e.at))),
-      h("small", { class: "am-direction" }, source?.label, target && icon("next", 12), target?.label),
-      e.title && h("small", { class: "am-event-task" }, e.title)];
-      return h("li", { "data-key": e.id }, e.room && e.task_id
-        ? h("button", { type: "button", class: "am-event", onclick: () => open("task", { room: e.room, taskId: e.task_id }) },
+      const content = [h("span", { class:"am-event-main" },
+        h("strong", {}, e.label), h("time", { dateTime:e.at }, when(e.at))),
+      h("small", { class:"am-direction" }, source?.label, target && h("span", {class:"am-to"}, "→"), target?.label),
+      e.title && h("small", { class:"am-event-task" }, e.title)];
+      return h("li", { "data-key":e.id }, e.room && e.task_id
+        ? h("button", { type:"button", class:"am-event", onclick:() => open("task", { room:e.room, taskId:e.task_id }) },
             ...content, icon("external", 13))
-        : h("div", { class: "am-event" }, ...content));
+        : h("div", { class:"am-event" }, ...content));
     }));
 }
 
-export function agentMap(data, people, selected, choose, open, passport) {
+export function agentMap(data, people, selected, choose, open, passport, controls) {
   const { actors, events } = participants(data, people);
   selected = actors.has(selected) ? selected : null;
-  const ordered = orderedNodes(actors, events);
-  const nodes = layout(actors.get(veraId), ordered, events, selected);
   const current = actors.get(selected);
+  const group = current?.kind === "group" ? current : actors.get(current?.parent);
+  const center = group || actors.get(veraId);
+  const project = id => group ? id : actors.get(id)?.parent || id;
+  const routes = events.map(e => ({ ...e, from:project(e.from), to:project(e.to) }));
+  const visible = group ? group.children || [] : [...actors.values()].filter(a => !a.parent);
+  const ordered = orderedNodes(new Map(visible.map(a => [a.id, a])), routes);
+  const nodes = [center, ...ordered.filter(a => a.id !== center.id)];
+  const match = id => selected === id || actors.get(id)?.parent === selected;
+  const items = selected ? events.filter(e => match(e.from) || match(e.to)) : events;
   const known = [...actors.values()].sort((a, b) => a.label.localeCompare(b.label, "ru") || a.id.localeCompare(b.id));
   const labels = new Map();
   for (const a of known) labels.set(a.label, (labels.get(a.label) ?? 0) + 1);
-  const filter = h("select", { "aria-label": "Участник карты", "data-value": selected ?? "",
-    onchange: e => choose(e.target.value || null) }, h("option", { value: "" }, "Все участники"),
-  ...known.map(a => h("option", { value: a.id },
+  const filter = h("select", { "aria-label":"Участник карты", "data-value":selected ?? "",
+    onchange:e => choose(e.target.value || null) }, h("option", { value:"" }, "Все участники"),
+  ...known.map(a => h("option", { value:a.id },
     labels.get(a.label) > 1 ? [a.label, a.identity || a.detail].join(" · ") : a.label)));
   filter.value = selected ?? "";
-  return h("section", { class: "am-shell", "aria-label": "Карта связей", "data-key": "agent-map" },
-    h("div", { class: "am-graphic" },
-      h("header", { class: "am-header" }, h("h2", {}, "Карта связей"), filter),
-      h("div", { class: "am-stage" }, connections(events, nodes, selected), ...nodes.map(a => nodeButton(a, selected, choose))),
-      h("div", { class: "am-legend" }, h("small", {}, "Стрелка — связь по событию"), ordered.length > maxOuterNodes
-        ? h("small", {}, `На карте ${nodes.length} из ${actors.size}`) : null)),
-    h("div", { class: "am-panel" },
-      current && h("section", { class: "am-selection", "aria-label": "Выбранный участник", "data-key": current.id },
+  return h("section", { class:"am-shell am-orbit", "aria-label":"Карта связей", "data-key":"agent-map" },
+    h("div", { class:"am-graphic" },
+      h("header", { class:"am-header" }, group
+        ? h("button", { type:"button", class:"am-back", onclick:() => choose(null) }, "← Назад")
+        : h("h2", {}, "Карта связей"), filter),
+      h("div", { class:"am-scroll" },
+        h("vera-agent-orbit", { class:"am-stage", "data-scope":center.id, "data-update":++update,
+          "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
+          connections(routes, nodes, selected, group), ...nodes.map(a => nodeButton(a, selected, choose, center.id)))),
+      h("div", { class:"am-legend" }, h("small", {}, "Стрелка — связь по событию"),
+        h("small", {}, group ? `${group.label} · ${ordered.length}` : `Узлов: ${nodes.length}`))),
+    h("div", { class:"am-panel" },
+      current && h("section", { class:"am-selection", "aria-label":"Выбранный участник", "data-key":current.id },
+        current.kind !== "group" && h("button", { class:"am-return", type:"button", onclick:() => choose(current.parent || null) },
+          "К карте"),
         h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail), passport(current)),
-      h("header", { class: "am-header" }, h("h2", {}, "Активность"),
+      controls?.(current, actors),
+      h("header", { class:"am-header" }, h("h2", {}, "Активность"),
         data.activity?.generated_at && h("small", {}, when(data.activity.generated_at))),
-      journal(events, actors, selected, data, open)));
+      journal(items, actors, selected, data, open)));
 }
