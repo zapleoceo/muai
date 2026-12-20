@@ -47,7 +47,7 @@ const STATE = {
   enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
   sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
 };
-const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа" };
+const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
 const online = (r, now) => ["ready","busy"].includes(r.status)
   && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
@@ -87,8 +87,10 @@ export function widgets(ctx, open) {
   const cost = metric(scope, "broker", () => openSpending(ctx));
   const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
   const people = metric("Исполнители", "team", () => ctx.open("team", "people"));
-  const health = metric("Коннекторы", "links", () => showDown());
-  const downList = h("ul", { class: "bare desk-down", "aria-label": "Неработающие коннекторы", hidden: true });
+  const health = metric("Коннекторы", "links", () => showConnectorDetails());
+  const connectorDetails = h("div", {id: "desk-connector-details", class: "desk-down", hidden: true});
+  health.node.setAttribute("aria-controls", connectorDetails.id);
+  health.node.setAttribute("aria-expanded", "false");
   const names = h("section", { class:"present", "aria-label":"Исполнители по аккаунтам" });
   const groups = h("div", {class:"desk-accounts"});
   names.append(h("h2", {}, "Исполнители по аккаунтам"), groups);
@@ -99,23 +101,24 @@ export function widgets(ctx, open) {
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, names, queue);
   root.append(h("div", { class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node, downList), feed, side));
+    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node, connectorDetails), feed, side));
 
   let version = 0;
   let lastStats = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
-  let down = [];
-  function downRows() {
-    // Тексты ошибок приходят уже без адресов и ответов провайдера (hub/status.public_error).
-    patchChildren(downList, down.map(c => h("li", { "data-key": c.id }, h("b", {}, c.title), " · ",
-      STATE_WORD[c.state] || c.state, c.error ? " — " + c.error : "")), true);
+  let connectorGroups = [];
+  function connectorRows() {
+    patchChildren(connectorDetails, connectorGroups.map(([title, items]) => h("section", {"data-key": title},
+      h("b", {}, title), h("ul", {class: "bare", "aria-label": title}, ...items.map(c => h("li",
+        {"data-key": c.id}, h("b", {}, c.title), " · ", c.state === "off" && c.enabled ? "не настроен" : STATE_WORD[c.state],
+        c.error && c.state !== "pending" ? " — " + c.error : ""))))), true);
   }
-  function showDown() {
-    downList.hidden = !downList.hidden || !down.length;
-    health.node.setAttribute("aria-expanded", String(!downList.hidden));
-    if (!downList.hidden) downRows();
+  function showConnectorDetails() {
+    connectorDetails.hidden = !connectorDetails.hidden || !connectorGroups.length;
+    health.node.setAttribute("aria-expanded", String(!connectorDetails.hidden));
+    if (!connectorDetails.hidden) connectorRows();
   }
   function services() {
     const current = ++serviceVersion;
@@ -127,15 +130,33 @@ export function widgets(ctx, open) {
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     hubData().then(status => {
       if (current !== serviceVersion) return;
-      down = status.categories.flatMap(group => group.connectors).filter(c => c.state !== "ok");
-      health.set(status.total ? status.ok + " из " + status.total : "—",
-        !status.total ? "Коннекторов нет" : down.length ? "Не работают: " + down.map(c => c.title).join(", ")
-          : "Все коннекторы работают",
-        down.length ? "warn" : "", status.total ? 100 * status.ok / status.total : null);
-      health.node.title = down.length ? "Нажмите, чтобы увидеть список" : "";
-      if (!down.length) downList.hidden = true;
-      else if (!downList.hidden) downRows();
-    }).catch(() => { if (current === serviceVersion) { down = []; health.fail(); } });
+      const connectors = status.categories.flatMap(group => group.connectors);
+      const down = connectors.filter(c => c.state === "down");
+      connectorGroups = [
+        ["Не работают", down],
+        ["Не подключены", connectors.filter(c => c.state === "off" || c.state === "no_secret")],
+        ["Ждут проверки", connectors.filter(c => c.state === "pending")],
+      ].filter(([, items]) => items.length);
+      const note = [
+        status.down && "Не работают: " + down.map(c => c.title).join(", "),
+        status.not_connected && "Не подключены: " + status.not_connected,
+        status.pending && "Ждут проверки: " + status.pending,
+      ].filter(Boolean).join(" · ");
+      health.set(status.total ? status.ok + " из " + status.connected : "—",
+        note || (status.total ? "Все подключённые работают" : "Коннекторов нет"),
+        status.down ? "warn" : "", status.connected ? 100 * status.ok / status.connected : null);
+      health.node.title = connectorGroups.length ? "Нажмите, чтобы увидеть состояние" : "";
+      if (!connectorGroups.length) {
+        connectorDetails.hidden = true;
+        health.node.setAttribute("aria-expanded", "false");
+      } else if (!connectorDetails.hidden) connectorRows();
+    }).catch(() => {
+      if (current !== serviceVersion) return;
+      connectorGroups = [];
+      connectorDetails.hidden = true;
+      health.node.setAttribute("aria-expanded", "false");
+      health.fail();
+    });
   }
   function roster(data) {
     const entries = data.registrations || [];
