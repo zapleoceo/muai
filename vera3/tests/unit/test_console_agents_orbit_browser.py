@@ -26,7 +26,8 @@ async def test_agent_orbit_live_events(served, chromium, width):
             at:new Date().toISOString(),label:'Назначение',title:'Проверка карты'};
           const items = [{...event,id:'event:1'}];
           const data = {dispatcher:{name:'Диспетчер',alive:true},activity:{items},profiles:[],
-            managed:["pm","sniffer","embedding","triage","media-vision","studio","session-parser","otk"]
+            managed:["pm","sniffer","embedding","triage","media-vision","studio","session-parser","otk",
+              "Аналитика","Документы","Планирование","Редактура","Подключения"]
               .map(id=>({id,name:id}))};
           let current = null;
           function choose(id) { current = current === id ? null : id; draw(); }
@@ -48,7 +49,7 @@ async def test_agent_orbit_live_events(served, chromium, width):
           draw();
         }""")
         nodes = page.locator(".am-node")
-        assert await nodes.count() == 11
+        assert await nodes.count() == 16
         assert await nodes.evaluate_all("""nodes => {
           const rects = nodes.map(n => n.getBoundingClientRect());
           const box = nodes[0].parentElement.getBoundingClientRect();
@@ -68,8 +69,29 @@ async def test_agent_orbit_live_events(served, chromium, width):
           const box = scroller.getBoundingClientRect();
           return Math.abs(center.y + center.height / 2 - box.y - box.height / 2) < 16;
         }""")
+        assert await page.locator(".am-scroll").evaluate("""scroller => {
+          const box = scroller.getBoundingClientRect();
+          return [...scroller.querySelectorAll('.am-node')].every(n => {
+            const r = n.getBoundingClientRect();
+            return r.bottom <= box.top || r.top >= box.bottom ||
+                   (r.top >= box.top && r.bottom <= box.bottom);
+          });
+        }""")
         await browser.shot(page, f"agents-orbit-{width}")
         assert await page.evaluate("updateMap()") == 0
+        if width == 1280:
+            scroller = page.locator(".am-scroll")
+            assert await scroller.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+            await page.set_viewport_size({"width": width, "height": 490})
+            await page.wait_for_function("""() => {
+              const el = document.querySelector('.am-scroll');
+              return el.scrollHeight > el.clientHeight && el.getBoundingClientRect().bottom <= innerHeight;
+            }""")
+            await page.set_viewport_size({"width": width, "height": 800})
+            await page.wait_for_function("""() => {
+              const el = document.querySelector('.am-scroll');
+              return el.scrollHeight <= el.clientHeight + 1;
+            }""")
         assert await page.evaluate("updateMap('event:4',false)") == 0
         assert await page.locator(".am-lines > path").count() == 1
         assert await page.locator(".am-history li").count() == 4

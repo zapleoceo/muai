@@ -8,10 +8,18 @@ function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
   const width = stage.clientWidth;
   const n = nodes.length - 1;
-  const columns = Math.max(2, Math.floor(width / 114));
-  const rows = Math.ceil(Math.max(0, n - 8) / columns);
-  const gap = width < 380 ? 98 : 112;
-  const height = (3 + rows + rows % 2) * gap + 18;
+  // Split overflow evenly above and below the central ring. Keep room for two-line captions.
+  const extra = Math.max(0, n - 8);
+  const pairs = Math.ceil(extra / (2 * Math.max(2, Math.floor(width / 100))));
+  const columns = pairs ? Math.ceil(extra / (2 * pairs)) : 0;
+  const intervals = 2 + 2 * pairs;
+  const available = stage.parentElement.clientHeight;
+  // When scrolling is necessary, fit complete rows around the focused node.
+  const visible = Math.max(1, Math.floor((available - 116) / 172)) * 2;
+  const step = visible < intervals ? available / (visible + 1) : (available - 116) / intervals;
+  const gap = Math.max(86, Math.min(150, Math.floor(step)));
+  const height = intervals * gap + 116;
+  stage.style.setProperty("--am-ring", 2 * gap + "px");
   stage.style.height = height + "px";
   const origin = height / 2;
   const points = new Map();
@@ -64,7 +72,7 @@ class AgentOrbit extends HTMLElement {
   connectedCallback() {
     this.parentElement.onscroll = () => { this.offset = this.parentElement.scrollTop; };
     this.observer = new ResizeObserver(() => this.paint());
-    this.observer.observe(this);
+    this.observer.observe(this.parentElement);
     this.refresh();
   }
   disconnectedCallback() { this.observer?.disconnect(); }
@@ -94,9 +102,11 @@ class AgentOrbit extends HTMLElement {
     const scroller = this.parentElement;
     const points = layout(this);
     const target = points.get(this.focusId) || points.get(this.dataset.scope);
-    if (this.scope !== this.dataset.scope || this.offset == null || this.width !== this.clientWidth) {
+    if (this.scope !== this.dataset.scope || this.offset == null || this.width !== this.clientWidth ||
+        this.viewport !== scroller.clientHeight) {
       this.scope = this.dataset.scope;
       this.width = this.clientWidth;
+      this.viewport = scroller.clientHeight;
       this.offset = target.y + 12 - scroller.clientHeight / 2;
     }
     scroller.scrollTop = this.offset;

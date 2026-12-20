@@ -63,7 +63,7 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium, width):
-    context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")
+    context = await chromium.new_context(viewport={"width": width, "height": 800 if width == 1280 else 830}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                "url": served}])
     state = {**BASE, "model_served": "model-that-replied"}
@@ -149,9 +149,13 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     await context.route(re.compile(r"/console/api/agents/activity$"), activity)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
+    departments = ["Входящие", "Медиа", "Сессии", "Память и поиск", "Автоматизация", "Аналитика",
+                   "Подключения", "Планирование", "Документы"] if width == 1280 else []
     await context.route("**/console/api/studio/team", lambda route: route.fulfill(json={
         "agents": [{"agent_def_id": "engineer", "name": "Инженер Веры", "version": 1, "active": True,
-                    "policy": {"department": "Разработка", "role": "Разработчик"}}],
+                    "policy": {"department": "Разработка", "role": "Разработчик"}},
+                   *[{"agent_def_id": f"fixture-{i}", "name": f"Участник {i}", "version": 1,
+                      "active": True, "policy": {"department": name}} for i, name in enumerate(departments)]],
         "plans": [], "runs": [], "scheduler_enabled": False,
     }))
     await context.route("**/console/api/inbox/rules", lambda route: route.fulfill(json={"text": "Общие правила"}))
@@ -210,6 +214,16 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             }).map(node => ({ name: node.title, position: node.getBoundingClientRect().toJSON(), stage: rect.toJSON() }));
         }""")
         assert not clipped_nodes
+        if width == 1280:
+            await expect(graph.locator(".am-node")).to_have_count(16)
+            assert await graph.locator(".am-scroll").evaluate("""scroller => {
+              const box = scroller.getBoundingClientRect();
+              return box.bottom <= innerHeight && scroller.scrollHeight <= scroller.clientHeight + 1 &&
+                [...scroller.querySelectorAll('.am-node')].every(n => {
+                  const r = n.getBoundingClientRect();
+                  return r.top >= box.top && r.bottom <= box.bottom;
+                });
+            }""")
         await browser.shot(page, f"agents-coordination-{width}")
         await center.press("Enter")
         await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(1)
