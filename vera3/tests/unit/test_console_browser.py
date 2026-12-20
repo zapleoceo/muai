@@ -68,7 +68,7 @@ STUDIO = {
 STUDIO_SECTIONS = {
     "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
-    "team": ["department", "agents-live", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
+    "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "settings", "events", "sites"]
 
@@ -168,6 +168,11 @@ async def go(page, app: str, section: str) -> None:
     if not mobile and parent != section:
         await pane.locator(f"[data-tab='{section}']").click()
     assert await pane.is_visible()
+
+
+async def open_legacy_team(page, section: str) -> None:
+    await page.evaluate("section => { location.hash = section; }", section)
+    await window(page, "team").locator(f'[data-studio-section="{section}"]').wait_for()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -614,7 +619,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await card.count() == 0
     assert page.url.endswith("#tasks")
 
-    await go(page, "team", "people")
+    await open_legacy_team(page, "people")
     await window(page, "team").locator('[data-studio-section="people"]').locator("[data-agent='claude'][data-session='s-1']").wait_for()
     await shot(page, f"{width}-executors")
 
@@ -680,7 +685,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
         await shot(page, f"{width}-{app}")
     await go(page, "broker", "pool")
     await page.get_by_text("23 из 24 работают", exact=True).wait_for()
-    await go(page, "team", "people")
+    await open_legacy_team(page, "people")
     await window(page, "team").locator("[data-profile=atlas]").click()
     await window(page, "team").locator(".inspector").get_by_text("Права и связи", exact=True).wait_for()
     await page.keyboard.press("Escape")
@@ -996,7 +1001,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
 
 
 async def open_atlas_editor(page):
-    await go(page, "team", "people")
+    await open_legacy_team(page, "people")
     team = window(page, "team")
     await team.locator("[data-profile=atlas]").click()
     panel = team.locator(".inspector")
@@ -1222,7 +1227,7 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     page, problems = await open_console(chromium, served, width)
     team = {**STUDIO["team"], "templates": {"agents": ["atlas"], "plans": ["morning"]}}
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(json=team))
-    await go(page, "team", "people")
+    await open_legacy_team(page, "people")
     content = window(page, "team").locator(".content")
     await content.get_by_role("heading", name="Участники", exact=True).first.wait_for(timeout=5000)
     assert "Атлас" not in await content.inner_text()
@@ -1234,7 +1239,7 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await window(page, "team").locator(".inspector").get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
     await shot(page, f"{width}-office-staff")
     await page.keyboard.press("Escape")
-    await go(page, "team", "org")
+    await open_legacy_team(page, "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
     assert "Ответственный · Remote" in await row.inner_text(timeout=4000)
@@ -1265,7 +1270,7 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
 async def test_people_keeps_office_when_studio_is_down(served, chromium):
     page, _ = await open_console(chromium, served, 375)
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(status=503, json={}))
-    await go(page, "team", "people")
+    await open_legacy_team(page, "people")
     content = window(page, "team").locator(".content")
     await content.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
     await window(page, "team").locator('[data-studio-section="people"]').locator("[data-session=s-1]").first.wait_for()
@@ -1508,7 +1513,7 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
         await panel.get_by_text(content, exact=True).wait_for()
         assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), tab
     await page.keyboard.press("Escape")
-    await go(page, "team", "duties")
+    await open_legacy_team(page, "duties")
     await check("duties")
     await body.get_by_role("button", name="Новая обязанность").click()
     await panel.get_by_placeholder("Название обязанности").fill("Проверка очереди")
@@ -1916,7 +1921,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
-        "items => items.map(x => x.dataset.section)") == ["department", "agents-live", "disconnected", "people", "org", "duties"]
+        "items => items.map(x => x.dataset.section)") == ["agents-live"]
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-activity")
     await content.locator(".ag-card").first.scroll_into_view_if_needed()
@@ -1924,7 +1929,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     await content.locator("[data-session='Север']").click()
     await team.locator(".inspector").get_by_text("Паспорт сессии").wait_for()
     await page.keyboard.press("Escape")
-    await go(page, "team", "disconnected")
+    await page.goto(f"{served}/console/?agents=1#disconnected")
     await content.locator("[data-pulse=offline]").first.wait_for()
     assert await content.locator("[data-pulse=lost]").count() == 0
     assert await content.locator("[data-pulse=offline]").count() == 2
@@ -1937,12 +1942,11 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     assert await content.locator("[data-pulse=offline]").count() == 4
     await content.get_by_role("button", name="Скрыть архив").click()
     await content.get_by_text("e0-smoke-a").wait_for(state="detached")
-    await go(page, "team", "duties")
+    await page.goto(f"{served}/console/?agents=1#duties")
     await content.get_by_role("heading", name="Роли и дежурства").wait_for()
-    assert await content.locator(".ag-roles article").count() == 6
+    await content.get_by_text("Нет активных профилей Studio с дежурствами").wait_for()
+    assert await content.locator(".ag-roles article").count() == 0
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
-    assert await content.locator(".ag-roles .copy > span").evaluate_all(
-        "rows => rows.every(e => e.scrollWidth <= e.clientWidth + 1)")
     await shot(page, f"{width}-roles")
     await content.get_by_role("button", name="Память Веры").click()
     await page.wait_for_url("**#sources")

@@ -80,7 +80,7 @@
 }
 .ag-activity { gap:10px; }
 .ag-cards { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,298px),1fr)); }
-.ag-card, .ag-roles article {
+.ag-card {
   border:1px solid var(--line); border-radius:16px; background:var(--bg);
   padding:16px; min-width:0; font-size:13px; line-height:1.4;
 }
@@ -114,15 +114,8 @@
 .ag-task .ag-name b { white-space:normal; font-size:13px; }
 .ag-idle { background:var(--pane); color:var(--muted); }
 .ag-card-head:hover b, button.ag-task:hover b { text-decoration:underline; }
-.ag-roles { display:grid; gap:10px; }
-.ag-roles article { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:12px; align-items:center; }
-.ag-roles b { font-size:15px; }
-.ag-roles .ag-avatar, .ag-cadence { color:var(--accent); background:var(--tint); }
-.ag-cadence { padding:5px 9px; font-size:12px; border-radius:8px; }
 @container (max-width: 580px) {
-  .ag-card, .ag-roles article { padding:13px; }
-  .ag-roles article { grid-template-columns:auto minmax(0,1fr); gap:6px 10px; }
-  .ag-cadence { grid-column:2; justify-self:start; }
+  .ag-card { padding:13px; }
   .ag-pulse-line { gap:0 10px; font-size:12px; }
   .ag-card-head { gap:7px; }
   .ag-card-head .ag-name b { font-size:15px; }
@@ -152,7 +145,7 @@
   .ag-account .ag-card { padding:12px; }
 }
 
-.ag-roles .copy > *, .ag-account-name .copy > * { white-space:normal; overflow-wrap:anywhere; }
+.ag-account-name .copy > * { white-space:normal; overflow-wrap:anywhere; }
 .ag-limit meter { appearance:none; border:none; background:var(--line); border-radius:6px; }
 .ag-limit meter::-webkit-meter-bar { height:7px; background:var(--line); border:0; }
 .ag-limit meter::-webkit-meter-optimum-value { background:var(--green); }
