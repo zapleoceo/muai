@@ -13,8 +13,16 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatch import live, offers_repo
+from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatch.shadow import decide_bounded
+from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.dispatch.wiring import shadow_router
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
+from vera_shared.office.registry.directory import PgExecutorDirectory
+from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
@@ -114,7 +122,25 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
     return None
 
 
-async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> None:
+async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int) -> None:
+    deadline = now + ACK
+    if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
+        task.next_checkpoint_at = deadline
+    await record_event(
+        db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+        agent="office_dashboard", source_kind="service",
+        data={"responsible": task.responsible, "next_checkpoint_at": task.next_checkpoint_at.isoformat()},
+    )
+    item.body = {key: value for key, value in item.body.items() if key != "escalated_at"}
+    jobs.finish(
+        item, "sent", target=task.responsible, due=now + CHECK,
+        sent_at=jobs.stamp(now), attempt=attempt,
+        delivery_ms=jobs.elapsed(datetime.fromisoformat(item.body["at"]), now),
+        deadline=jobs.stamp(deadline),
+    )
+
+
+async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
     details = item.body
     origin = datetime.fromisoformat(details["at"])
     if proof := await _accepted(db, task, now):
@@ -125,10 +151,22 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
             accepted_ms=jobs.elapsed(origin, now),
             **proof,
         )
-        return
+        return False
     if not await _safe(db, task):
         jobs.finish(item, "protected")
-        return
+        return False
+    previous_target = details.get("target")
+    target_changed = previous_target != task.responsible and (
+        previous_target is not None or details.get("escalated_at")
+    )
+    if target_changed and task.responsible in PRINCIPALS:
+        # Keep distinct message IDs for the new request and its deadline escalation.
+        attempt = details.get("attempt", 0) + 3
+        await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+        await issue(db, task, attempt)
+        task.next_checkpoint_at = now + ACK
+        await _record_sent(db, item, task, now, attempt)
+        return False
     if await db.scalar(
         select(Offer.offer_id)
         .where(
@@ -140,30 +178,25 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
         .limit(1)
     ):
         jobs.finish(item, "offered", due=now + CHECK)
-        return
+        return False
     if not task.responsible:
         if not task.auto_pickup:
             jobs.finish(item, "manual")
-            return
+            return False
         task.responsible = selection.PM
-    if details.get("target") and task.responsible != details["target"]:
-        jobs.finish(item, "reassigned")
-        return
     if details.get("escalated_at"):
-        # Continue observing the real lease without repeating the escalation.
-        jobs.finish(item, details["state"], due=now + timedelta(seconds=30))
-        return
+        state = "escalated" if details["state"] == "offered" else details["state"]
+        jobs.finish(item, state, due=now + timedelta(seconds=30))
+        return task.auto_pickup and is_canary(task.project)
     if task.responsible not in PRINCIPALS:
         # No guessing an account from a label. Alert the known coordinator once.
-        await issue(db, task, 2, reserve=True)
+        await issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
-            item, "unroutable", due=now + timedelta(seconds=30), escalated_at=jobs.stamp(now)
+            item, "unroutable", target=task.responsible, due=now + timedelta(seconds=30),
+            escalated_at=jobs.stamp(now),
         )
-        return
+        return False
     if "sent_at" not in details:
-        deadline = now + ACK
-        if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
-            task.next_checkpoint_at = deadline
         prior = await db.scalar(
             select(Message.id)
             .where(
@@ -176,36 +209,37 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> N
         )
         if not prior:
             await issue(db, task, 0)
-        await record_event(
-            db,
-            room=task.room,
-            task_id=task.task_id,
-            kind="metadata_updated",
-            agent="office_dashboard",
-            source_kind="service",
-            data={
-                "responsible": task.responsible,
-                "next_checkpoint_at": task.next_checkpoint_at.isoformat(),
-            },
-        )
-        jobs.finish(
-            item,
-            "sent",
-            target=task.responsible,
-            due=now + CHECK,
-            sent_at=jobs.stamp(now),
-            delivery_ms=jobs.elapsed(origin, now),
-            deadline=jobs.stamp(deadline),
-        )
-        return
+        await _record_sent(db, item, task, now, 0)
+        return False
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
     else:
-        await issue(db, task, 2, reserve=True)
+        await issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
             item, "escalated", due=now + timedelta(seconds=30), escalated_at=jobs.stamp(now)
         )
+    return False
+
+
+async def _recover_offer(room: str, task_id: str) -> None:
+    async with get_session() as db:
+        task = await db.get(Task, (room, task_id))
+        if not task or not is_canary(task.project):
+            return
+        project, updated_at = task.project, task.updated_at
+        epoch = await offers_repo.dispatch_epoch(db, room, task_id, create=False)
+    router = shadow_router(room=room, directory=PgExecutorDirectory(PgProjectAccess(room)))
+    context = RouteContext(room, task_id, project, DEFAULT_TASK_TYPE, (epoch or START_EPOCH) + 1)
+    result = await decide_bounded(router, context, utc_naive_now())
+    if result.reason != "ranked":
+        return
+    async with get_session() as db:
+        task = await db.get(Task, (room, task_id), with_for_update=True)
+        if not task or task.updated_at != updated_at or not await _safe(db, task):
+            return
+        await live.reopen_offer(db, task, utc_naive_now(), previous_epoch=epoch,
+                                ranked=result.executor_ids)
 
 
 async def deliver(ticket: Row) -> None:
@@ -217,4 +251,7 @@ async def deliver(ticket: Row) -> None:
         if not task or task.room != office_room() or area_of(task, load_rules()) != "personal":
             jobs.finish(item, "excluded")
             return
-        await _advance(db, item, task, utc_naive_now())
+        recover = await _advance(db, item, task, utc_naive_now())
+        room, task_id = task.room, task.task_id
+    if recover:
+        await _recover_offer(room, task_id)

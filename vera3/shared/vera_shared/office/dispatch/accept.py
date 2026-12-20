@@ -30,7 +30,8 @@ from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry import registry_repo
-from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
+from vera_shared.office.registry.directory import ProjectAccess
+from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.tiers import tier_of
 from vera_shared.office.routing import policy_repo
@@ -70,7 +71,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,
-                              access or NoVerifiedAccess())
+                              access or PgProjectAccess(task.room))
         refusal = await check_new_lease(s, task, now, agent=principal, via="next")
         if refusal is not None:
             raise OfferLost(refusal.code)

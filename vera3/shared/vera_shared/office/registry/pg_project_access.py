@@ -4,8 +4,8 @@
 истёк и его привязки совпадают с серверной правдой сейчас (access_truth.binding_holds).
 С session (транзакция office_accept) читает в ней под FOR SHARE: отзыв workspace берёт
 исключительную блокировку политики и ждёт commit идущего accept (#8917).
-В прод не подключён: PgExecutorDirectory по умолчанию берёт NoVerifiedAccess, а
-PgExecutorDirectory(access=PgProjectAccess(room)) — отдельное решение владельца."""
+Канареечный office_accept проверяет результат в комнате задачи. Восстановление
+доставки передаёт PgProjectAccess(room) в PgExecutorDirectory для той же проверки."""
 from __future__ import annotations
 
 from datetime import datetime
