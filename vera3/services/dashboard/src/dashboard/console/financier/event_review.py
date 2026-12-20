@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox.clarification import owner_answer, request_clarification
 from vera_shared.inbox.policy import Policy, load_policy
+from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -42,7 +43,8 @@ async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask) -> tuple[
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],
                "owner_answer": redact_view(answer)[:500] if answer else None}
-    reply, _ = await ask([{"role": "system", "content": _PROMPT + "\n" + policy.prompt},
+    system = "\n".join((TEMPLATES["finance"], _PROMPT, policy.prompt))
+    reply, _ = await ask([{"role": "system", "content": system},
                           {"role": "user", "content": json.dumps(payload, default=str, ensure_ascii=False)}])
     data = json.loads(reply)
     if (not isinstance(data, dict) or data.get("decision") not in LABELS
