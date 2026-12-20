@@ -45,7 +45,7 @@ function slaText(sla) {
 }
 
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
-const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
+const button = (title, onclick, attrs = {}) => h("button", {type:"button", class:"plain", onclick, ...attrs}, title);
 
 export function inboxView(root, ctx) {
   let source = "", reaction = "", mineOnly = false, decision = "open", timer, data, waiting = false, rendered = null;
@@ -64,7 +64,7 @@ export function inboxView(root, ctx) {
     oninput:() => reset(280)});
   const reactionSelect = h("select", {"aria-label":"Реакция диспетчера", onchange:() => { reaction = reactionSelect.value; reset(); },
     },h("option", {value:""}, "Все реакции"), ...Object.entries(reactions).map(([id, label]) => h("option", {value:id}, label)));
-  const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
+  const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"plain inbox-mine", "aria-pressed":"false"});
   const sla = h("p", {class:"inbox-sla", role:"status"}, "SLA решения: считаем…");
   const rulesText = h("textarea", {rows:5, maxLength:2000, "aria-label":"Правила диспетчера"});
   const rulesNote = h("span", {class:"muted", role:"status"});
@@ -88,7 +88,7 @@ export function inboxView(root, ctx) {
     h("p", {class:"muted"}, "Что вы хотите видеть и что считать шумом: диспетчер читает это при каждом решении."),
     rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesRevert, rulesNote));
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
-  const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
+  const newer = button("", () => release(), {class:"primary inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
     decision = "open";
@@ -97,7 +97,7 @@ export function inboxView(root, ctx) {
     oldest.value = project.value = "";
     filters.scrollLeft = 0;
     reset();
-  }, {class:"ghost", hidden:true});
+  }, {class:"plain ghost", hidden:true});
   const header = div("header", h("h1", {}, "Входящие"), sla,
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
   const columns = div("columns", ...["Номер", "Задача или сообщение", "Статус и исполнитель", "Что дальше", "Дата"]

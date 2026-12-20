@@ -16,7 +16,7 @@
 
 .ov .home { gap: clamp(20px, 3cqw, 30px); }
 .ov .figures .bigfig {
-  border: 1px solid var(--line); border-radius: 14px; background: var(--pane);
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface);
   align-items: flex-start; gap: 6px; padding: clamp(9px, 2cqw, 20px);
 }
 .ov .figures .bigfig:hover { border-color: var(--accent); background: var(--tint); }

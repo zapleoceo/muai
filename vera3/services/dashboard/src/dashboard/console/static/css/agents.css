@@ -24,21 +24,21 @@
 .ag-groups { grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); }
 .ag-group { min-width:0; }
 .ag-group h3 {
-  display:flex; align-items:center; gap:7px; padding:8px 10px; margin:0; border-radius:9px;
+  display:flex; align-items:center; gap:7px; padding:8px 10px; margin:0; border-radius:var(--radius-control);
   color:var(--accent); background:var(--tint); overflow-wrap:anywhere;
 }
 .ag-count { margin-left:auto; font-size:12px; font-weight:600; }
 .ag-node {
   display:flex; align-items:center; width:100%; min-width:0; min-height:56px;
-  gap:10px; padding:8px 10px; border-radius:11px; text-align:left;
-  background:var(--bg); color:var(--ink); border:1px solid var(--line);
+  gap:10px; padding:8px 10px; border-radius:var(--radius-card); text-align:left;
+  background:var(--surface); color:var(--ink); border:1px solid var(--line);
 }
-.ag-node:hover, .ag-node:focus-visible { background:var(--pane); border-color:var(--accent); }
+button.ag-node:hover, button.ag-node:focus-visible { background:var(--hover); }
 .ag-node > svg { color:var(--muted); flex:none; }
-.ag-avatar, .ag-node .face { width:34px; height:34px; border-radius:11px; flex:none; }
+.ag-avatar, .ag-node .face { width:34px; height:34px; border-radius:var(--radius-control); flex:none; }
 .ag-node .face .bot { transform:scale(.82); }
 .ag-avatar { display:grid; place-items:center; background:var(--pane); color:var(--muted); }
-.ag-node[data-state=online] .ag-avatar { background:color-mix(in srgb, var(--good) 13%, transparent); color:var(--good); }
+.ag-node[data-state=online] .ag-avatar { background:var(--green-soft); color:var(--green); }
 .ag-node[data-state=busy] .ag-avatar { background:var(--tint); color:var(--accent); }
 .ag-name { display:grid; gap:3px; flex:1; min-width:0; overflow-wrap:anywhere; }
 .ag-name b { font-size:14px; line-height:1.25; }
@@ -81,7 +81,7 @@
 .ag-activity { gap:10px; }
 .ag-cards { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,298px),1fr)); }
 .ag-card {
-  border:1px solid var(--line); border-radius:16px; background:var(--bg);
+  border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface);
   padding:16px; min-width:0; font-size:13px; line-height:1.4;
 }
 .ag-card { display:flex; flex-direction:column; gap:12px; }
@@ -89,7 +89,7 @@
   display:flex; gap:10px; align-items:center; text-align:left; background:transparent;
   color:var(--ink); padding:0; width:100%; min-height:44px;
 }
-.ag-card-head .face { flex:none; height:40px; width:40px; border-radius:13px; }
+.ag-card-head .face { flex:none; height:40px; width:40px; border-radius:var(--radius-control); }
 .ag-card-head .ag-name b { font-size:16px; }
 .ag-card-head svg, .ag-task svg { flex:none; }
 .ag-card-head svg, .ag-reading, .ag-spec dt, .ag-spec .ag-na, .ag-limit-head, .ag-presence, .ag-idle {
@@ -108,7 +108,7 @@
 .ag-limit meter, .ag-unknown { display:block; width:100%; height:7px; margin:6px 0 3px; border-radius:5px; }
 .ag-unknown { background:color-mix(in srgb,var(--muted) 21%,transparent); }
 .ag-task {
-  margin-top:auto; width:100%; min-height:52px; padding:8px 10px; border-radius:10px;
+  margin-top:auto; width:100%; min-height:52px; padding:8px 10px; border-radius:var(--radius-control);
   background:var(--tint); color:var(--accent); text-align:left; gap:10px;
 }
 .ag-task .ag-name b { white-space:normal; font-size:13px; }
@@ -123,9 +123,8 @@
 
 .ag-family { display:grid; gap:12px; min-width:0; }
 .ag-family h2 { font-size:17px; margin:6px 0 0; }
-.ag-account { border:1px solid var(--line); background:var(--pane); border-radius:16px; min-width:0; }
+.ag-account { border:1px solid var(--line); background:var(--pane); border-radius:var(--radius-card); min-width:0; }
 .ag-account .ag-cards { padding:0 10px 10px; gap:10px; }
-.ag-account .ag-card { border-radius:12px; }
 .ag-account-line, .ag-account-name, .ag-rule { display:flex; align-items:center; gap:10px; }
 .ag-account-line { flex-wrap:wrap; padding:10px 16px; }
 .ag-account-name { flex:1; min-width:min(100%,190px); font-size:14px; }
@@ -137,7 +136,7 @@
     color-mix(in srgb,var(--muted) 16%,transparent);
 }
 .ag-changed { font-weight:650; color:var(--warning); }
-.ag-rule { padding:10px 12px; background:var(--tint); border-radius:10px; font-size:12px; line-height:1.45; }
+.ag-rule { padding:10px 12px; background:var(--tint); border-radius:var(--radius-control); font-size:12px; line-height:1.45; }
 @container (max-width: 580px) {
   .ag-account-line { padding:10px 12px 6px; gap:4px; }
   .ag-account .ag-cards { padding:0 6px 6px; }

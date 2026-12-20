@@ -90,7 +90,7 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.get_by_role("button", name="Fixture key", exact=False).click()
     await page.get_by_role("button", name="Проверить ключ").click()
     await page.get_by_text("Работает · HTTP 200").wait_for()
-    await page.get_by_role("button", name="Изменить").click()
+    await page.get_by_role("button", name="Изменить", exact=True).click()
     await page.get_by_label("Название").fill("Fixture edited key")
     await page.get_by_role("button", name="Сохранить").click()
     await page.get_by_text("Ключ обновлён").wait_for()

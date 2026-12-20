@@ -1,9 +1,11 @@
 /* Лента входящих дашборда: размеры заданы, содержимое не прыгает. */
 .inbox-feed { display: flex; flex-direction: column; gap: 8px; min-height: 260px; }
 .inbox-feed .feed-list { list-style: none; margin: 0; padding: 0; max-height: 360px; min-height: 200px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; }
-.feed-row { flex: none; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--pane); }
+.feed-row { flex: none; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .home .inbox-feed .feed-row > details > summary { list-style: none; display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; min-height: 42px; padding: 8px 10px; cursor: pointer; }
+  gap: 8px; min-height: max(42px,var(--target)); padding: 8px 10px; cursor: pointer; border-radius: var(--radius-card); }
+.home .feed-row > details > summary:hover { background:var(--hover); }
+.home .feed-row > details > summary:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .feed-row summary::-webkit-details-marker { display: none; }
 .feed-row summary > svg { flex: none; color: var(--muted); }
 .feed-row details[open] > summary > svg { transform: rotate(90deg); }
@@ -21,12 +23,12 @@
 .feed-task a { color: var(--accent); }
 .feed-steps { list-style: none; margin: 0; padding: 0; display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: 4px; }
-.feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: var(--radius-control); border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .feed-step b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .feed-step-detail { overflow-wrap: anywhere; }
-.feed-step[data-state=done] { color: var(--green); border-color: var(--green); }
+.feed-step[data-state=done] { color: var(--green); background: var(--green-soft); }
 .feed-step[data-state=active] { color: var(--accent); border-color: var(--accent); background: var(--tint); }
-.feed-step[data-state=failed] { color: var(--red); border-color: var(--red); }
+.feed-step[data-state=failed] { color: var(--red); background: var(--red-soft); }
 .feed-step[data-state=skipped] { border-style: dashed; }
 .feed-newer { align-self: flex-start; color: var(--accent); }
 .feed-empty { margin: 0; min-height: 200px; }

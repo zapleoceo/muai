@@ -113,7 +113,7 @@ export function inboxItem(row, source, actions) {
     try { await actions.enqueue(row.id); }
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
-  const expect = h("button", {type:"button", class:"inbox-expected", onclick:async () => {
+  const expect = h("button", {type:"button", class:"plain inbox-expected", onclick:async () => {
     if (expect.disabled) return;
     expect.disabled = true;
     error.textContent = "";
@@ -131,8 +131,8 @@ export function inboxItem(row, source, actions) {
     row.source!=="office" && message, originInfo, path(row),
     /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
       h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),
-    row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
-    row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
+    row.mark?.tx_id && h("a", {class:"plain", "data-action":"transaction", href:"#finance"}, "Транзакция"),
+    row.task ? h("button", {type:"button", class:"plain", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create,
     tools,
     row.security && !row.security.expected && expect,
@@ -145,10 +145,10 @@ export function inboxItem(row, source, actions) {
 /** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */
 function ownerActions(row) {
   const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
-  const copy = h("button", {type:"button", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
+  const copy = h("button", {type:"button", class:"plain", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
   return h("div", {class:"inbox-actions"},
-    h("button", {type:"button", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
-    h("button", {type:"button", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
+    h("button", {type:"button", class:"plain", "data-action":"reply", onclick:show("Ответ")}, "Ответить"),
+    h("button", {type:"button", class:"plain", "data-action":"write", onclick:show("Новое сообщение")}, "Написать"),
     draft, copy);
 }

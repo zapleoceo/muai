@@ -67,6 +67,13 @@ async def test_balance_lines_per_account(served, chromium, width):
         assert "мамы" not in await view.inner_text()
         assert await usd.locator('.fin-lines-path[data-slot="1"]').count() == 2
         assert await usd.locator('.fin-lines-path[data-slot="total"]').count() == 2
+        swatch = usd.get_by_label("Цвет счёта Карта A")
+        bounds = await swatch.bounding_box()
+        assert bounds and 28 <= bounds["width"] <= 44
+        plotted_color = await usd.locator('.fin-lines-path[data-slot="0"]').evaluate(
+            "e => getComputedStyle(e).getPropertyValue('--c').trim()"
+        )
+        assert await swatch.input_value() == plotted_color
         first = await view.locator(".fin-lines").bounding_box()
         tabs = await view.locator(".fin-tabs").bounding_box()
         assert first and tabs and first["y"] < tabs["y"] + 200

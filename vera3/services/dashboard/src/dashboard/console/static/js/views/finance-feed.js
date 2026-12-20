@@ -95,7 +95,7 @@ export function feedPanel({finance, onReview = () => {}}) {
   function render() {
     if (!root.isConnected && st.loaded) return;
     const accounts = {0:"Все счета", ...Object.fromEntries(st.accounts.map(a => [a.id, a.name + " · " + a.source]))};
-    root.replaceChildren(
+    root.replaceChildren(...[
       h("div", {class:"fin-feed-bar"},
         select("Счёт", accounts, st.account, v => {st.account = Number(v); load(true);}),
         select("Знак", FILTERS.sign, st.sign, v => {st.sign = v; load(true);}),
@@ -107,7 +107,8 @@ export function feedPanel({finance, onReview = () => {}}) {
       !st.loaded ? h("p", {class:"fin-note"}, "Загружаем операции…")
         : st.items.length ? h("ul", {class:"fin-feed-list"}, ...st.items.map(row))
         : h("p", {class:"fin-note"}, st.status === "unknown" ? "Неизвестных операций нет." : "Операций по фильтру нет."),
-      st.next ? h("button", {type:"button", class:"ghost", disabled:st.busy, onclick:() => load(false)}, "Показать ещё") : null);
+      st.next ? h("button", {type:"button", class:"ghost", disabled:st.busy, onclick:() => load(false)}, "Показать ещё") : null,
+    ].filter(Boolean));
   }
 
   render();

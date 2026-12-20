@@ -7,20 +7,11 @@
 .bs-layout.bs-has-details { grid-template-columns:minmax(0,1fr) minmax(275px,42%); }
 .bs-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,188px),1fr)); gap:10px; }
 .bs-grid > .empty, .bs-grid > small { grid-column:1/-1; }
-#stage .bs-grid .bs-card {
-  display:grid; align-content:start; gap:7px; min-width:0; padding:12px;
-  text-align:start; color:var(--ink); background:var(--pane); border:1px solid var(--line);
-  border-radius:12px; cursor:pointer; overflow-wrap:anywhere;
-}
-#stage .bs-grid .bs-card:is(:hover,[aria-pressed="true"]) { border-color:var(--accent); }
-#stage .bs-grid .bs-card[aria-pressed="true"] { box-shadow:0 0 0 1px var(--accent) inset; }
+.bs-card { gap:7px; }
 .bs-card strong { font-size:14px; }
-.bs-details:not([hidden]) {
-  display:grid; min-width:0; border:1px solid var(--line); border-radius:12px; background:var(--pane);
-}
 .bs-details-head {
   display:flex; justify-content:space-between; align-items:center; gap:6px;
-  padding:9px 12px; border-bottom:1px solid var(--line);
+  padding:9px 12px;
 }
 .bs-details-head h2 { margin:0; font-size:16px; overflow-wrap:anywhere; }
 .bs-settings { display:grid; min-width:0; gap:8px; padding:12px; overflow-wrap:anywhere; }

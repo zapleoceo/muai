@@ -3,9 +3,11 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
 import { face, icon } from "../kit.js";
+import { patchChildren } from "../patch.js";
 import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { agentMap } from "./agents-map.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
@@ -100,21 +102,29 @@ function bar(w) {
 }
 
 function roster(accounts, people) {
-  const linked = new Map(people.filter(p => p.registration_reference).map(p => [p.registration_reference, p]));
+  const byReference = new Map();
+  for (const person of people) {
+    const ref = person.registration_reference;
+    if (!ref) continue;
+    if (!byReference.has(ref)) byReference.set(ref, []);
+    byReference.get(ref).push(person);
+  }
+  const matched = new Set();
   const agents = accounts.flatMap(account => account.sessions.map(s => {
-    const person = linked.get(s.reference);
-    linked.delete(s.reference);
+    const linked = byReference.get(s.reference);
+    const person = linked?.length === 1 ? linked[0] : null;
+    if (person) matched.add(person);
     const cards = person?.tasks?.length ?? s.cards_in_work;
     const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;
-    return { ...s, account, label: person?.name || s.label, work: person?.tasks,
+    return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       cards_in_work: cards, status,
       reported_at: person?.last_seen_at || s.reported_at };
   }));
-  const roomOnly = people.filter(p => !p.registration_reference || linked.has(p.registration_reference));
+  const roomOnly = people.filter(p => !matched.has(p));
   return [...agents, ...roomOnly.map(p => ({
-    reference: p.registration_reference || JSON.stringify([p.agent, p.session]), label: p.name || actorName(p),
+    reference: JSON.stringify([p.agent, p.session]), label: p.name || actorName(p),
     machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
-    work: p.tasks, cards_in_work: p.tasks?.length, reported_at: p.last_seen_at,
+    work: p.tasks, cards_in_work: p.tasks?.length, reported_at: p.last_seen_at, actor: p,
   }))].sort((a, b) => Number(b.alive) - Number(a.alive) || a.label.localeCompare(b.label, "ru"));
 }
 
@@ -151,7 +161,7 @@ function dispatcherSwitch(data, reload) {
   if (!data.available || !data.owner_control_available) return null;
   const enabled = data.requested_mode === "live";
   const feedback = h("small", { class: "error", role: "status" });
-  const toggle = h("button", { type: "button", class: "ag-mode-switch", role: "switch", "aria-checked": String(enabled),
+  const toggle = h("button", { type: "button", class: "plain ag-mode-switch", role: "switch", "aria-checked": String(enabled),
     onclick: async () => {
       toggle.disabled = true;
       feedback.textContent = "";
@@ -169,15 +179,14 @@ function dispatcherSwitch(data, reload) {
 
 function agentFlow(data, active, old, now, open, reload) {
   const cards = list => h("div", { class: "ag-people-grid" }, ...list.map(p => sessionCard(p, now, open)));
-  const arrow = () => h("span", { class: "ag-flow-arrow", "aria-hidden": "true" });
   const route = data.dispatcherChain?.length ? data.dispatcher.queue_name : "Цепочка не подтверждена";
   const incoming = data.dispatcher.available ? `В очереди ${data.dispatcher.queue}` : "Очередь недоступна";
   return h("section", { class: "ag-flow", "aria-label": "Маршрут входящих" },
-    routeNode("Входящие", incoming, "links", () => open("inbox")), arrow(),
+    routeNode("Входящие", incoming, "links", () => open("inbox")),
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
-        routeNode("Брокер", route, "broker", () => open("queues")))), arrow(),
+        routeNode("Брокер", route, "broker", () => open("queues")))),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
@@ -187,11 +196,42 @@ function agentFlow(data, active, old, now, open, reload) {
       h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
 }
 
+function selectedPassport(root, actor, d, open) {
+  const person = actor.person;
+  const dispatcher = actor.symbol === "jobs";
+  if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
+  const key = dispatcher ? "dispatcher" : person.reference;
+  const show = () => {
+    const card = [...root.querySelectorAll(".ag-flow .ag-node")].find(node => node.dataset.key === key);
+    if (!card) return;
+    if (card.parentElement.closest(".ag-past")) card.parentElement.closest(".ag-past").open = true;
+    if (card.tagName === "DETAILS") card.open = true;
+    card.scrollIntoView({ block: "nearest" });
+    card.querySelector("summary")?.focus({ preventScroll: true });
+  };
+  const tasks = (person?.work || []).slice(0, 2);
+  return h("div", { class: "am-passport" },
+    tasks.length > 0 && h("small", {}, "В работе сейчас"),
+    ...tasks.map(t => h("button", { class: "text", type: "button", "data-key": JSON.stringify([t.room, t.task_id]),
+      onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)),
+    facts(dispatcher ? [["Режим", MODE[d.mode] || "Режим неизвестен"], ["Модель", d.model || "Не подтверждена"]]
+      : [["Статус", person.alive ? STATUS[person.status] || "На связи" : "Вне сети"],
+        ["Модель", person.model || "Не сообщена"], ["В работе", String(person.cards_in_work ?? 0)]]),
+    h("button", { class: "text", type: "button", onclick: show }, "Открыть паспорт"));
+}
+
 export function agentsView(root, { open, teamData }) {
   void teamData().catch(() => null);
   let cached = null;
+  let selection = null;
+  let latest;
+  const choose = id => {
+    selection = selection === id ? null : id;
+    if (latest) patchChildren(root, draw(latest.data, latest.reload));
+  };
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
+    const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
     const data = await api.agents();
     const name = data.dispatcher.queue_name;
     if (name && (cached?.name !== name || Date.now() >= cached.expires)) {
@@ -199,17 +239,20 @@ export function agentsView(root, { open, teamData }) {
       cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
     }
     const room = await overview;
-    return {...data, people: room?.executors || [], roomAvailable: room !== null,
+    return {...data, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null};
-  }, (data, reload) => {
+  }, draw);
+  function draw(data, reload) {
+    latest = { data, reload };
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
+      agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
       agentFlow(data, active, old, now, open, reload))];
-  });
+  }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {
     if (!root.isConnected) clearInterval(timer);

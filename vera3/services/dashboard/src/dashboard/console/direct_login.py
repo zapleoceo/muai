@@ -58,10 +58,11 @@ def widget_page() -> HTMLResponse:
     body = (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="theme-color" content="#111318">'
         '<title>Vera OS — вход</title>'
         '<link rel="icon" href="static/img/mark.svg">'
         '<link rel="stylesheet" href="static/css/desk.css"></head>'
-        '<body class="signin"><main><img width="88" height="88" src="static/img/mark.svg" alt="">'
+        '<body class="signin dark"><main><img width="88" height="88" src="static/img/mark.svg" alt="">'
         '<h1>Vera OS</h1><p>Вход для владельца через Telegram</p>'
         '<div>'
         '<script async src="https://telegram.org/js/telegram-widget.js?22" '

@@ -171,6 +171,7 @@ function chart(code, days, group, ctx = {}) {
     try { await ctx.reload(); } catch (err) { error.textContent = err.message; }
     return true;
   };
+  const palette = getComputedStyle(document.body);
   legend.append(...series.map((s, i) => {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
       "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
@@ -192,8 +193,8 @@ function chart(code, days, group, ctx = {}) {
       sync();
     };
     if (s.slot < 0 || !ctx.finance) return button;
-    const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name,
-      value:s.color || getComputedStyle(document.documentElement).getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim().replace(/^(#[0-9a-f]{3})$/i, (m, c) => "#"+[...c.slice(1)].map(x => x+x).join("")) || "#209d8b"});
+    const color = s.color || palette.getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim();
+    const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name, value:color});
     const was = pick.value;
     pick.onchange = async () => { if (!await saving("color", {account:s.name, color:pick.value})) pick.value = was; };
     return h("span", {class:"fin-lines-keywrap"}, button, pick);

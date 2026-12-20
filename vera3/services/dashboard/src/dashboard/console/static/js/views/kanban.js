@@ -56,7 +56,7 @@ function slaChip(sla, open) {
   const value = sla?.share_pct;
   const tooltip = value == null ? "Нет измерения SLA за последние сутки"
     : `${value}% задач приняты за ${sla.target_s} с или быстрее. Цель: ${sla.target_pct}%.`;
-  return h("button", {type:"button", class:"ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
+  return h("button", {type:"button", class:"plain ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
     "data-tone":value == null ? "neutral" : value >= sla.target_pct ? "good" : "warning",
     onclick:() => open("sla")},
     h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
