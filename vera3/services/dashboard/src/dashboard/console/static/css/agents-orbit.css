@@ -33,7 +33,7 @@
     radial-gradient(circle,#c5d9ff1a .75px,transparent .95px) center / 20px 20px;
 }
 .am-orbit .am-stage::before {
-  inset:50% auto auto 50%; transform:translate(-50%,-50%); width:65%; height:var(--am-ring);
+  inset:var(--am-origin,50%) auto auto 50%; transform:translate(-50%,-50%); width:65%; height:var(--am-ring);
   border-color:#c2d6ff21; box-shadow:0 0 0 24px #ccddff03,0 0 0 25px #ccddff08;
 }
 .am-orbit .am-node { transform:translate(-50%,-20px); grid-template-columns:minmax(0,1fr); gap:4px; }

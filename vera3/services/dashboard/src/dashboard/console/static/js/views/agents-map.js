@@ -19,10 +19,13 @@ function layout(stage) {
   const visible = Math.max(1, Math.floor((available - 116) / 172)) * 2;
   const step = visible < intervals ? available / (visible + 1) : (available - 116) / intervals;
   const gap = Math.max(86, Math.min(150, Math.floor(step)));
-  const height = intervals * gap + 116;
+  // In a short viewport open on the central ring, with all additional rows reachable below.
+  const stacked = visible < intervals && extra > 0;
+  const origin = stacked ? Math.max(gap + 32, gap * 1.5 - 10) : intervals * gap / 2 + 58;
+  const height = stacked ? origin + (intervals - 1) * gap + 60 : 2 * origin;
+  stage.style.setProperty("--am-origin", origin + "px");
   stage.style.setProperty("--am-ring", 2 * gap + "px");
   stage.style.height = height + "px";
-  const origin = height / 2;
   const points = new Map();
   const outer = Math.min(n, 8);
   nodes.forEach((node, index) => {
@@ -43,7 +46,7 @@ function layout(stage) {
       const band = Math.floor(slot / columns);
       const count = Math.min(columns, n - outer - band * columns);
       x = (slot % columns + .5) / count;
-      y = (band % 2 ? -1 : 1) * (2 + Math.floor(band / 2));
+      y = stacked ? band + 2 : (band % 2 ? -1 : 1) * (2 + Math.floor(band / 2));
     }
     node.style.setProperty("--map-x", 100 * x + "%");
     node.style.setProperty("--map-y", (100 * (origin + y * gap) / height) + "%");

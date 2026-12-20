@@ -86,6 +86,13 @@ async def test_agent_orbit_live_events(served, chromium, width):
                    (r.top >= box.top && r.bottom <= box.bottom);
           });
         }""")
+        if width == 375:
+            assert await page.locator(".am-scroll").evaluate("""scroller => {
+              scroller.scrollTop = 0;
+              const box = scroller.getBoundingClientRect();
+              const vera = scroller.querySelector('[data-kind=coordinator]').getBoundingClientRect();
+              return vera.top >= box.top && vera.bottom <= box.bottom;
+            }""")
         await browser.shot(page, f"agents-orbit-{width}")
         assert await page.evaluate("updateMap()") == 0
         if width == 1280:
