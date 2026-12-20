@@ -564,6 +564,7 @@ services:
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
+      FINANCE_FEED: "${FINANCE_FEED:-off}"
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       INBOX_STORE: "${INBOX_STORE:-kv}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
