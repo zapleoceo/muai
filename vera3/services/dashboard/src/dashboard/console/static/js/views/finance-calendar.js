@@ -38,13 +38,14 @@ export function financeCalendar({data, forecast, edit, add, currency}) {
   const incomes = hasForecast ? forecast.incomes.filter(matches) : [];
   const nightlyDay = hasForecast && /^\d{4}-\d{2}-\d{2}$/.test(forecast.nightly_as_of_day)
     && forecast.nightly_as_of_day.slice(0,7)===month ? forecast.nightly_as_of_day : null;
-  const grid = div("calendar",...["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(day=>h("small",{},day)));
-  const details = div("block");
+  const grid = h("div",{class:"fin-calendar",role:"group","aria-label":"Дни месяца"},
+    ...["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(day=>h("small",{},day)));
+  const details = h("div",{class:"fin-calendar-details"});
   const buttons = [];
   let selection = "";
   function paymentLine(r) {
     const status = r.settled ? "Исполнено" : r.day<data.today ? "Срок прошёл, оплата не подтверждена" : "К оплате";
-    return div("block",pair(h("strong",{},r.title),h("span",{},money(r.amount,r.currency))),
+    return div("calendar-line",pair(h("strong",{},r.title),h("span",{},money(r.amount,r.currency))),
       note(date(r.day)+" · "+status),
       edit ? button("Открыть запись",()=>edit(r,false),"ghost",{"aria-label":"Открыть: "+r.title}):null);
   }
@@ -53,17 +54,16 @@ export function financeCalendar({data, forecast, edit, add, currency}) {
     const filter = selection ? monthPayments.filter(r=>r.day===selection) : allPending;
     const visible = selection ? incomes.filter(e=>applies(e,selection)) : incomes;
     details.replaceChildren(
-      pair(title(selection ? date(selection) : "Предстоящие подписки и платежи"),
-        selection ? button("Весь месяц",()=>{selection="";draw();},"ghost") :
-          add ? button("Запланировать",()=>add("bill"),"ghost") : h("span")),
-      ...filter.map(paymentLine),
-      ...(!filter.length ? [note("Платежей к показу нет.")] : []),
-      title("Доходы"),
-      ...visible.map(incomeLine),
-      ...(!visible.length ? [note(hasForecast ? "Подтверждённых поступлений и прогнозов нет." :
-        "Прогноз пока недоступен. Платежи показаны из журнала.")] : []),
-      ...(hasForecast ? [note("Текущий прогноз по журналу на "+date(forecast.as_of_day)+". Прогноз не считается поступлением.")] : []),
-      ...(nightlyDay ? [note("Ночной пересчёт подтверждён · "+date(nightlyDay))] : []),
+      h("section",{class:"fin-card fin-calendar-section"},
+        h("header",{class:"fin-panel-header"},title(selection ? date(selection) : "Подписки и платежи"),
+          selection ? button("Весь месяц",()=>{selection="";draw();},"ghost") :
+            add ? button("Запланировать",()=>add("bill"),"plain") : null),
+        ...(filter.length ? filter.map(paymentLine) : [note("Платежей к показу нет.")])),
+      h("section",{class:"fin-card fin-calendar-section"},title("Доходы"),
+        ...(visible.length ? visible.map(incomeLine) : [note(hasForecast ? "Подтверждённых поступлений и прогнозов нет." :
+          "Прогноз пока недоступен. Платежи показаны из журнала.")]),
+        ...(hasForecast ? [note("Текущий прогноз по журналу на "+date(forecast.as_of_day)+". Прогноз не считается поступлением.")] : []),
+        ...(nightlyDay ? [note("Ночной пересчёт подтверждён · "+date(nightlyDay))] : [])),
     );
   }
   for (let i=0;i<first;i++) grid.append(h("span"));
@@ -81,5 +81,10 @@ export function financeCalendar({data, forecast, edit, add, currency}) {
     buttons.push([stamp,el]);grid.append(el);
   }
   draw();
-  return div("card",title("Календарь"),grid,note("Точка рядом с датой: поступление или прогноз."),details);
+  const period = new Intl.DateTimeFormat("ru-RU",{month:"long",year:"numeric",timeZone:"UTC"})
+    .format(new Date(Date.UTC(year,m-1,1)));
+  return div("calendar-layout",
+    h("section",{class:"fin-card fin-calendar-month","aria-label":"Календарь"},
+      h("header",{class:"fin-panel-header"},title("Календарь"),h("small",{class:"fin-period-label"},period)),
+      grid,note("Точка рядом с датой: поступление или прогноз.")),details);
 }

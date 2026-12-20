@@ -95,7 +95,7 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["agents-live", "Агенты", "team", agentsScreenView],
+      ["agents-live", "Карта связей", "team", agentsScreenView],
       ["agent-usage", "Расходы агентов", "jobs", agentUsageView],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],

@@ -249,7 +249,7 @@ export function agentsView(root, { open, teamData }) {
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
-    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
+    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
       agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
       agentFlow(data, active, old, now, open, reload))];
   }

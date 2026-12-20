@@ -505,6 +505,18 @@ export function financeView(root,ctx) {
         ...s.origins.map(r=>pair(btn(r.name,()=>jump(month,{kind:"income",origin:r.name}),"ghost"),bold(money(r.amount,code)))),
         !s.origins.length&&note("За месяц нет подтверждённых доходов."),service())));
   }
+  function sectionTabs(items, selected, select) {
+    const previous = page.querySelector(".fin-tabs")?.scrollLeft ?? 0;
+    const nav = h("nav", {class:"fin-tabs", "aria-label":"Разделы финансов", "data-key":"finance-tabs"},
+      ...items.map(([key,label])=>btn(label,()=>select(key),"",{"aria-pressed":String(selected===key)})));
+    requestAnimationFrame(() => {
+      if (!nav.isConnected) return;
+      const active = nav.querySelector('[aria-pressed="true"]');
+      if (!active) return;
+      nav.scrollLeft = Math.min(active.offsetLeft, Math.max(previous, active.offsetLeft + active.offsetWidth - nav.clientWidth));
+    });
+    return nav;
+  }
   function drawUnified(){
     if (!unified) {
       page.replaceChildren(title("Финансы"),note("Не удалось загрузить баланс и историю. Данные не считаются нулевыми."),
@@ -515,10 +527,11 @@ export function financeView(root,ctx) {
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items,...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
-    const switcher=div("tabs",...[["history","История"],["calendar","Календарь"],["unresolved","Неразобранные"],...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]].map(
-      ([key,label])=>btn(label,()=>{primary=key;filters.visible=50;draw();},"",{"aria-pressed":String(primary===key)})));
-    page.replaceChildren(...[div("head fin-head-unified",pair(h("h1",{},"Финансы"),btn(icon("refresh",15),()=>refresh(),"",
-      {"aria-label":"Обновить финансы"}))),
+    const sections=[["history","История"],["calendar","Календарь"],["unresolved","Неразобранные"],
+      ...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
+    const switcher=sectionTabs(sections,primary,key=>{primary=key;filters.visible=50;draw();});
+    page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),
+      btn(icon("refresh",16),()=>refresh(),"plain fin-refresh",{"aria-label":"Обновить финансы"})),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
@@ -536,7 +549,7 @@ export function financeView(root,ctx) {
             if (unified===prev) page.append(note("Более ранние операции не загрузились. Повторите попытку."));
           }
         },
-      }),btn("Ручной журнал и исключения",()=>go("legacy"),"ghost")].filter(Boolean));
+      }),h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
   }
   function draw(){
     if (editing || !data) return;
@@ -554,7 +567,7 @@ export function financeView(root,ctx) {
     period.onclick=()=>period.showPicker?.();
     page.replaceChildren(...[div("head",pair(h("h1",{},"Финансы"),btn("+ Запись",()=>add("expense"),"primary")),
       div("period",periodPicker,currency,btn(icon("refresh",15),()=>{costs.clear();if(tab==="history")tab="home";refresh();},"",{"aria-label":"Обновить финансы"}))),
-      div("tabs",...Object.entries(tabs).map(([id,text])=>btn(text,()=>go(id),"",{"aria-pressed":String(id===tab)}))),
+      sectionTabs(Object.entries(tabs),tab,go),
       tab==="legacy"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
         data.balances=resp;code=newCode;draw();
       }}),

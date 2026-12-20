@@ -36,6 +36,13 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         history=view.get_by_role("region", name="История транзакций")
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         await history.get_by_text("Уточнить:", exact=False).wait_for()
+        navigation = view.get_by_role("navigation", name="Разделы финансов")
+        assert await navigation.evaluate(
+            "n => new Set(Array.from(n.children, c => Math.round(c.getBoundingClientRect().top))).size === 1"
+        )
+        assert await navigation.evaluate("n => n.scrollWidth <= n.clientWidth + 1")
+        days = await history.locator(".fin-ledger-day time").evaluate_all("nodes => nodes.map(n => n.dateTime)")
+        assert old.isoformat() in days and now.isoformat() in days and days == sorted(set(days), reverse=True)
         assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")
         # График остатков стоит выше фильтров: на низком окне до них доходят прокруткой окна.
         direction = view.get_by_label("Направление", exact=True)
@@ -107,6 +114,12 @@ async def test_finance_calendar_marks_only_same_month_nightly_snapshot(served, c
         await view.get_by_role("button", name="Обновить финансы", exact=True).click()
         await marker.wait_for()
         assert await marker.inner_text() == "Ночной пересчёт подтверждён · " + ".".join(reversed(stamp.split("-")))
+        await view.get_by_role("group", name="Дни месяца").get_by_role("button", name=".".join(
+            reversed(stamp.split("-"))), exact=False).click()
+        await view.get_by_role("button", name="Весь месяц").wait_for()
+        await view.get_by_role("button", name="Весь месяц").click()
+        await view.get_by_role("button", name="Запланировать").wait_for()
+        await browser.shot(page, "synthetic-finance-full-calendar-375")
         assert not errors
     finally:
         await page.context.close()

@@ -13,7 +13,7 @@ export function inboxRulesEditor() {
   const note = h("span", {class:"muted", role:"status"});
   const save = h("button", {type:"button", class:"primary", disabled:true,
     onclick:() => write(key => api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");
-  const revert = h("button", {type:"button", disabled:true,
+  const revert = h("button", {type:"button", class:"plain", disabled:true,
     onclick:() => write(api.revertInboxRules, "Возвращено")}, "Вернуть прежние");
   const setBusy = value => {
     busy = value;

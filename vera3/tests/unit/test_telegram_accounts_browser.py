@@ -51,6 +51,7 @@ async def test_multiple_telegram_accounts(served, chromium, sqlite_db, monkeypat
     await page.goto(f"{served}/console/#inbox")
     inbox = view(page, "inbox")
     await inbox.get_by_role("button", name="Лента", exact=True).click()
+    await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     source = inbox.get_by_label("Источник входящих", exact=True)
     await source.select_option("telegram")
     chooser = inbox.get_by_label("Аккаунт Telegram", exact=True)
@@ -60,8 +61,10 @@ async def test_multiple_telegram_accounts(served, chromium, sqlite_db, monkeypat
     await inbox.get_by_text("Telegram · Запасной", exact=True).wait_for()
     assert await chooser.input_value() == second.id
     assert await inbox.evaluate("el => el.scrollWidth <= el.clientWidth")
-    assert await inbox.locator(".inbox-search").evaluate("""el => [...el.querySelectorAll("select, button")]
+    assert await inbox.locator(".inbox-view-options").evaluate("""el => [...el.querySelectorAll("select")]
         .filter(node => !node.hidden).every(node => node.clientWidth > 50 && node.offsetHeight < 70)""")
+    assert await inbox.locator(".inbox-search").evaluate("""el => [...el.querySelectorAll("button")]
+        .filter(node => !node.hidden).every(node => node.clientWidth >= 36 && node.offsetHeight < 70)""")
     await shot(page, f"{width}-telegram-filter")
     await chooser.select_option(value="primary")
     await inbox.get_by_text("Telegram · Основной", exact=True).wait_for()

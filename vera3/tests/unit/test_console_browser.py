@@ -164,7 +164,7 @@ async def go(page, app: str, section: str) -> None:
     pane = window(page, app)
     parent = await page.evaluate("async key => (await import('./static/js/apps.js')).parentOf(key)", section)
     direct = pane.locator(f"aside [data-section='{section}']")
-    if await direct.is_visible():
+    if parent == section or await direct.is_visible():
         await direct.click()
     else:
         await pane.locator(f"aside [data-section='{parent}']").click()
@@ -320,6 +320,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
     inbox = view(page, "inbox")
     # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
+    await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
     account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
     await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
@@ -425,6 +426,7 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     inbox = view(page, "inbox")
     # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
+    await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
     account = inbox.get_by_label("Аккаунт WhatsApp", exact=True)
     await inbox.get_by_text("WhatsApp · Основной", exact=True).wait_for()
