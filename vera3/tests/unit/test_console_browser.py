@@ -1754,6 +1754,10 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     calls, external, errors = [], [], []
     project = {"id": 1, "name": "Atlas", "is_active": True, "daily_cost_cap_usd": 1,
                "monthly_cost_cap_usd": 38, "total_request_cap": 94, "total_requests_used": 11, "version": "0" * 64}
+    archived = {**project, "id": 2, "name": "Archive", "is_active": False, "total_requests_used": 0}
+    coverage = {"first": "2000-01-01T00:00:00Z", "last": None}
+    report = {"scope": "owner", "from": "2026-12-01", "coverage": {"api": coverage, "jobs": coverage},
+              "by_project": [{"project": "Atlas", "requests": 8, "cost_usd": 3.25}]}
     connected = False
 
     async def intercept(route):
@@ -1765,7 +1769,10 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
             if not connected:
                 await route.fulfill(status=503, json={"detail": "Управление лимитами пока недоступно."})
             elif route.request.method == "GET":
-                await route.fulfill(json=[project])
+                if url.endswith("/detail"):
+                    await route.fulfill(json={**project, "project_key_prefix": "aib_fixture"})
+                else:
+                    await route.fulfill(json=[project, archived])
             else:
                 calls.append(route.request.post_data_json)
                 if len(calls) == 1:
@@ -1774,6 +1781,8 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
                 else:
                     project.update(calls[-1])
                     await route.fulfill(json=project)
+        elif url.endswith("/api/studio/broker/usage"):
+            await route.fulfill(json=report)
         elif "/api/studio/" in url:
             await studio_api(route)
         else:
@@ -1791,6 +1800,18 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     await shot(page, f"{width}-broker-unavailable")
     connected = True
     await admin.get_by_text("Повторить").click()
+    card = admin.get_by_role("button", name="Atlas", exact=True)
+    await card.get_by_text("3,25 $", exact=True).wait_for()
+    assert await card.get_by_text("8", exact=True).is_visible()
+    assert await admin.get_by_role("button", name="Archive", exact=True).get_by_text("Выключен").is_visible()
+    assert not await admin.get_by_role("complementary", name="Настройки проекта").is_visible()
+    await card.click()
+    panel = admin.get_by_role("complementary", name="Настройки проекта")
+    await panel.get_by_text("aib_fixture").wait_for()
+    if width == 1280:
+        assert (await panel.bounding_box())["x"] > (await card.bounding_box())["x"]
+    elif width <= 375:
+        assert not await card.is_visible()
     daily = admin.locator("[name=daily_cost_cap_usd]")
     await daily.fill("3.25")
     await app.locator("[data-section=pool]").click()
@@ -1821,6 +1842,8 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     assert not await admin.get_by_label("Раздел AIbroker").count()
     assert not await admin.locator("a[href*='/dashboard']").count()
     await daily.wait_for()
+    await panel.get_by_role("button", name="Закрыть настройки").click()
+    await card.wait_for()
     assert not await admin.locator("iframe").count() and not external and not errors
     await context.close()
 
