@@ -10,6 +10,7 @@ import { store } from "../store.js";
 import { icon } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
 import { inboxRoute } from "./inbox-route.js";
+import { inboxRulesEditor } from "./inbox-rules.js";
 
 const ROW = Symbol("row");
 const TASK_GROUPS = ["open","unclaimed","working","waiting","stuck"];
@@ -66,27 +67,7 @@ export function inboxView(root, ctx) {
     },h("option", {value:""}, "Все реакции"), ...Object.entries(reactions).map(([id, label]) => h("option", {value:id}, label)));
   const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
   const sla = h("p", {class:"inbox-sla", role:"status"}, "SLA решения: считаем…");
-  const rulesText = h("textarea", {rows:5, maxLength:2000, "aria-label":"Правила диспетчера"});
-  const rulesNote = h("span", {class:"muted", role:"status"});
-  const rulesSave = button("Сохранить правила", async () => {
-    rulesSave.disabled = true;
-    try { await api.saveInboxRules(rulesText.value); rulesNote.textContent = "Сохранено"; }
-    catch (err) { rulesNote.textContent = err.message; }
-    finally { rulesSave.disabled = false; }
-  }, {class:"primary"});
-  const rulesRevert = button("Вернуть прежние", async () => {
-    rulesRevert.disabled = true;
-    try { rulesText.value = (await api.revertInboxRules()).text; rulesNote.textContent = "Возвращено"; }
-    catch (err) { rulesNote.textContent = err.message; }
-    finally { rulesRevert.disabled = false; }
-  });
-  const rules = h("details", {class:"inbox-rules", ontoggle:async () => {
-    if (!rules.open || rulesText.dataset.loaded) return;
-    try { rulesText.value = (await api.inboxRules()).text; rulesText.dataset.loaded = "1"; }
-    catch (err) { rulesNote.textContent = err.message; }
-  }}, h("summary", {}, "Правила диспетчера"),
-    h("p", {class:"muted"}, "Что вы хотите видеть и что считать шумом: диспетчер читает это при каждом решении."),
-    rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesRevert, rulesNote));
+  const rules = inboxRulesEditor();
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});

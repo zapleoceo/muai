@@ -51,9 +51,10 @@ export const api = {
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
-  inboxRules: () => request("api/inbox/rules"),
-  saveInboxRules: text => put("api/inbox/rules", {text}),
-  revertInboxRules: () => post("api/inbox/rules/revert", {}),
+  inboxRuleProjects: () => request("api/inbox/rules/projects"),
+  inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
+  saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
+  revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
