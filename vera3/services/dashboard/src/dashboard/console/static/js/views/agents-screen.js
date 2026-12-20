@@ -165,7 +165,8 @@ function agentFlow(data, active, old, now, open) {
       h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
 }
 
-export function agentsView(root, { open }) {
+export function agentsView(root, { open, teamData }) {
+  void teamData().catch(() => null);
   let cached = null;
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
