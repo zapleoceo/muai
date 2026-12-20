@@ -4,7 +4,7 @@
 Ответ Router тот же, что у SolRouter: причина, версия правила, упорядоченный список."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol
 
 from vera_shared.office.pick.rank import Pick, PickCandidate, current_rule, pick
@@ -24,6 +24,8 @@ class PickRouter:
     async def choose(self, project: str | None, now: datetime, *,
                      task_type: str = DEFAULT_TASK_TYPE,
                      exclude: frozenset[str] = frozenset()) -> Pick:
+        # Room timestamps are naive UTC. Normalize before the directory reads leases and proofs.
+        now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
         key = project_key_or_none(project)
         rule = current_rule(await self._rules.rules(task_type), task_type)
         if key is None:
