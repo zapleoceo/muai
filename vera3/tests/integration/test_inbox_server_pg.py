@@ -586,7 +586,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                                                            "outcome": "ok", "ms": 1}]))
 
             receipt = await rapid.process_event(replacement, agent=agent, target_s=60)
-            assert receipt == rapid.DispatcherReceipt(item.id, "ready")
+            assert receipt == rapid.DispatcherReceipt(item.id, "ready", f"vera-inbox-{ident}")
         finally:
             resume.set()
             assert await late is None
