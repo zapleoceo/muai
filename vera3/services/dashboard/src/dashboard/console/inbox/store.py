@@ -19,6 +19,7 @@ from vera_shared.db.models_inbox import InboxItemRow as Table
 RECEIPT = "inbox_receipt"
 JOB = "inbox_job"
 MODES = ("kv", "tables")
+DELEGATED = ("specialist", "fallback")
 
 
 def mode() -> str:
@@ -44,15 +45,26 @@ def receipt_join() -> ReceiptJoin:
     return ReceiptJoin(k, and_(k.kind == RECEIPT, k.id == cast(E.id, String)), k.body)
 
 
-def job_holds_event(skip_states: tuple[str, ...]) -> ColumnElement[bool]:
-    """Есть задание быстрого разбора по E.id в состоянии вне skip_states."""
+def _event_job(states: tuple[str, ...], *, exclude: bool = False) -> ColumnElement[bool]:
     if mode() == "tables":
         t = aliased(Table)
+        state = t.job_state.notin_(states) if exclude else t.job_state.in_(states)
         return select(t.id).where(t.source_kind == "event", t.source_ref == cast(E.id, String),
-                                  t.kv_job.is_not(None), t.job_state.notin_(skip_states)).exists()
+                                  t.kv_job.is_not(None), state).exists()
     k = aliased(Kv)
-    return select(k.id).where(k.kind == JOB, k.id == cast(E.id, String),
-                              k.body["state"].as_string().notin_(skip_states)).exists()
+    value = k.body["state"].as_string()
+    state = value.notin_(states) if exclude else value.in_(states)
+    return select(k.id).where(k.kind == JOB, k.id == cast(E.id, String), state).exists()
+
+
+def job_holds_event(skip_states: tuple[str, ...] = DELEGATED) -> ColumnElement[bool]:
+    """Есть задание быстрого разбора по E.id в состоянии вне skip_states."""
+    return _event_job(skip_states, exclude=True)
+
+
+def job_delegated_event() -> ColumnElement[bool]:
+    """Диспетчер передал первичное решение профильному обработчику."""
+    return _event_job(DELEGATED)
 
 
 def direct_receipts() -> Any:

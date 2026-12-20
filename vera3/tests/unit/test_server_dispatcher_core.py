@@ -70,6 +70,9 @@ class FakeQueue:
     def __init__(self, result: QueueResult) -> None:
         self.result, self.calls = result, []
 
+    async def readiness_error(self) -> str | None:
+        return None
+
     async def ask(self, messages, deadline_s, idem_key):
         self.calls.append((messages, deadline_s, idem_key))
         return self.result

@@ -351,3 +351,86 @@ async def test_group_key_with_colons_does_not_collide(sqlite_db):
         await s.commit()
     groups = (await _get()).json()["accounts"]
     assert len(groups) == 2 and len({g["key"] for g in groups}) == 2
+
+
+async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch):
+    from dashboard.console import agents_dispatcher
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+
+    now = utc_naive_now()
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    async with sqlite_db() as s:
+        picked = InboxItemRow(source_kind="event", source_ref="D1-a", status="decided",
+                              received_at=now - timedelta(seconds=52), decided_at=now - timedelta(seconds=2))
+        unrelated = InboxItemRow(source_kind="event", source_ref="other", status="decided")
+        s.add_all([picked, unrelated])
+        await s.flush()
+        item_id = picked.id
+        s.add_all([
+            InboxAttemptRow(item_id=item_id, n=1, queue="agent.office", provider="openai",
+                            model="codex-real", outcome="ok", at=now - timedelta(seconds=2)),
+            InboxAttemptRow(item_id=unrelated.id, n=1, queue="other", provider="openai",
+                            model="unrelated-model", outcome="ok", at=now),
+            ConsoleStudioItemRow(kind="inbox", id="config", body={"enabled": True,
+                                                                  "checked": now.isoformat()}),
+        ])
+
+    live = {"active": True, "mode": "live", "host": "test-server / dispatcher", "target_s": 60,
+            "queue": "agent.office", "checked_at": now.isoformat(), "last_result_at": now.isoformat(),
+            "room_status": "ready", "last_item_id": item_id}
+
+    async def state(_):
+        return live
+
+    monkeypatch.setattr(agents_dispatcher, "_live_state", state)
+    card = (await _get()).json()["dispatcher"]
+    assert (card["name"], card["mode"], card["alive"]) == ("Server_Dispatcher", "live", True)
+    assert card["host"] == "test-server / dispatcher" and card["room_status"] == "ready"
+    assert card["queue_name"] == "agent.office" and card["model"] == "codex-real"
+    assert card["target_s"] == 60 and card["within"] == 1
+
+    live.update(active=False, checked_at=(now - timedelta(minutes=5)).isoformat())
+    card = (await _get()).json()["dispatcher"]
+    assert (card["name"], card["mode"], card["alive"]) == ("Acer_Dispatcher", "legacy", True)
+    assert card["room_status"] is None and card["model"] is None
+
+    async with sqlite_db() as s:
+        cfg = await s.get(ConsoleStudioItemRow, ("inbox", "config"))
+        cfg.body = {"enabled": False}
+    card = (await _get()).json()["dispatcher"]
+    assert card["mode"] == "live" and card["alive"] is False and card["room_status"] is None
+
+
+async def test_shadow_passport_does_not_claim_delivery_or_online(sqlite_db, monkeypatch):
+    from dashboard.console import agents_dispatcher
+
+    now = utc_naive_now()
+    monkeypatch.setenv("DISPATCHER_MODE", "shadow")
+
+    async def shadow_at(_):
+        return now
+
+    monkeypatch.setattr(agents_dispatcher, "_shadow_at", shadow_at)
+    card = (await _get()).json()["dispatcher"]
+    assert card["mode"] == "shadow" and card["shadow_at"] is not None
+    assert card["alive"] is None and card["room_status"] is None and card["model"] is None
+
+
+async def test_dispatcher_passport_reads_real_d1_pulse(sqlite_db, monkeypatch):
+    pytest.importorskip("vera_shared.inbox.live_dispatcher")
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        s.add(ConsoleStudioItemRow(kind="dispatcher_runtime", id="live", body={
+            "mode": "live", "status": "ok", "host": "d1 test", "queue": "agent.office",
+            "checked_at": now.isoformat(), "target_s": 60, "room_status": "ready",
+        }))
+    found = (await _get()).json()["dispatcher"]
+    assert found["alive"] is True and found["host"] == "d1 test" and found["room_status"] == "ready"
+    async with sqlite_db() as s:
+        row = await s.get(ConsoleStudioItemRow, ("dispatcher_runtime", "live"))
+        row.body = {**row.body, "checked_at": (now - timedelta(minutes=2)).isoformat()}
+    expired = (await _get()).json()["dispatcher"]
+    assert expired["alive"] is False and expired["room_status"] is None

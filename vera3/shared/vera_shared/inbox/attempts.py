@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
@@ -12,6 +13,27 @@ from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.timeutil import utc_naive_now
 
 FIELDS = ("n", "queue", "step", "provider", "model", "ms", "outcome", "error_kind", "at")
+
+
+def _short(value: Any, limit: int) -> str | None:
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+async def record_batch(db: AsyncSession, item_id: int, values: list[dict[str, Any]]) -> None:
+    """Append the attempts from the same transaction that stores the live decision."""
+    if not values or await db.get(Item, item_id, with_for_update=True) is None:
+        return
+    previous = await db.scalar(select(func.max(Attempt.n)).where(Attempt.item_id == item_id))
+    now = utc_naive_now()
+    for n, value in enumerate(values[:32], (previous or 0) + 1):
+        ms = value.get("ms")
+        step = value.get("step")
+        db.add(Attempt(item_id=item_id, n=n, queue=_short(value.get("queue"), 128),
+                       step=step if type(step) is int and 0 <= step < 32768 else None,
+                       provider=_short(value.get("provider"), 64), model=_short(value.get("model"), 128),
+                       ms=ms if type(ms) is int and 0 <= ms < 2147483648 else None,
+                       outcome=_short(value.get("outcome"), 24) or "unknown",
+                       error_kind=_short(value.get("error_kind"), 64), at=now))
 
 
 async def add_attempt(

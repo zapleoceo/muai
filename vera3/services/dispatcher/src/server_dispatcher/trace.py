@@ -13,10 +13,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from vera_shared.inbox.sla import DECISION_SLA_MS as SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
-# Решение владельца #13630: цель SLA диспетчера — 1 минута от получения (было 15 с по T1 §4.3).
-SLA_MS = 60_000
 DETAIL_CHARS = 80
 SLA_STATES = ("in_time", "late", "breach_model", "breach_queue")
 

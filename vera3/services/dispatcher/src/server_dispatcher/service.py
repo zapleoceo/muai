@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 from datetime import timedelta
 from pathlib import Path
 
@@ -40,7 +41,8 @@ def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
     return Ports(
         context=ContextClient(search, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
         queue=QueueClient(broker, os.environ["BROKER_URL"],
-                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE),
+                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE,
+                          cancel_pending=dispatcher_mode() == "live"),
         owner_rules=load_owner_rules,
     )
 
@@ -86,8 +88,22 @@ async def main() -> None:
     await init_engine()
     try:
         async with httpx.AsyncClient() as search, broker_http(os.environ["BROKER_PROJECT_KEY"]) as broker:
-            log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
-            await run_shadow(build_ports(search, broker), asyncio.Event())
+            ports = build_ports(search, broker)
+            stop = asyncio.Event()
+            if mode == "live":
+                from server_dispatcher.live import run_live
+
+                loop = asyncio.get_running_loop()
+                with contextlib.suppress(NotImplementedError):
+                    loop.add_signal_handler(signal.SIGTERM, stop.set)
+                try:
+                    await run_live(ports, stop, HEARTBEAT)
+                finally:
+                    with contextlib.suppress(NotImplementedError):
+                        loop.remove_signal_handler(signal.SIGTERM)
+            else:
+                log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
+                await run_shadow(ports, stop)
     finally:
         await close_engine()
 
