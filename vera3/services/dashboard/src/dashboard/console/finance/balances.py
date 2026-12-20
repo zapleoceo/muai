@@ -65,6 +65,7 @@ class AccountDays:
         estimated = []
         uncertain = False
         requested = set(days)
+        points_only = confirmed and self.name.strip().casefold() == "bidv"
         through = max(anchors | self.movements.keys())
         for day in sorted(requested | anchors | self.movements.keys()):
             if day in self.opening:
@@ -77,8 +78,11 @@ class AccountDays:
                 uncertain = day in self.approximate
             if day in requested:
                 estimated.append(uncertain)
-                values.append(None if current is None or (confirmed and day > through)
-                              else format(current, "f"))
+                if points_only:
+                    value = self.closing.get(day) if day not in self.approximate else None
+                else:
+                    value = None if confirmed and day > through else current
+                values.append(format(value, "f") if value is not None else None)
         return {"account": self.name, "excluded": excluded, "values": values,
                 "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
 

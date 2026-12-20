@@ -176,6 +176,10 @@ body.dark .fin-page { --fin-income: #66d7b9; --fin-expense: #ff9d87; }
 
 .fin-centres-row:not(:has(input)) { grid-template-columns: 10px minmax(0,1fr) minmax(0,auto); cursor: default; }
 .fin-results > .fin-entry { width: 100%; }
+.fin-results .fin-entry > summary { display: block; cursor: pointer; }
+.fin-results .fin-entry > summary:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+.fin-results .fin-label { min-width: 0; overflow-wrap: anywhere; }
+.fin-results .fin-value { overflow-wrap: anywhere; }
 
 /* Keep the primary chart and the transaction controls in a single reading flow. */
 .fin-page:has(.fin-head-unified) { gap: 9px; }
