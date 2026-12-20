@@ -18,6 +18,7 @@ from vera_shared.hub.oauth import hub_challenge
 from vera_shared.hub.secrets import HubKeyMissing
 from vera_shared.hub.status import hub_status
 
+from vera_hub.agent_tools import agent_route
 from vera_hub.auth import AgentAuth
 from vera_hub.calls import drain_calls
 from vera_hub.catalog import Catalog
@@ -106,6 +107,7 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
             await close_engine()
 
     return Starlette(routes=[
+        agent_route(reg, catalog),
         Route(MCP_PATH, mcp_endpoint, methods=["GET", "POST", "DELETE"]),
         Route("/healthz", healthz, methods=["GET"]),
         Route("/internal/check/{uid:int}/{at:int}", check, methods=["POST"]),

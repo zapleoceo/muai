@@ -151,7 +151,8 @@ class Registry:
         return sem
 
     async def call(self, up: Upstream, method: str, params: dict[str, Any],
-                   agent: str = "", timeout_s: float | None = None) -> dict[str, Any]:
+                   agent: str = "", timeout_s: float | None = None, *,
+                   authorize: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
         if (reason := up.blocker()) is not None:
             raise UpstreamError("down", f"upstream {reason}")
         sem = self._gate(up)
@@ -161,6 +162,8 @@ class Registry:
             raise UpstreamError("busy", "upstream is at its concurrency limit") from None
         try:
             client = await self._client(up)
+            if authorize is not None and not await authorize():
+                raise PermissionError("Connector access revoked")
             extra = {AGENT_HEADER: agent} if agent else None
             return await asyncio.wait_for(client.request(method, params, extra),
                                           timeout_s or up.timeout_s)
