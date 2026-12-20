@@ -16,6 +16,17 @@ const MISSING = {
   account: "аккаунт", plan: "тариф", model: "модель", hardware: "железо", limits: "лимиты", report: "самоотчёт",
 };
 const SOURCE = { get_usage: "остаток по get_usage", broker_spend: "расход через Брокер", unknown: "источник неизвестен" };
+const ROUTE_PROBLEM = {
+  queues_off: "Очереди Брокера выключены",
+  queue_inactive: "У очереди нет активной версии",
+  subscription_required: "В очереди нет подписочного маршрута",
+  subscription_project_not_allowed: "Проекту пока недоступна подписка",
+  subscription_not_configured: "Подписочный маршрут не настроен",
+  project_denied: "Брокер отказал проекту в доступе к маршруту",
+  preflight_unavailable: "Проверка маршрута Брокера недоступна",
+  queue_unready: "Готовность маршрута не подтверждена",
+  queue_disabled: "Автоматический разбор Входящих выключен",
+};
 
 const age = (iso, now) => (iso ? Math.max(0, (now - parseUtc(iso)) / 1000) : null);
 const ago = (iso, now) => (iso ? duration(age(iso, now)) + " назад" : "нет отчёта");
@@ -62,7 +73,7 @@ export function dispatcherCard(d, now, chain = null) {
         ["Время решения", d.p50_s == null ? "Нет данных" : `медиана ${duration(d.p50_s)} · 90% до ${duration(d.p90_s)}`],
         ["Срывы по причинам", miss || "Нет"],
         ...(d.shadow_at ? [["Последний теневой расчёт", when(d.shadow_at)]] : []),
-        ...(d.runtime_error ? [["Сбой проверки", d.runtime_error]] : [])]
+        ...(d.runtime_error ? [["Сбой проверки", ROUTE_PROBLEM[d.runtime_error] || d.runtime_error]] : [])]
         .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
     h("h3", {}, "Последние ошибки"),
     d.errors.length ? h("ul", { class: "bare" }, ...d.errors.map(e => h("li", {},

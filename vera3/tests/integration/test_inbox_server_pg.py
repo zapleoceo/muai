@@ -556,6 +556,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         assert item
         ticket = await jobs.reserve(jobs.INPUT)
         assert ticket and not await server.run_one(jobs.INPUT)
+        assert await jobs.renew(jobs.INPUT, ticket)
         now = utc_naive_now()
         entered, resume = asyncio.Event(), asyncio.Event()
 
@@ -570,6 +571,8 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
             await conn.execute(
                 "UPDATE console_studio_items SET body=jsonb_set(body,'{due}',to_jsonb($1::text)) "
                 "WHERE kind='inbox_job' AND id=$2", jobs.stamp(now - timedelta(seconds=1)), str(ident))
+            assert not await jobs.renew(jobs.INPUT, ticket)
+            await conn.execute("UPDATE events SET received_at=$1 WHERE id=$2", now - timedelta(seconds=23), ident)
             replacement = await jobs.reserve(jobs.INPUT)
             assert replacement and replacement["fence"] != ticket["fence"]
 
@@ -579,13 +582,14 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                                                            "provider": "codex-sub", "model": "fixture",
                                                            "outcome": "ok", "ms": 1}]))
 
-            receipt = await rapid.process_event(replacement, agent=agent)
+            receipt = await rapid.process_event(replacement, agent=agent, target_s=60)
             assert receipt == rapid.DispatcherReceipt(item.id, "ready")
         finally:
             resume.set()
             assert await late is None
         row = await inbox_repo.get("event", str(ident))
         assert row and row.task_id == f"vera-inbox-{ident}" and row.decided_by == "queue:agent.office@4/1"
+        assert row.decision_ms >= 23000 and row.sla_state == "in_time"
         records = await attempts.attempts(item.id)
         assert len(records) == 1 and records[0]["model"] == "fixture"
         assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1

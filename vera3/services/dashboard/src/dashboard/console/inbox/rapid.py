@@ -232,7 +232,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     return key
 
 
-async def _commit(ticket: Row, row: Row, result: Row) -> DispatcherReceipt | None:
+async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000) -> DispatcherReceipt | None:
     ident = row["id"]
     async with st.atomic(), st._use() as db:
         job = await jobs.held(db, jobs.INPUT, ticket)
@@ -270,7 +270,7 @@ async def _commit(ticket: Row, row: Row, result: Row) -> DispatcherReceipt | Non
         if result.get("review"):
             reason = "Диспетчеру нужно решение владельца"
         now = utc_naive_now()
-        facts = jobs.receipt_time(fresh.received_at, now)
+        facts = jobs.receipt_time(fresh.received_at, now, target_ms)
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         await st.put(
@@ -317,7 +317,8 @@ async def _commit(ticket: Row, row: Row, result: Row) -> DispatcherReceipt | Non
     return None
 
 
-async def process_event(ticket: Row, *, agent: DecisionAgent | None = None) -> DispatcherReceipt | None:
+async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
+                        target_s: float = 15) -> DispatcherReceipt | None:
     ident = int(ticket["id"])
     rows = await repo.events(ident=ident)
     if (
@@ -330,18 +331,21 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None) -> D
         return None
     row = rows[0]
     if row["at"] < utc_naive_now() - timedelta(days=7):
-        await _commit(ticket, row, {"route": "memory", "reaction": "archive"})
+        await _commit(ticket, row, {"route": "memory", "reaction": "archive"},
+                      target_ms=int(target_s * 1000))
         return None
     age = (utc_naive_now() - row["received_at"]).total_seconds()
-    budget = min(MODEL_SECONDS, 12 - age)
+    budget = target_s - 3 - age
+    if agent is None:
+        budget = min(MODEL_SECONDS, budget)
     try:
         async with asyncio.timeout(max(1, budget + 1)):
             result = await _reaction(row, budget, agent)
     except Exception as exc:
         result = _fallback(row)
         result["_failure"] = type(exc).__name__
-    # Срок решения 15 с общий: пометка тратит только остаток после разбора.
-    left = 15 - (utc_naive_now() - row["received_at"]).total_seconds()
+    # Пометка тратит только остаток общего срока после разбора.
+    left = target_s - (utc_naive_now() - row["received_at"]).total_seconds()
     await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
-    return await _commit(ticket, row, result)
+    return await _commit(ticket, row, result, target_ms=int(target_s * 1000))

@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -28,6 +30,7 @@ from vera_shared.llm.queue_route import is_queue_absent
 
 DEFAULT_QUEUE = "agent.office"
 MAX_TOKENS = 400
+CANCEL_TIMEOUT_S = 0.75
 OUTCOMES = ("ok", "timeout", "refused_policy", "refused_budget", "queue_absent", "error")
 # Точные коды и тексты Брокера: 429 {"error": "request_cap_exhausted"} и cap_message()
 # в aibroker/services/llm_service.py. Подстрока «budget» ловила бы чужие ошибки.
@@ -80,10 +83,12 @@ def broker_http(project_key: str, transport: httpx.AsyncBaseTransport | None = N
 
 
 class QueueClient:
-    def __init__(self, http: httpx.AsyncClient, base_url: str, queue: str = DEFAULT_QUEUE) -> None:
+    def __init__(self, http: httpx.AsyncClient, base_url: str, queue: str = DEFAULT_QUEUE,
+                 *, cancel_pending: bool = False) -> None:
         self._http = http
         self._base = base_url.rstrip("/")
         self.queue = queue
+        self._cancel_pending = cancel_pending
 
     async def readiness_error(self) -> str | None:
         """Check this project's exact route without submitting an inference job."""
@@ -101,9 +106,17 @@ class QueueClient:
         if result.get("queue") == self.queue and result.get("ready") is True:
             return None
         reason = result.get("reason")
-        if reason in ("inactive", "disabled", "subscription_project_not_allowed"):
+        if reason in ("queues_off", "queue_inactive", "subscription_required",
+                      "subscription_project_not_allowed", "subscription_not_configured"):
             return reason
         return "queue_unready"
+
+    async def _cancel(self, job_id: Any) -> None:
+        if self._cancel_pending and type(job_id) is int and job_id > 0:
+            with suppress(httpx.HTTPError, TimeoutError):
+                async with asyncio.timeout(CANCEL_TIMEOUT_S):
+                    await self._http.post(f"{self._base}/v1/jobs/{job_id}/cancel",
+                                          timeout=CANCEL_TIMEOUT_S)
 
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult:
         started = time.monotonic()
@@ -133,11 +146,17 @@ class QueueClient:
         if job.get("job_id") is None:
             return QueueResult("error", spent(), error_kind="bad_response")
         try:
-            data = await poll_job(self._http, self._base, job["job_id"],
-                                  ceiling=max(0.1, deadline_s - spent() / 1000),
+            time_for_poll = deadline_s - spent() / 1000
+            if self._cancel_pending:
+                time_for_poll -= CANCEL_TIMEOUT_S
+            data = await poll_job(self._http, self._base, job["job_id"], ceiling=max(0.1, time_for_poll),
                                   poll_after_s=0, interactive=True)
         except BrokerJobPending:
+            await self._cancel(job["job_id"])
             return QueueResult("timeout", spent(), error_kind="deadline")
+        except asyncio.CancelledError:
+            await self._cancel(job["job_id"])
+            raise
         except BrokerJobGone:
             return QueueResult("error", spent(), error_kind="job_gone")
         except BrokerJobErrored as e:

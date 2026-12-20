@@ -9,6 +9,7 @@ from contextlib import suppress
 import asyncpg
 from vera_shared.db.engine import get_engine
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.sla import DECISION_SLA_MS
 
 from dashboard.console.inbox import delivery, jobs, rapid
 from dashboard.console.studio_team import state as st
@@ -44,7 +45,10 @@ async def run_one(kind: str) -> bool:
     try:
         async with asyncio.timeout(10):
             if kind == jobs.INPUT:
-                await rapid.process_event(ticket)
+                if live_dispatcher.configured_live():
+                    await rapid.process_event(ticket, target_s=DECISION_SLA_MS / 1000)
+                else:
+                    await rapid.process_event(ticket)
             else:
                 await delivery.deliver(ticket)
     except Exception as exc:

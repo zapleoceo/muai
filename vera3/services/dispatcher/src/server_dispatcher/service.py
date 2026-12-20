@@ -40,7 +40,8 @@ def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
     return Ports(
         context=ContextClient(search, os.environ["SEARCH_URL"], os.environ["INTERNAL_SECRET"]),
         queue=QueueClient(broker, os.environ["BROKER_URL"],
-                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE),
+                          os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE,
+                          cancel_pending=dispatcher_mode() == "live"),
         owner_rules=load_owner_rules,
     )
 

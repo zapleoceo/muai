@@ -20,6 +20,35 @@ from server_dispatcher.trace import SLA_MS
 log = logging.getLogger(__name__)
 POLL_S = 1
 PULSE_INTERVAL = timedelta(seconds=10)
+LEASE_RENEW_S = 4
+TARGET_S = SLA_MS / 1000
+
+
+class LiveLeaseLost(RuntimeError):
+    """The reserved inbox job has moved to another worker."""
+
+
+async def _keep_lease(ticket: Row) -> None:
+    while True:
+        await asyncio.sleep(LEASE_RENEW_S)
+        if not await jobs.renew(jobs.INPUT, ticket):
+            raise LiveLeaseLost
+
+
+async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherReceipt | None:
+    work = asyncio.create_task(rapid.process_event(ticket, agent=agent, target_s=TARGET_S))
+    keep = asyncio.create_task(_keep_lease(ticket))
+    try:
+        done, _ = await asyncio.wait((work, keep), return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return work.result()
+        keep.result()
+        raise LiveLeaseLost
+    finally:
+        for task in (work, keep):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work, keep, return_exceptions=True)
 
 
 def _route(decision: Decision) -> Row:
@@ -45,7 +74,7 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
                  room_status: str | None, error: str | None) -> None:
     await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, {
         "mode": "live", "queue": ports.queue.queue, "status": "error" if error else "ok",
-        "host": os.getenv("DISPATCHER_HOST", "Vera 3 / vera3-dispatcher"), "target_s": SLA_MS / 1000,
+        "host": os.getenv("DISPATCHER_HOST", "Vera 3 / vera3-dispatcher"), "target_s": TARGET_S,
         "checked_at": utc_naive_now().isoformat(),
         "last_result_at": last_result.isoformat() if last_result else None,
         "last_item_id": last_item_id, "room_status": room_status,
@@ -72,7 +101,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                     item = await repo.get("event", str(row["id"]))
                     if item is None:
                         raise LookupError("inbox_item_missing")
-                    decision = await decide(item, ports, idem_prefix="d1-live")
+                    decision = await decide(item, ports, idem_prefix="d1-live", live=True)
             except Exception as exc:
                 fault = type(exc).__name__
                 raise
@@ -92,14 +121,19 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                 if fault is None:
                     ticket = await jobs.reserve(jobs.INPUT)
                     if ticket:
-                        async with asyncio.timeout(10):
-                            receipt = await rapid.process_event(ticket, agent=agent)
+                        # The route is ready and the service has acquired a current job lease.
+                        await _pulse(ports, last_result, last_item_id, room_status, None)
+                        last_pulse, previous_fault = utc_naive_now(), None
+                        await asyncio.to_thread(heartbeat.touch)
+                        async with asyncio.timeout(TARGET_S + 1):
+                            receipt = await _process(ticket, agent)
                         if fault:
                             checked_at = None
                         elif receipt is not None:
                             last_result = utc_naive_now()
                             last_item_id = receipt.item_id
                             room_status = receipt.room_status or room_status
+                            last_pulse = None  # publish the actual committed result
             now = utc_naive_now()
             if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
                 await _pulse(ports, last_result, last_item_id, room_status, fault)

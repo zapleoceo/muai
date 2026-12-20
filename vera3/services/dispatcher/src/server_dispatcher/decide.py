@@ -91,7 +91,7 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
     return found.context
 
 
-async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision:
+async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     trace.add("picked", "ok")
@@ -114,7 +114,9 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision
     if not has_text(item, context):
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
-    deadline = min(QUEUE_DEADLINE_S, trace.left_s(MODEL_UNTIL_MS))
+    deadline = trace.left_s(MODEL_UNTIL_MS)
+    if not live:
+        deadline = min(QUEUE_DEADLINE_S, deadline)
     queue = ports.queue.queue
     if deadline < MIN_MODEL_S:
         trace.add("model", "skip", "no_time")

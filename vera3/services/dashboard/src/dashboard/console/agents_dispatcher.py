@@ -97,11 +97,12 @@ async def _runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
             "target_s": int(target) if type(target) in (int, float) and 1 <= target <= 3600 else TARGET_S,
         })
     elif legacy_enabled:
+        fallback_reason = _fault(state.get("error")) if requested == "live" else None
         result.update({
             "name": LEGACY_DISPATCHER, "host": "Vera 3 / vera3-dashboard", "mode": "legacy",
             "alive": legacy_alive if legacy_at else None, "pulse_at": legacy_at,
             "pulse_source": "inbox_worker" if legacy_at else "none",
-            "runtime_error": _fault(legacy.get("error")),
+            "runtime_error": fallback_reason or _fault(legacy.get("error")),
         })
     elif requested in ("shadow", "off"):
         result.update({"mode": requested, "name": SERVER_DISPATCHER if requested == "shadow" else None})

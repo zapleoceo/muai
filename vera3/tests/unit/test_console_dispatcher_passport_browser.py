@@ -60,5 +60,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await page.reload()
         await expect(card.get_by_text("Пульс не подтверждён", exact=False)).to_be_visible()
         assert await card.get_by_text("Запись карточки подтверждена").count() == 0
+        state.update(runtime_error="queue_inactive")
+        await page.reload()
+        await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
     finally:
         await context.close()

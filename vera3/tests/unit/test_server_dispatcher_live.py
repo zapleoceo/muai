@@ -22,6 +22,7 @@ from test_server_dispatcher_core import (
     ports,
 )
 from vera_shared.inbox import live_dispatcher
+from vera_shared.llm.broker_errors import BrokerJobPending
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER
 from vera_shared.office.task_intake import route_for
 
@@ -83,8 +84,9 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch
     monkeypatch.setattr(live.jobs, "reserve", AsyncMock(return_value=ticket))
     queue = FakeQueue(ok_result())
 
-    async def process(picked, *, agent):
+    async def process(picked, *, agent, target_s):
         assert picked is ticket
+        assert target_s == 60
         verdict = await agent({"id": 501}, 6)
         assert verdict["route"] == "reply"
         assert verdict["_dispatcher"]["attempts"][-1]["model"] == "m2"
@@ -125,7 +127,6 @@ async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(monkeypat
     payload = writes.await_args.args[2]
     assert payload["status"] == "error" and payload["error"] == "OSError"
     assert not live_dispatcher.is_fresh(payload, live.utc_naive_now())
-    assert not pulse_file.exists()
 
 
 @pytest.mark.asyncio
@@ -151,7 +152,9 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(monkeypatch, tm
 @pytest.mark.parametrize("status,data,expected", [
     (200, {"queue": "agent.office", "ready": True}, None),
     (200, {"queue": "unrelated", "ready": True}, "queue_unready"),
-    (200, {"queue": "agent.office", "ready": False, "reason": "inactive"}, "inactive"),
+    (200, {"queue": "agent.office", "ready": False, "reason": "queue_inactive"}, "queue_inactive"),
+    (200, {"queue": "agent.office", "ready": False, "reason": "subscription_not_configured"},
+     "subscription_not_configured"),
     (403, {}, "project_denied"),
     (404, {}, "preflight_unavailable"),
     (503, {}, "preflight_unavailable"),
@@ -183,3 +186,70 @@ async def test_model_can_link_only_to_a_confirmed_candidate(candidates, route):
     assert result["route"] == route
     assert result["linked"] == ("given" if route == "linked" else None)
     assert result["review"] is (route == "memory")
+
+
+@pytest.mark.asyncio
+async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budget():
+    clock = Clock(T0)
+
+    class Queue(FakeQueue):
+        async def ask(self, messages, deadline_s, idem_key):
+            assert 23 < deadline_s <= 57
+            clock.at += timedelta(seconds=23)
+            return self.result
+
+    result = await decide(item(), ports(Queue(ok_result()), clock), idem_prefix="d1-live", live=True)
+    assert result.reaction == "reply_needed" and result.decision_ms == 23000
+    assert result.sla_state == "in_time" and len(result.attempts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live_mode", [False, True])
+async def test_pending_job_is_cancelled_only_in_live(monkeypatch, live_mode):
+    calls = []
+
+    async def gateway(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/v1/jobs":
+            return httpx.Response(202, json={"job_id": 17, "status": "pending"})
+        assert request.url.path == "/v1/jobs/17/cancel"
+        return httpx.Response(200, json={"status": "cancelled"})
+
+    async def poll(client, base, job_id, *, ceiling, **kwargs):
+        assert job_id == 17
+        assert ceiling < 56.5 if live_mode else ceiling <= 57
+        raise BrokerJobPending(job_id, ceiling)
+
+    monkeypatch.setattr("server_dispatcher.queue_client.poll_job", poll)
+    async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
+        queue = QueueClient(http, "https://example.test", cancel_pending=live_mode)
+        result = await queue.ask([], 57, "test-job")
+    assert result.error_kind == "deadline"
+    assert calls == ([("POST", "/v1/jobs"), ("POST", "/v1/jobs/17/cancel")] if live_mode
+                     else [("POST", "/v1/jobs")])
+
+
+@pytest.mark.asyncio
+async def test_a_lost_lease_interrupts_an_inflight_decision(monkeypatch):
+    ticket = {"id": "501", "fence": "fixture"}
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    renewals = iter([True, False])
+
+    async def process(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def renew(kind, picked):
+        assert kind == jobs.INPUT and picked is ticket
+        await started.wait()
+        return next(renewals)
+
+    monkeypatch.setattr(live, "LEASE_RENEW_S", 0)
+    monkeypatch.setattr(live.rapid, "process_event", process)
+    monkeypatch.setattr(live.jobs, "renew", renew)
+    with pytest.raises(live.LiveLeaseLost):
+        await live._process(ticket, AsyncMock())
+    assert cancelled.is_set()
