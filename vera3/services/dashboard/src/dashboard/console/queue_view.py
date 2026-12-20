@@ -151,7 +151,7 @@ def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
 
 async def task_card(room: str, task_id: str, now: datetime | None = None) -> TaskCard | None:
     now = now or utc_naive_now()
-    found = await load_detail(room, task_id, now)
+    found = await load_detail(room, task_id, now, recent_story=True)
     if found is None:
         return None
     item, events, questions = found

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from console_kit import client, console_app
 from dashboard.console import pm_handoff
+from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room import handoff, messages, task_progress, tasks
 
 pytestmark = pytest.mark.asyncio
@@ -48,6 +49,22 @@ async def test_console_proposes_then_recipient_confirms(sqlite_db):
         assert current["estimate_hours"] == 1.5 and current["item"]["holder"]["agent"] == "claude"
         assert current["item"]["priority"] == original["priority"]
         assert current["events"][-1]["data"]["previous_estimate_hours"] is None
+
+
+async def test_recent_offer_on_long_running_task(sqlite_db):
+    await held()
+    async with sqlite_db() as db:
+        db.add_all(RoomTaskEventRow(**KEY, kind="progress", text=str(i)) for i in range(205))
+    offer = await handoff.offer(**KEY, agent="dot", fencing_token=1, to_agent="claude", estimate_hours=1.5)
+    async with sqlite_db() as db:
+        db.add_all(RoomTaskEventRow(**KEY, kind="heartbeat") for _ in range(205))
+    async with client(console_app()) as c:
+        story = (await c.get(CARD)).json()["events"]
+        assert story[-1]["kind"] == "handoff_offer" and story[-1]["data"]["estimate_hours"] == 1.5
+        await handoff.accept(**KEY, agent="claude", offer_id=offer["offer_id"])
+        story = (await c.get(CARD)).json()["events"]
+        assert [e["kind"] for e in story[-2:]] == ["handoff_offer", "handoff_accept"]
+        assert story[-1]["data"]["estimate_hours"] == 1.5
 
 
 async def test_no_forged_or_stale_manual_offer(sqlite_db):
