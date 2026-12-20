@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from vera_shared.llm.templates_search import EVIDENCE_RULES as EVIDENCE_RULES
+from vera_shared.llm.templates_search import POLARITY_RULES as POLARITY_RULES
+
 from brain_search.identifiers import exact_identifiers
 from brain_search.lang import content_words
 
@@ -11,39 +14,8 @@ from brain_search.lang import content_words
 PRIMARY_CHARS = 8000
 SECONDARY_CHARS = 900
 
-EVIDENCE_RULES = (
-    "\nEvidence rules: Source excerpts may omit text. Never conclude that a source "
-    "contains no reason or detail from an excerpt alone; say what is visible "
-    "and what remains unverified. Preserve stated causality and distinguish "
-    "account identifiers from payment or transaction identifiers. Do not infer "
-    "a reversed cause or relabel an identifier without source evidence. "
-    "Events close in time do not establish a causal link. Do not present a "
-    "login or security alert as the cause of a payment or advertising "
-    "restriction unless a source explicitly connects them. When asked for a "
-    "stated reason, give that reason without unsolicited speculative causes, "
-    "even if other events are cited. If asked for hypotheses, separate them "
-    "from the stated reason, label them unverified, and name the missing "
-    "evidence. Keep an email's stated local date and an "
-    "event's UTC timestamp distinct; label the time zone when dates differ. "
-    "Search returns a limited selection, not a complete inventory. A missing result means "
-    "only that it was not returned by this search, never that the event does "
-    "not exist in the source. Check an explicitly named event ID directly. "
-    "If an excerpt shows the omission marker and the asked detail is not "
-    "visible, say that part of the source was not shown and the detail is "
-    "unverified; never say it is \"not mentioned\" or «не указано».\n"
-)
 
 #: Room #3920: "PHP 8.5.12 ... fix two critical vulnerabilities" was answered as "affected".
-POLARITY_RULES = (
-    "\nPolarity rules: \"Version X fixes/addresses ...\" and \"fixed/patched/"
-    "resolved in X\" mean X contains the fix and is NOT affected; \"a flaw/"
-    "vulnerability in X\" and \"X is vulnerable/affected\" mean X is affected. "
-    "Earlier versions are affected only if the source says so. Never list fixed "
-    "versions as affected. State affected versions or exposure only when a "
-    "source says it explicitly, otherwise say the source does not specify. For "
-    "any claim about a vulnerability's affected/fixed versions or security "
-    "status, quote the exact source phrase in quotes next to its [event:ID].\n"
-)
 
 
 MIN_TERM_LEN = 5
