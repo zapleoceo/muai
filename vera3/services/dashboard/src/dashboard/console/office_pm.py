@@ -248,10 +248,12 @@ async def _publish(row: dict, target: str) -> None:
         live = await _held(row)
         if not live:
             return
-        models = await selection.declared_models(db, utc_naive_now())
-        if target not in models or pm_models.family(models[target]) not in live["models"]:
+        routes = await selection.pm_routes(db, utc_naive_now(), live["project"], live["title"] + " " + live["goal"],
+                                           live["models"], access_required=live["trusted"])
+        if target not in routes:
             raise _Waiting
-        live["executor_model"] = models[target]
+        live.update(executor_model=routes[target].model, executor_principal=routes[target].principal,
+                    access_required=live["trusted"])
         _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
             title=row["title"], project=row["project"], priority=row["priority"], auto_pickup=True,
             responsible=target, next_action=live["brief"], refs=refs)
@@ -263,7 +265,7 @@ async def _publish(row: dict, target: str) -> None:
                                source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                    "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
         task.next_checkpoint_at = utc_naive_now() + delivery.ACK
-        await delivery.issue(db, task, 0)
+        await delivery.issue(db, task, 0, recipient=routes[target].principal)
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:
@@ -305,7 +307,7 @@ async def tick() -> bool:
                     return True
                 row = await st.put(KIND, row["id"], dict(live, **brief, broker_context=None))
         reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
-        target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"], models=row["models"])
+        target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"], models=row["models"], access_required=row["trusted"])
         if not recipient or target == selection.PM:
             raise _Waiting
         current = await _policy(row["project"])
@@ -315,6 +317,8 @@ async def tick() -> bool:
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, _Waiting):
             reason = pm_models.waiting(row["models"])
+            if row["trusted"]:
+                reason += " Требуется действующий доступ к проекту и его рабочему месту, если оно настроено."
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
