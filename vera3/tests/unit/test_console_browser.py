@@ -1899,6 +1899,10 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     await card.click()
     panel = admin.get_by_role("complementary", name="Настройки проекта")
     await panel.get_by_text("aib_fixture").wait_for()
+    assert await panel.evaluate("""element => {
+      const cell = Number.parseFloat(getComputedStyle(element.parentElement).gridTemplateColumns.split(' ').at(-1));
+      return Math.abs(element.getBoundingClientRect().width - cell) < 2;
+    }""")
     if width == 1280:
         assert (await panel.bounding_box())["x"] > (await card.bounding_box())["x"]
     elif width <= 375:

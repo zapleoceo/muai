@@ -59,9 +59,22 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     await drawer.get_by_text("confirmed-model").wait_for()
     await drawer.get_by_text("Фоновое задание", exact=True).wait_for()
     assert await table.is_visible()
+    assert await drawer.evaluate("""element => {
+      const cell = Number.parseFloat(getComputedStyle(element.parentElement).gridTemplateColumns.split(' ').at(-1));
+      return Math.abs(element.getBoundingClientRect().width - cell) < 2;
+    }""")
+    await shared.shot(page, f"{width}-broker-request-details")
     if width == 1280:
         left, right = await table.bounding_box(), await drawer.bounding_box()
         assert right["x"] > left["x"]
+        assert right["width"] >= 300
+        await page.set_viewport_size({"width": 700, "height": 840})
+        await page.wait_for_function("""() => {
+          const drawer = document.querySelector('.breq-drawer');
+          return !drawer.hidden && Math.abs(drawer.getBoundingClientRect().width - drawer.parentElement.clientWidth) < 2;
+        }""")
+        await drawer.get_by_text("confirmed-model").wait_for()
+        await shared.shot(page, "700-broker-request-details-after-resize")
     await page.get_by_role("button", name="Закрыть карточку").click()
     assert await drawer.is_hidden()
     assert await page.locator("[data-section=broker-audit],[data-section=broker-holds],"

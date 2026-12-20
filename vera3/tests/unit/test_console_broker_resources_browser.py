@@ -159,6 +159,10 @@ async def test_subscription_cards_group_only_matching_provider_accounts(served, 
     settings = page.get_by_role("complementary", name="Настройки подписки")
     profile = settings.get_by_label("Профиль входа")
     assert await profile.input_value() == "claude-2"
+    assert await settings.evaluate("""element => {
+      const cell = Number.parseFloat(getComputedStyle(element.parentElement).gridTemplateColumns.split(' ').at(-1));
+      return Math.abs(element.getBoundingClientRect().width - cell) < 2;
+    }""")
     if width == 1280:
         assert (await settings.bounding_box())["x"] > (await claude.bounding_box())["x"]
     else:
