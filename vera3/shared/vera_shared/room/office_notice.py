@@ -22,6 +22,7 @@ def _report(result: str, authored: str | None) -> str:
 async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
                         result: str, check: str, start: str, spent: str) -> dict[str, Any]:
     """Inspect, permit, or withdraw one new verified closure; no arbitrary recipient."""
+    _ = check, start, spent  # Legacy arguments are accepted but never included in the message.
     if agent != "dot" or action not in {"status", "allow", "hold"}:
         raise ValueError("owner coordinator only")
     async with get_session() as db:
