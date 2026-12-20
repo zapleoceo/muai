@@ -61,7 +61,7 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
@@ -180,9 +180,16 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         assert await dispatcher_node.evaluate("(node) => node.style.getPropertyValue('--map-y')") != "50%"
         await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
         await expect(graph.locator("[data-kind=group]")).to_have_count(2)
-        for name in ("Диспетчер", "Разработка", "ОТК", "SnifferBot"):
+        for name in ("Вера", "Диспетчер", "Разработка", "ОТК", "SnifferBot"):
             label = graph.get_by_role("button", name=name, exact=True).locator(".am-node-label")
-            assert await label.evaluate("(el) => el.scrollWidth <= el.clientWidth"), name
+            assert await label.evaluate("""el =>
+                el.scrollWidth <= el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis'
+            """), name
+        assert await graph.locator(".am-stage").evaluate("""stage => {
+            const labels = [...stage.querySelectorAll('.am-node-label')].map(el => el.getBoundingClientRect());
+            return labels.every((a, i) => labels.slice(i + 1).every(b =>
+                a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1));
+        }""")
         for edge in await graph.locator(".am-lines > path").evaluate_all("paths => paths.map(p => p.dataset.key)"):
             assert "group" not in edge and "sniffer" not in edge  # no event named those subjects
         clipped_nodes = await graph.locator(".am-stage").evaluate("""stage => {

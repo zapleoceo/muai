@@ -104,6 +104,7 @@
   font-size:12px; line-height:1.45; font-weight:620;
   border-radius:6px; padding:1px 4px; background:var(--pane);
 }
+.am-node[data-primary=true] .am-node-label { white-space:normal; overflow-wrap:break-word; text-overflow:clip; }
 .am-node[aria-pressed=true] .am-node-label { background:var(--tint); color:var(--accent) }
 .am-legend { display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; padding:7px 14px; border-top:1px solid var(--line) }
 .am-panel { min-width:0; border-inline-start:1px solid var(--line); background:var(--bg) }
@@ -135,6 +136,8 @@ button.am-event:hover { background:var(--hover) }
   .am-shell { grid-template-columns:minmax(0,1fr) }
   .am-panel { border-inline-start:0; border-top:1px solid var(--line) }
   .am-stage { min-height:276px; max-height:388px }
+  .am-node { width:clamp(84px,29%,112px) }
+  .am-node[data-primary=true]:not([data-kind=coordinator]) .am-node-label { font-size:11px }
   .am-history { max-height:280px }
 }
 

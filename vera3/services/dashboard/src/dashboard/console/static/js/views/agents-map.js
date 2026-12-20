@@ -143,6 +143,7 @@ function connections(events, nodes, selected) {
 function nodeButton(actor, selected, choose) {
   const node = h("button", { class: "am-node", type: "button", "data-key": actor.id, "data-node": actor.id,
     "data-live": String(actor.alive), "data-kind": actor.kind,
+    "data-primary": (actor.pinned || actor.id === veraId) ? "true" : null,
     "aria-label": actor.label, "aria-pressed": String(actor.id === selected),
     title: [actor.title || actor.label, actor.detail, actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
       .filter(Boolean).join(" · "),
