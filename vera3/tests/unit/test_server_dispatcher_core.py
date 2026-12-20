@@ -354,7 +354,8 @@ async def test_broker_key_on_submit_and_poll(sqlite_db):
     import json
     payload = json.loads(seen[0].content)
     assert payload["labels"]["agent"] == "dispatcher" and payload["labels"]["prompt_version"] == "1"
-    assert payload["messages"][0]["content"] == "Проверь источник входящего"
+    assert payload["labels"]["employee"] == "secretary"
+    assert payload["messages"][0]["content"].endswith("\n\nПроверь источник входящего")
     assert payload["messages"][1]["content"] == "inbox event"
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
     assert [(r.method, r.headers["X-Project-Key"]) for r in seen] == [

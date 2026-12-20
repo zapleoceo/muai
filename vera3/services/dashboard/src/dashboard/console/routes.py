@@ -137,6 +137,8 @@ async def get_agent_usage(days: Annotated[int, Query(ge=1, le=30)] = 7,
     return await agent_usage(days, offset_minutes)
 
 
+api.add_api_route("/agents/roles", agent_prompts.roles, methods=["GET"])
+api.add_api_route("/agents/roles", agent_prompts.save_role, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
 api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
 

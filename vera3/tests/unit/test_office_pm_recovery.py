@@ -25,7 +25,8 @@ async def test_restart_replays_key_only_before_id(sqlite_db, monkeypatch, before
 
     def post(req):
         assert req.url.params["queue"] == "agent.office.pm"
-        assert json.loads(req.content)["labels"] == {"agent": "pm", "prompt_version": "0"}
+        assert json.loads(req.content)["labels"] == {"agent": "pm", "prompt_version": "0", "employee": "pm",
+                                                   "employee_version": "0", "tool_version": "0"}
         posted.append((req.headers["Idempotency-Key"], req.content))
         if before_id and len(posted) == 1:
             raise asyncio.CancelledError

@@ -127,7 +127,7 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
                 payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
     headers = {}
     if path == "/v1/embed":
-        entry = await get_agent("embedding")
+        entry = await get_agent("embedding", runtime=True)
         version = str(entry["version"])
         headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": version}
         # Metadata is for the Broker. Embedding models must continue to see exactly the same input.

@@ -71,7 +71,7 @@ class Broker:
                    "workflow": self.workflow, "queue": "agent.office", "require_queue": True}
         if not self.subject:
             return await self.send(**options)
-        version = (await get_agent("finance"))["version"]
+        version = (await get_agent("finance", runtime=True))["version"]
         signature = fingerprint(self.subject, self.context, version, {**options, "messages": _stable(messages)})
         i = self.index
         if i and self.steps and self.steps[0]["version"] != version:
@@ -109,7 +109,7 @@ class Broker:
             if i >= len(self.steps) or self.steps[i]["id"] != pending.job_id:
                 await submitted(pending.job_id, str(version))
             raise Deferred from None
-        if (await get_agent("finance"))["version"] != version:
+        if (await get_agent("finance", runtime=True))["version"] != version:
             await _forget(self.subject)
             raise Deferred
         self.index += 1

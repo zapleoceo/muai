@@ -7,6 +7,7 @@ import httpx
 import pytest
 from vera_shared.llm import agent_registry as ar
 from vera_shared.llm import broker_client as bc
+from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,8 +43,9 @@ async def test_registry_renders_dynamic_data_once(sqlite_db):
         await ar.save_prompt(agent, "Edited " + info["prompt"], 0)
         payload = {"messages": [{"role": "user", "content": old}, {"role": "user", "content": old}]}
         result = await ar.prepare_payload(agent, payload, template_vars=values)
-        assert result["labels"] == {"agent": agent, "prompt_version": "1"}
-        assert result["messages"][0]["content"] == "Edited " + old
+        assert result["labels"] == {"agent": agent, "prompt_version": "1", "employee": ROLE_BY_TOOL[agent],
+                                    "employee_version": "0", "tool_version": "1"}
+        assert result["messages"][0]["content"] == ROLES[ROLE_BY_TOOL[agent]][1] + "\n\nEdited " + old
         assert result["messages"][1] == payload["messages"][0] == payload["messages"][1]
         assert "data-{untouched}" not in (await ar.get_agent(agent))["prompt"]
     with pytest.raises(ValueError):
@@ -56,11 +58,12 @@ async def test_multimodal_and_studio_context(sqlite_db):
     image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}}
     old = {"type": "text", "text": ar.TEMPLATES[vision]}
     result = await ar.prepare_payload(vision, {"messages": [{"role": "user", "content": [old, image]}]})
-    assert result["messages"][0]["content"] == [{"type": "text", "text": "Describe image"}, image]
+    assert result["messages"][0]["content"] == [{"type": "text", "text": ROLES["transcriber"][1] + "\n\nDescribe image"}, image]
     assert old["text"] == ar.TEMPLATES[vision]
     messages = [{"role": "system", "content": "Persona"}, {"role": "user", "content": "Task"}]
     result = await ar.prepare_payload("studio", {"labels": {"agent": "staff-x"}, "messages": messages})
-    assert result["labels"] == {"agent": "staff-x", "registry_agent": "studio", "prompt_version": "0"}
+    assert result["labels"] == {"agent": "staff-x", "registry_agent": "studio", "prompt_version": "0",
+                                "employee": "analyst", "employee_version": "0", "tool_version": "0"}
     assert result["messages"][1:] == messages
     for invalid in ([], messages[:1], messages):
         with pytest.raises(ValueError):
@@ -96,9 +99,11 @@ async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
         for version in range(2):
             await bc.chat_async_via_broker(agent="finance", messages=messages, workflow="financier",
                                            queue="agent.office", require_queue=True, redact_input=True)
-            assert sent[-1]["labels"] == {"agent": "finance", "prompt_version": str(version)}
+            assert sent[-1]["labels"] == {"agent": "finance", "prompt_version": str(version), "employee": "finance",
+                                           "employee_version": "0", "tool_version": str(version)}
             if version == 0:
                 await ar.save_prompt("finance", "Проверить основание", 0)
-    assert sent[0]["messages"] == messages
-    assert sent[1]["messages"][0]["content"] == "## Цель\nПроверить основание\nКонтекст"
+    assert sent[0]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\n" + ar.TEMPLATES["finance"] + "\nКонтекст"
+    assert sent[0]["messages"][1] == messages[1]
+    assert sent[1]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\nПроверить основание\nКонтекст"
     assert sent[1]["messages"][1] == messages[1]

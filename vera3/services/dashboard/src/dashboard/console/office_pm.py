@@ -113,7 +113,7 @@ class _InvalidBrief(ValueError):
 
 
 async def _version() -> dict:
-    entry = await get_agent("pm")
+    entry = await get_agent("pm", runtime=True)
     return {"prompt_version": str(entry["version"]),
             "prompt_hash": hashlib.sha256(entry["prompt"].encode()).hexdigest()}
 

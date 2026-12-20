@@ -81,7 +81,7 @@ class HttpBrokerJobs:
             "profile": PROFILE, "project_key": req.project_key}
         if req.model:
             body["model"] = req.model
-        entry = await get_agent("office_executor")
+        entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")
         body["prompt"] = (f"{entry['prompt']}\nКонтекст — проект {req.project_key}, карточка {req.task_id}."
