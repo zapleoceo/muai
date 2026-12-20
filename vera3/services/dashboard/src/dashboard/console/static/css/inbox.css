@@ -107,7 +107,10 @@
 .inbox-stage[data-tone=stop] { color:var(--red) }
 .inbox-stage[data-tone=wait] { color:var(--warning) }
 .inbox-stage[data-tone=done],.inbox-stage[data-tone=work] { color:var(--green) }
-.inbox-person { font-weight:550; color:var(--ink) }
+.inbox-person, .inbox-problem-owner { font-weight:550; color:var(--ink) }
+.inbox-problem { font-size:12px; line-height:1.4; color:var(--muted) }
+.inbox-problem strong, .inbox-problem > :last-child { color:var(--ink); font-size:13px }
+.inbox-problem > *, .inbox-problem-owner { min-width:0; white-space:normal; overflow-wrap:anywhere }
 .inbox-next { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--muted); font-size:13px; line-height:1.4 }
 @container(max-width:680px) {
   .inbox-columns { display:none }

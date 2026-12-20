@@ -34,6 +34,7 @@ function matches(row, decision, q, reaction = "", waiting = false) {
   if (waiting && !row.waits) return false;
   if (q && !`${row.event_number ? "№" + row.event_number + " vera-inbox-" + row.event_number : ""} ${row.title ?? ""} ${row.text ?? ""} ${row.task?.title ?? ""}`.toLocaleLowerCase().includes(q)) return false;
   if (!decision || decision === "history") return true;
+  if (decision === "stuck" && row.task?.owner_signal) return false;
   if (TASK_GROUPS.includes(decision)) return Boolean(row.task) && (decision === "open" || row.task.group === decision);
   return row.decision === decision;
 }
@@ -276,7 +277,7 @@ export function inboxView(root, ctx) {
     for (const id of fresh) if (!data.items.some(row => row.id === id)) fresh.delete(id);
     newer.hidden = !fresh.size;
     newer.textContent = "Новых: " + fresh.size;
-    const shown = data.items.filter(row => !fresh.has(row.id));
+    const shown = data.items.filter(row => !fresh.has(row.id) && !(decision === "stuck" && row.task?.owner_signal));
     const create = row => {
       const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected, sourceTitle:id => titles.get(id) || id});
       item[ROW] = row;

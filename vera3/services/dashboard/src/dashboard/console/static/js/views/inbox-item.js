@@ -22,6 +22,25 @@ function decision(row) {
   return row.source === "office" && row.decision === "action" ? "Поручение" : decisions[row.decision] || row.decision;
 }
 
+const problemLabels = {
+  blocked: "Заблокировано", lease_expired: "Аренда истекла",
+  stale_progress: "Нет обновления", recovery_hold: "Проверка после восстановления",
+};
+
+// The executor at the incident and the current assignee can be different people.
+function problemView(task) {
+  const p = task.problem;
+  if (!p || !Object.hasOwn(problemLabels, p.kind)) return null;
+  const roles = [];
+  if (p.kind === "blocked" || p.actor)
+    roles.push([p.kind === "blocked" ? "Автор блокировки" : "Автор отметки", person(p.actor) || "Не указан"]);
+  roles.push([p.unaccepted ? "Не принял задачу" : "Не завершил разбор", person(p.executor) || "Не указан"]);
+  return {
+    label: problemLabels[p.kind], roles, reason: p.reason || "Причина не указана",
+    at: p.at, next: p.next || task.next || "Шаг не указан",
+  };
+}
+
 function taskView(task) {
   const assigned = person(task.responsible);
   const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
@@ -32,6 +51,8 @@ function taskView(task) {
     return describe(state === "done" ? "Готово" : "Отменено", task.progress, "done");
   if (task.owner_signal) return describe(statusText(task), task.owner_signal === "question"
     ? "Откройте вопрос в карточке" : task.next || "Отложено владельцем", "wait");
+  const problem = problemView(task);
+  if (problem) return {...describe(problem.label, problem.next, "stop"), problem};
   if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
     return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
       ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
@@ -56,12 +77,19 @@ function taskView(task) {
 function taskFacts(task) {
   const view = taskView(task);
   return [
-    annotation("Ответственный", person(task.responsible) || "Не назначен"),
+    ...(view.problem ? [
+      annotation("Проблема", view.problem.label),
+      annotation("Причина", note(view.problem.reason)),
+      ...view.problem.roles.map(([role, name]) => annotation(role, name)),
+      annotation("Когда возникла", view.problem.at ? when(view.problem.at) : "Время неизвестно"),
+      ...(task.problem.event_id ? [annotation("Запись истории", "№" + task.problem.event_id)] : []),
+    ] : []),
+    annotation(view.problem ? "Сейчас отвечает" : "Ответственный", person(task.responsible) || "Не назначен"),
     ...(view.held && view.held!==person(task.responsible) ? [annotation("Ведёт", view.held)] : []),
     ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
-    ...(task.next && view.tone!=="done" ? [annotation("Дальше", note(task.next))] : []),
-    ...(view.tone==="stop" ? [annotation("Кто поможет", "Диспетчер Офиса")] : []),
+    ...(view.problem ? [annotation("Следующий шаг", note(view.problem.next))] :
+      task.next && view.tone!=="done" ? [annotation("Дальше", note(task.next))] : []),
     ...(checkpointText(task) && !task.checkpoint ? [annotation("Контроль", "Не назначен")] : []),
     ...(task.checkpoint && task.checkpoint !== task.waiting_until && view.tone!=="done" ? [annotation("Контроль", when(task.checkpoint))] : []),
   ];
@@ -81,6 +109,7 @@ function path(row) {
 
 export function inboxItem(row, source, actions) {
   const status = row.task && taskView(row.task);
+  const problem = status?.problem;
   const title = row.title || row.text || row.task?.title || source;
   const task = row.task;
   const secondary = status?.tone === "work" ? task.progress : "";
@@ -103,13 +132,20 @@ export function inboxItem(row, source, actions) {
       row.review && h("span", {}, "Нужна сверка"),
       row.security && h("span", {class:"inbox-security", "data-expected":String(row.security.expected),
         role:"status"}, row.security.expected ? "Безопасность: подтверждено" : "Безопасность: проверьте"),
-      status && h("span", {class:"inbox-person", title:status.owner},
+      problem ? h("span", {class:"inbox-problem-owner"}, "Сейчас отвечает · ", person(task.responsible) || "Не назначен")
+        : status && h("span", {class:"inbox-person", title:status.owner},
         status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
-    h("span", {class:"inbox-next-cell"},
+    problem ? h("span", {class:"inbox-next-cell inbox-problem"},
+      h("strong", {}, problem.reason),
+      ...problem.roles.map(([role, name]) => h("span", {}, role + " · " + name)),
+      h("span", {}, "Следующий шаг · " + problem.next))
+      : h("span", {class:"inbox-next-cell"},
       h("span", {class:"inbox-next", title:next || undefined}, next || "—"),
       secondary && secondary !== next && h("span", {class:"inbox-progress", title:secondary}, secondary)),
     h("span", {class:"inbox-clock"},
-      time && h("time", {dateTime:time, title:"Дата входящего или карточки " + when(time)}, when(time)),
+      problem ? (problem.at ? h("time", {dateTime:problem.at}, "Проблема · " + when(problem.at))
+        : h("span", {}, "Время проблемы неизвестно"))
+        : time && h("time", {dateTime:time, title:"Дата входящего или карточки " + when(time)}, when(time)),
       task && checkpointText(task) && !task.checkpoint && h("span", {class:"inbox-checkpoint"}, checkpointText(task)),
       task?.checkpoint && task.checkpoint !== task.waiting_until && status.tone !== "done"
         && h("time", {dateTime:task.checkpoint, class:"inbox-checkpoint"}, "Контроль " + when(task.checkpoint))),
