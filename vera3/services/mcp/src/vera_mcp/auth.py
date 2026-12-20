@@ -233,6 +233,11 @@ class BearerAuthMiddleware:
         provided = bearer_of(scope.get("headers", []))
         client = match_token(provided, load_tokens())
         room_client = match_token(provided, load_room_tokens())
+        if room_client == "office-qa":
+            # Static worker only, before OAuth lookup and delegation.
+            scope[CLIENT_SCOPE_KEY], scope[REALM_SCOPE_KEY] = room_client, "office-qa"
+            await self.app(scope, receive, send)
+            return
         kind = static_source_kind(room_client or client or DEFAULT_CLIENT)
         if room_client is None and self.room_oauth is not None and provided:
             grant = await self.room_oauth.load_access_token(provided)

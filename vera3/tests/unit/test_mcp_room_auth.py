@@ -155,6 +155,7 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_message_get", "room_task_open",
                      "room_task_claim", "room_task_update", "room_task_progress",
                      "room_task_state", "room_task_history", "room_task_wait",
+                     "room_task_qa_submit", "room_task_qa_verdict",
                      "room_task_next", "room_task_release", "room_tasks", "room_task_ask",
                      "room_task_answer_ack", "room_task_questions", "room_task_handoff",
                      "room_task_handoff_accept", "room_task_handoff_decline",
@@ -286,3 +287,12 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
         assert reply["structuredContent"]["task"]["estimate_hours"] == 1.5
         out = (await call(ROOM_CLAUDE, "room_inbox"))["structuredContent"]["messages"]
         assert [m["in_reply_to"] for m in out if m["status"] == "info" and m["message_id"].startswith("accepted-")] == [ident]
+
+@pytest.mark.asyncio
+async def test_qa_worker_has_no_room_or_memory_access(room_client, monkeypatch):
+    token = "review-worker-only-0123456789abcdef"
+    monkeypatch.setenv("ROOM_TOKENS", f"office-qa:{token},codex:{ROOM_CODEX}")
+    async with room_client() as c:
+        assert await _tool_names(c, token) == {"qa_pending", "qa_check", "qa_delivery"}
+        assert "qa_delivery" not in await _tool_names(c, ROOM_CODEX)
+        assert "qa_delivery" not in await _tool_names(c, OWNER_TOKEN)

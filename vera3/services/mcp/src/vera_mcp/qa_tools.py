@@ -1,0 +1,55 @@
+"""Separate Room submission and trusted Acer worker MCP surfaces."""
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from mcp.server.mcpserver import Context
+from pydantic import Field
+from vera_shared.room import qa
+from vera_shared.room.qa_broker import check
+
+from vera_mcp.auth import client_of
+from vera_mcp.room_common import Ident, Instance, Room, _room
+
+Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
+Positive = Annotated[int, Field(gt=0)]
+
+
+async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Literal["muai", "AIbroker", "sniffer"],
+                              pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
+                              instance: Instance = None) -> dict[str, Any]:
+    """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
+    return await qa.submit(room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
+                           repo=repo, pr=pr, sha=sha, instance=instance)
+
+
+async def room_task_qa_verdict(task_id: Ident, revision: Positive, approved: Annotated[bool, Field(strict=True)],
+                               reason: Annotated[str, Field(min_length=1, max_length=1500)], ctx: Context,
+                               room: Room = "main") -> dict[str, Any]:
+    """Только назначенный резервный проверяющий. revision — id события qa_fallback для конкретного SHA."""
+    reviewer = client_of(ctx)
+    if reviewer not in ("dot", "claude-duet"):
+        raise ValueError("Нужен назначенный резервный проверяющий")
+    return await qa.finish(_room(room), task_id, revision, approved, reason, reviewer=reviewer)
+
+
+async def qa_pending(after: int = 0) -> dict[str, Any]:
+    """Read pending versioned reviews in the main room."""
+    return {"items": await qa.pending(_room("main"), after)}
+
+
+async def qa_check(task_id: Ident, revision: Positive, ci: Positive, base: Sha, tree: Sha,
+                   diff: Annotated[str, Field(max_length=60000)]) -> dict[str, Any]:
+    """Submit a CI-verified PR diff from Acer or poll its existing Broker job."""
+    return await check(_room("main"), task_id, revision, ci, base, tree, diff)
+
+
+async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, tree: Sha,
+                      ci: Positive, deploy: Positive, probe: int) -> dict[str, Any]:
+    """Record an exact checked merge and verified rollout from Acer."""
+    return await qa.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
+
+
+QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_verdict)
+QA_WORKER_TOOLS = (qa_pending, qa_check, qa_delivery)
+
