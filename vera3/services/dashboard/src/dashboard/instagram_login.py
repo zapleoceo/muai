@@ -183,7 +183,11 @@ class _IncompleteSession(RuntimeError):
 
 
 def _failure_message(error: Exception, *, verifying: bool = False) -> str:
-    from instagrapi.exceptions import BadPassword, FeedbackRequired, PleaseWaitFewMinutes
+    from instagrapi.exceptions import (
+        BadPassword,
+        FeedbackRequired,
+        PleaseWaitFewMinutes,
+    )
 
     if isinstance(error, (FeedbackRequired, PleaseWaitFewMinutes)):
         return "Instagram временно ограничил попытки входа. Попробуйте позже."
