@@ -405,3 +405,22 @@ class TestMeasure:
             await requeue.measure(min_own=5, dry_run=False)
         assert await get_control(requeue.BACKLOG_TOTAL_KEY, "") == "1"
         assert await get_control(requeue.BACKLOG_LEFT_KEY, "") == "1"
+
+
+@pytest.mark.asyncio
+async def test_retag_rechecks_source_and_status_at_write(sqlite_db, requeue, monkeypatch):
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow
+
+    _wire(monkeypatch, requeue, sqlite_db)
+    cases = [("telegram", "done"), ("whatsapp", "done"), ("telegram", "pending")]
+    for chat, (source, status) in enumerate(cases, 101):
+        await _event(sqlite_db, source=source, chat_id=chat, media_kind="photo",
+                     chat_kind="private", status=status)
+    async with sqlite_db() as session:
+        ids = list((await session.execute(select(EventRow.id))).scalars())
+    assert await requeue._retag(ids, status="media_pending") == 1
+    assert await requeue._retag(ids, status="media_pending") == 0
+    assert await _status(sqlite_db, "tg:101:photo:done:") == ("media_pending", None)
+    assert await _status(sqlite_db, "tg:102:photo:done:") == ("done", None)
+    assert await _status(sqlite_db, "tg:103:photo:pending:") == ("pending", None)

@@ -22,6 +22,7 @@ from typing import Any
 
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
 
@@ -62,7 +63,7 @@ def _render_tools(tools: list[ToolDescriptor]) -> str:
     out = []
     for t in tools:
         out.append(f"### {t.name}\n{t.description}\nparams_schema: "
-                   f"{json.dumps(t.params_schema, ensure_ascii=False)}")
+                   f"{prompt_json(t.params_schema)}")
     return "\n\n".join(out)
 
 
@@ -94,15 +95,15 @@ def _observation_text(name: str, obs: Any) -> str:
             card["source_url"] = url if isinstance(url, str) and len(url) <= 300 else None
             candidate = {"found": obs.get("found"), "events": selected + [card],
                          "omitted_events": len(events) - len(selected) - 1}
-            if len(json.dumps(candidate, ensure_ascii=False)) > 3000:
+            if len(prompt_json(candidate)) > 3000:
                 break
             selected.append(card)
         obs = {"found": obs.get("found"), "events": selected,
                "omitted_events": len(events) - len(selected)}
         if obs_note := str(obs_src.get("identifier_note") or "")[:400]:
             obs["identifier_note"] = obs_note
-        return json.dumps(obs, ensure_ascii=False)
-    rendered = json.dumps(obs, ensure_ascii=False)
+        return prompt_json(obs)
+    rendered = prompt_json(obs)
     return evidence_excerpt(rendered, 3000)
 
 
@@ -214,7 +215,7 @@ async def run_agent(
 
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
-                                "content": json.dumps(parsed, ensure_ascii=False)[:2000]})
+                                "content": prompt_json(parsed)[:2000]})
             transcript.append({"role": "tool",
                                 "content": f"{name} → {_observation_text(name, obs)}"})
             continue
@@ -222,7 +223,7 @@ async def run_agent(
         # Unknown action — record and continue
         trace.steps.append({"step": step, "raw": parsed, "error": "no action"})
         transcript.append({"role": "assistant",
-                            "content": json.dumps(parsed, ensure_ascii=False)[:1000]})
+                            "content": prompt_json(parsed)[:1000]})
 
     # Out of steps
     if not trace.answer:

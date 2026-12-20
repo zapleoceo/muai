@@ -85,7 +85,11 @@ async def _retag(ids: list[int], *, status: str, drop_keys: tuple[str, ...] = ()
         return 0
     async with get_session() as s:
         rows = (await s.execute(
-            select(EventRow).where(EventRow.id.in_(ids)))).scalars().all()
+            select(EventRow).where(
+                EventRow.id.in_(ids),
+                EventRow.source == "telegram",
+                EventRow.triage_status == ("done" if status == "media_pending" else "media_pending"),
+            ).with_for_update(skip_locked=True))).scalars().all()
         for row in rows:
             meta = dict(row.metadata_ or {})
             for key in drop_keys:
@@ -124,7 +128,7 @@ async def sweep(min_own: int, dry_run: bool) -> dict[str, int]:
         counts[reason] = counts.get(reason, 0) + 1
     if drop and not dry_run:
         for reason in counts:
-            await _retag([eid for eid, r in drop.items() if r == reason],
+            counts[reason] = await _retag([eid for eid, r in drop.items() if r == reason],
                          status="pending",
                          set_meta={"media_skip_reason": reason,
                                    "needs_recognition": False})
@@ -145,7 +149,7 @@ async def revisit(min_own: int, dry_run: bool) -> int:
     verdicts = await _verdicts(rows, min_own)
     back = [eid for eid, reason in verdicts.items() if reason is None]
     if back and not dry_run:
-        await _retag(back, status="media_pending",
+        return await _retag(back, status="media_pending",
                      drop_keys=("media_skip_reason",),
                      set_meta={"needs_recognition": True})
     return len(back)
@@ -215,14 +219,15 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     verdicts = await _verdicts(candidates, min_own)
     # Порядок из SQL сохраняем: голосовые вперёд, дальше свежие.
     take = [row["id"] for row in candidates if verdicts[row["id"]] is None][:need]
+    added = len(take)
     if take and not dry_run:
-        await _retag(take, status="media_pending",
+        added = await _retag(take, status="media_pending",
                      drop_keys=("media_recognition", "media_retry_count",
                                 "media_next_retry_at", "media_skip_reason",
                                 "media_job_id"),
                      set_meta={"needs_recognition": True})
     rejected = len(candidates) - len([1 for v in verdicts.values() if v is None])
-    return pending, len(take), rejected
+    return pending, added, rejected
 
 
 #: Ключи замера. Дашборд читает их и только их — считать политику второй раз
