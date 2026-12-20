@@ -232,3 +232,12 @@ async def test_agent_stops_on_bad_reply_and_step_limit(monkeypatch):
 
     result = await agent.run({}, CTX, loops)
     assert result.outcome == "steps_exhausted" and len(result.calls) == agent.MAX_STEPS
+
+
+async def test_daily_ignores_history_loaded_after_cursor(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch)
+    assert (await passes.daily_pass(CTX))["cursor"] == 2
+    await sql(sqlite_db, "INSERT INTO fin_transactions VALUES (10, 1, 'card', '2022-01-01 00:00:00',"
+                         " '2022-01-01', 10, 'USD', 'backfill', NULL)")
+    assert (await passes.daily_pass(CTX))["reviewed"] == 0
+    assert await suggestions.seen("tx:10") is None

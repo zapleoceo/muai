@@ -98,7 +98,7 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
     started, missing = utc_naive_now(), set[str]()
     cursor = await runs.last_value("daily", "cursor")
-    found = await deps_ledger.transactions(ctx.refs, after_id=cursor, since=None if cursor else started - FRESH,
+    found = await deps_ledger.transactions(ctx.refs, after_id=cursor, since=started - FRESH,
                                            limit=DAILY_LIMIT)
     if isinstance(found, Unavailable):
         missing.add(found.dep)

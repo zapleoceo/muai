@@ -9,6 +9,7 @@ from pathlib import Path
 from vera_shared.db.engine import close_engine, init_engine
 
 from dashboard.console.finance import bybit_worker, explain_worker, fx_worker, mono_sync
+from dashboard.console.financier import flag as financier_flag
 from dashboard.console.financier import service as financier
 
 HEARTBEAT = Path(os.getenv("FINANCE_HEARTBEAT", "/tmp/finance-alive"))
@@ -31,10 +32,11 @@ async def main() -> None:
     await init_engine()
     try:
         # Connect in the console cannot wake this process; the Bybit loop rechecks at least every 15 minutes.
+        review = [financier.loop()] if not runs_in_console() and financier_flag.enabled() else []
         await asyncio.gather(
             _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop(),
             explain_worker.loop(),
-            financier.loop(),  # агент «Финансист» (F8): при FINANCIER=off только ждёт
+            *review,
         )
     finally:
         await close_engine()

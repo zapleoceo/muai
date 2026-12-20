@@ -21,6 +21,8 @@ from dashboard.connection_routes import router as connection_router
 from dashboard.console import office_pm
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.finance import service as finance_service
+from dashboard.console.financier import flag as financier_flag
+from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
@@ -65,14 +67,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     bybit_task: asyncio.Task[None] | None = None
     mono_task: asyncio.Task[None] | None = None
     fx_task: asyncio.Task[None] | None = None
+    financier_task: asyncio.Task[None] | None = None
     if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
         bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
         mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
         fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
+        if financier_flag.enabled():
+            financier_task = asyncio.create_task(financier.loop(), name="financier")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     try:
         yield
     finally:
+        await stop_scheduler(financier_task)
         await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
         await stop_scheduler(bybit_task)
