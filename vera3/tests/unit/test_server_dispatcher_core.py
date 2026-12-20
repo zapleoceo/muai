@@ -1,6 +1,7 @@
 """D1 Сервер-диспетчер: режим, правила, промпт, разбор ответа, SLA от получения, вызов очереди."""
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import httpx
@@ -167,6 +168,54 @@ async def test_decision_through_queue_records_steps():
     assert [a["model"] for a in d.attempts] == ["m1", "m2"]
     assert queue.calls[0][2] == "shadow-7"
     assert all(SECRET_TEXT not in json.dumps(s) for s in d.steps)
+
+
+@pytest.mark.asyncio
+async def test_known_project_loads_one_profile_and_one_model_pass():
+    profiles = []
+
+    async def profile(project):
+        profiles.append(project)
+        return "Правило Veranda" if project == "veranda" else "Правило SIM"
+
+    queue = FakeQueue(ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "sim"})))
+    runtime = replace(ports(queue, Clock(T0)), project_rules=profile)
+    result = await decide(item(), runtime, idem_prefix="d1", project=" Veranda ")
+
+    assert result.project == "veranda"
+    assert profiles == ["veranda"]
+    assert len(queue.calls) == 1
+    prompt = queue.calls[0][0][0]["content"]
+    assert "Правило Veranda" in prompt and "Правило SIM" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work():
+    initial = ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "Veranda"}))
+    reviewed = ok_result(json.dumps({"reaction": "no_action", "project": "sim"}))
+    queue = FakeQueue(initial)
+    original = queue.ask
+
+    async def ask(*args):
+        if queue.calls:
+            queue.result = reviewed
+        return await original(*args)
+
+    queue.ask = ask
+    profiles = []
+
+    async def profile(project):
+        profiles.append(project)
+        return "Обычные уведомления сохранять без действий"
+
+    runtime = replace(ports(queue, Clock(T0)), project_rules=profile)
+    result = await decide(item(), runtime, idem_prefix="d1", project="other")
+
+    assert (result.reaction, result.project) == ("no_action", "veranda")
+    assert profiles == ["veranda"]
+    assert [call[2] for call in queue.calls] == ["d1-7", "d1-7-project-veranda"]
+    assert "Обычные уведомления" not in queue.calls[0][0][0]["content"]
+    assert "Обычные уведомления" in queue.calls[1][0][0]["content"]
 
 
 @pytest.mark.asyncio

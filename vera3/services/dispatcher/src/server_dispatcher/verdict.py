@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS
+from vera_shared.inbox.project_rules import inbox_project_key
 
 SUMMARY_CHARS = 300
 REASON_CHARS = 300
@@ -25,6 +26,7 @@ class Verdict:
     task: dict[str, str] | None
     same_task_id: str | None
     confidence: float
+    project: str | None = None
 
 
 def _strip_fence(text: str) -> str:
@@ -58,12 +60,17 @@ def parse_verdict(text: str) -> Verdict:
     except (TypeError, ValueError):
         confidence = 0.0
     same = data.get("same_task_id")
+    task = _task(data.get("task"))
+    project = data.get("project")
+    if not isinstance(project, str):
+        project = (task or {}).get("project")
     return Verdict(
         reaction=reaction,
         summary=str(data.get("summary") or "")[:SUMMARY_CHARS],
         reason=str(data.get("reason") or "")[:REASON_CHARS],
         needs_reply=data.get("needs_reply") is True,
-        task=_task(data.get("task")),
+        task=task,
         same_task_id=same[:128] if isinstance(same, str) and same.strip() else None,
         confidence=confidence,
+        project=inbox_project_key(project),
     )

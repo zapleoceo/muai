@@ -147,7 +147,9 @@ async def _prepare(row: Row, result: Row) -> None:
     if result["route"] not in dispatch.ROLES:
         return
     goal = (row.get("content") or "")[:1000]
-    project = selection.project_for(row["project"], goal)
+    declared = result.get("project")
+    project = (selection.PROJECTS.get(declared, declared) if declared
+               else selection.project_for(row["project"], goal))
     target, _, _ = await selection.select_executor(
         project, result["route"], goal, result.get("executor", "acer")
     )
@@ -283,6 +285,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
                 "decision": decision,
                 "reason": reason,
                 "task_id": task,
+                **({"project": result["project"]} if result.get("project") else {}),
                 "reaction": result.get("reaction")
                 if result.get("reaction")
                 in (

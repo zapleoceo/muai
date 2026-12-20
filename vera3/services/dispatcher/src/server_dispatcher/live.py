@@ -8,10 +8,11 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid
+from dashboard.console.inbox import dispatch, jobs, rapid, selection
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.decide import Decision, Ports, decide
@@ -56,7 +57,9 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
     linked = None
-    if reaction == "assign":
+    if decision.project == "itstep":
+        route = "work"
+    elif reaction == "assign":
         if decision.linked_task:
             route, linked = "linked", decision.linked_task
         elif verdict and verdict.same_task_id:
@@ -68,8 +71,18 @@ def _route(decision: Decision) -> Row:
         route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
                  "to_finance": "finance"}.get(reaction, "memory")
     return {"route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+            "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "reaction": reaction, "attempts": decision.attempts}}
+
+
+def _project(row: Row) -> str | None:
+    project = inbox_project_key(row.get("project"))
+    if project in (None, "personal"):
+        named = selection.project_for(None, (row.get("content") or "")[:1000])
+        if named != "Office":
+            return inbox_project_key(named)
+    return project
 
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
@@ -96,7 +109,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
                 item = await repo.get("event", str(row["id"]))
                 if item is None:
                     raise LookupError("inbox_item_missing")
-                decision = await decide(item, ports, idem_prefix="d1-live", live=True)
+                decision = await decide(item, ports, idem_prefix="d1-live", live=True, project=_project(row))
         except Exception as exc:
             fault = type(exc).__name__
             raise
