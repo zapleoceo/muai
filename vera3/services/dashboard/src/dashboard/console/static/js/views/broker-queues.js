@@ -9,14 +9,34 @@ const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "cha
   "structured", "prefilter", "translate", "vision"];
 const STATUS = { active: "включена", draft: "черновик", retired: "снята", builtin: "встроенная" };
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
+const NAMES = { "chat-fast": "Быстрые ответы", "chat-smart": "Сложные запросы", "agent.office": "Диспетчер Офиса",
+  "agent.triage": "Разбор входящих", "agent.media-vision": "Распознавание изображений",
+  "agent.session-parser": "Разбор сессий", "agent.pult-smoke-20261220": "Проверка редактора" };
+const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": "Сложный запрос", "chat:sales": "Продажи",
+  "chat:code": "Код", "chat:edit": "Редактирование", "chat:batch": "Пакетный запрос",
+  structured: "Структурированные данные", prefilter: "Предварительный отбор", translate: "Перевод", vision: "Изображения" };
 const percent = share => Math.round(share * 100) + "%";
 const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
+const queueName = name => Object.hasOwn(NAMES, name) ? NAMES[name] : name;
+const requestName = name => Object.hasOwn(REQUEST_NAMES, name) ? REQUEST_NAMES[name] : name;
 const modelName = s => s.model?.startsWith(s.provider + "/") ? s.model : [s.provider, s.model].filter(Boolean).join(" / ");
 const stepText = s => modelName(s) + (s.tier === "free" ? " · бесплатно" : s.tier === "paid" ? " · платно" : "")
   + " · " + s.timeout_ms / 1000 + " с" + (s.follow_latest ? " · автообновление" : "");
 const archived = q => q.kind !== "system" && q.active_version == null &&
   q.versions.length > 0 && q.versions.every(v => v.status === "retired");
 const editable = q => q.kind !== "system" || q.editable === true;
+
+function billingType(model) {
+  const type = model.billing_type ?? model.price?.kind;
+  return type === "subscription" || type === "local" ? type : null;
+}
+
+function setModelTier(step, model) {
+  const withoutTier = billingType(model) || subscription(model.owned_by);
+  const explicitlyFree = model.id?.endsWith(":free");
+  if (!withoutTier && (explicitlyFree || step.tier === "free")) step.tier = "free";
+  else delete step.tier;
+}
 
 const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
 
@@ -26,8 +46,9 @@ export function brokerQueues(root, ctx) {
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
   const list = box("bq-list"), detail = box("bq-detail");
   root.replaceChildren(box("bq-wrap",
-    box("bq-bar", icon("links", 19), h("h2", {}, "Цепочки Брокера"),
-      button("Обновить", () => load(), "bq-reload", "refresh"),
+    box("bq-bar", icon("links", 19), h("h2", {}, "Цепочки"),
+      h("button", { type: "button", class: "bq-reload", "aria-label": "Обновить цепочки",
+        title: "Обновить цепочки", onclick: () => load() }, icon("refresh", 17)),
       button("Новая цепочка", () => newQueue(), "bq-new", "plus")),
     status, box("bq-body", list, detail)));
 
@@ -48,8 +69,8 @@ export function brokerQueues(root, ctx) {
       const active = q.versions.find(v => v.version === q.active_version);
       return h("button", { type: "button", class: "bq-row" + (current?.name === q.name ? " bq-on" : ""),
         onclick: () => select(q.name) },
-        h("strong", {}, q.name), h("small", {}, active ? active.capability + " · v" + active.version : "нет активной версии"),
-        h("small", {}, active ? active.steps.map(s => s.model?.split("/").at(-1) || s.provider).join(" → ") : ""));
+        h("strong", {}, queueName(q.name)),
+        h("small", {}, active ? requestName(active.capability) + " · v" + active.version : "нет активной версии"));
     }));
     if (archivedCount) list.append(button(showArchive ? "Скрыть архив" : "Архив · " + archivedCount, () => {
       showArchive = !showArchive;
@@ -99,12 +120,17 @@ export function brokerQueues(root, ctx) {
     if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите цепочку или создайте новую."));
     const q = current;
     const canRollback = q.rollback_to != null;
-    detail.replaceChildren(
-      box("bq-head", h("h3", {}, q.name), h("small", {}, KIND[q.kind] || q.kind),
+    const active = q.versions.find(v => v.version === q.active_version);
+    const oldHistory = detail.querySelector(".bq-history");
+    detail.replaceChildren(...[
+      box("bq-head", box("bq-heading", h("h3", {}, queueName(q.name)), queueName(q.name) !== q.name && h("small", {}, q.name)),
+        h("small", {}, KIND[q.kind] || q.kind),
         button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
       q.kind === "system" ? box("bq-locked", h("small", {},
         "Системная цепочка для обычного чата всех проектов.")) : null,
-      statsBlock(), versionsBlock(q), editable(q) ? editor(q) : null);
+      editable(q) ? editor(q) : active && box("bq-steps", active.steps.map(step => stepText(step)).join(" → ")),
+      statsBlock(), versionSummary(q, oldHistory?.dataset.queue === q.name && oldHistory.open),
+    ].filter(Boolean));
     detail.querySelector(".bq-rollback").disabled = !canRollback;
   }
   function statsBlock() {
@@ -114,21 +140,30 @@ export function brokerQueues(root, ctx) {
       h("small", {}, `За сутки: ${number(stats.jobs)} заданий, расход ${usd(stats.spend_usd)}`),
       ...stats.answered.map(a => h("small", {}, `${a.step} — ${a.count} (${percent(a.share)})`)));
   }
-  function versionsBlock(q) {
-    const rows = [...q.versions].reverse().map(v => {
-      const key = q.name + ":" + v.version, result = checks[key];
-      return box("bq-version",
+  function versionSummary(q, historyOpen) {
+    const versions = [...q.versions].reverse();
+    const draft = versions.find(v => v.status === "draft");
+    return box("bq-version-summary",
+      draft && box("bq-current-draft", h("b", {}, "Черновик v" + draft.version),
+        versionActions(q, draft), versionCheck(q, draft)),
+      h("details", { class: "bq-history", open: historyOpen || false, "data-queue": q.name },
+        h("summary", {}, "История версий"),
+        box("bq-versions", ...versions.map(v => box("bq-version",
         box("bq-vhead", h("strong", {}, "v" + v.version), h("span", { class: "bq-badge bq-" + v.status }, STATUS[v.status] || v.status),
-          h("small", {}, `${v.capability} · дедлайн ${v.deadline_ms / 1000} с`)),
+          h("small", {}, `${requestName(v.capability)} · дедлайн ${v.deadline_ms / 1000} с`)),
         h("div", { class: "bq-steps" }, v.steps.map((s, i) => `${i + 1}. ${stepText(s)}`).join("  ·  ")),
         v.note ? h("small", {}, v.note) : null,
         v.problems.length ? box("bq-problems", ...v.problems.map(p => h("small", {}, p))) : null,
-        result ? checkResult(result) : null,
-        v.version === 0 ? null : box("bq-actions",
-          button("Проверить", () => check(q, v), "bq-check", "check"),
-          v.status === "active" || !editable(q) ? null : button("Включить", () => activate(q, v), "bq-activate", "play")));
-    });
-    return box("bq-versions", ...rows);
+        v === draft ? null : versionCheck(q, v),
+        v.version === 0 || v === draft ? null : versionActions(q, v))))));
+  }
+  function versionActions(q, v) {
+    return box("bq-actions", button("Проверить", () => check(q, v), "bq-check", "check"),
+      v.status === "active" || !editable(q) ? null : button("Включить", () => activate(q, v), "bq-activate", "play"));
+  }
+  function versionCheck(q, v) {
+    const result = checks[q.name + ":" + v.version];
+    return result ? checkResult(result) : null;
   }
   function checkResult(result) {
     if (result.problems.length) return box("bq-problems", ...result.problems.map(p => h("small", {}, p)));
@@ -139,7 +174,8 @@ export function brokerQueues(root, ctx) {
   const url = (q, v, action) => `${base}/${enc(q.name)}/versions/${v.version}/${action}`;
   const check = (q, v) => run("Проверяем правила…", async () => {
     checks[q.name + ":" + v.version] = await api(url(q, v, "check"), {});
-    renderDetail();
+    if (current === q) detail.querySelector(".bq-version-summary")?.replaceWith(
+      versionSummary(q, detail.querySelector(".bq-history")?.open));
     say("");
   });
   const activate = (q, v) => {
@@ -160,20 +196,31 @@ export function brokerQueues(root, ctx) {
   }
   function stepsForm(name, source, existing, system = false) {
     const steps = (source?.steps?.length ? source.steps : [{ provider: "", timeout_ms: 8000 }]).map(s => ({ ...s }));
+    const selectedModels = new WeakMap();
     const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
       ...["agent", "request_type"].map(k => h("option", { value: k }, KIND[k])));
     const options = [...new Set([...CAPABILITIES, ...(source ? [source.capability] : [])])];
-    const cap = h("select", { "aria-label": "Тип запроса", disabled: system }, ...options.map(c => h("option", { value: c }, c)));
+    const cap = h("select", { "aria-label": "Тип запроса", disabled: system },
+      ...options.map(c => h("option", { value: c }, requestName(c))));
     cap.value = source?.capability || "chat:fast";
     const deadline = h("input", { type: "number", min: "1", step: "1", "aria-label": "Дедлайн, с", value: (source?.deadline_ms ?? 30000) / 1000 });
     const conc = h("input", { type: "number", min: "1", step: "1", placeholder: "без лимита", "aria-label": "Параллельность", value: source?.max_concurrency ?? "" });
     const budget = h("input", { type: "number", min: "0", step: "any", placeholder: "без лимита",
       "aria-label": "Дневной бюджет, USD", value: source?.budget_usd_day ?? "" });
-    const json = h("input", { type: "checkbox", checked: !!source?.json_required });
-    const personal = h("input", { type: "checkbox", checked: source?.data_policy === "no_personal" });
+    const output = h("select", { "aria-label": "Формат ответа" },
+      h("option", { value: "auto" }, "По типу запроса"),
+      h("option", { value: "json" }, "Строго JSON"),
+      h("option", { value: "plain" }, "Обычный ответ"));
+    output.value = source ? (source.json_required ? "json" : "plain") : "auto";
+    const personal = h("select", { "aria-label": "Политика данных" },
+      h("option", { value: "personal_ok" }, "Личные данные разрешены"),
+      h("option", { value: "no_personal" }, "Без личных данных"));
+    personal.value = source?.data_policy || "personal_ok";
     const note = h("input", { "aria-label": "Заметка", placeholder: "Что меняем", maxlength: "2000" });
     const rows = box("bq-edit-steps");
+    const timeouts = box("bq-timeouts");
+    const manualSteps = box("bq-manual-steps");
     const add = button("Добавить шаг", () => { steps.push({ provider: "", timeout_ms: 8000 }); drawSteps(); }, "bq-add", "plus");
     function move(from, to) {
       if (to < 0 || to >= steps.length || from === to) return;
@@ -185,52 +232,80 @@ export function brokerQueues(root, ctx) {
     }
     function drawSteps() {
       add.disabled = steps.length >= (system ? 20 : 6);
+      const manualRows = [];
       rows.replaceChildren(...steps.map((s, i) => {
-        const set = (key, val) => { if (val === "" || val == null) delete s[key]; else s[key] = val; };
+        const pick = h("button", { type: "button", class: "bq-model-picker" });
+        function displayModel() {
+          const model = selectedModels.get(s);
+          const title = model?.name || s.model?.split("/").at(-1) || (s.provider ? "Модель по умолчанию" : "");
+          const billing = billingType(model || {});
+          const tier = billing === "local" ? "Локальная" : billing === "subscription" || subscription(s.provider)
+            ? "Подписка" : s.tier === "free" ? "Бесплатно" : s.tier === "paid" ? "Платный ключ" : "Авто";
+          pick.setAttribute("aria-label", title ? "Выбрать модель: " + title : "Выбрать модель");
+          pick.replaceChildren(box("bq-model-copy", h("b", {}, title || "Выбрать модель"),
+            title && h("small", {}, [s.provider, tier, s.follow_latest && "Обновляется"].filter(Boolean).join(" · "))),
+          icon("search", 15));
+        }
+        pick.onclick = () => pickStepModel(cap.value, s, model => {
+          if (s.provider !== model.owned_by) delete s.follow_latest;
+          s.provider = model.owned_by;
+          s.model = model.id;
+          setModelTier(s, model);
+          selectedModels.set(s, model);
+          drawSteps();
+          rows.children[i].querySelector(".bq-model-picker")?.focus({ preventScroll: true });
+        });
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
-          onchange: event => set("follow_latest", event.target.checked ? true : null) });
+          onchange: event => {
+            if (event.target.checked) s.follow_latest = true;
+            else delete s.follow_latest;
+            displayModel();
+          } });
         const follow = h("label", { class: "bq-check-label bq-follow", hidden: !subscription(s.provider) },
           followInput, "Автообновление в рамках семейства");
+        function applyManual() {
+          selectedModels.delete(s);
+          const owner = provider.value.trim();
+          if (s.provider !== owner) {
+            followInput.checked = false;
+            delete s.follow_latest;
+          }
+          s.provider = owner;
+          if (modelId.value.trim()) s.model = modelId.value.trim();
+          else delete s.model;
+          setModelTier(s, { id: s.model, owned_by: owner });
+          follow.hidden = !subscription(owner);
+          displayModel();
+        }
+        const provider = h("input", { value: s.provider, placeholder: "gemini", "aria-label": "Поставщик",
+          oninput: applyManual });
+        const modelId = h("input", { value: s.model || "", placeholder: "Модель по умолчанию",
+          "aria-label": "ID модели", oninput: applyManual });
+        manualRows.push(box("bq-manual-step", h("b", {}, "Шаг " + (i + 1)),
+          box("bq-fields", h("label", {}, "Поставщик", provider), h("label", {}, "ID модели", modelId)), follow));
+        displayModel();
         return box("bq-edit-step", stepHandle(i, rows, move),
-          h("input", { value: s.provider, placeholder: "поставщик", "aria-label": "Поставщик",
-            oninput: e => {
-              set("provider", e.target.value.trim());
-              follow.hidden = !subscription(s.provider);
-              if (follow.hidden) {
-                followInput.checked = false;
-                set("follow_latest", null);
-              }
-            } }),
-          box("bq-model-input",
-            h("input", { value: s.model || "", placeholder: "Модель по умолчанию", "aria-label": "Модель",
-              oninput: e => set("model", e.target.value.trim()) }),
-            button("Выбрать модель", () => pickStepModel(cap.value, s, model => {
-              if (s.provider !== model.owned_by) {
-                set("tier", null);
-                set("follow_latest", null);
-              }
-              set("provider", model.owned_by);
-              set("model", model.id);
-              drawSteps();
-            }), "bq-model-picker", "search")),
-          h("select", { "aria-label": "Ключи", onchange: e => set("tier", e.target.value) },
-            ...[["", "любые ключи"], ["free", "free"], ["paid", "paid"]].map(([v, t]) => h("option", { value: v, selected: (s.tier || "") === v }, t))),
-          h("input", { type: "number", min: "0.2", step: "0.1", value: s.timeout_ms / 1000, "aria-label": "Таймаут шага, с",
-            oninput: e => { s.timeout_ms = Math.round(Number(e.target.value) * 1000); } }),
-          steps.length > 1 ? h("button", { type: "button", class: "bq-del",
+          pick, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
             "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); } },
-          icon("close", 16)) : null, follow);
+          icon("close", 16)));
       }));
+      manualSteps.replaceChildren(...manualRows);
+      timeouts.replaceChildren(...steps.map((s, i) => h("label", {}, "Шаг " + (i + 1),
+        h("input", { type: "number", min: "0.2", step: "any", value: s.timeout_ms / 1000,
+          "aria-label": "Таймаут шага " + (i + 1) + ", с",
+          oninput: e => { s.timeout_ms = Math.round(e.target.valueAsNumber * 1000); } }))));
     }
     drawSteps();
     const save = async event => {
       event.preventDefault();
       const target = existing ? name : nameInput.value.trim();
       if (!target) return say("Укажите имя цепочки", true);
+      if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
       const body = {
         capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || 8000 })),
-        deadline_ms: Math.round(Number(deadline.value) * 1000), json_required: json.checked,
-        data_policy: personal.checked ? "no_personal" : "personal_ok",
+        deadline_ms: Math.round(Number(deadline.value) * 1000),
+        json_required: output.value === "json" || (output.value === "auto" && cap.value === "structured"),
+        data_policy: personal.value,
         ...(conc.value ? { max_concurrency: Number(conc.value) } : {}),
         ...(budget.value !== "" ? { budget_usd_day: budget.valueAsNumber } : {}),
         ...(note.value.trim() ? { note: note.value.trim() } : {}),
@@ -244,13 +319,18 @@ export function brokerQueues(root, ctx) {
     return h("form", { class: "bq-edit", onsubmit: save },
       h("h4", {}, existing ? "Новая версия" : "Новая цепочка"),
       existing ? null : box("bq-edit-top", h("label", {}, "Имя", nameInput), h("label", {}, "Тип", kindSelect)),
-      box("bq-edit-top", h("label", {}, "Запрос", cap), h("label", {}, "Дедлайн, с", deadline),
-        h("label", {}, "Параллельность", conc), h("label", {}, "Дневной бюджет, USD", budget)),
+      box("bq-edit-top", h("label", {}, "Тип запроса", cap)),
       rows,
       add,
-      box("bq-edit-top", h("label", { class: "bq-check-label" }, json, "Ответ строго JSON"),
-        h("label", { class: "bq-check-label" }, personal, "Без личных данных")),
-      h("label", {}, "Заметка", note),
+      h("details", { class: "bq-parameters" }, h("summary", {}, "Параметры"),
+        box("bq-fields", h("label", {}, "Дедлайн, с", deadline, h("small", {}, "Максимальное время всей цепочки.")),
+          h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно.")),
+          h("label", {}, "Дневной бюджет, USD", budget)),
+        h("p", { class: "bq-help" }, "Таймаут задаёт максимальное время отдельного шага, прежде чем цепочка перейдёт к следующему."),
+        timeouts,
+        h("details", { class: "bq-manual" }, h("summary", {}, "Модели вручную"), manualSteps),
+        box("bq-fields", h("label", {}, "Формат ответа", output), h("label", {}, "Политика данных", personal),
+          h("label", {}, "Заметка", note))),
       h("button", { type: "submit", class: "bq-save" }, icon("check"), "Сохранить черновик"));
   }
   function newQueue() {
