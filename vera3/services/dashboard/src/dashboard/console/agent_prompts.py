@@ -69,6 +69,10 @@ async def save(request: Request, response: Response) -> dict[str, Any]:
         body = Update.model_validate(await request.json())
     except (ValidationError, ValueError):
         raise HTTPException(422, "Проверьте проект, агента, текст и версию промпта.") from None
+    return await save_update(body)
+
+
+async def save_update(body: Update) -> dict[str, Any]:
     if not body.prompt.strip():
         raise HTTPException(422, "Введите промпт.")
     try:
