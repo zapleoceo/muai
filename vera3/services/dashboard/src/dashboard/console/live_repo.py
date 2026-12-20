@@ -20,7 +20,9 @@ _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
 
 
 async def last_event_id(s: AsyncSession) -> int:
-    q = select(func.max(RoomTaskEventRow.id)).join(RoomTaskRow, _VISIBLE)
+    # Keep the visibility join, but stop the backward index scan at its first match.
+    q = (select(RoomTaskEventRow.id).join(RoomTaskRow, _VISIBLE)
+         .order_by(RoomTaskEventRow.id.desc()).limit(1))
     return int((await s.execute(q)).scalar() or 0)
 
 

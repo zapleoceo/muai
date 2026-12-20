@@ -137,7 +137,10 @@ async def load_tabs(now: datetime | None = None, *, archive_filter=True) -> dict
 
 
 async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> list[TaskItem]:
-    amap = await attention_map(s, rows, now)
+    # Terminal attention depends only on the row. Still check voice delivery for every row.
+    active = [row for row in rows if row.status not in (DONE, CANCELLED)]
+    amap = await attention_map(s, active, now)
+    amap.update({(r.room, r.task_id): attention(r, now) for r in rows if r.status in (DONE, CANCELLED)})
     delivery = await load_voice_delivery(s, rows, now)
     closed = await tasks_repo.closed_times(s, list(delivery))
     return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
