@@ -9,6 +9,7 @@
 .inbox-header > button { margin-inline-start:auto; white-space:nowrap; }
 .inbox-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
 .inbox-mode-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
+.inbox-backlog:empty, .inbox-newer-slot:has(> [hidden]),
 .inbox-screen .error:empty, .inbox-pager:empty { display:none }
 .inbox-screen .error button { margin-left:10px }
 .inbox-totals { display:grid; flex:1 0 auto; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
@@ -168,3 +169,7 @@
 .inbox-security { color: var(--red); font-weight: 600; }
 .inbox-security[data-expected="true"] { color: inherit; font-weight: 400; }
 .inbox-expected { margin-top: .5rem; }
+
+@media (max-width: 480px) {
+  .inbox-screen { row-gap: 5px; }
+}
