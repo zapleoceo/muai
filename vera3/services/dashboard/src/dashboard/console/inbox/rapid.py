@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -12,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import attempts
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
@@ -26,6 +29,7 @@ from dashboard.console.inbox import (
     jobs,
     payments,
     repo,
+    security,
     selection,
 )
 from dashboard.console.inbox.policy import (
@@ -40,6 +44,13 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
+DecisionAgent = Callable[[Row, float], Awaitable[Row]]
+
+
+@dataclass(frozen=True)
+class DispatcherReceipt:
+    item_id: int
+    room_status: str | None
 
 
 async def _routing() -> Row:
@@ -87,7 +98,7 @@ async def _routing() -> Row:
     return {"recent": recent, "profiles": selection.SPECIALTIES, "configured_model": configured}
 
 
-async def _reaction(row: Row, budget: float) -> Row:
+async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):
@@ -107,6 +118,8 @@ async def _reaction(row: Row, budget: float) -> Row:
         return {"route": "noise", "reaction": "news"}
     if budget <= 0:
         raise TimeoutError
+    if agent is not None:
+        return await agent(row, budget)
     packet = await dispatch.decide([row], budget=budget, routing=await _routing())
     item = packet[row["id"]]
     return {
@@ -219,19 +232,19 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     return key
 
 
-async def _commit(ticket: Row, row: Row, result: Row) -> None:
+async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000) -> DispatcherReceipt | None:
     ident = row["id"]
     async with st.atomic(), st._use() as db:
         job = await jobs.held(db, jobs.INPUT, ticket)
         if not job:
-            return
+            return None
         previous = await st.find(repo.RECEIPT, str(ident))
         if previous:
             jobs.finish(job, "specialist" if previous["decision"] == "pending" else "existing")
-            return
+            return None
         if not result:
             jobs.finish(job, "excluded")
-            return
+            return None
         fresh = await db.get(EventRow, ident, with_for_update=True)
         if (
             not fresh
@@ -239,7 +252,7 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
             or load_rules().is_work_project(fresh.project)
         ):
             jobs.finish(job, "excluded")
-            return
+            return None
         route = result["route"]
         task = None
         level = result.get("importance")
@@ -254,8 +267,10 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
             decision, reason = route, dispatch.SKIP[route]
         else:
             decision, reason = "pending", "Передано профильному обработчику"
+        if result.get("review"):
+            reason = "Диспетчеру нужно решение владельца"
         now = utc_naive_now()
-        facts = jobs.receipt_time(fresh.received_at, now)
+        facts = jobs.receipt_time(fresh.received_at, now, target_ms)
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         await st.put(
@@ -281,18 +296,29 @@ async def _commit(ticket: Row, row: Row, result: Row) -> None:
                 "importance": result["importance"],
                 "save": result.get("save") is not False,
                 "fallback": result.get("_failure"),
+                **({"review": True} if result.get("review") else {}),
+                **({"dispatcher_by": result["_dispatcher"]["by"],
+                    "dispatcher_reaction": result["_dispatcher"]["reaction"]}
+                   if result.get("_dispatcher") else {}),
+                **({"security": result["security"]} if result.get("security") else {}),
                 **facts,
             },
         )
+        if audit := result.get("_dispatcher"):
+            await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         state = (
             ("fallback" if route == "fallback" else "specialist")
             if decision == "pending"
             else "decided"
         )
         jobs.finish(job, state, task=task, **facts)
+        if audit:
+            return DispatcherReceipt(audit["item_id"], "ready" if task else None)
+    return None
 
 
-async def process_event(ticket: Row) -> None:
+async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
+                        target_s: float = 15) -> DispatcherReceipt | None:
     ident = int(ticket["id"])
     rows = await repo.events(ident=ident)
     if (
@@ -302,18 +328,24 @@ async def process_event(ticket: Row) -> None:
         or work(rows[0], await repo.work_chats())
     ):
         await _commit(ticket, {"id": ident}, {})
-        return
+        return None
     row = rows[0]
     if row["at"] < utc_naive_now() - timedelta(days=7):
-        await _commit(ticket, row, {"route": "memory", "reaction": "archive"})
-        return
+        await _commit(ticket, row, {"route": "memory", "reaction": "archive"},
+                      target_ms=int(target_s * 1000))
+        return None
     age = (utc_naive_now() - row["received_at"]).total_seconds()
-    budget = min(MODEL_SECONDS, 12 - age)
+    budget = target_s - 3 - age
+    if agent is None:
+        budget = min(MODEL_SECONDS, budget)
     try:
         async with asyncio.timeout(max(1, budget + 1)):
-            result = await _reaction(row, budget)
+            result = await _reaction(row, budget, agent)
     except Exception as exc:
         result = _fallback(row)
         result["_failure"] = type(exc).__name__
+    # Пометка тратит только остаток общего срока после разбора.
+    left = target_s - (utc_naive_now() - row["received_at"]).total_seconds()
+    await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
-    await _commit(ticket, row, result)
+    return await _commit(ticket, row, result, target_ms=int(target_s * 1000))

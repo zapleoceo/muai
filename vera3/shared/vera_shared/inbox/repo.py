@@ -21,6 +21,10 @@ Cursor = tuple[datetime, int]
 
 
 def _item(row: Item) -> InboxItem:
+    receipt = row.kv_receipt if isinstance(row.kv_receipt, dict) else {}
+    reaction = row.reaction
+    if reaction not in ("expected", "security_alert"):
+        reaction = receipt.get("dispatcher_reaction") or reaction
     return InboxItem(
         id=row.id,
         source_kind=row.source_kind,
@@ -31,14 +35,15 @@ def _item(row: Item) -> InboxItem:
         occurred_at=row.occurred_at,
         kind=row.kind,
         status=row.status,
-        reaction=row.reaction,
+        reaction=reaction,
         decision=row.decision,
         summary=row.summary,
         reason=row.reason,
         thread_key=row.thread_key,
         task_id=row.task_id,
         decided_at=row.decided_at,
-        decided_by=row.decided_by,
+        decided_by=(row.decided_by if (row.decided_by or "").startswith("owner:")
+                    else receipt.get("dispatcher_by") or row.decided_by),
         decision_ms=row.decision_ms,
         sla_state=row.sla_state,
         job_state=row.job_state,
@@ -99,6 +104,18 @@ async def recent(*, limit: int = 50, statuses: tuple[str, ...] = (), kind: str |
     if statuses:
         stmt = stmt.where(Item.status.in_(statuses))
     stmt = stmt.order_by(Item.received_at.desc().nulls_last(), Item.id.desc()).limit(limit)
+    async with get_session() as s:
+        return [_item(r) for r in await s.scalars(stmt)]
+
+
+async def after(after_id: int, *, since: datetime, limit: int = 50) -> list[InboxItem]:
+    """Новые элементы по возрастанию id, полученные не раньше `since` (Сервер-диспетчер D1)."""
+    stmt = (
+        select(Item)
+        .where(Item.id > after_id, Item.received_at >= since)
+        .order_by(Item.id)
+        .limit(limit)
+    )
     async with get_session() as s:
         return [_item(r) for r in await s.scalars(stmt)]
 

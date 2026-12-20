@@ -17,6 +17,7 @@ from dashboard.console.inbox import (
     delivery,
     dispatch,
     jobs,
+    rapid,
     repo,
     selection,
     server,
@@ -517,6 +518,234 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
         )
         assert "fixture" not in str(report)
         print("PASS personal aggregate counts, no source identifiers")
+    finally:
+        await conn.execute("""
+            DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;
+            DROP TRIGGER IF EXISTS inbox_dispatch_task ON room_task_events;
+            DROP FUNCTION IF EXISTS inbox_dispatch_enqueue();
+        """)
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inbox_store", ["kv", "tables"])
+async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
+    from server_dispatcher.context_client import ContextResult
+    from server_dispatcher.decide import Decision, Ports
+    from server_dispatcher.live import _route, run_live
+    from server_dispatcher.owner_rules import OwnerRules
+    from server_dispatcher.queue_client import QueueResult
+    from vera_shared.inbox import attempts
+    from vera_shared.inbox import repo as inbox_repo
+
+    url = _test_url()
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("INBOX_STORE", inbox_store)
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
+            sql = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await worker.configure(True)
+        assert await jobs.activate()
+        ident = (await _event("live-dispatch-with-fence"))[0]["event_id"]
+        item = await inbox_repo.get("event", str(ident))
+        assert item
+        ticket = await jobs.reserve(jobs.INPUT)
+        assert ticket and not await server.run_one(jobs.INPUT)
+        assert await jobs.renew(jobs.INPUT, ticket)
+        now = utc_naive_now()
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def late_agent(row, budget):
+            entered.set()
+            await resume.wait()
+            return {"route": "noise"}
+
+        late = asyncio.create_task(rapid.process_event(ticket, agent=late_agent))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            await conn.execute(
+                "UPDATE console_studio_items SET body=jsonb_set(body,'{due}',to_jsonb($1::text)) "
+                "WHERE kind='inbox_job' AND id=$2", jobs.stamp(now - timedelta(seconds=1)), str(ident))
+            assert not await jobs.renew(jobs.INPUT, ticket)
+            await conn.execute("UPDATE events SET received_at=$1 WHERE id=$2", now - timedelta(seconds=23), ident)
+            replacement = await jobs.reserve(jobs.INPUT)
+            assert replacement and replacement["fence"] != ticket["fence"]
+
+            async def agent(row, budget):
+                return _route(Decision(item.id, "assign", "queue:agent.office@4/1", 10, "in_time",
+                                       now, now, attempts=[{"queue": "agent.office", "step": 1,
+                                                           "provider": "codex-sub", "model": "fixture",
+                                                           "outcome": "ok", "ms": 1}]))
+
+            receipt = await rapid.process_event(replacement, agent=agent, target_s=60)
+            assert receipt == rapid.DispatcherReceipt(item.id, "ready")
+        finally:
+            resume.set()
+            assert await late is None
+        row = await inbox_repo.get("event", str(ident))
+        assert row and row.task_id == f"vera-inbox-{ident}" and row.decided_by == "queue:agent.office@4/1"
+        assert row.decision_ms >= 23000 and row.sla_state == "in_time"
+        records = await attempts.attempts(item.id)
+        assert len(records) == 1 and records[0]["model"] == "fixture"
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
+        assert not await server.run_one(jobs.INPUT)
+
+        delegated = (await _event("d1-specialist"))[0]["event_id"]
+        legacy = (await _event("legacy-only"))[0]["event_id"]
+        await conn.execute("DELETE FROM console_studio_items WHERE kind='inbox_job' AND id=$1", str(legacy))
+        await conn.execute("UPDATE events SET triage_status='done' WHERE id=ANY($1::bigint[])",
+                           [delegated, legacy])
+        monkeypatch.setattr(rapid.ci, "ci_notice", lambda row: row["id"] == delegated)
+
+        async def specialist(_):
+            return {"decision": "memory", "reason": "fixture confirmed"}
+
+        monkeypatch.setattr(rapid.ci, "ci_result", specialist)
+        job = await jobs.reserve(jobs.INPUT)
+        assert job and int(job["id"]) == delegated
+        await rapid.process_event(job, agent=agent)
+        assert (await st.find(jobs.INPUT, str(delegated)))["state"] == "specialist"
+        assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "pending"
+        await worker.tick(specialists_only=True)
+        assert (await st.find(repo.RECEIPT, str(delegated)))["decision"] == "memory"
+        assert not await st.find(repo.RECEIPT, str(legacy))
+        cfg = await st.find("inbox", "config")
+        assert [row["id"] for row in await worker._candidates(cfg, set())] == [legacy]
+
+        concurrent = [(await _event(name))[0]["event_id"] for name in ("slow-live", "fast-live")]
+        slow, fast = [await inbox_repo.get("event", str(key)) for key in concurrent]
+        assert slow and fast
+        slow_started, fast_started = asyncio.Event(), asyncio.Event()
+        calls, fences = [], {}
+
+        class Context:
+            async def event(self, event_id, budget_ms):
+                return ContextResult({"thread": [{"text": "synthetic concurrent task"}]}, "ok")
+
+        class Queue:
+            queue = "agent.office"
+
+            async def readiness_error(self):
+                return None
+
+            async def ask(self, messages, deadline_s, idem_key):
+                if idem_key == f"d1-live-{slow.id}":
+                    slow_started.set()
+                    await fast_started.wait()
+                else:
+                    assert idem_key == f"d1-live-{fast.id}"
+                    await slow_started.wait()
+                    fast_started.set()
+                calls.append(idem_key)
+                return QueueResult("ok", 1, text=json.dumps({"reaction": "assign"}),
+                                   route={"queue": self.queue, "version": 1})
+
+        real_reserve = jobs.reserve
+
+        async def reserve(kind):
+            picked = await real_reserve(kind)
+            if picked:
+                fences[picked["id"]] = picked["fence"]
+            return picked
+
+        async def rules():
+            return OwnerRules(text="", version="test", origin="test")
+
+        monkeypatch.setattr(jobs, "reserve", reserve)
+        stop = asyncio.Event()
+        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, tmp_path / "d1-pulse"))
+        try:
+            async with asyncio.timeout(6):
+                for key in concurrent:
+                    while (await st.find(repo.RECEIPT, str(key))) is None:
+                        await asyncio.sleep(0.02)
+        finally:
+            stop.set()
+            await asyncio.wait_for(runner, 3)
+        assert calls == [f"d1-live-{fast.id}", f"d1-live-{slow.id}"]
+        assert len(fences) == 2 and len(set(fences.values())) == 2
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 3
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
+    """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта прежним путём."""
+    from dashboard.console.inbox import api, feed
+    from vera_shared.inbox import owner_actions
+    from vera_shared.inbox import repo as inbox_repo
+
+    url = _test_url()
+    monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        # Таблицы создаёт миграция (у неё DEFAULT для steps, нужный триггеру зеркала), не ORM.
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
+        await worker.configure(True)
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql",
+                     "092_owner_actions.sql"):
+            body = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        assert await jobs.activate()
+
+        async def model(rows, **kw):  # одна и та же модель решает оба письма
+            return {rows[0]["id"]: {"route": "memory", "save": True}}
+
+        monkeypatch.setattr(dispatch, "decide", model)
+        ok = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        plain = {"from": "GitHub <noreply@github.com>", "subject": "API token update"}
+        sec_id = (await _event("sec", source="gmail", metadata_=ok))[0]["event_id"]
+        plain_id = (await _event("plain", source="gmail", metadata_=plain))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.INPUT)
+
+        sec = await st.find(repo.RECEIPT, str(sec_id))
+        ordinary = await st.find(repo.RECEIPT, str(plain_id))
+        assert sec["security"]["action"] == "api_settings_changed" and "security" not in ordinary
+        assert {k: sec[k] for k in ("decision", "reaction")} == {k: ordinary[k] for k in ("decision", "reaction")}
+
+        mirror = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
+        assert (mirror[str(sec_id)].kind, mirror[str(sec_id)].reaction) == ("security", "security_alert")
+        assert (mirror[str(plain_id)].kind, mirror[str(plain_id)].reaction) == ("message", "no_action")
+
+        # То, что читает экран: строка ленты с пометкой; у обычного письма её нет.
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"] == {"system": "bybit", "action": "api_settings_changed",
+                                                 "hint": False, "expected": False}
+        assert "security" not in rows[str(plain_id)]
+
+        # «Это ожидаемо»: действие и закрытие из письма; лента гаснет; повторная запись документа не откатывает.
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions") == 1
+        await st.put(repo.RECEIPT, str(sec_id), {**await st.find(repo.RECEIPT, str(sec_id)), "touched": True})
+        after = await inbox_repo.get("event", str(sec_id))
+        assert (after.reaction, after.decided_by) == ("expected", "owner:owner")
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
+        # Откат и повторный накат 092 не возвращают закрытую тревогу: журнал вернулся с теми же id.
+        for folder, name in (("infra/rollback", "092_owner_actions_down.sql"), ("infra/migrations", "092_owner_actions.sql")):
+            body = (migrations.parent.parent / folder / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
+        assert await owner_actions.recent() and "security" not in str(await owner_actions.recent())
     finally:
         await conn.execute("""
             DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;

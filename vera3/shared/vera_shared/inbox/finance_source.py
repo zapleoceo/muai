@@ -16,11 +16,12 @@ from decimal import Decimal
 from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
+from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.inbox.contracts import InboxCandidate
 from vera_shared.timeutil import utc_naive_now
 
 WINDOW = timedelta(days=2)
-POSTINGS = ("statement", "card", "deposit", "withdrawal")
+POSTINGS = POSTING_KINDS
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
 # Личный контур — vera_shared.finance.scope.confirmed_refs (тот же, что в обзоре Финансов): провайдер_ref в списке.
 PERSONAL = "a.provider_ref IN :refs"

@@ -120,19 +120,23 @@ async def test_pult_reaches_only_queue_endpoints(sqlite_db, broker):
     assert {r.method for r in broker["seen"]} == {"GET", "POST"}
 
 
-async def test_missing_write_right_is_said_plainly_not_as_unavailable(sqlite_db, broker):
-    """Prod has no queues:write at first: the Broker's 403 must read as "no right", not "try later"."""
+async def test_missing_permission_explains_which_chain_feature_is_unavailable(sqlite_db, broker):
     broker["reply"] = httpx.Response(403, json={"detail": "scope"})
     async with client(console_app()) as owner:
+        listing = await owner.get(BASE)
+        check = await owner.post(BASE + "/agent.t/versions/1/check", json={})
+        for reply in (listing, check):
+            assert reply.status_code == 403
+            assert reply.json()["detail"] == "Просмотр и проверка цепочек ещё не подключены."
         for url, body in ((BASE + "/agent.t/versions", DRAFT), (BASE + "/agent.t/versions/1/activate", {"op": "act-click-0001"}),
                           (BASE + "/agent.t/rollback", ROLLBACK)):
             reply = await owner.post(url, json=body)
             assert reply.status_code == 403
-            assert "queues:write" in reply.text and "позже" not in reply.text
+            assert reply.json()["detail"] == "Редактирование цепочек включится после выпуска."
     broker["reply"] = httpx.Response(409, json={"detail": "system"})
     async with client(console_app()) as owner:
         reply = await owner.post(BASE + "/chat-fast/versions/1/activate", json={"op": "act-click-0001"})
-        assert reply.status_code == 409 and "системные" in reply.text
+        assert reply.status_code == 409 and "системная" in reply.text
 
 
 async def test_rollback_needs_both_versions_and_forwards_them(sqlite_db, broker):

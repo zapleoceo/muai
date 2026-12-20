@@ -24,7 +24,12 @@ from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox.policy import CHANNELS, Row
 from dashboard.console.inbox.selection import presence
-from dashboard.console.inbox.store import direct_receipts, job_holds_event, receipt_join
+from dashboard.console.inbox.store import (
+    direct_receipts,
+    job_delegated_event,
+    job_holds_event,
+    receipt_join,
+)
 
 RECEIPT = "inbox_receipt"
 
@@ -46,7 +51,8 @@ async def work_chats() -> set[str]:
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
-                 unified_since: datetime | None = None, detail: bool = False, wa: str | None = None) -> list[Row]:
+                 unified_since: datetime | None = None, specialists_only: bool = False,
+                 detail: bool = False, wa: str | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -81,7 +87,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         cfg = aliased(Item)
         active = select(cfg.id).where(cfg.kind == "inbox", cfg.id == "config",
                                       cfg.body["fast_dispatch"].as_boolean().is_(True)).exists()
-        stmt = stmt.where(~active | ~job_holds_event(("specialist", "fallback")))
+        stmt = stmt.where(job_delegated_event() if specialists_only else ~active | ~job_holds_event())
         candidate = E.triage_metadata["needs_action"].as_boolean().is_(True)
         if unified_since:
             candidate = or_(candidate, E.occurred_at >= unified_since)

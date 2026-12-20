@@ -1,0 +1,69 @@
+"""Строгий JSON-ответ модели (T1 §4.3) → проверенное решение; всё лишнее отбрасывается."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from vera_shared.inbox.contracts import REACTIONS
+
+SUMMARY_CHARS = 300
+REASON_CHARS = 300
+TASK_FIELD_CHARS = 120
+
+
+class BadVerdict(ValueError):
+    """Ответ модели не разобран; текст ответа в сообщение не попадает."""
+
+
+@dataclass(frozen=True)
+class Verdict:
+    reaction: str
+    summary: str
+    reason: str
+    needs_reply: bool
+    task: dict[str, str] | None
+    same_task_id: str | None
+    confidence: float
+
+
+def _strip_fence(text: str) -> str:
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+        body = body.rsplit("```", 1)[0]
+    return body.strip()
+
+
+def _task(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    task = {k: str(value[k])[:TASK_FIELD_CHARS] for k in ("title", "project", "type")
+            if isinstance(value.get(k), str) and value[k].strip()}
+    return task if "title" in task else None
+
+
+def parse_verdict(text: str) -> Verdict:
+    try:
+        data = json.loads(_strip_fence(text))
+    except json.JSONDecodeError as e:
+        raise BadVerdict("not json") from e
+    if not isinstance(data, dict):
+        raise BadVerdict("not an object")
+    reaction = data.get("reaction")
+    if reaction not in REACTIONS:
+        raise BadVerdict("unknown reaction")
+    try:
+        confidence = min(1.0, max(0.0, float(data.get("confidence") or 0)))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    same = data.get("same_task_id")
+    return Verdict(
+        reaction=reaction,
+        summary=str(data.get("summary") or "")[:SUMMARY_CHARS],
+        reason=str(data.get("reason") or "")[:REASON_CHARS],
+        needs_reply=data.get("needs_reply") is True,
+        task=_task(data.get("task")),
+        same_task_id=same[:128] if isinstance(same, str) and same.strip() else None,
+        confidence=confidence,
+    )
