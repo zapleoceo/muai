@@ -168,6 +168,8 @@ JSON-теле: вариант «параметры в адресе + пусто�
 Вкладка «Транзакции» в Финансах, за флагом `FINANCE_FEED=off|on` (по умолчанию `off`; неверное значение
 показывается как `off`). Новых таблиц и миграций нет: лента читает `fin_postings`-типы из `fin_transactions`
 личного контура (`scope.confirmed_refs`, как обзор и Входящие), статус и объяснение — колонки 094.
+`FINANCE_FEED` передаётся в `dashboard` через Compose. `confirmed_refs` находит активный Bybit через
+существующий профиль владельца. При снятии ключа операции этого профиля перестают отображаться, Mono доступен.
 
 - `GET /console/api/finance/feed/state` — `{enabled, review, presets}`; вкладка появляется только при `enabled`.
 - `GET /console/api/finance/feed?account=&sign=in|out&status=explained|unknown|pending&before=&limit=` —
