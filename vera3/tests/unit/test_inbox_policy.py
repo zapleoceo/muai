@@ -57,6 +57,8 @@ async def test_explicit_source_and_ambiguous_signals(sqlite_db, monkeypatch):
     choice = await resolve_project(row)
     assert choice.project == "veranda" and choice.evidence == ["connector"]
     assert (await resolve_project({**row, "account": "x@itstep.org"})).reason == "project_conflict"
+    technical = {"project": "personal", "content": "См. https://example.invalid/#task:main:vera-inbox-100"}
+    assert (await resolve_project(technical)).project == "personal"
     assert (await resolve_project({"content": "SIM и Vera"})).question == QUESTION
     assert (await resolve_project({"content": "SIM", "project": "personal"})).question == QUESTION
     assert (await resolve_project({"content": "SIM"})).project == "sim"
@@ -100,7 +102,7 @@ async def test_before_action_including_renewed_budget(sqlite_db, monkeypatch):
     runtime = ports(queue, Clock(T0 + timedelta(minutes=4)))
     unknown = await decide(item(task_id="linked"), runtime, idem_prefix="live", live=True)
     assert _route(unknown)["question"] == QUESTION and not queue.calls
-    for confidence in (0, .79, None, True, "Infinity", .8):
+    for confidence in (0, .79, None, True, "Infinity", "1", 4, .8):
         queue.result = ok_result(json.dumps({"reaction": "assign", "confidence": confidence}))
         result = await decide(item(), runtime, idem_prefix="live", live=True, project="sim",
                               renew_budget=True, owner_answer="Однократно")
@@ -119,3 +121,24 @@ async def test_before_action_including_renewed_budget(sqlite_db, monkeypatch):
     conflict = await decide(item(), runtime, idem_prefix="live", live=True, project="sim", renew_budget=True)
     assert _route(conflict)["question"] == QUESTION
     assert conflict.decided_by == "rule:project_conflict"
+
+
+async def test_live_rules_cover_shortcuts_and_assignment(sqlite_db):
+    await state.put(AGENT_RULES_KIND, "dispatcher", {"text": "Проверять условия"})
+    await state.put("inbox_project_rules", "vera", {"text": "Не раскрывать сообщения"})
+    expected = await load_policy("vera", "dispatcher")
+    queue = FakeQueue(ok_result())
+    runtime = ports(queue, Clock(T0))
+    for shortcut in (item(task_id="existing"), item(kind="notification"), item(source_kind="transaction")):
+        result = await decide(shortcut, runtime, idem_prefix="live", live=True, project="vera")
+        assert _route(result)["policy"] == expected.receipt
+        steps = [step["step"] for step in result.steps]
+        assert steps.index("policy") < steps.index("rule")
+    assert not queue.calls
+    for title, brief in (("Проверить сроки", "Проверить сроки"), ("Ссылка https://example.invalid", "")):
+        queue.result = ok_result(json.dumps({"reaction": "assign", "confidence": .95,
+                                            "task": {"title": title, "type": "finance"}}))
+        result = await decide(item(), runtime, idem_prefix="live", live=True, project="vera")
+        routed = _route(result)
+        assert routed["_dispatcher"]["reaction"] == "assign" and routed["route"] == "finance"
+        assert routed["brief"] == brief and routed["policy"] == expected.receipt

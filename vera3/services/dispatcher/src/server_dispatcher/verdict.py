@@ -29,6 +29,7 @@ class Verdict:
     confidence: float
     project: str | None = None
     question: str | None = None
+    valid_confidence: bool = False
 
 
 def _strip_fence(text: str) -> str:
@@ -57,8 +58,9 @@ def parse_verdict(text: str) -> Verdict:
     reaction = data.get("reaction")
     if reaction not in REACTIONS:
         raise BadVerdict("unknown reaction")
+    raw = data.get("confidence")
     try:
-        value = float(data.get("confidence") or 0)
+        value = float(raw or 0)
         confidence = min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
     except (TypeError, ValueError, OverflowError):
         confidence = 0.0
@@ -78,6 +80,7 @@ def parse_verdict(text: str) -> Verdict:
         task=task,
         same_task_id=same[:128] if isinstance(same, str) and same.strip() else None,
         confidence=confidence,
+        valid_confidence=type(raw) in (int, float) and 0 <= raw <= 1,
         project=inbox_project_key(project),
         question=question.strip()[:300] if isinstance(question, str) else None,
     )

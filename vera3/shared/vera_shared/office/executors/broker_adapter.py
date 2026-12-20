@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.inbox.policy import load_policy
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
@@ -34,7 +35,6 @@ from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
-from vera_shared.inbox.policy import load_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
 from vera_shared.room.task_errors import StaleLease

@@ -30,7 +30,7 @@ GOOD = (
     "Хороший результат — один JSON без пояснений: "
     '{"reaction": одно из ' + ", ".join(REACTIONS) + ', "summary": суть до 300 символов, '
     '"reason": почему так, "needs_reply": true|false, "project": ключ проекта или null, '
-    '"task": {"title": "...", "project": "...", "type": "..."} или null, '
+    '"task": {"title": "действие и результат без имён, контактов, ссылок и реквизитов", "project": "...", "type": "..."} или null, '
     '"question": один конкретный вопрос владельцу при needs_owner или null, '
     '"same_task_id": ключ открытой карточки или null, "confidence": 0..1}.'
 )

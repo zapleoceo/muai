@@ -79,8 +79,10 @@ def _route(decision: Decision) -> Row:
     question = None
     if reaction == "needs_owner":
         question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
-                    else (verdict.question if verdict else None) or "Как поступить с этим сообщением?")
-    return {"question": question, "policy": decision.policy.receipt if decision.policy else None,
+                    else dispatch.context.brief(verdict.question if verdict else None)
+                    or "Как поступить с этим сообщением?")
+    brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
+    return {"question": question, "brief": brief, "policy": decision.policy.receipt if decision.policy else None,
             "route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
@@ -118,7 +120,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
                 if choice.question:
                     return {"route": "memory", "review": True, "save": True, "question": choice.question,
                             "project": choice.project, "evidence": choice.evidence}
-                policy = await load_policy(choice.project, "dispatcher")
+                policy = row.get("_policy") or await load_policy(choice.project, "dispatcher")
                 answer = row.get("owner_answer")
                 prefix = "d1-live"
                 if answer or row.get("_renew_budget"):

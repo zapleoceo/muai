@@ -168,7 +168,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
                         rules_version=rules.version, attempts=attempts, served_model=result.served_model)
         trace.add("model", "ok", result.chosen.get("model"))
-        if live and verdict.confidence < confidence_threshold():
+        if live and (not verdict.valid_confidence or verdict.confidence < confidence_threshold()):
             trace.add("model", "fail", "low_confidence")
             return done("needs_owner", "rule:low_confidence", verdict=verdict,
                         rules_version=rules.version, attempts=attempts, served_model=result.served_model)

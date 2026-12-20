@@ -34,6 +34,7 @@ BOTH = ("Обязательны оба уровня правил. Запрет �
 QUESTION = "К какому проекту отнести сообщение? Назовите проект разово или напишите «Всегда проект: …»."
 ALIASES = {"личное": "personal", "семья": "family", "офис": "office", "новости": "news",
            "веранда": "veranda", "вера": "vera", "ит степ": "itstep", "it step": "itstep", "muai": "vera"}
+URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 NAMES = re.compile(r"(?<!\w)(?:it[ -]?step|ит степ|vera|веранда|veranda|muai|office|aibroker|sim|sniffer|sinos)(?!\w)", re.I)
 
 
@@ -166,12 +167,13 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
             return ProjectChoice(None, "project_conflict", QUESTION, sorted(verified))
         return ProjectChoice(next(iter(verified.values())), "verified", None, sorted(verified))
     hints: dict[str, str] = {}
-    if key := _key(row.get("project") or ""):
-        if key in KNOWN or await session.get(Doc, (PROJECT_RULES_KIND, key)):
-            hints["event"] = key
+    key = _key(row.get("project") or "")
+    if key and (key in KNOWN or await session.get(Doc, (PROJECT_RULES_KIND, key))):
+        hints["event"] = key
     for field, value in (("subject", meta.get("subject")), ("chat_title", meta.get("chat_title")),
                          ("content", row.get("content"))):
-        for match in NAMES.finditer(str(value or "")[:4000]):
+        visible_text = URL.sub(" ", str(value or "")[:4000])
+        for match in NAMES.finditer(visible_text):
             if key := _key(match.group()):
                 hints[field + ":" + key] = key
     if len(set(hints.values())) != 1:
