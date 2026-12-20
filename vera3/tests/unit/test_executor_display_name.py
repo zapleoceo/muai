@@ -69,3 +69,28 @@ async def test_team_shows_the_latest_given_name_and_falls_back_to_the_session(sq
     assert names["dot", "Acer_Broker"] == "Acer Broker"
     assert names["dot", "PM_Astra_Acer"] is None
     assert names["claude-duet", None] == "Duet"
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_chat_replaces_the_old_name_on_the_next_entry(sqlite_db):
+    from vera_shared.room import messages
+
+    first = await room_instance_tools.room_instance_hello(
+        _ctx("dot"), label="PM Astra Acer", session="PM_Astra_Acer")
+    await messages.post_message(room="main", message_id="pm", from_agent="dot",
+                                from_session="PM_Astra_Acer", body="synthetic")
+    await room_instance_tools.room_instance_hello(
+        _ctx("dot"), label="Astra · менеджер", resume=first["instance"], session="PM_Astra_Acer")
+    async with client(console_app()) as c:
+        data = (await c.get("/console/api/overview")).json()
+    names = {(p["agent"], p["session"]): p["name"] for p in data["executors"]}
+    assert names["dot", "PM_Astra_Acer"] == "Astra · менеджер"
+
+
+def test_rules_ask_every_executor_to_check_its_chat_name_on_entry():
+    from vera_mcp import office_rules
+
+    text = office_rules.snapshot()["text"]
+    assert office_rules.VERSION >= 3
+    assert "актуальным названием своего чата" in text
+    assert "имя, которое Дмитрий указал в твоей инструкции" in text

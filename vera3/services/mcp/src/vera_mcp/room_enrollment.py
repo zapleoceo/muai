@@ -34,7 +34,7 @@ async def room_executor_register(
     resume: Instance = None,
     session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Укажи точную версию модели своего клиента и label — своё имя, заданное владельцем, с session — меткой сессии из room_post. Сохрани instance, прочти rules и вызови room_rules_ack."""
+    """Укажи точную версию модели своего клиента и label — своё имя, заданное владельцем, с session — меткой сессии из room_post. Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Сохрани instance, прочти rules и вызови room_rules_ack."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
         raise ValueError("Provide the actual model ID with its version")
