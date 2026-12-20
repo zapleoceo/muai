@@ -20,6 +20,7 @@ from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.money.fact_store import save_facts
 from vera_shared.money.facts import extract_facts
 from vera_shared.money.finance_scope import finance_scope
+from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
 
 from ingestor_gmail.attachments import attachment_blocks
 from ingestor_gmail.gmail_api import FULL_INTERVAL, fetch_full_messages, list_pages
@@ -30,13 +31,13 @@ log = logging.getLogger("gmail-attachment-backfill")
 _SELECT = text("SELECT id, source_event_id, occurred_at FROM events WHERE source = 'gmail' "
                "AND account = :acc AND source_event_id = ANY(:keys) "
                "AND project = 'personal' AND triage_status <> 'hidden' "
-               "AND NOT (metadata ? 'attachments_done')")
+               f"AND NOT ({veranda_mail_sql('events')}) AND NOT (metadata ? 'attachments_done')")
 #: WHERE повторяет условие выбора: второй прогон или живой приёмник не удвоят текст.
 _APPLY = text("UPDATE events SET content_text = content_text || :blocks, "
               "metadata = CAST(:meta AS jsonb) || metadata "
               "WHERE id = :id AND source = 'gmail' AND project = 'personal' "
               "AND triage_status <> 'hidden' AND NOT (metadata ? 'attachments_done') "
-              "RETURNING content_text")
+              f"AND NOT ({veranda_mail_sql('events')}) RETURNING content_text")
 
 
 @dataclass
@@ -54,7 +55,8 @@ class Report:
 async def _pending(acc: str, ids: list[str]) -> dict[str, tuple[int, object]]:
     by_key = {event_key(acc, m): m for m in ids} | {m: m for m in ids}
     async with get_session() as s:
-        rows = (await s.execute(_SELECT, {"acc": acc, "keys": list(by_key)})).all()
+        rows = (await s.execute(_SELECT, {"acc": acc, "keys": list(by_key),
+                                         "veranda_mail_pattern": veranda_mail_pattern()})).all()
     return {by_key[r[1]]: (r[0], r[2]) for r in rows}
 
 
@@ -68,7 +70,8 @@ async def _one(client: httpx.AsyncClient, token: str, mid: str, event_id: int,
         return
     meta = {"attachments_done": True, **({"attachment_names": names} if names else {})}
     async with get_session() as s:
-        res = await s.execute(_APPLY, {"id": event_id, "blocks": blocks, "meta": json.dumps(meta)})
+        res = await s.execute(_APPLY, {"id": event_id, "blocks": blocks, "meta": json.dumps(meta),
+                                      "veranda_mail_pattern": veranda_mail_pattern()})
         row = res.first()
         if row is not None:
             report.applied += 1
