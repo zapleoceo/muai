@@ -47,6 +47,26 @@ async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db
     sender.assert_awaited_once()
 
 
+async def test_original_mail_link_is_delivery_only_and_replies_still_work(sqlite_db):
+    from vera_shared.db.models import EventRow
+    from vera_shared.timeutil import utc_naive_now
+
+    async with get_session() as db:
+        db.add(EventRow(id=38, source="gmail", account="owner@example.invalid",
+                        source_event_id="abcdef1234567890", occurred_at=utc_naive_now(), triage_status="done"))
+    asked = await ask("vera-inbox-38")
+    sender = AsyncMock(return_value=101)
+    assert await office.send_next(sender, OWNER, BOT)
+    for message in sender.await_args.args:
+        assert "https://my.zapleo.com/#task:main:vera-inbox-38" in message
+        assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in message
+    async with get_session() as db:
+        receipt = await db.get(office.Item, (office.KIND, str(asked["qid"])))
+        assert "example.invalid" not in str(receipt.body)
+    assert await office.handle_reply(reply(), OWNER, BOT)
+    assert (await questions.questions_of("main", "vera-inbox-38"))[0]["status"] == "answered"
+
+
 async def test_multiple_questions_out_of_order_and_ack(sqlite_db):
     first = await ask()
     second = (await questions.ask(room="main", task_id="order", agent="dot",

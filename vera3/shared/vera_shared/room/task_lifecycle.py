@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -183,8 +184,13 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
-                  status: str, note: str | None = None,
+                  status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None) -> dict[str, Any]:
+    delivery: dict[str, Any] = {"status": status}
+    if owner_result is not None:
+        if status != "done":
+            raise ValueError("owner_result requires done")
+        delivery["owner_result"] = owner_result_text(owner_result)
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
@@ -209,7 +215,7 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         await record_event(
             s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
             agent=agent, session=row.holder_session, account=row.holder_account,
-            fencing_token=fencing_token, text=note, data={"status": status},
+            fencing_token=fencing_token, text=note, data=delivery,
         )
         await s.refresh(row)
         return task_dict(row)

@@ -51,6 +51,10 @@ async def db(monkeypatch):
             CREATE TABLE room_tasks(room text default 'main', task_id text, title text default 'QA',
                 status text default 'done', refs jsonb default '[]');
             CREATE TABLE voice_command_queue(task_id text);
+            CREATE TABLE inbox_items(id bigserial, source_kind text, source_ref text, task_id text);
+            CREATE TABLE office_mail_items(task_ids jsonb, event_id bigint);
+            CREATE TABLE events(id bigint,source text,source_event_id text,account text,
+                                metadata jsonb,triage_status text);
             CREATE TABLE room_messages(id bigserial primary key, created_at timestamp default
                 (now() at time zone 'UTC'), room text default 'main', task_id text, message_id text,
                 from_agent text, to_agent text, status text default 'request', body text,
@@ -88,12 +92,20 @@ async def test_done_requires_explicit_permit_and_retires_previous_automatic_repo
     send.assert_not_awaited()
     row = await db.fetchrow("SELECT state,body,attempts FROM office_notice WHERE event_id=$1", event)
     assert tuple(row) == ("pending", None, 0)
+    await db.execute("""UPDATE room_task_events SET data='{"owner_result":"Виправлено"}';
+        INSERT INTO events VALUES (7,'gmail','abcdef1234567890','owner@example.invalid','{}','done');
+        INSERT INTO office_mail_items VALUES ('["sample"]',7)""")
+    with pytest.raises(ValueError, match="exact owner_result"):
+        await _manage(event, result="Подмена текста")
     await _manage(event)
     results = await asyncio.gather(w.send_next_notice(send, cut), w.send_next_notice(send, cut))
     assert sorted(results) == [False, True]
     send.assert_awaited_once()
     for part in send.await_args.args:
         assert "https://my.zapleo.com/#task:main:sample" in part and "Виправлено" in part
+        assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in part
+        assert "Відкрити" not in part and "невідомо" not in part
+    assert await db.fetchval("SELECT body FROM office_notice WHERE event_id=$1", event) == "✅ Виправлено"
 
 
 async def test_future_ordinary_only_and_rollback(db):

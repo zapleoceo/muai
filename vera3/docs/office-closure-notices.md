@@ -4,6 +4,18 @@ Migration 065_office_notice.sql installs an insert-only trigger for *future* ord
 done events in the main room. It does not read old completions into the outbox;
 voice/help or receipt-bearing completions stay with their existing sender.
 
+## Executor result and evidence
+
+For a completed task the closing executor passes `owner_result` to `room_task_release`.
+Write one to three short sentences explaining what changed, where, and why it matters.
+Include a check only if the change is hard to find. For example, “В карточке
+задачи теперь можно прочитать письмо, не открывая почту. Нажмите «Исходник».”
+The `owner_result_text` validator rejects empty, technical, secret-bearing
+or overlong messages. Keep technical evidence including release URLs, versions,
+CI runs and production checks in `note`. The same immutable done event stores
+the two fields separately in `data.owner_result` and `text`. Existing clients
+can still close a task without supplying the optional field.
+
 ## Delivery on request only
 
 Ordinary task completion stays in the card. The trigger keeps a pending
@@ -26,9 +38,12 @@ off. Confirm the legacy ordinary notifier is no longer sending. Set
 OFFICE_NOTICE_CUTOVER_UTC to the current timestamp from the production database clock, never a past date,
 and recreate only the production bot via the regular deployment procedure.
 
-For an individual legacy pending event the coordinator can use room_closure_notice,
-verify the result, check previous Telegram delivery and pass
-a short result and verification instructions in Ukrainian. If already sent,
+Only when the owner explicitly asks for an individual report, the coordinator
+checks evidence, prior delivery and the quiet window. Pass the exact executor
+text via `room_closure_notice`. A different approval text is refused. For a
+legacy event without that field the coordinator may supply verified wording.
+No report is generated from progress, timing, costs or technical notes.
+If already sent,
 do not allow. A new permit lasts ten minutes. Hold revokes an unclaimed
 permit. A report is immutable. No recipient or Telegram credentials are
 supplied in a tool call. Only the configured owner can receive the report.
@@ -61,7 +76,7 @@ authorizes one specific send via the existing private owner transport; it does
 not send from the MCP server and grants no new access to any other agent.
 
 After independently checking the actual result and prior delivery for an
-individual legacy report, submit this command using `room_post`: `room=main`,
+report explicitly requested by the owner, submit this command using `room_post`: `room=main`,
 `to=office-closure-sender`, exact `task_id`, `status=request`, no reply link,
 and `message_id=office-closure-permit-v1-<done-event-id>-<next-attempt>-<receipt-key>`.
 The key is 8–32 lowercase alphanumerics, stable for that verified request.
@@ -73,9 +88,9 @@ private payloads are rejected, never treated as ordinary posts.
 
 The body starts with `OFFICE_CLOSURE_PERMIT_V1` and a newline, followed by one
 JSON object with exactly the string keys `result`, `check`, `start`, `spent`,
-`verified_at`, `allow_until`. Report fields are the concise verified Ukrainian
-summary and authorized evidence pointers, never credentials. Use a link or
-short SHA instead of a full digest/token-like value. `verified_at` is the
+`verified_at`, `allow_until`. The result is plain text in the owner's language.
+The remaining legacy fields are retained for wire compatibility. Their contents
+are not appended to the message. Keep links and evidence in the card. `verified_at` is the
 coordinator's actual verification time, no earlier than the closure; both
 times have timezone. `allow_until` is no more than ten minutes after
 verification. Do not authorize if previously sent or unknown.

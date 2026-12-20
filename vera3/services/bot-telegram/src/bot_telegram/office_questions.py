@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_report import task_link
+from vera_shared.room.office_source import task_original_link
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.office_followup import record_reply
@@ -49,7 +50,7 @@ def _body(question: Question, title: str | None) -> str:
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
     now = utc_naive_now().isoformat()
-    query = (select(Question, Task.title, Item)
+    query = (select(Question, Task.title, Task.refs, Item)
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
@@ -60,13 +61,17 @@ async def _claim() -> Delivery | None:
         found = (await db.execute(query)).first()
         if not found:
             return await claim_incoming(db, now)
-        question, title, claim = found
+        question, title, refs, claim = found
+        original = await task_original_link(db, question.room, question.task_id, refs)
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
             db.add(claim)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
                       "at": now, "attempts": claim.body.get("attempts", 0)}
-        return reserve(claim, _body(question, title))
+        message = _body(question, title)
+        if original:
+            message += f"\nИсходное сообщение {original}"
+        return reserve(claim, message)
 
 
 async def send_next(send: Send, owner: int, bot: int) -> bool:

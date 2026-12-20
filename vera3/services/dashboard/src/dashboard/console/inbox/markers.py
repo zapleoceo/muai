@@ -98,6 +98,11 @@ _TASK_LINK = r"https://my\.zapleo\.com/#task:main:[\w.%~-]+"
 
 
 def _closure(body: str) -> bool:
+    if re.fullmatch(
+        rf"✅ [^\n]{{1,500}}\n\nКарточка задачи(?: · Исходное сообщение| {_TASK_LINK}"
+        r"(?:\nИсходное сообщение https://(?:mail\.google\.com/mail/\?authuser=|t\.me/c/)\S+)?)?", body
+    ):
+        return True
     if "\n\nИсполнитель " not in body:
         return False
     _, footer, link = body.rpartition("\n\nПодробности в карточке\n")

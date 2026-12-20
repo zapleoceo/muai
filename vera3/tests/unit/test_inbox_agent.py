@@ -17,8 +17,7 @@ from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import bulk_markers
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.room.office_report import closure_report
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -83,10 +82,7 @@ async def test_context_flags_own_bot_bulk_and_new_text(sqlite_db, monkeypatch):
 
 
 def _report():
-    now = utc_naive_now()
-    task = RoomTaskRow(task_id="demo", title="Проверить план")
-    closing = RoomTaskEventRow(session="demo", at=now, text="План проверен")
-    return closure_report(task, closing, now - timedelta(minutes=1))
+    return "✅ План проверен\n\nКарточка задачи https://my.zapleo.com/#task:main:demo"
 
 
 def _draft(title="Срочное личное сообщение"):
@@ -134,7 +130,7 @@ async def test_own_service_notice_requires_sender_and_complete_template(monkeypa
              "Исполнитель — Тест\nВремя начала не записано\nНет данных об учтённых затратах по задаче.")
     linked = ("✅ Тест · №10\n\nВсё готово.\n\nИсполнитель — Тест\nНачало работы — 10:00\n"
               "До закрытия прошло 00:01:00\nЗатраты по отчёту исполнителя — 1 USD")
-    for body in (_report(), plain, linked, _draft(), _draft("Ответ на твой вопрос")):
+    for body in (_report(), "✅ План проверен\n\nКарточка задачи · Исходное сообщение", plain, linked, _draft(), _draft("Ответ на твой вопрос")):
         row = {"source": "telegram", "content": body, "meta": meta}
         assert markers.own_service_notice(row)
         assert not markers.own_service_notice({**row, "source": "gmail"})

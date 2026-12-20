@@ -7,17 +7,15 @@ from typing import Any
 from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
-from vera_shared.redact import redact_secrets
+from vera_shared.room.office_report import owner_result_text
+from vera_shared.room.office_source import task_original_link
 
 
-def _report(title: str, result: str, check: str, start: str, end: datetime, spent: str) -> str:
-    fields = [v.strip() for v in (title, result, check, start, spent)]
-    if not all(fields) or any(len(v) > 500 for v in fields):
-        raise ValueError("report fields must contain 1–500 characters")
-    title, result, check, start, spent = fields
-    return redact_secrets(f"✅ {title}\nРезультат: {result}\nЯк перевірити: {check}\n"
-                          f"Початок: {start} · Готово (UTC): {end:%Y-%m-%d %H:%M}\n"
-                          f"Витрачено: {spent}")
+def _report(result: str, authored: str | None) -> str:
+    approved = owner_result_text(result)
+    if authored is not None and approved != authored:
+        raise ValueError("Use the closing executor's exact owner_result")
+    return "✅ " + approved
 
 
 async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
@@ -29,7 +27,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         if not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):
             return {"state": "migration_required"}
         row = (await db.execute(text("""
-            SELECT n.attempts,n.state,n.message_id,n.body,n.permit_until,e.at,t.title,t.status
+            SELECT n.attempts,n.state,n.message_id,n.body,n.permit_until,e.data->>'owner_result' AS authored,t.status
               FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
               JOIN room_tasks t ON t.room=e.room AND t.task_id=n.task_id
              WHERE n.task_id=:task AND n.event_id=:id AND e.room='main' FOR UPDATE OF n
@@ -54,7 +52,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
             raise ValueError("definite-rejection limit reached")
         if row["status"] != "done":
             raise ValueError("task is not done")
-        body = _report(row["title"] or task_id, result, check, start, row["at"], spent)
+        body = _report(result, row["authored"])
         if row["body"] is not None and row["body"] != body:
             raise ValueError("a prepared report is immutable")
         await db.execute(text("UPDATE office_notice SET state='ready',body=:body, "
@@ -63,7 +61,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str] | None:
+async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str, str | None] | None:
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
@@ -72,7 +70,7 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str]
                 UPDATE office_notice SET state='pending',body=NULL
                 WHERE state='ready' AND permit_until IS NULL AND attempts=0 AND message_id IS NULL
             ), picked AS (
-                SELECT n.event_id FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
+                SELECT n.event_id,t.refs FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
                 WHERE n.state='ready' AND n.attempts<3 AND t.status='done'
                 AND n.body IS NOT NULL AND n.message_id IS NULL
@@ -89,9 +87,12 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str]
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
             UPDATE office_notice n SET state='sending',attempts=n.attempts+1 FROM picked p WHERE n.event_id=p.event_id
-            RETURNING n.event_id,n.body,n.permit_until,n.task_id
+            RETURNING n.event_id,n.body,n.permit_until,n.task_id,p.refs
         """), {"cut": since.astimezone(UTC).replace(tzinfo=None)})).one_or_none()
-        return (row[0], row[1], row[2], row[3]) if row else None
+        if row is None:
+            return None
+        original = await task_original_link(db, "main", row[3], row[4])
+        return row[0], row[1], row[2], row[3], original
 
 
 async def settle_notice(event_id: int, state: str, receipt: int | None = None) -> None:

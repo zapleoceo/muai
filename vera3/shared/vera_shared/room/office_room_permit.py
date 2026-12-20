@@ -65,7 +65,7 @@ async def _write_permit(since: datetime, task_id: str, message_id: str, body: st
         now = (await db.scalar(text("SELECT clock_timestamp()"))).astimezone(UTC)
         permit = parse_room_permit(body, message_id, now)
         row = (await db.execute(text("""
-            SELECT n.attempts,n.body,n.state,n.room_allow_after,n.permit_until,t.title,e.at
+            SELECT n.attempts,n.body,n.state,n.room_allow_after,n.permit_until,e.data->>'owner_result' AS authored
             FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
             JOIN room_tasks t ON t.room=e.room AND t.task_id=n.task_id
             WHERE n.event_id=:event AND n.task_id=:task AND e.room='main'
@@ -97,8 +97,7 @@ async def _write_permit(since: datetime, task_id: str, message_id: str, body: st
         verified = permit.verified_at.replace(tzinfo=None)
         if row["room_allow_after"] is not None and verified <= row["room_allow_after"]:
             raise ValueError("a newer hold or permit exists")
-        rendered = _report(row["title"] or task_id, permit.result, permit.check, permit.start,
-                           row["at"], permit.spent)
+        rendered = _report(permit.result, row["authored"])
         if row["body"] is not None and rendered != row["body"]:
             raise ValueError("a prepared report is immutable")
         inserted = await db.scalar(text("""

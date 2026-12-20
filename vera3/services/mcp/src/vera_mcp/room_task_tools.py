@@ -198,10 +198,16 @@ async def room_task_release(
     room: Room = "main", status: Literal["open", "done", "blocked"] = "done",
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
+    owner_result: Annotated[str | None, Field(max_length=500)] = None,
 ) -> dict[str, Any]:
-    """Отпустить задачу: done — сделано, blocked — упёрлись, open — вернуть в общий пул. Release a task you hold."""
+    """Отпустить задачу. Для done напишите owner_result своими словами в 1–3 предложениях.
+    Что изменилось, где и зачем? Как проверить — только если это сложно. Технические
+    доказательства, версии, ссылки и номера CI оставьте в note. Само закрытие ничего не рассылает.
+    blocked — нужна помощь, open — вернуть в общий пул. Release a task you hold.
+    """
     task = await tasks.release(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                               fencing_token=fencing_token, instance=instance, status=status, note=note)
+                               fencing_token=fencing_token, instance=instance, status=status, note=note,
+                               owner_result=owner_result)
     return {"ok": True, "task": task_view(task)}
 
 
