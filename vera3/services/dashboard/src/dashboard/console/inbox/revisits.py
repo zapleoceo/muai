@@ -18,7 +18,6 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import history_scope, jobs, recovery, repo, revisit_match
 from dashboard.console.inbox.policy import describe_preview
 
-MAX_REVISITS = 20
 GUIDE = ("Сопоставь это обращение с примером из той же переписки. Это отдельная проверка. "
          "Ответ к примеру относится только к нему. Не переноси решение, поручение или разрешение. "
          "Оцени текущий контекст самостоятельно. При сомнении оставь вопрос владельцу.")
@@ -148,8 +147,6 @@ async def _enqueue(db, left, body, project, chats):
         job.body = {**job.body, "state": "queued", "due": stamp, "revisit": marker}
         item.body = {**candidate, "revisit": {**marker, "state": "queued"}, "delivery": "manual"}
         count += 1
-        if count >= MAX_REVISITS:
-            break
     return count
 
 

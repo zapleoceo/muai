@@ -147,3 +147,11 @@ async def test_negative_overrides_box_and_changed_context_does_not_replay(sqlite
     async with get_session() as db:
         item = await db.get(Item, (KIND, str(target)))
         assert item.body["status"] == "open" and item.body["revisit"]["state"] == "skipped"
+
+
+async def test_revisit_does_not_silently_drop_the_tail(sqlite_db):
+    source = await _seed(0)
+    for i in range(1, 23):
+        await _seed(i)
+    result = await clarifications.answer(source, {"answer": "Есть такие же однотипные вопросы и их надо пересмотреть"})
+    assert result["revisiting"] == 22
