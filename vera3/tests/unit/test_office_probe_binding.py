@@ -44,6 +44,10 @@ async def test_only_one_handle_can_probe_and_no_offers(monkeypatch, sqlite_db, o
     monkeypatch.delenv(ENV, raising=False)
     async with _open_client() as client:
         issued = await _call(client, token, "room_executor_register", model="fixture-1", session=SESSION)
+        rules = issued["rules"]
+        ack = await _call(client, token, "room_rules_ack", instance=issued["instance"],
+                          version=rules["version"], sha256=rules["sha256"])
+        assert ack["ok"]
         impostor = await _call(client, token, "room_executor_register", model="fixture-1", label=SESSION)
     handle = issued["instance"]
     scope = {"principal": "dot", "instance_id": issued["instance_id"], "epoch": issued["epoch"],

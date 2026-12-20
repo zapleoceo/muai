@@ -15,7 +15,10 @@ import pytest
 import pytest_asyncio
 from bot_telegram import office_followup
 from bot_telegram import office_notice_worker as w
+from room_rpc_kit import enrolled_instance
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from vera_shared.db import engine as db_engine
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room import office_notice as n
 from vera_shared.room import office_room_permit as rp
 from vera_shared.room.office_room_attestation import ID_PREFIX, PREFIX
@@ -41,9 +44,12 @@ async def db(monkeypatch):
         async with factory.begin() as s:
             yield s
 
+    monkeypatch.setattr(db_engine, "AsyncSessionLocal", factory)
     monkeypatch.setattr(n, "get_session", session)
     monkeypatch.setattr(rp, "get_session", session)
     try:
+        async with engine.begin() as conn:
+            await conn.run_sync(RoomLeaseInstanceRow.__table__.create)
         await c.execute("""
             CREATE TABLE room_task_events(id bigserial primary key, at timestamp default
                 (now() at time zone 'UTC'), room text default 'main', task_id text,
@@ -374,7 +380,10 @@ async def test_mcp_http_private_command_never_emits_room_message(db, active_perm
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
         ):
+            actors = {tok: await enrolled_instance(client, tok) for tok in (dot, other)}
+
             async def call(token, arguments):
+                arguments = {**arguments, "instance": actors[token]}
                 headers = {"Accept": "application/json, text/event-stream",
                            "Authorization": f"Bearer {token}"}
                 response = await client.post("/mcp", headers=headers, json={

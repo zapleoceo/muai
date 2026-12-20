@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from room_kit import ROUTING
+from room_rpc_kit import enrolled_instance
 from vera_mcp.auth import (
     WeakTokenError,
     allowed_rooms,
@@ -70,15 +71,19 @@ async def test_existing_message_reader_injects_actual_actor_for_private_files(ro
     msg = (await messages.history(room="main", task_id=made["task_id"], limit=10))[0]
     await tasks.claim(room="main", task_id=made["task_id"], agent="claude", lease_seconds=300)
     async with room_client() as c:
-        params = {"name": "room_message_get", "arguments": {"id": msg["id"]}}
+        claude = await enrolled_instance(c, ROOM_CLAUDE)
+        codex = await enrolled_instance(c, ROOM_CODEX)
+        params = {"name": "room_message_get", "arguments": {"id": msg["id"], "instance": claude}}
         response = await c.post("/mcp", json=_rpc("tools/call", params),
                                 headers=_auth(ROOM_CLAUDE))
         result = response.json()["result"]
         assert result.get("isError") is not True, result
         assert result["structuredContent"]["attachments"][0]["content"].encode() == content
+        params["arguments"]["instance"] = codex
         other = await c.post("/mcp", json=_rpc("tools/call", params),
                             headers=_auth(ROOM_CODEX))
-        assert "attachments" not in other.json()["result"]["structuredContent"]
+        view = other.json()["result"]["structuredContent"]
+        assert "required" not in view and "attachments" not in view
         png = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP8zwAC"
             "TGCSAQANHQEDgslx/wAAAABJRU5ErkJggg==")
@@ -92,7 +97,7 @@ async def test_existing_message_reader_injects_actual_actor_for_private_files(ro
         await tasks.claim(room="main", task_id=image_task["task_id"], agent="claude",
                           lease_seconds=300)
         response = await c.post("/mcp", json=_rpc("tools/call", {
-            "name": "room_message_get", "arguments": {"id": image_message["id"]}}),
+            "name": "room_message_get", "arguments": {"id": image_message["id"], "instance": claude}}),
             headers=_auth(ROOM_CLAUDE))
         result = response.json()["result"]
         assert result.get("isError") is not True, result
@@ -110,7 +115,7 @@ async def test_existing_message_reader_injects_actual_actor_for_private_files(ro
         await tasks.claim(room="main", task_id=file_task["task_id"], agent="claude",
                           lease_seconds=300)
         response = await c.post("/mcp", json=_rpc("tools/call", {
-            "name": "room_message_get", "arguments": {"id": file_message["id"]}}),
+            "name": "room_message_get", "arguments": {"id": file_message["id"], "instance": claude}}),
             headers=_auth(ROOM_CLAUDE))
         result = response.json()["result"]
         assert result.get("isError") is not True, result
@@ -170,7 +175,8 @@ async def test_room_token_sees_only_room_tools(room_client):
 async def test_changes_access_and_transport(room_client):
     async with room_client() as c:
         assert "room_task_changes" not in await _tool_names(c, OWNER_TOKEN)
-        params = {"name": "room_task_changes", "arguments": {"after_id": 0}}
+        instance = await enrolled_instance(c, ROOM_CODEX)
+        params = {"name": "room_task_changes", "arguments": {"after_id": 0, "instance": instance}}
         response = await c.post("/mcp", json=_rpc("tools/call", params),
                                 headers=_auth(ROOM_CODEX))
         assert response.json()["result"]["structuredContent"]["changes"] == []
@@ -220,19 +226,21 @@ async def test_room_token_cannot_call_memory_tools(room_client):
 @pytest.mark.asyncio
 async def test_message_round_trip_between_agents_over_http(room_client):
     async with room_client() as c:
-        args = {"body": "привет", "to": "codex", "status": "request"}
+        claude = await enrolled_instance(c, ROOM_CLAUDE)
+        codex = await enrolled_instance(c, ROOM_CODEX)
+        args = {"instance": claude, "body": "привет", "to": "codex", "status": "request"}
         rejected = await c.post("/mcp", json=_rpc(
             "tools/call", {"name": "room_post", "arguments": args}),
             headers=_auth(ROOM_CLAUDE))
         assert rejected.json()["result"]["isError"] is True
         assert "task_required" in rejected.text
-        minimal = {"task_id": "hello-task", "title": "Greeting"}
+        minimal = {"instance": claude, "task_id": "hello-task", "title": "Greeting"}
         incomplete = await c.post("/mcp", json=_rpc("tools/call", {
             "name": "room_task_open", "arguments": minimal}), headers=_auth(ROOM_CLAUDE))
         assert incomplete.json()["result"]["isError"] is True
         assert all(key in incomplete.text for key in ("task_incomplete", *ROUTING))
         direct = await c.post("/mcp", json=_rpc("tools/call", {
-            "name": "room_post", "arguments": {"to": "codex", "body": "Нарисуй портрет"}}),
+            "name": "room_post", "arguments": {"instance": claude, "to": "codex", "body": "Нарисуй портрет"}}),
             headers=_auth(ROOM_CLAUDE))
         assert direct.json()["result"]["isError"] is True and "task_required" in direct.text
         opened = await c.post("/mcp", json=_rpc("tools/call", {
@@ -244,7 +252,7 @@ async def test_message_round_trip_between_agents_over_http(room_client):
             headers=_auth(ROOM_CLAUDE))
         assert not r.json()["result"].get("isError")
         r = await c.post("/mcp", json=_rpc(
-            "tools/call", {"name": "room_inbox", "arguments": {}}),
+            "tools/call", {"name": "room_inbox", "arguments": {"instance": codex}}),
             headers=_auth(ROOM_CODEX))
     (msg,) = r.json()["result"]["structuredContent"]["messages"]
     assert (msg["from"], msg["to"], msg["body"]) == ("claude", "codex", "привет")
@@ -260,7 +268,10 @@ async def test_healthz_still_open(room_client):
 @pytest.mark.asyncio
 async def test_repeated_handoff_uses_addressed_message_id(room_client):
     async with room_client() as c:
+        actors = {token: await enrolled_instance(c, token) for token in (ROOM_CLAUDE, ROOM_CODEX)}
+
         async def call(token, name, **params):
+            params["instance"] = actors[token]
             method = {"name": name, "arguments": params}
             response = await c.post("/mcp", json=_rpc("tools/call", method), headers=_auth(token))
             assert response.status_code == 200
