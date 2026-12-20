@@ -243,7 +243,8 @@
 .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) { flex-wrap: wrap; }
 @container (max-width: 520px) {
   .fin-page .fin-head-unified ~ .fin-tabs button {
-    flex: 1 1 auto; padding-inline: 3px; font-size: clamp(11px,3.7cqw,13px);
+    flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+    padding-inline: 2px; font-size: clamp(11px,3.4cqw,13px);
   }
   .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button { flex-basis: 28%; }
   .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button:nth-last-child(-n+2) { flex-basis: 44%; }
