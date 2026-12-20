@@ -55,7 +55,7 @@ STUDIO = {
 STUDIO_SECTIONS = {
     "broker": ["usage", "models", "assignment", "jobs", "pool"],
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
-    "team": ["department", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
+    "team": ["department", "agents-live", "disconnected", "people", "org", "duties", "schedule", "approvals", "access", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "settings", "events", "sites"]
 
@@ -662,7 +662,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
         for section in sections:
             await go(page, app, section)
             content = window(page, app).locator(".content")
-            await content.locator("h1").first.wait_for()
+            await content.locator("h1:visible").first.wait_for()
             assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
         await shot(page, f"{width}-{app}")
     await go(page, "broker", "pool")
@@ -1893,7 +1893,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
-        "items => items.map(x => x.dataset.section)") == ["department", "disconnected", "people", "org", "duties"]
+        "items => items.map(x => x.dataset.section)") == ["department", "agents-live", "disconnected", "people", "org", "duties"]
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-activity")
     await content.locator(".ag-card").first.scroll_into_view_if_needed()
