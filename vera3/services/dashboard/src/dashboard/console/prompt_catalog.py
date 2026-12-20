@@ -15,7 +15,6 @@ from vera_shared.office.agents import builder, repository
 from vera_shared.office.agents.draft import agent_draft_from
 
 from dashboard.console import agent_prompts, studio_broker
-from dashboard.console.department import routing
 from dashboard.console.inbox import rules_editor as rules
 from dashboard.console.studio_team import plans
 from dashboard.console.studio_team import state as st
@@ -71,6 +70,8 @@ def _flow(plan: dict, index: int) -> dict:
 
 
 async def _studio(roster: dict) -> list[dict]:
+    from dashboard.console.department import routing
+
     items = []
     policies = {r["id"]: r for r in await st.rows("policy")}
     for key, row in roster.items():
@@ -188,6 +189,8 @@ async def _save_external(key: str, version: str, text: str) -> dict:
 
 
 async def _edit_document(current: dict, text: str) -> dict:
+    from dashboard.console.department import routing
+
     kind, ident, *path = current["key"].split(":")
     if kind in ("rules", "project", "agent"):
         if len(text) > 2000:
