@@ -13,13 +13,19 @@
 .breq-status:empty,.breq-paging:empty { display:none }
 .breq-status,.breq-paging { display:flex; flex-wrap:wrap; gap:8px }
 .breq-notice { margin:0; color:var(--muted) }
-.breq-scroll { max-width:100%; overflow:auto; border:1px solid var(--line); border-radius:var(--radius-card); overscroll-behavior:contain }
+.breq-table-area { min-width:0 }
+.breq-scroll,.breq-top-scroll { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain }
+.breq-scroll { border:1px solid var(--line); border-radius:var(--radius-card) }
+.breq-top-scroll { margin-inline:1px; padding-bottom:2px; scrollbar-color:var(--muted) var(--pane) }
+.breq-top-scroll > div { height:1px }
 .breq-table { width:100%; min-width:1030px; border-collapse:collapse; table-layout:fixed; font-size:12px }
 .breq-table th,.breq-table td { padding:7px 9px; text-align:left; vertical-align:middle; border-bottom:1px solid var(--separator) }
 .breq-table th { background:var(--pane) }
 .breq-table th:nth-child(2),.breq-table th:nth-child(7) { width:15% }
-.breq-table th:nth-child(4),.breq-table th:nth-child(9) { width:7% }
+.breq-table th:nth-child(4) { width:13% }
+.breq-table th:nth-child(9) { width:7% }
 .breq-table td { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.breq-table td:nth-child(4) { white-space:normal }
 .breq-table tbody tr:last-child td { border-bottom-width:0 }
 .breq-table tbody tr:hover { background:var(--hover) }
 .breq-table tbody tr.selected { background:var(--tint) }
@@ -42,6 +48,7 @@
 .breq-facts { display:grid; grid-template-columns:minmax(90px,1fr) minmax(0,1.4fr); margin:10px 0 0; gap:7px; font-size:12px }
 .breq-facts dt { color:var(--muted) }
 .breq-facts dd { margin:0 }
+.breq-mode-hint { display:block; margin-top:3px; color:var(--muted) }
 .breq-attempt { display:grid; gap:3px; padding:7px 0; border-bottom:1px solid var(--separator) }
 @container(max-width:710px) {
   .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) }
