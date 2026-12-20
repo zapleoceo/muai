@@ -43,6 +43,20 @@ async def test_vanished_task_is_reported_removed(sqlite_db, monkeypatch):
     assert result.removed == [["main", "T-1"]]
 
 
+async def test_active_board_delta_counts_closed_without_returning_the_card(sqlite_db):
+    opened = await tasks.claim(room="main", task_id="board-test", agent="claude",
+                               lease_seconds=900, title="Проверка доски")
+    async with client(console_app()) as c:
+        board = (await c.get("/console/api/queue/board")).json()
+        assert board["completed_count"] == 0 and [i["task_id"] for i in board["items"]] == ["board-test"]
+        await tasks.release(room="main", task_id="board-test", agent="claude",
+                            fencing_token=opened["fencing_token"], status="done")
+        query = {"since": board["cursor"], "active_only": "true"}
+        delta = (await c.get("/console/api/queue/changes", params=query)).json()
+    assert delta["completed_count"] == 1
+    assert delta["items"] == [] and delta["removed"] == [["main", "board-test"]]
+
+
 async def test_prefs_roundtrip_limit_and_delete(sqlite_db):
     async with client(console_app()) as c:
         empty = (await c.get("/console/api/prefs")).json()
