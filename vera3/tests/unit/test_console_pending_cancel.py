@@ -5,7 +5,6 @@ import json
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console import pending_cancel
 from dashboard.office_scope_record import SCOPE_PREFIX
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow
@@ -72,20 +71,32 @@ async def test_changed_scope_or_unseen_task_refuses_everything(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_changed_or_protected_second_task_rolls_back_first(sqlite_db, monkeypatch):
+async def test_changed_second_task_rolls_back_first(sqlite_db):
     await seed_open("T-a", "T-b")
     await seed_scope(["T-a", "T-b"])
     async with client(console_app()) as c:
         body = await snapshot(c)
         stale = {**body, "shown": {**body["shown"], "T-b": "stale"}}
         assert (await c.post(APPLY, json=stale)).status_code == 409
-        monkeypatch.setattr(pending_cancel.protected, "is_protected_task", lambda project, key: key == "T-b")
-        assert (await c.post(APPLY, json=body)).status_code == 409
         assert (await c.get(LIST)).json()["count"] == 2
         del body["shown"]["T-b"]
         assert (await c.post(APPLY, json=body)).json() == {"cancelled": 1}
         assert (await c.post(APPLY, json=body)).status_code == 409
         assert (await c.get(LIST)).json()["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_confirmed_cancellations_include_all_projects(sqlite_db):
+    ids = ["vb-1", "T-sim", "T-sniffer"]
+    for key, project in zip(ids, ["Veranda", "SIM", "Sniffer"], strict=True):
+        held = await tasks.claim(room="main", task_id=key, agent="codex", lease_seconds=600)
+        await tasks.update(room="main", task_id=key, agent="codex", fencing_token=held["fencing_token"], project=project)
+    await seed_scope(ids)
+    async with client(console_app()) as c:
+        body = await snapshot(c)
+        assert set(body["shown"]) == set(ids)
+        assert (await c.post(APPLY, json=body)).json() == {"cancelled": 3}
+        assert (await c.get(LIST)).json()["count"] == 0
 
 
 @pytest.mark.asyncio

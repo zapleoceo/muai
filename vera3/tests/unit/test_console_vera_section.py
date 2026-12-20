@@ -40,7 +40,7 @@ def _flat(routes):
 
 
 def _concrete(path: str) -> str:
-    return path.replace("{event_id}", "1").replace("{entity_id}", "1").replace("{audit_id}", "1")
+    return path.replace("{event_id}", "1").replace("{entity_id}", "1")
 
 
 def _owner_cookie() -> dict[str, str]:

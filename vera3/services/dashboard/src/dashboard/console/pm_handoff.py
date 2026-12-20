@@ -11,7 +11,6 @@ from vera_shared.room.source_kind import HUMAN, writing_as
 from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import protected
 from dashboard.console.contracts import HandoffOptions
 from dashboard.console.inbox.selection import PM
 
@@ -28,7 +27,7 @@ class OfferBody(BaseModel):
 
 
 def options(row: RoomTaskRow, now: datetime) -> HandoffOptions | None:
-    if (row.room != office_room() or protected.is_protected_task(row.project, row.task_id)
+    if (row.room != office_room()
             or row.status != "in_progress" or row.recovery_hold or row.pending_handoff_to
             or row.waiting_until or row.waiting_reason or row.holder_instance or row.holder_epoch
             or not row.lease_until or row.lease_until <= now or not row.lease_holder

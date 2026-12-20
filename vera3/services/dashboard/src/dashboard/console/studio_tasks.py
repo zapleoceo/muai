@@ -1,12 +1,11 @@
 """Office owner actions for Studio under `/console/api/studio/`.
 
-Same handlers and the same connected-project restriction as the classic console routes
-(`actions.writable_task`, `actions.editable_guard`); new tasks only for Vera, Office, AIbroker.
+Office tasks use Room project identifiers. Connected service guards remain separate.
 """
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,11 +13,11 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
+from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, routes, session
 from dashboard.console.contracts import TaskCard
 from dashboard.console.inbox import repo, selection
-from dashboard.console.inbox.policy import STEP
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -29,7 +28,7 @@ class NewTask(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=1, max_length=300)
     goal: str = Field(min_length=1, max_length=1800)
-    project: Literal["Vera", "Office", "AIbroker"]
+    project: str = Field(pattern=PROJECT_RE.pattern)
     priority: int | None = Field(default=None, ge=0, le=3)  # None: приоритет по умолчанию (2)
     client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
@@ -39,8 +38,6 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
     title, goal = redact_view(body.title.strip()), redact_view(body.goal.strip())
     if not title or not goal:
         raise HTTPException(422, "Заполните название и ожидаемый результат")
-    if STEP.search(title + " " + goal):
-        raise HTTPException(409, "Рабочие поручения IT STEP ведутся в Jira")
     task_id = "studio-" + body.client_id
     room = office_room()
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
