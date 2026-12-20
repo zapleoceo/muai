@@ -3,14 +3,14 @@
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
-is the **only** vera3 workflow. Pull requests run the same pipeline minus
-`deploy`. Jobs run in a chain, so a red gate stops the later (more
-expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
+runs the release pipeline. The `docs` and `quality` gates precede the backend
+and Chromium tests. Pull requests check affected Docker images. The VPS
+builds the production images and verifies the running stack.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
    Opt-out per commit: literal `docs-not-needed`.
-2. **`quality` job** — strict static analysis on the diff (no tests):
+2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private
      keys, `ghp_…`).
    - **Ruff** with extended ruleset `E,F,W,I,B,UP,SIM,C4,RET` — no
@@ -24,7 +24,10 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      `_private`, `test_*`, dunders). Each **added** name must appear
      somewhere in `vera3/docs/`; each **removed** name must NOT remain
      in `vera3/docs/` (orphaned reference = stale doc). Opt-out:
-     `docs-not-needed`.
+     `docs-not-needed`. The secret scan and docs name-sync run before Python dependencies are installed.
+   - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
+     monitor, its tests or CI configuration change. It covers OOM reports,
+     sustained alerts and recovery. A failure blocks both test matrices.
 3. **`test-shard` jobs** — pytest split into six parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
@@ -42,21 +45,26 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
 3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
-   docs, quality, test-shard, typecheck and console-e2e all start at once.
-4. **`build` job** — all service images build (`push: false`, GHA
-   layer cache). Push to `master` only; starts after `test-shard`, in parallel
-   with `test`.
+   The docs, quality and typecheck jobs start together. Both test matrices
+   begin after docs and quality pass.
+4. **`image-plan` and `build` jobs** — on pull requests only, the exact
+   diff selects Docker images for an early build check (`push: false`).
+   Dashboard changes also test the Dispatcher image, which copies Dashboard
+   sources. Shared and unknown inputs, Dockerfile changes, and an unavailable
+   comparison base check all known images. Docs and test changes alone skip
+   early image builds. The production release builds with Compose once on the
+   VPS, then verifies the running images and service health.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e, build]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
-   `command="/usr/local/bin/vera3-deploy"` — anything the client sends
-   is ignored.
+   `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
+   `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
 Shared CI plumbing lives in two scripts so it exists once:
-`vera3/scripts/ci_install.sh lint|test|report|typecheck|e2e` (the ONLY dependency list — add a new
+`vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
 push vs pull request). Concurrency: PR runs are grouped per branch and
 superseded runs are cancelled; push/dispatch runs share one queue and are
@@ -64,8 +72,8 @@ never cancelled, so an in-flight deploy cannot be interrupted.
 
 ### ⚠️ Manual server edits are NOT durable
 
-`vera3-deploy` does `git reset --hard origin/master` in the checkout,
-then `rsync -az --delete` that checkout onto `/var/www/vera3/` (env files
+`vera3-deploy` resets the checkout to the tested commit from the release
+run, then `rsync -az --delete` mirrors it onto `/var/www/vera3/` (env files
 and sessions excluded, everything else replaced). Any file edited or
 `scp`'d directly onto the server **that isn't committed to `master`**
 gets silently wiped back to whatever `master` last had, the next time
@@ -205,17 +213,23 @@ up` упал на конфликте имени контейнера (`vera3-bra
 Без флага он взял бы НОВОЕ описание открытого файла и заблокировался на замке
 собственного родителя.
 
-Содержимое обёртки (она на сервере, в репозитории её нет — иначе некому было бы
-обновить чекаут, чтобы её достать):
+Обёртка хранится в `vera3/infra/deploy_entrypoint.sh`. Она принимает через
+`SSH_ORIGINAL_COMMAND` полный SHA коммита. Под действующим замком проверяет,
+что он входит в `origin/master` и включает последнюю здоровую версию из
+локального `refs/vera3/deployed`. После успешного smoke обёртка атомарно
+обновляет ссылку через `git update-ref` и подтверждает точный SHA. После сбоя
+ссылка всё ещё указывает на последнюю здоровую версию, с которой можно
+повторить штатную выкладку.
 
-```sh
-exec 9>/var/lock/vera3-deploy.lock || exit 17
-flock -n 9 || { echo "другой деплой уже идёт"; exit 15; }
-cd /var/www/muai-checkout && git fetch --quiet origin master
-git reset --hard --quiet origin/master
-export VERA3_DEPLOY_LOCK_HELD=1
-exec bash vera3/infra/deploy.sh
-```
+При переходе используйте окно после завершения предыдущего production run.
+Под тем же `/var/lock/vera3-deploy.lock` сверьте точный SHA уже работающего
+checkout с журналом выкладки и установленными файлами. Запустите штатный
+`deploy.sh --verify-only` с `VERA3_DEPLOY_LOCK_HELD=1` и только после успешной
+проверки один раз создайте локальную ссылку командой
+`git update-ref refs/vera3/deployed "$VERIFIED_SHA" ""` в этом checkout.
+Проверьте синтаксис и установите entrypoint атомарно по прежнему пути
+`/usr/local/bin/vera3-deploy`. Первый run с новым протоколом должен подтвердить
+точный SHA через `deployed-sha:`.
 
 ### Уборка мусора: убирает тот, кто насорил
 

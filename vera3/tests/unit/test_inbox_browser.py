@@ -10,6 +10,7 @@ import test_console_browser as browser
 served = browser.served
 chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
+INBOX_REQUESTS = re.compile(r"/console/api/inbox(?=$|\?|/[0-9]+/(?:task|expected)$)")
 
 AT = "2026-12-15T04:00:00"
 TASK = {"room": "main", "task_id": "T-free", "title": "Запрос в офисе", "state": "in_progress",
@@ -57,7 +58,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
         calls.append(query)
         await route.fulfill(json=payload(TASK if posts else None, query.get("before")))
 
-    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(INBOX_REQUESTS, inbox)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     page = await context.new_page()
     page.set_default_timeout(7000)
@@ -88,7 +89,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await view.get_by_text("<b>Документ</b>", exact=True).wait_for()
     await view.get_by_text("Отчёт за ноябрь", exact=True).wait_for()
     assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
-    async with page.expect_response(re.compile(r"/api/inbox")):
+    async with page.expect_response(INBOX_REQUESTS):
         await page.get_by_role("button", name="Обновить раздел").click()
     assert await search.input_value() == "запрос"
     await view.get_by_role("button", name="Поставить в очередь").click()
@@ -157,7 +158,7 @@ async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width
             data["items"].append({**ITEM, "id": group, "task": task, "source": "office", "title": title})
         await route.fulfill(json=data)
 
-    await ctx.route(re.compile(r"/console/api/inbox"), route_inbox)
+    await ctx.route(INBOX_REQUESTS, route_inbox)
     page = await ctx.new_page()
     page.set_default_timeout(7000)
     try:
@@ -203,7 +204,7 @@ async def test_security_alert_marker_and_expected_button(served, chromium):
         data["items"] = [{**ITEM, "security": dict(alert), "can_create": False}, plain]
         await route.fulfill(json=data)
 
-    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(INBOX_REQUESTS, inbox)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     page = await context.new_page()
     page.set_default_timeout(7000)
