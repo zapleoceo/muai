@@ -20,6 +20,7 @@ from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.money.fact_store import save_facts
 from vera_shared.money.facts import extract_facts
 from vera_shared.money.finance_scope import PERSONAL_PROJECT, finance_scope
+from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger("event-money-backfill")
@@ -53,10 +54,12 @@ async def run(apply: bool, months: int = 12, batch: int = 500, pause: float = 0.
     if not pairs:
         return report
     scope, params = _scope_sql(pairs)
+    params["veranda_mail_pattern"] = veranda_mail_pattern()
     start = since or (utc_naive_now() - timedelta(days=30 * months))
     sql = text(
         "SELECT id, occurred_at, content_text FROM events WHERE id > :after "
         f"AND occurred_at >= :start AND project = :project AND {scope} AND {NOT_HIDDEN_SQL} "
+        f"AND NOT ({veranda_mail_sql('events')}) "
         "AND content_text ~ '[0-9]' ORDER BY id LIMIT :lim")
     while limit is None or report.scanned < limit:
         size = batch if limit is None else min(batch, limit - report.scanned)

@@ -10,7 +10,7 @@ from vera_shared.telegram_peer import marked_chat_id
 
 from dashboard.console.areas import load_rules
 from dashboard.console.inbox import markers, payments, repo
-from dashboard.console.inbox.policy import Row, preview, visible, work
+from dashboard.console.inbox.policy import Row, preview, veranda_mail, visible, work
 
 
 def thread(row: Row) -> tuple:
@@ -76,7 +76,7 @@ def _candidates(row: Row, group: list[Row], parent: int | None, cards: dict[int,
 
 async def packet(rows: list[Row]) -> tuple[dict, dict[int, str]]:
     chats = await repo.work_chats()
-    nearby = [r for r in await repo.neighbours(rows) if not work(r, chats)
+    nearby = [r for r in await repo.neighbours(rows) if not work(r, chats) and not veranda_mail(r)
               and (r["source"] != "vera_chat" or visible(r))]
     bindings = await repo.obligation_refs([e["id"] for e in nearby])
     cards = {e["id"]: {*bindings.get(e["id"], ()), *filter(None, [(e["receipt"] or {}).get("task_id")])}

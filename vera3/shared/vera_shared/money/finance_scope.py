@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import os
 
+from vera_shared.projects.source_identity import is_veranda_mail
+
 SOURCES = ("gmail", "telegram", "whatsapp", "instagram", "trello", "voice",
            "voice_command", "manual", "vera_memory")
 PERSONAL_PROJECT = "personal"
@@ -23,4 +25,5 @@ def finance_scope() -> set[tuple[str, str]]:
         return set()
     return {(entry[0], entry[1]) for entry in entries
             if isinstance(entry, list) and len(entry) == 2 and all(isinstance(v, str) for v in entry)
-            and entry[0] in SOURCES and entry[1].strip() and "*" not in entry[1]}
+            and entry[0] in SOURCES and entry[1].strip() and "*" not in entry[1]
+            and not is_veranda_mail(entry[0], entry[1], None)}

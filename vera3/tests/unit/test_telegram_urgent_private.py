@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bot_telegram import react_loop, react_notify
+from dashboard.console.inbox.markers import own_service_notice
+from dashboard.console.inbox.policy import visible
 from ingestor_telegram.react_private import private_proof
 from sqlalchemy import select
 from telethon import functions, types
@@ -15,6 +17,7 @@ from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
+from vera_shared.db.react_context import ChatLine, chat_lines
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 
@@ -180,3 +183,94 @@ async def test_rule_and_event_rechecked_before_delivery(sqlite_db, live):
     await react_rules.delete_rule(rule.id)
     await attempt()
     bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_counterparty_urgency_is_one_contextual_answer_to_owners_question(sqlite_db, live, monkeypatch):
+    rule = await react_rules.set_rule(**urgent.preset())
+    bot = SimpleNamespace(send_message=AsyncMock())
+    now = utc_naive_now()
+    clock = [now]
+    monkeypatch.setattr(react_loop, "utc_naive_now", lambda: clock[0])
+    monkeypatch.setattr(urgent, "utc_naive_now", lambda: clock[0])
+    assert await react_loop.tick(bot, OWNER) == []
+
+    async def add(number, text, at, *, sent=False, proof=False):
+        meta = {"chat_id": PEER, "chat_kind": "private", "chat_type": "user", "msg_id": number,
+                "direction": "sent" if sent else "received", "sender_id": OWNER if sent else PEER,
+                "author_role": "self" if sent else "counterparty", "author_label": "Тест"}
+        if proof:
+            meta["urgent_private_rule"] = rule.id
+        async with get_session() as db:
+            db.add(EventRow(source="telegram", account="userbot", source_event_id=f"tg:{PEER}:{number}",
+                            content_text=text, occurred_at=at, metadata_=meta))
+
+    await add(1, "Успеешь сегодня?", now - timedelta(minutes=6), sent=True)
+    await add(2, "У меня срочная работа.", now - timedelta(seconds=40), proof=True)
+    assert await react_loop.tick(bot, OWNER) == []
+    bot.send_message.assert_not_awaited()
+    await add(3, "Смогу в 19:00, сначала закончу срочную работу.",
+              now - timedelta(seconds=20), proof=True)
+    await add(4, "Подтверди, что подходит.", now - timedelta(seconds=5))
+    assert await react_loop.tick(bot, OWNER) == []
+    clock[0] = now + timedelta(minutes=2)
+    assert await react_loop.tick(bot, OWNER) == [react_notify.NOTIFIED]
+    assert await react_loop.tick(bot, OWNER) == []
+    bot.send_message.assert_awaited_once()
+    owner, html = bot.send_message.await_args.args
+    assert owner == OWNER
+    assert "Ответ на твой вопрос" in html
+    assert "Сможет в 19:00. Просит подтвердить, подходит ли время." in html
+    assert "Срочное личное сообщение" not in html and "к какому времени" not in html
+
+
+def test_an_echo_from_vera_does_not_create_another_office_item(monkeypatch):
+    monkeypatch.setenv("OWN_BOT_IDS", "200")
+    text = ("Author: Vera\n---\nОтвет на твой вопрос\nОт кого — Тест\n\nСможет в 19:00.\n\n"
+            "Вариант ответа\nСпасибо.\nСобеседнику ничего не отправлено.")
+    event = {"source": "telegram", "content": text, "meta": {"sender_id": 200}}
+    assert own_service_notice(event)
+    assert visible(event)
+    assert not own_service_notice({**event, "meta": {"sender_id": 201}})
+    assert not own_service_notice({**event, "content": "Ответ на твой вопрос"})
+
+
+def test_old_question_does_not_classify_unrelated_time_as_an_answer():
+    now = utc_naive_now()
+    result = urgent.dialog_reply([
+        ChatLine(True, "Владелец", "Успеешь сегодня?", 1, now - timedelta(days=6)),
+        ChatLine(False, "Собеседник", "Смогу в 19:00 после срочной работы.", 2, now),
+    ], 2)
+    assert not result.question and result.summary is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prior", "winner"), [
+    (react_feed.DROPPED, 2), (react_feed.CLAIMED, None), (react_feed.UNKNOWN, None),
+])
+async def test_notice_claim_distinguishes_dropped_from_delivery_started(sqlite_db, prior, winner):
+    now = utc_naive_now()
+    async with get_session() as db:
+        db.add_all([
+            TelegramReactLog(event_id=1, rule_id=3, action="notify", outcome=prior, created_at=now),
+            TelegramReactLog(event_id=2, rule_id=3, action="notify",
+                             outcome=react_feed.CONTEXT_PENDING, created_at=now),
+        ])
+    assert await react_feed.take_context((1, 2), 3) == winner
+    assert await react_feed.take_context((1, 2), 3) is None
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_lines_remain_plain_for_draft_readers(sqlite_db):
+    now = utc_naive_now()
+    async with get_session() as db:
+        row = EventRow(source="telegram", account="userbot", source_event_id=f"tg:{PEER}:12",
+                       content_text="Synthetic message", occurred_at=now,
+                       metadata_={"chat_id": PEER, "chat_type": "user",
+                                  "direction": "received", "author_label": "Synthetic"})
+        db.add(row)
+        await db.flush()
+        event_id = row.id
+    assert await chat_lines(PEER, event_id) == [ChatLine(False, "Synthetic", "Synthetic message")]
+    timed = await chat_lines(PEER, event_id, after=timedelta(0))
+    assert [(line.event_id, line.at) for line in timed] == [(event_id, now)]

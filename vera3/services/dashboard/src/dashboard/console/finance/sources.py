@@ -14,6 +14,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.money.amounts import CODES, MASK, MONEY, parse_money
 from vera_shared.money.finance_scope import finance_scope
+from vera_shared.projects.source_identity import (
+    VERANDA_MAIL_FIELDS,
+    is_veranda_mail,
+    veranda_mail_pattern,
+)
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance.ledger import STORE, period
@@ -243,6 +248,8 @@ def _bidv_transfer_receipt(
 
 
 def extract(row: dict, chats: set[str]) -> list[dict]:
+    if is_veranda_mail(row["source"], row["account"], row.get("meta")):
+        return []
     if (row["source"], row["account"]) not in _scope():
         return []
     if row["project"] != "personal" or not policy.visible(row) or policy.work(row, chats):
@@ -340,7 +347,12 @@ async def collect(month: str, before: str = "") -> dict:
 
 
 def _permitted():
-    return (E.project == "personal", tuple_(E.source, E.account).in_(sorted(_scope())))
+    headers = [E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS]
+    pattern = veranda_mail_pattern()
+    excluded = or_(*(func.lower(func.coalesce(value, "")).regexp_match(pattern)
+                     for value in headers))
+    return (E.project == "personal", tuple_(E.source, E.account).in_(sorted(_scope())),
+            or_(E.source != "gmail", ~excluded))
 
 
 def _signals():

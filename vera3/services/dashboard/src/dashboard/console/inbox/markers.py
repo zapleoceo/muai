@@ -9,6 +9,7 @@ import re
 from decimal import Decimal
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.telegram_react.settings import QUESTION_ANSWER_TITLE, URGENT_TITLE
 
 from dashboard.console.inbox.policy import Row
 
@@ -123,6 +124,6 @@ def own_service_notice(row: Row) -> bool:
     if body.startswith("✅ "):
         return _closure(body)
     heading, _, rest = body.partition("\n")
-    return (heading in ("Срочное личное сообщение", "Ответ на твой вопрос")
+    return (heading in (URGENT_TITLE, QUESTION_ANSWER_TITLE)
             and rest.startswith("От кого — ") and "\nВариант ответа\n" in rest
             and rest.endswith("\nСобеседнику ничего не отправлено."))

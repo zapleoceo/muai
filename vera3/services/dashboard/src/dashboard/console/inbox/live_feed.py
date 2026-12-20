@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -25,9 +26,11 @@ from dashboard.console.inbox.policy import (
     CHANNELS,
     NAMES,
     SYSTEM,
+    VERANDA_REASON,
     Row,
     channel,
     describe_preview,
+    veranda_mail,
     visible,
     work,
 )
@@ -110,7 +113,10 @@ async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Ro
                 source = channel(row["source"])
                 preview, _, party = describe_preview(row)
                 title = "" if preview in (NAMES[source], party) else preview
-                events[str(row["id"])] = (NAMES[source], title, row["receipt"] or {})
+                receipt = row["receipt"] or {}
+                if veranda_mail(row):
+                    receipt = {**receipt, "_project_mail": True}
+                events[str(row["id"])] = (NAMES[source], title, receipt)
     tx_ids = [i.tx_id for i in items if i.source_kind == "transaction" and i.tx_id]
     transactions: dict[int, dict] = {}
     results: dict[int, str] = {}
@@ -145,6 +151,8 @@ async def feed(limit: int = LIMIT) -> dict[str, Any]:
         task = tasks.get(item.task_id or "")
         if item.source_kind == "event" and item.source_ref in events:
             source, preview, receipt = events[item.source_ref]
+            if receipt.get("_project_mail") and item.reaction == "to_finance":
+                item = replace(item, reaction="no_action", decision="memory", reason=VERANDA_REASON)
             shown.append((item, _title(item, preview), source, task, receipt))
         elif item.source_kind == "transaction" and item.tx_id in transactions:
             shown.append((item, _title(item, transactions[item.tx_id]["text"]), "Финансы", task, {}))

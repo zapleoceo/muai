@@ -6,6 +6,7 @@ import json
 import os
 
 from fastapi import HTTPException
+from vera_shared.db.models import EventRow
 from vera_shared.inbox import live_dispatcher
 from vera_shared.inbox.project_rules import load_project_rules
 from vera_shared.llm.client import chat_async
@@ -18,9 +19,11 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import ci, context, repo, selection
 from dashboard.console.inbox.policy import (
     NAMES,
+    VERANDA_REASON,
     Row,
     channel,
     classify,
+    veranda_mail,
     visible,
 )
 from dashboard.console.inbox.project_sources import known_inbox_project
@@ -86,10 +89,16 @@ async def revert_owner_rules() -> Row:
 async def decide(rows: list[Row], job: int | str | None = None, *,
                  budget: float = 100, routing: Row | None = None) -> dict[int, Row]:
     groups: dict[str | None, list[Row]] = {}
+    out: dict[int, Row] = {}
     for row in rows:
+        if veranda_mail(row):
+            out[row["id"]] = {"route": "memory", "project": "veranda", "reason": VERANDA_REASON}
+            continue
         groups.setdefault(known_inbox_project(row), []).append(row)
     if not groups:
-        return {}
+        return out
+    if out:
+        job = None  # прежний пакет содержал почту Веранды
     if job is not None and len(groups) != 1:
         raise ValueError("Результат Брокера относится к пакету одного проекта")
 
@@ -97,7 +106,6 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     rules = await owner_rules()
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
     prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
-    out: dict[int, Row] = {}
     for project, batch in groups.items():
         scoped_prompt = prompt
         if project:
@@ -189,6 +197,12 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
+        if facts.get("project_rule") == "veranda_mail":
+            timing.pop("reaction", None)
+            async with st._use() as db:
+                event = await db.get(EventRow, ident, with_for_update=True)
+                if event is not None:
+                    event.project = "veranda"
         now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
                                                       "task_id": task_id, "at": now, **facts, **timing,

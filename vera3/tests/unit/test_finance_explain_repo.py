@@ -12,7 +12,8 @@ pytestmark = pytest.mark.asyncio
 DDL = (
     "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, provider_ref TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
-    " amount NUMERIC, currency TEXT, counterparty_raw TEXT, description TEXT)",
+    " amount NUMERIC, currency TEXT, counterparty_raw TEXT, description TEXT, status TEXT, explanation TEXT,"
+    " explained_by TEXT, confidence REAL, explained_at TIMESTAMP)",
     "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT NOT NULL, explanation TEXT,"
     " explained_by TEXT NOT NULL, rule TEXT, confidence REAL, linked_tx_id INTEGER, run_id TEXT, edited_by_owner BOOLEAN NOT NULL DEFAULT 0, explained_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
     "CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, explanation TEXT NOT NULL,"
@@ -40,7 +41,8 @@ async def _seed(db, rows):
                    Doc(kind="finance_mono", id="mother", body={"accounts": {"k2": {}}}),
                    Doc(kind="finance_bybit", id="S", body={"last_sync": "2026-12-19T00:00:00"})])
         for n, account, kind, minutes, amount, cp in rows:
-            await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:k,:at,:m,'USD',:cp,NULL)"),
+            await s.execute(text("INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
+                                 " VALUES (:n,:a,:k,:at,:m,'USD',:cp)"),
                             {"n": n, "a": account, "k": kind, "at": utc_naive_now() - timedelta(minutes=minutes),
                              "m": amount, "cp": cp})
         await s.commit()

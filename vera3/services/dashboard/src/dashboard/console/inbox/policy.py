@@ -11,6 +11,7 @@ from vera_shared.ingest_policy import (
     is_ignored_slack_channel,
 )
 from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
+from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.areas import load_rules
@@ -27,6 +28,11 @@ CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
 STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
 Row = dict[str, Any]
+VERANDA_REASON = "Письмо сохранено в проекте Веранда"
+
+
+def veranda_mail(row: Row) -> bool:
+    return is_veranda_mail(row.get("source"), row.get("account"), row.get("meta"))
 
 
 def channel(source: str) -> str:

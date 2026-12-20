@@ -40,10 +40,9 @@ function ask({ card, q }, reload) {
 /** «Неприменённые отмены: N» — решения об отмене, записанные в Room, но не исполненные; «Применить» отменяет их от имени владельца. */
 function pendingCancel(pending, reload) {
   if (!pending) return null;
-  const targets = pending.items.filter(i => i.writable);
-  const shown = Object.fromEntries(targets.map(i => [i.task_id, i.updated_at]));
+  const shown = Object.fromEntries(pending.items.map(i => [i.task_id, i.updated_at]));
   const apply = async (event) => {
-    if (!confirm(`Отменить задач: ${targets.length}? История сохранится.`)) return;
+    if (!confirm(`Отменить задач: ${pending.items.length}? История сохранится.`)) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -61,8 +60,8 @@ function pendingCancel(pending, reload) {
     !pending.scope_id ? h("p", { class: "faint" }, "Сверка решений об отмене не загружена: полнота неизвестна.")
       : !pending.count ? h("p", { class: "faint" }, "Все решения об отмене применены.")
         : h("div", {}, h("ul", { class: "bare pending-list" }, ...pending.items.map((i) => h("li", { "data-key": JSON.stringify([i.room, i.task_id]) },
-          h("strong", {}, i.title), " ", h("small", { class: "faint" }, `${i.project || "Без проекта"} · в комнате: ${i.status} · ${i.source} · ${i.task_id}${i.writable ? "" : " · только чтение"}`)))),
-        targets.length > 0 && h("button", { type: "button", class: "danger", "data-act": "apply-cancellations", onclick: apply }, "Применить")));
+          h("strong", {}, i.title), " ", h("small", { class: "faint" }, `${i.project || "Без проекта"} · в комнате: ${i.status} · ${i.source} · ${i.task_id}`)))),
+        h("button", { type: "button", class: "danger", "data-act": "apply-cancellations", onclick: apply }, "Применить")));
 }
 
 const NOT_STUCK = ["owner", "until", "card", "paused", "blocked", "handoff", "progress"];

@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.events.visibility import not_hidden_sql
+from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
 from vera_shared.timeutil import utc_naive_now
 
 AUTO, REVIEW = "d3:auto", "d3:review"
@@ -147,7 +148,7 @@ _CANDS = text(
     "AND m.occurred_at BETWEEN (t.at AT TIME ZONE 'UTC') - make_interval(days => :w) "
     "AND (t.at AT TIME ZONE 'UTC') + make_interval(days => :w) "
     f"JOIN events e ON e.id = m.event_id AND {not_hidden_sql('e')} "
-    "WHERE t.id = ANY(:ids)")
+    f"WHERE NOT ({veranda_mail_sql('e')}) AND t.id = ANY(:ids)")
 _PUT = text(
     "INSERT INTO fin_tx_links (tx_id, event_id, kind, confidence, decided_by) "
     "VALUES (:tx, :ev, :kind, :conf, :by) ON CONFLICT (tx_id, event_id) DO NOTHING")
@@ -179,7 +180,8 @@ async def run(s: AsyncSession, apply: bool, months: int = 12, window_days: int =
         by_id = {r[0]: Tx(r[0], r[1], Decimal(r[2]), r[3], r[4], operation_ids(r[6]),
                           r[5] == CONFIRMED_OWNER) for r in txs}
         cands: dict[int, list[Cand]] = {i: [] for i in by_id}
-        for r in (await s.execute(_CANDS, {"ids": list(by_id), "w": window_days})).all():
+        for r in (await s.execute(_CANDS.bindparams(veranda_mail_pattern=veranda_mail_pattern()),
+                                {"ids": list(by_id), "w": window_days})).all():
             cands[r[0]].append(Cand(r[1], r[2], r[3], r[4], r[5]))
         claimed = {r[0] for r in (await s.execute(_CLAIMED)).all()}
         for tx_id, tx in by_id.items():
@@ -220,9 +222,10 @@ _REVIEW_LIST = text(
     "e.source, m.origin, m.excerpt FROM fin_tx_links l JOIN fin_transactions t ON t.id = l.tx_id "
     "JOIN events e ON e.id = l.event_id LEFT JOIN event_money m ON m.event_id = l.event_id "
     "AND m.amount = abs(t.amount) AND upper(m.currency) = upper(t.currency) "
-    "WHERE l.decided_by = :by ORDER BY l.confidence DESC, l.tx_id LIMIT :lim")
+    f"WHERE NOT ({veranda_mail_sql('e')}) AND l.decided_by = :by ORDER BY l.confidence DESC, l.tx_id LIMIT :lim")
 _UNMATCHED = text(
     "SELECT m.event_id, m.amount, m.currency, m.origin, m.occurred_at, m.excerpt FROM event_money m "
+    f"JOIN events e ON e.id = m.event_id AND NOT ({veranda_mail_sql('e')}) "
     "WHERE m.origin IN ('attachment', 'media') AND m.occurred_at >= :start "
     "AND NOT EXISTS (SELECT 1 FROM fin_tx_links l WHERE l.event_id = m.event_id "
     "AND l.kind = 'receipt') ORDER BY m.occurred_at DESC LIMIT :lim")
@@ -230,14 +233,16 @@ _UNMATCHED = text(
 
 async def review_list(s: AsyncSession, limit: int = 100) -> list[dict]:
     """Сомнительные пары «операция — событие» с уровнем уверенности для показа владельцу."""
-    rows = (await s.execute(_REVIEW_LIST, {"by": REVIEW, "lim": limit})).mappings().all()
+    rows = (await s.execute(_REVIEW_LIST.bindparams(veranda_mail_pattern=veranda_mail_pattern()),
+                            {"by": REVIEW, "lim": limit})).mappings().all()
     return [dict(r) for r in rows]
 
 
 async def unmatched_receipts(s: AsyncSession, months: int = 12, limit: int = 100) -> list[dict]:
     """Чеки из вложений и документов без операции — «нет операции» (метка не пишется в базу)."""
     start = utc_naive_now() - timedelta(days=30 * months)
-    rows = (await s.execute(_UNMATCHED, {"start": start, "lim": limit})).mappings().all()
+    rows = (await s.execute(_UNMATCHED.bindparams(veranda_mail_pattern=veranda_mail_pattern()),
+                            {"start": start, "lim": limit})).mappings().all()
     return [dict(r) for r in rows]
 
 
@@ -248,8 +253,10 @@ async def decide_review(s: AsyncSession, tx_id: int, event_id: int, accept: bool
     try:
         res = await s.execute(text(
             "UPDATE fin_tx_links SET kind = :kind, decided_by = :by WHERE tx_id = :tx "
-            "AND event_id = :ev AND decided_by = :review"),
-            {"kind": kind, "by": by, "tx": tx_id, "ev": event_id, "review": REVIEW})
+            "AND event_id = :ev AND decided_by = :review "
+            f"AND EXISTS (SELECT 1 FROM events e WHERE e.id = :ev AND NOT ({veranda_mail_sql('e')}))"),
+            {"kind": kind, "by": by, "tx": tx_id, "ev": event_id, "review": REVIEW,
+             "veranda_mail_pattern": veranda_mail_pattern()})
     except IntegrityError:  # чек уже связан с другой операцией (ux_fin_tx_links_one_receipt)
         await s.rollback()
         return False

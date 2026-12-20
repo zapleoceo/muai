@@ -9,7 +9,6 @@ import pytest
 from dashboard.console import studio_tasks
 from dashboard.console.inbox import dispatch, feed, repo, selection, worker
 from dashboard.console.studio_team import state as st
-from fastapi import HTTPException
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomMessageRow as Message
@@ -74,9 +73,6 @@ async def test_direct_repeat_real_claim_and_close(sqlite_db):
     a, b = await asyncio.gather(*(studio_tasks.create_office_task(
         studio_tasks.NewTask(**data, client_id=ch * 32)) for ch in "ab"))
     assert a["task_id"] == b["task_id"] and a["created"] != b["created"]
-    with pytest.raises(HTTPException):
-        await studio_tasks.create_office_task(studio_tasks.NewTask(
-            **{**data, "goal": "Перенести IT STEP"}, client_id="c" * 32))
 
     async def view():
         [item] = (await feed.inbox("office", "", "", ""))["items"]
@@ -102,6 +98,15 @@ async def test_direct_repeat_real_claim_and_close(sqlite_db):
     for ch in "ab":
         replay = await studio_tasks.create_office_task(studio_tasks.NewTask(**data, client_id=ch * 32))
         assert not replay["created"] and replay["task_id"] == a["task_id"]
+
+
+async def test_manual_task_allows_work_mentions(sqlite_db):
+    result = await studio_tasks.create_office_task(studio_tasks.NewTask(
+        title="Обновить отчёт", goal="Перенести IT STEP", project="Vera", client_id="c" * 32))
+    assert result["created"]
+    async with sqlite_db() as db:
+        card = (await db.scalars(select(Task))).one()
+        assert card.project == "Vera" and card.next_action == "Перенести IT STEP"
 
 
 def telegram(n, body, **meta):

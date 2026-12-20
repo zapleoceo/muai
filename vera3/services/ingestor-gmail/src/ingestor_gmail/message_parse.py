@@ -11,6 +11,7 @@ from vera_shared.graph.sender_entity import sender_entity
 from vera_shared.ingest import AuthorExtractor
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.ingest.gmail_thread import thread_fields
+from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.text_chunks import clip_content
 from vera_shared.timeutil import utc_naive_now
 
@@ -129,6 +130,13 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
     headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
     from_ = headers.get("from", "")
     to_ = headers.get("to", "")
+    # Only retain the configured alias from extra envelope headers, not other recipients.
+    extra = {}
+    for field in ("cc", "delivered-to"):
+        for _, address in getaddresses([headers.get(field, "")]):
+            if is_veranda_mail("gmail", address, None):
+                extra[field.replace("-", "_")] = address
+                break
     subject = headers.get("subject", "(no subject)")
     date_raw = headers.get("date", "")
 
@@ -171,6 +179,7 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "subject": subject,
             "from": from_,
             "to": to_,
+            **extra,
             **thread_fields(msg),
             **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),
         },

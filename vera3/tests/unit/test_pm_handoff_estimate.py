@@ -83,9 +83,16 @@ async def test_no_forged_or_stale_manual_offer(sqlite_db):
         with pytest.raises(tasks.TaskBusy):
             await pm_handoff.send("main", KEY["task_id"], pm_handoff.OfferBody(**BODY), "dot")
         assert (await c.post(SEND, json=BODY)).status_code == 409
-        await tasks.update(**KEY, agent="dot", fencing_token=1, project="SIM")
-        assert (await c.post(SEND, json=BODY)).status_code == 403
     assert not any(e["kind"].startswith("handoff") for e in await log())
+
+
+@pytest.mark.parametrize("project", ["SIM", "Sniffer", "Veranda"])
+async def test_any_project_can_receive_a_pm_offer(sqlite_db, project):
+    await held()
+    await tasks.update(**KEY, agent="dot", fencing_token=1, project=project)
+    async with client(console_app()) as c:
+        assert (await c.get(CARD)).json()["handoff"]["version"] == 1
+        assert (await c.post(SEND, json=BODY)).json() == {"ok": True}
 
 
 async def test_only_accepted_attempt_changes_estimate(sqlite_db):
