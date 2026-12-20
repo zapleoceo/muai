@@ -43,9 +43,18 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
    (`continue-on-error`, not in `deploy`'s `needs`).
 3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
    docs, quality, test-shard, typecheck and console-e2e all start at once.
-4. **`build` job** — all service images build (`push: false`, GHA
-   layer cache). Push to `master` only; starts after `test-shard`, in parallel
-   with `test`.
+4. **`build-images` jobs and `build` gate** — build the affected Dockerfiles
+   (`push: false`, GHA layer cache) on `master`, after the pytest shards.
+   `vera3/scripts/ci_build_plan.py BASE HEAD` compares against the last
+   successful push. This includes changes from any intervening failed or
+   cancelled runs. A manual run, unavailable Git baseline or unknown input path
+   selects all images. Docs and test changes alone select none. The stable
+   `build` gate requires every selected build to succeed and checks that a
+   job was skipped when the plan was empty.
+   Dashboard code also affects Dispatcher. Finance shares Dashboard's
+   Dockerfile, so CI builds it once. Shared code affects every Python image.
+   `--format compose` emits one Compose service name per line, including the
+   Finance alias for Dashboard. It emits `*` for a full Compose build.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
    `needs: [docs, quality, test-shard, test, console-e2e, build]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to

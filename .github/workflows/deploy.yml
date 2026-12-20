@@ -49,6 +49,11 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      build-matrix: ${{ steps.build-plan.outputs.images }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,6 +63,23 @@ jobs:
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+
+      - name: Select images to verify
+        id: build-plan
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BASE=""
+          if [ "$CI_EVENT" = "push" ]; then
+            # A push before this one may have failed or been cancelled. Compare
+            # with the last green push so its changes are covered too.
+            BASE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs" \
+              -X GET -f branch=master -f event=push -f status=success -f per_page=1 \
+              --jq '.workflow_runs[0].head_sha // empty')" || BASE=""
+          fi
+          IMAGES="$(python3 vera3/scripts/ci_build_plan.py "$BASE" "$CI_HEAD")"
+          printf 'images=%s\n' "$IMAGES" >> "$GITHUB_OUTPUT"
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Strict static analysis on the diff (no tests here — coverage is in `test`):
@@ -301,37 +323,17 @@ jobs:
         run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
 
   # ─── 4. Build gate ───────────────────────────────────────────────────────
-  # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
-  # на боевом хосте. Пуша нет — только сборка. Образы всё равно собираются на
-  # хосте: цель гейта — отделить «код не собирается» от «код не работает».
-  build:
-    # Образы собираются только на master (перед deploy): на PR это две трети занятых раннеров.
-    if: github.event_name != 'pull_request'
-    # После шардов pytest, а не после сводки покрытия: сборка идёт одновременно
-    # с job test и не удлиняет прогон, но пятнадцать раннеров не тратятся на
-    # код с красными тестами.
-    needs: test-shard
+  # Проверяем затронутые Dockerfile до выкладки на хост. Сборка идёт
+  # одновременно со сводкой покрытия после успешных pytest шардов.
+  build-images:
+    if: github.event_name != 'pull_request' && needs.docs.outputs.build-matrix != '[]'
+    needs: [docs, test-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false          # хотим видеть ВСЕ сломанные образы за один прогон
       matrix:
-        service:
-          - bot-telegram
-          - brain-search
-          - brain-triage
-          - dashboard
-          - dispatcher
-          - gateway
-          - mcp
-          - mcp-hub
-          - ingestor-gmail
-          - ingestor-instagram
-          - ingestor-slack
-          - ingestor-telegram
-          - ingestor-trello
-          - ingestor-whatsapp
-          - media-worker
+        service: ${{ fromJSON(needs.docs.outputs.build-matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -351,6 +353,27 @@ jobs:
           # заново на каждый пуш — минуты, которые никому не нужны.
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  # Стабильный гейт для выпуска, включая запуски без изменившихся образов.
+  build:
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: [docs, test-shard, build-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify build matrix result
+        env:
+          DOCS: ${{ needs.docs.result }}
+          TESTS: ${{ needs.test-shard.result }}
+          IMAGES: ${{ needs.docs.outputs.build-matrix }}
+          BUILD: ${{ needs.build-images.result }}
+        run: |
+          [ "$DOCS" = success ] && [ "$TESTS" = success ] && [ -n "$IMAGES" ] || exit 1
+          if [ "$IMAGES" = '[]' ]; then
+            [ "$BUILD" = skipped ]
+          else
+            [ "$BUILD" = success ]
+          fi
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
