@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from office_access_kit import PATH, REPO, answer  # noqa: E402
 from office_e4_synthetic import (  # noqa: E402
     accept_offer,
     offered,
@@ -21,6 +22,7 @@ from office_e4_synthetic import (  # noqa: E402
     set_policy,
 )
 from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+    models_console,
     models_office_dispatch,
     models_office_offers,
     models_office_registry,
@@ -83,6 +85,102 @@ async def test_offer_reaches_wait_and_is_accepted_with_one_lease(sqlite_db, cana
     assert task.holder_instance == handle.split("~")[0]
     assert kinds.count("offer_sent") == 1 and kinds.count("offer_accepted") == 1
     assert (await probing.office_wait("claude", handle))["offers"] == []
+
+
+async def test_stalled_delivery_reissues_on_assignment_and_reaches_real_acceptance(
+    sqlite_db, canary, monkeypatch,
+) -> None:
+    from dashboard.console.inbox import delivery, jobs
+    from dashboard.console.studio_team import state as studio
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.dispatch.accept import office_accept
+    from vera_shared.office.registry import probing
+    from vera_shared.office.registry.access_probes import PgAccessProbes
+    from vera_shared.office.registry.access_workspaces_service import (
+        WorkspaceGrant,
+        register_workspace,
+    )
+    from vera_shared.timeutil import utc_naive_now
+
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    task_id = "stalled-delivery"
+    key = ("main", task_id)
+    origin = utc_naive_now() - timedelta(minutes=3)
+    await open_task(sqlite_db, task_id)
+    await studio.put("inbox", "config", {"enabled": True, "fast_dispatch": True})
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, key)
+        task.responsible, task.auto_pickup, task.created_at = "dot", True, origin
+    await studio.put(jobs.DELIVERY, "fixture", {
+        "id": "fixture", "room": "main", "task": task_id, "state": "unroutable",
+        "at": jobs.stamp(origin), "escalated_at": jobs.stamp(origin),
+    })
+
+    async def tick(*, missed_deadline=False):
+        async with sqlite_db() as db:
+            job = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "fixture"))
+            ticket = {**job.body, "fence": "fixture-fence"}
+            if missed_deadline:
+                ticket["deadline"] = jobs.stamp(origin)
+            job.body = ticket
+        await delivery.deliver(ticket)
+        return await studio.find(jobs.DELIVERY, "fixture")
+
+    first = await tick()
+    assert first["state"] == "sent" and first["target"] == "dot" and "escalated_at" not in first
+    assert (await tick())["state"] == "sent"
+    assert (await tick(missed_deadline=True))["state"] == "escalated"
+    assert (await tick())["state"] == "escalated"
+
+    first_handle = await _ready(sqlite_db)
+    assert (await tick())["state"] == "escalated"
+    assert (await probing.office_wait("claude", first_handle))["offers"] == []
+    await register_workspace(
+        WorkspaceGrant("ws-office", "main", "Office", REPO, "claude", "acer", PATH),
+        by="dima", reason="synthetic proof for unclaimed card",
+    )
+
+    async def prove_access(handle):
+        now = datetime.now(UTC)
+        probes = PgAccessProbes("main")
+        probe = await probes.issue("claude", handle, "ws-office", "Office", now)
+        await probes.answer("claude", handle, answer(probe), now)
+
+    await prove_access(first_handle)
+    assert (await tick())["state"] == "escalated"
+    (waiting,) = (await probing.office_wait("claude", first_handle))["offers"]
+    assert (await tick())["state"] == "offered"
+    async with sqlite_db() as db:
+        expired = await db.get(OfficeOfferRow, waiting["offer_id"])
+        expired.expires_at = origin
+    assert (await tick())["state"] == "escalated"
+    assert (await tick())["state"] == "escalated"
+    assert (await probing.office_wait("claude", first_handle))["offers"] == []
+
+    next_handle = await ready_executor()
+    await prove_access(next_handle)
+    assert (await tick())["state"] == "escalated"
+    (waiting,) = (await probing.office_wait("claude", next_handle))["offers"]
+    offer_id, epoch = waiting["offer_id"], waiting["offer_epoch"]
+    accepted = await office_accept("claude", next_handle, offer_id, epoch)
+    assert await office_accept("claude", next_handle, offer_id, epoch) == accepted
+    receipt = await tick()
+    assert receipt["state"] == "accepted" and receipt["via"] == "office_accept"
+    assert receipt["offer_id"] == offer_id
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, key)
+        assert task.status == "in_progress" and task.fencing_token == accepted.fencing_token
+        messages = (await db.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.task_id == task_id))).all()
+        kinds = (await db.scalars(select(RoomTaskEventRow.kind).where(
+            RoomTaskEventRow.task_id == task_id))).all()
+        recipients = (await db.scalars(select(OfficeOfferRow.executor_id).where(
+            OfficeOfferRow.task_id == task_id))).all()
+    assert len(messages) == 2
+    assert kinds.count("offer_sent") == 2 and kinds.count("offer_accepted") == 1
+    assert len(set(recipients)) == 2
 
 
 async def test_replay_keeps_the_lease_and_a_resumed_instance_loses(sqlite_db, canary) -> None:
