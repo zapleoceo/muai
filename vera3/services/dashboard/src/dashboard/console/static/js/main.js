@@ -123,6 +123,11 @@ addEventListener(AREA_EVENT, () => {
 startLive((topics) => {
   const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
   if (topics === null || topics.has("prefs")) jobs.push(layout.remote());
+  if (topics === null || topics.has("hub")) {
+    invalidate();
+    jobs.push(board.refreshHub());
+    for (const panel of document.querySelectorAll("[data-hub-live]")) panel.dispatchEvent(new Event("hubchange"));
+  }
   if (topics === null || topics.has("tasks")) {
     invalidate();
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());

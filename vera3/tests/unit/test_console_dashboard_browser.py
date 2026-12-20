@@ -146,3 +146,29 @@ async def test_stuck_lane_says_no_data_instead_of_the_old_rule(served, chromium,
     assert await lane.locator(".lane-head b").inner_text() == "—"
     assert await lane.locator(".ticket").count() == 0
     await context.close()
+
+
+async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium, sqlite_db):
+    uid = await save_upstream(UpstreamSpec("vera", "memory", title="Memory", url="http://fixture"))
+    await set_health(uid, "ok", tool_count=4)
+    page, problems = await open_console(chromium, served, 1280)
+    await page.add_init_script("""window.EventSource = class extends EventTarget {
+      constructor() { super(); window.liveHub = this; }
+      close() {}
+    }""")
+    await page.reload()
+    tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
+    await tile.get_by_text("1 из 1", exact=True).wait_for(state="attached")
+    await page.evaluate("location.hash = 'hub'")
+    window = browser.window(page, "vera")
+    await window.get_by_text("Инструментов 4", exact=False).wait_for()
+    search = window.get_by_role("searchbox")
+    await search.fill("Memory")
+    await set_health(uid, "down", "down: upstream HTTP 503")
+    await page.evaluate("""liveHub.dispatchEvent(new MessageEvent("change", {
+      data: JSON.stringify({topic: "hub", cursor: "second"}), lastEventId: "2"
+    }))""")
+    await tile.get_by_text("0 из 1", exact=True).wait_for(state="attached", timeout=2000)
+    await window.get_by_text("Не активен", exact=True).wait_for(timeout=2000)
+    assert await search.input_value() == "Memory" and await search.evaluate("e => document.activeElement === e")
+    assert not problems

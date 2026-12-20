@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.hub.names import PROJECTS, HubNameError
+from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_agents import (
     create_agent,
     list_agents,
@@ -40,6 +41,7 @@ class UpstreamBody(BaseModel):
     transport: str = Field(default="http", max_length=8)
     url: str = Field(default="", max_length=2000)
     command: str | None = Field(default=None, max_length=2000)
+    category_id: str | None = Field(default=None, max_length=16)
     auth_kind: str = Field(default="none", max_length=8)
     auth_header: str | None = Field(default=None, max_length=64)
     enabled: bool = True
@@ -86,7 +88,7 @@ KEEP = ("command", "auth_header", "hint")
 
 def _fields(body: UpstreamBody, stored: Any | None) -> dict[str, Any]:
     """Поля, которых экран не показывает (команда, заголовок, подсказка), при правке остаются прежними."""
-    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled"})
+    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled", "category_id"})
     old = {"command": "\n".join(stored.command or []) if stored else "",
            "auth_header": stored.auth_header if stored else "", "hint": stored.hint if stored else ""}
     for key in KEEP:
@@ -117,8 +119,10 @@ async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
     в ответе лишь признак «задано»; у апстрима признак секрета, у агента начало токена."""
     gmail_setup = "/api/gmail/start" if gmail_oauth_configured() else None
-    return {"projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
+    return {"categories": [{"id": cat.id, "title": cat.title} for cat in await list_categories()],
+            "projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
             "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
+                           "category_id": u.category_id,
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
@@ -140,6 +144,10 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
         spec = upstream_from_form(_fields(body, stored))
         if stored is not None:
             _keep_stored(spec, stored)
+        if "category_id" in body.model_fields_set:
+            if body.category_id and body.category_id not in {cat.id for cat in await list_categories()}:
+                raise HTTPException(422, "Категория не найдена")
+            spec.category_id = body.category_id or None
         await save_upstream(spec, body.id, secret=body.secret.strip() or None,
                             clear_secret=body.clear_secret)
     except HubKeyMissing as error:

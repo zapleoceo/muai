@@ -128,8 +128,13 @@ export function widgets(ctx, open) {
       if (![today, month].some(Number.isFinite)) return cost.fail();
       cost.set(usd(today), "Сегодня UTC · " + usd(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
-    hubData().then(status => {
-      if (current !== serviceVersion) return;
+    return refreshHub();
+  }
+  let hubVersion = 0;
+  function refreshHub() {
+    const current = ++hubVersion;
+    return hubData().then(status => {
+      if (current !== hubVersion) return;
       const connectors = status.categories.flatMap(group => group.connectors);
       const down = connectors.filter(c => c.state === "down");
       connectorGroups = [
@@ -151,7 +156,7 @@ export function widgets(ctx, open) {
         health.node.setAttribute("aria-expanded", "false");
       } else if (!connectorDetails.hidden) connectorRows();
     }).catch(() => {
-      if (current !== serviceVersion) return;
+      if (current !== hubVersion) return;
       connectorGroups = [];
       connectorDetails.hidden = true;
       health.node.setAttribute("aria-expanded", "false");
@@ -210,5 +215,5 @@ export function widgets(ctx, open) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return { show, changed, areaChanged: () => home?.refresh({ keepInput: true }) };
+  return { show, changed, refreshHub, areaChanged: () => home?.refresh({ keepInput: true }) };
 }

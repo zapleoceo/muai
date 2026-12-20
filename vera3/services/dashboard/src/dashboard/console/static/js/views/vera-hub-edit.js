@@ -33,7 +33,7 @@ export async function openHubConnector(item, done) {
   try {
     const data = await api("vera/hub/admin");
     const stored = data.upstreams.find(u => u.personal_hub !== false && u.project === item.project && u.slug === item.slug);
-    if (stored) upstreamForm(stored, data.projects, done);
+    if (stored) upstreamForm(stored, data, done);
     else toast("Коннектор отсутствует в личном хабе.");
   } catch (error) { toast(error.message); }
 }
@@ -60,7 +60,24 @@ function tokenWindow(name, token) {
     }, "plain"), button("Готово", hide, "primary")));
 }
 
-function upstreamForm(item, projects, done) {
+export async function addConnector(done) {
+  try { upstreamForm(null, await api("vera/hub/admin"), done); }
+  catch (error) { toast(error.message); }
+}
+
+export function addCategory(done) {
+  const id = input("Например, money", { required: true, maxLength: 16, pattern: "[a-z][a-z0-9]{1,15}" });
+  const title = input("Название", { required: true, maxLength: 64 });
+  modal("Новая категория", form("Добавить", async close => {
+    const key = id.value.trim();
+    if ((await api("vera/hub/admin")).categories.some(c => c.id === key)) throw new Error("Этот код уже используется");
+    await api("hub/categories", {id: key, title: title.value.trim()});
+    if (close()) await done();
+  }, label("Код категории", id), label("Название", title)));
+}
+
+function upstreamForm(item, {projects, categories = []}, done) {
+  const category = select([["", "Без категории"], ...categories.map(c => [c.id, c.title])], item?.category_id ?? "");
   const f = { project: select(projects.map((p) => [p.key, p.title]), item?.project ?? "vera"), slug: input("slug: a-z, 2–16", { value: item?.slug ?? "", maxLength: 16, required: true }),
     title: input("Название", { value: item?.title ?? "", maxLength: 128 }), transport: select([["http", "http"], ["stdio", "stdio"]], item?.transport ?? "http"),
     url: input("https://…", { value: item?.url ?? "", maxLength: 2000 }),
@@ -71,19 +88,21 @@ function upstreamForm(item, projects, done) {
     hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам", { maxLength: 2000 }),
     timeout: input("30", { type: "number", min: 1, max: 120, value: item?.timeout_s ?? 30 }), max: input("4", { type: "number", min: 1, max: 16, value: item?.max_concurrency ?? 4 }) };
   const options = [label("Проект", f.project), label("Короткое имя", f.slug), label("Название", f.title),
-    label("Протокол", f.transport), label("Адрес (для http)", f.url), label("Команда (для stdio)", f.command),
+    label("Категория", category), label("Протокол", f.transport), label("Адрес (для http)", f.url), label("Команда (для stdio)", f.command),
     label("Тип ключа", f.auth_kind), label("Заголовок или переменная", f.auth_header), label("Подсказка", f.hint),
     label("Таймаут, с", f.timeout), label("Одновременно", f.max)];
   const advanced = item ? h("details", {}, h("summary", {}, "Параметры сервера"), box("stack", ...options))
     : box("stack", ...options);
   modal(item ? `Сервер ${item.project}/${item.slug}` : "Новый сервер", form("Сохранить", async (close) => {
     await api("vera/hub/upstream", { ...(item ? { id: item.id } : {}), project: f.project.value, slug: f.slug.value.trim().toLowerCase(), title: f.title.value.trim(),
+      ...(item && !category.value && category.selectedIndex < 0 ? {} : {category_id: category.value || null}),
       transport: f.transport.value, url: f.url.value.trim(), auth_kind: f.auth_kind.value,
       ...(f.command.value.trim() ? { command: f.command.value } : item ? {} : { command: "" }),
       ...(f.auth_header.value.trim() ? { auth_header: f.auth_header.value.trim() } : item ? {} : { auth_header: "" }),
       ...(f.hint.value.trim() ? { hint: f.hint.value.trim() } : item ? {} : { hint: "" }),
       enabled: f.enabled.checked, timeout_s: Number(f.timeout.value) || 30, max_concurrency: Number(f.max.value) || 4,
       secret: f.secret.value, clear_secret: f.clear.checked });
+    invalidate();
     if (close()) { toast("Сохранено"); done(); }
   }, connectionGuide(item), !item && advanced, label("Секрет", f.secret),
   item?.has_secret && label("Стереть сохранённый секрет", f.clear), label("Включён", f.enabled), item && advanced));
@@ -112,13 +131,13 @@ export function hubEditView(root) {
         const rows = items.map(u => {
           const info = box("copy", h("b", {}, u.title || u.slug), sub(`${u.project}/${u.slug} · ${u.transport}`));
           const controls = box("toolbar",
-            button("Подключить", () => upstreamForm(u, data.projects, load), "plain"), hubSwitch(u, load));
+            button("Подключить", () => upstreamForm(u, data, load), "plain"), hubSwitch(u, load));
           return h("li", {}, box("row between wrap", info, hubConnectionStatus(u), controls));
         });
         return box("stack", h("h3", {}, title), h("ul", {class: "rows"}, ...rows));
       }
       body.replaceChildren(
-        h("section", {}, box("row between wrap", h("h2", {}, "Серверы"), button("Добавить сервер", () => upstreamForm(null, data.projects, load), "primary")),
+        h("section", {}, box("row between wrap", h("h2", {}, "Серверы"), button("Добавить сервер", () => upstreamForm(null, data, load), "primary")),
           list("Включённые", personal.filter(u => u.enabled && !hubNeedsSetup(u))),
           list("Требуют настройки", personal.filter(hubNeedsSetup)),
           list("Выключенные", personal.filter(u => !u.enabled)),
