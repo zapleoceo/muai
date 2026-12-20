@@ -92,6 +92,11 @@ export const api = {
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
+  sniffer: (part, signal) => request("api/sniffer/" + part, { signal, cache: "no-store", redirect: "error" }),
+  snifferRetry: (key, op) => post("api/sniffer/reject-retry", { key, request_id: op }),
+  snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
+  snifferSessionVerify: (flowId, code, password) =>
+    post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
   stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),

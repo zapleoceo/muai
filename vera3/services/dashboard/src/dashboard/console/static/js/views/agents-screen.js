@@ -8,6 +8,7 @@ import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { agentMap } from "./agents-map.js";
+import { snifferChainState } from "./sniffer-overview.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
@@ -160,6 +161,15 @@ function routeNode(label, detail, symbol, open) {
     h("span", { class: "ag-node-copy" }, h("strong", {}, label), h("small", {}, detail)), icon("next", 14));
 }
 
+function snifferAgent(chain, open) {
+  const evidence = [snifferChainState(chain), chain.name];
+  if (chain.last_served_model) evidence.push("модель · " + chain.last_served_model);
+  if (chain.jobs_24h != null) evidence.push(`заданий за 24 ч · ${chain.jobs_24h}`);
+  return h("section", { class: "ag-people", "aria-label": "Подключённые агенты" },
+    h("h2", {}, "Подключённые агенты"),
+    routeNode("SnifferBot", evidence.filter(Boolean).join(" · "), "search", () => open("sniffer")));
+}
+
 function dispatcherSwitch(data, reload) {
   if (!data.available || !data.owner_control_available) return null;
   const enabled = data.requested_mode === "live";
@@ -226,6 +236,7 @@ function selectedPassport(root, actor, d, open) {
 export function agentsView(root, { open, teamData }) {
   void teamData().catch(() => null);
   let cached = null;
+  let sniffer = null;
   let selection = null;
   let latest;
   const choose = id => {
@@ -235,6 +246,11 @@ export function agentsView(root, { open, teamData }) {
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
     const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
+    if (!sniffer || Date.now() >= sniffer.expires) {
+      const unavailable = {status:"unavailable"};
+      sniffer = {data: api.sniffer?.("chain", AbortSignal.timeout(1500)).catch(() => unavailable) ?? unavailable,
+        expires: Date.now() + CHAIN_TTL_MS};
+    }
     const data = await api.agents();
     const name = data.dispatcher.queue_name;
     if (name && (cached?.name !== name || Date.now() >= cached.expires)) {
@@ -243,7 +259,7 @@ export function agentsView(root, { open, teamData }) {
     }
     const room = await overview;
     return {...data, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
-      dispatcherChain:cached && cached.name === name ? cached.chain : null};
+      dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
     latest = { data, reload };
@@ -254,7 +270,7 @@ export function agentsView(root, { open, teamData }) {
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
       agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
-      agentFlow(data, active, old, now, open, reload))];
+      agentFlow(data, active, old, now, open, reload), snifferAgent(data.sniffer, open))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {

@@ -72,6 +72,7 @@ const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvals
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
+const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
 const veraView = async (...args) => (await import("./views/vera.js")).veraView(...args);
 
 export const APPS = {
@@ -128,7 +129,7 @@ export const APPS = {
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
       ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
-      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView],
+      ["vera-hub-edit", "Настройка хаба", "edit", hubEditView], ["sniffer", "SnifferBot", "search", snifferView],
     ],
   },
 };
@@ -169,6 +170,11 @@ export function parseRoute(key) {
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
+  const sniffer = /^sniffer:(database|session|(request|user):([1-9][0-9]{0,18}))$/.exec(key);
+  if (sniffer && (!sniffer[3] || BigInt(sniffer[3]) <= 9223372036854775807n)) {
+    return { app: "vera", section: "sniffer", params: { routeKey: key, page: sniffer[2] ?? sniffer[1], id: sniffer[3] } };
+  }
+  if (key === "sniffer") return { app: "vera", section: "sniffer", params: { routeKey: key, page: "overview" } };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");

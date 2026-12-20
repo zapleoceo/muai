@@ -126,10 +126,15 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     async def activity(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "items": items})
 
+    async def sniffer_chain(route):
+        await route.fulfill(json={"name": "agent.sniffer", "status": "configured", "active": True,
+                                  "last_served_model": "observed-sniffer-model", "jobs_24h": 3})
+
     await context.route(re.compile(r"/console/api/agents$"), agents)
     await context.route(re.compile(r"/console/api/agents/activity$"), activity)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
+    await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
     page = await context.new_page()
     await page.clock.install()
     page.set_default_timeout(8000)
@@ -214,6 +219,13 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
         await expect(card.get_by_text("Модель выбранной ступени", exact=True)).to_be_visible()
         await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
+        connected = view.get_by_role("region", name="Подключённые агенты")
+        sniffer = connected.get_by_role("button", name=re.compile(r"SnifferBot.*agent\.sniffer.*observed-sniffer-model"))
+        await expect(sniffer).to_be_visible()
+        await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
+        await sniffer.click()
+        await expect(page).to_have_url(re.compile(r"#sniffer$"))
+        await page.goto(f"{served}/console/#agents-live")
         await graph.locator(".am-history").get_by_role("button", name=re.compile("Реальная передача")).click()
         await page.wait_for_url("**/#task:main:T-held")
     finally:
