@@ -250,7 +250,7 @@ jobs:
         env:
           CONSOLE_E2E: "1"
         # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
-        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py -q
+        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
 
   # ─── 4. Build gate ───────────────────────────────────────────────────────
   # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
