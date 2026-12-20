@@ -562,6 +562,7 @@ services:
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       INBOX_STORE: "${INBOX_STORE:-kv}"
+      DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.

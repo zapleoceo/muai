@@ -29,11 +29,13 @@ MIN_MODEL_S = 0.5
 
 
 class ContextPort(Protocol):
-    async def event(self, event_id: int, budget_ms: int) -> ContextResult: ...
+    async def event(self, _event_id: int, budget_ms: int, /) -> ContextResult: ...
 
 
 class QueuePort(Protocol):
     queue: str
+
+    async def readiness_error(self) -> str | None: ...
 
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult: ...
 
@@ -59,6 +61,7 @@ class Decision:
     verdict: Verdict | None = None
     attempts: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
+    linked_task: str | None = None
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -88,7 +91,7 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
     return found.context
 
 
-async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision:
+async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     trace.add("picked", "ok")
@@ -111,7 +114,9 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision
     if not has_text(item, context):
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
-    deadline = min(QUEUE_DEADLINE_S, trace.left_s(MODEL_UNTIL_MS))
+    deadline = trace.left_s(MODEL_UNTIL_MS)
+    if not live:
+        deadline = min(QUEUE_DEADLINE_S, deadline)
     queue = ports.queue.queue
     if deadline < MIN_MODEL_S:
         trace.add("model", "skip", "no_time")
@@ -133,5 +138,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision
                     rules_version=rules.version, attempts=attempts)
     chosen = (result.route.get("chosen") or {}).get("model")
     trace.add("model", "ok", chosen)
+    candidates = (context or {}).get("open_tasks")
+    linked = verdict.same_task_id if isinstance(candidates, list) and verdict.same_task_id in candidates else None
     return done(verdict.reaction, _decided_by(queue, result), rules_version=rules.version,
-                verdict=verdict, attempts=attempts)
+                verdict=verdict, attempts=attempts, linked_task=linked)

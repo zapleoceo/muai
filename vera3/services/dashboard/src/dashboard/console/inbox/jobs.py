@@ -85,6 +85,18 @@ async def held(db: AsyncSession, kind: str, ticket: Row) -> Item | None:
     return item if item and item.body.get("fence") == ticket["fence"] else None
 
 
+async def renew(kind: str, ticket: Row) -> bool:
+    """Extend only the current, still-valid lease for a job being processed."""
+    async with get_session() as db:
+        item = await held(db, kind, ticket)
+        now = utc_naive_now()
+        due = item.body.get("due") if item else None
+        if item is None or not isinstance(due, str) or due <= stamp(now):
+            return False
+        item.body = {**item.body, "due": stamp(now + LEASE)}
+        return True
+
+
 def finish(item: Item, state: str, *, due: datetime | None = None, **facts: object) -> None:
     body = {**item.body, **facts, "state": state}
     body.pop("fence", None)
@@ -111,10 +123,10 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
         )
 
 
-def receipt_time(received: datetime, now: datetime) -> Row:
+def receipt_time(received: datetime, now: datetime, target_ms: int = 15000) -> Row:
     delay = elapsed(received, now)
     return {
         "at": now.replace(tzinfo=UTC).isoformat(timespec="microseconds"),
         "decision_ms": delay,
-        "late": delay > 15000,
+        "late": delay > target_ms,
     }
