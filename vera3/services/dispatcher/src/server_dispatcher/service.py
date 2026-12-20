@@ -86,8 +86,15 @@ async def main() -> None:
     await init_engine()
     try:
         async with httpx.AsyncClient() as search, broker_http(os.environ["BROKER_PROJECT_KEY"]) as broker:
-            log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
-            await run_shadow(build_ports(search, broker), asyncio.Event())
+            ports = build_ports(search, broker)
+            stop = asyncio.Event()
+            if mode == "live":
+                from server_dispatcher.live import run_live
+
+                await run_live(ports, stop, HEARTBEAT)
+            else:
+                log.info("%s=shadow — decisions go to dispatcher_shadow only", ENV)
+                await run_shadow(ports, stop)
     finally:
         await close_engine()
 

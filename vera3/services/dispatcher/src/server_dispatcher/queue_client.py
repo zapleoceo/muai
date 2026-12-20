@@ -14,6 +14,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from vera_shared.llm.broker_errors import (
@@ -83,6 +84,26 @@ class QueueClient:
         self._http = http
         self._base = base_url.rstrip("/")
         self.queue = queue
+
+    async def readiness_error(self) -> str | None:
+        """Check this project's exact route without submitting an inference job."""
+        try:
+            response = await self._http.get(
+                f"{self._base}/v1/queues/{quote(self.queue, safe='')}/readiness",
+                params={"require_subscription": "true"}, timeout=2)
+        except httpx.HTTPError:
+            return "preflight_unavailable"
+        if response.status_code in (401, 403):
+            return "project_denied"
+        if not response.is_success:
+            return "preflight_unavailable"
+        result = _json_object(response) or {}
+        if result.get("queue") == self.queue and result.get("ready") is True:
+            return None
+        reason = result.get("reason")
+        if reason in ("inactive", "disabled", "subscription_project_not_allowed"):
+            return reason
+        return "queue_unready"
 
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult:
         started = time.monotonic()

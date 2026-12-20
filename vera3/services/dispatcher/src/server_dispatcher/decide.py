@@ -35,6 +35,8 @@ class ContextPort(Protocol):
 class QueuePort(Protocol):
     queue: str
 
+    async def readiness_error(self) -> str | None: ...
+
     async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult: ...
 
 
@@ -59,6 +61,7 @@ class Decision:
     verdict: Verdict | None = None
     attempts: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
+    linked_task: str | None = None
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -133,5 +136,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str) -> Decision
                     rules_version=rules.version, attempts=attempts)
     chosen = (result.route.get("chosen") or {}).get("model")
     trace.add("model", "ok", chosen)
+    candidates = (context or {}).get("open_tasks")
+    linked = verdict.same_task_id if isinstance(candidates, list) and verdict.same_task_id in candidates else None
     return done(verdict.reaction, _decided_by(queue, result), rules_version=rules.version,
-                verdict=verdict, attempts=attempts)
+                verdict=verdict, attempts=attempts, linked_task=linked)

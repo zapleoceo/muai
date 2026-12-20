@@ -2,6 +2,8 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY shared/ /tmp/shared/
 RUN pip install --no-cache-dir /tmp/shared && rm -rf /tmp/shared
+COPY services/dashboard/ /tmp/dashboard/
+RUN pip install --no-cache-dir /tmp/dashboard && rm -rf /tmp/dashboard
 COPY services/dispatcher/pyproject.toml ./
 COPY services/dispatcher/src/ ./src/
 RUN pip install --no-cache-dir -e .

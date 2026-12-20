@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
@@ -124,7 +125,7 @@ async def tick() -> int:
 async def _legacy() -> None:
     while True:
         try:
-            delay = await tick()
+            delay = 2 if await live_dispatcher.active() else await tick()
         except Exception as exc:
             log.warning("inbox poll: %s", type(exc).__name__)
             delay = 60

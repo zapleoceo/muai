@@ -8,6 +8,7 @@ from contextlib import suppress
 
 import asyncpg
 from vera_shared.db.engine import get_engine
+from vera_shared.inbox import live_dispatcher
 
 from dashboard.console.inbox import delivery, jobs, rapid
 from dashboard.console.studio_team import state as st
@@ -57,7 +58,8 @@ async def _worker(kind: str, wake: asyncio.Event) -> None:
         try:
             wake.clear()
             cfg = await st.find("inbox", "config")
-            if cfg and cfg.get("enabled") and cfg.get("fast_dispatch"):
+            if (cfg and cfg.get("enabled") and cfg.get("fast_dispatch")
+                    and not (kind == jobs.INPUT and await live_dispatcher.active())):
                 for _ in range(8):
                     if not await run_one(kind):
                         break

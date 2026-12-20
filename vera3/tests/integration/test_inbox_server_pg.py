@@ -17,6 +17,7 @@ from dashboard.console.inbox import (
     delivery,
     dispatch,
     jobs,
+    rapid,
     repo,
     selection,
     server,
@@ -523,6 +524,53 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
             DROP TRIGGER IF EXISTS inbox_dispatch_task ON room_task_events;
             DROP FUNCTION IF EXISTS inbox_dispatch_enqueue();
         """)
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch):
+    from server_dispatcher.decide import Decision
+    from server_dispatcher.live import _route
+    from vera_shared.inbox import attempts
+    from vera_shared.inbox import repo as inbox_repo
+
+    url = _test_url()
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
+            sql = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await worker.configure(True)
+        assert await jobs.activate()
+        ident = (await _event("live-dispatch-with-fence"))[0]["event_id"]
+        item = await inbox_repo.get("event", str(ident))
+        assert item
+        ticket = await jobs.reserve(jobs.INPUT)
+        assert ticket and not await server.run_one(jobs.INPUT)
+        now = utc_naive_now()
+        async def agent(row, budget):
+            return _route(Decision(item.id, "assign", "queue:agent.office@4/1", 10, "in_time",
+                                   now, now, attempts=[{"queue": "agent.office", "step": 1,
+                                                       "provider": "codex-sub", "model": "fixture",
+                                                       "outcome": "ok", "ms": 1}]))
+
+        receipt = await rapid.process_event(ticket, agent=agent)
+        assert receipt == rapid.DispatcherReceipt(item.id, "ready")
+        assert await rapid.process_event(ticket, agent=agent) is None
+        row = await inbox_repo.get("event", str(ident))
+        assert row and row.task_id == f"vera-inbox-{ident}" and row.decided_by == "queue:agent.office@4/1"
+        records = await attempts.attempts(item.id)
+        assert len(records) == 1 and records[0]["model"] == "fixture"
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
+        assert not await server.run_one(jobs.INPUT)
+    finally:
         await conn.close()
         await close_engine()
 
