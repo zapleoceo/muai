@@ -611,7 +611,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await board.locator("[data-task='T-held']").click()
     card = page.locator("[data-card='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
-    assert await board.is_hidden()
+    assert await board.is_visible() == (width == 1280)
     assert page.url.endswith("#task:main:T-held")
     assert await card.get_by_role("button", name="Ответить").count() == 1
     await card.locator("[data-action='pause']").click()

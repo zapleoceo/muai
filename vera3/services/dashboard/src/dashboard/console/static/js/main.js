@@ -1,7 +1,7 @@
 /** Vera OS: стол с доком, верхняя панель, адрес в #hash, карточка задачи, живые обновления, выход. */
 import { studioContext } from "./views/context.js";
 import { newTask } from "./views/office.js";
-import { modal, toast } from "./kit.js";
+import { back, modal, toast } from "./kit.js";
 import { APPS, appOf, parseRoute } from "./apps.js";
 import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
@@ -21,13 +21,12 @@ import { returnCard } from "./return-card.js";
 const cards = new WeakMap();
 const shownCard = panel => panel?.open && panel.lastElementChild ? cards.get(panel.lastElementChild) : undefined;
 
-/** Адрес — карточка задачи, если она сейчас на виду в окне Офиса, иначе раздел видимого окна.
- * Открытая карточка в окне другого приложения или в скрытом Офисе адрес не держит. */
+/** Карточка задаёт адрес только в активном окне. */
 function routeKey() {
   const id = desk.focus();
   const w = desk.windows.get(id);
   if (!w) return "";
-  const card = id === "office" ? shownCard(w.panel) : undefined;
+  const card = shownCard(w.panel);
   if (card) return card.key;
   return w.routeKey ?? w.section;
 }
@@ -44,29 +43,37 @@ function officeOpen(id, params = {}) {
   else desk.open(appOf(id) ?? "office", id, params);
 }
 
-/** Карточка задачи (`views/task.js`) — в рабочей области окна Офиса, «Назад»/Esc возвращают к разделу. */
-function openTask(room, taskId) {
-  desk.open("office");
-  const key = `task:${room}:${taskId}`;
-  const root = modal(`Задача ${taskId}`);
+// Only direct links need a new host. Keep the source list, its filters and drafts mounted.
+function detail(key, section, title, mount) {
+  if (!desk.focus()) desk.open("office", section);
+  const panel = desk.windows.get(desk.focus()).panel;
+  if (shownCard(panel)?.key === key) return;
+  const previous = panel.trail?.at(-1)?.nodes.at(-1);
+  if (cards.get(previous)?.key === key) {
+    back();
+    mark();
+    return;
+  }
+  const root = modal(title);
   root.classList.add("ov");
   root.dataset.card = key;
-  cards.set(root, { key, view: taskView(root, { params: { room, taskId }, open: officeOpen }) });
+  cards.set(root, { key, view: mount(root) });
   mark();
+}
+
+function openTask(room, taskId) {
+  detail("task:" + room + ":" + taskId, "tasks", "Задача " + taskId,
+    root => taskView(root, { params: { room, taskId }, open: officeOpen }));
 }
 
 function openEvent(id) {
-  desk.open("office", "inbox");
-  const root = modal("Сообщение");
-  const key = "event:" + id;
-  root.dataset.card = key;
-  root.classList.add("ov");
-  cards.set(root, { key, view: eventView(root, id) });
-  mark();
+  detail("event:" + id, "inbox", "Сообщение", root => eventView(root, id));
 }
 
-function refreshCard() {
-  return shownCard(desk.windows.get("office")?.panel)?.view.refresh({ keepInput: true });
+async function refreshCard() {
+  const visible = [...desk.windows.values()].filter(w => !w.el.hidden);
+  const results = await Promise.all(visible.map(w => shownCard(w.panel)?.view.refresh({ keepInput: true })));
+  return !results.includes(false);
 }
 
 /** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */

@@ -82,17 +82,32 @@ export function back(){
   if(!dlg?.open)return;
   const old=dlg.trail?.pop();
   if(!old){hide();return;}
-  dlg.replaceChildren(...old.nodes);dlg.scrollTop=old.scroll;dlg.querySelector('.body')?.dispatchEvent(new Event('resume'));
+  dlg.replaceChildren(...old.nodes);
+  dlg.setAttribute("aria-label",dlg.querySelector("h2").textContent);
+  dlg.querySelector(".expand-detail").setAttribute("aria-pressed",String(dlg.classList.contains("expanded")));
+  dlg.scrollTop=old.scroll;
+  dlg.querySelector('.body')?.dispatchEvent(new Event('resume'));
+  (dlg.contains(old.focus) ? old.focus : dlg.querySelector(".return"))?.focus({preventScroll:true});
 }
 export function modal(title,...kids){
   const dlg=activePanel();
   const body=box("body",...kids);
   if(!dlg)return body;
-  if(!dlg.open)dlg.trail=[];
-  else {clearTimeout(dlg.querySelector('.body')?.timer);dlg.trail.push({nodes:[...dlg.childNodes],scroll:dlg.scrollTop});}
+  if(!dlg.open){
+    dlg.trail=[];
+    dlg.classList.remove("expanded");
+  }
+  else {clearTimeout(dlg.querySelector('.body')?.timer);dlg.trail.push({nodes:[...dlg.childNodes],scroll:dlg.scrollTop,focus:document.activeElement});}
   const prev=button("Назад",back,"text return","next");
-  dlg.replaceChildren(h("header",{},prev,h("h2",{},title),tool("Закрыть карточку","close",hide)),body);
+  const expand=tool("Развернуть карточку","max",()=>{
+    expand.setAttribute("aria-pressed",String(dlg.classList.toggle("expanded")));
+  });
+  expand.classList.add("expand-detail");
+  expand.setAttribute("aria-pressed",String(dlg.classList.contains("expanded")));
+  dlg.replaceChildren(h("header",{},prev,h("h2",{},title),expand,tool("Закрыть карточку","close",hide)),body);
+  dlg.setAttribute("aria-label",title);
   if(!dlg.open)dlg.show();
+  prev.focus({preventScroll:true});
   dlg.scrollTop=0;return body;
 }
 export function hide(){
@@ -104,11 +119,12 @@ export function hide(){
  * Ответ, пришедший после ухода в другое окно или после новой формы в той же карточке,
  * не трогает то, что владелец набирает сейчас. */
 function closer(el){
-  return ()=>{
+  return ({returnToPrevious=false}={})=>{
     const dlg=el.closest("dialog");
     if(!dlg?.open)return false;
     const visible=dlg===activePanel();
-    dlg.close();dlg.trail=[];dlg.replaceChildren();
+    if(visible && returnToPrevious)back();
+    else {dlg.close();dlg.trail=[];dlg.replaceChildren();}
     return visible;
   };
 }

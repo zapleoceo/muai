@@ -65,7 +65,7 @@ export function studioContext(desk, { task }) {
     load, teamData, task, inputSummary, titles, agents: [],
     job: (id, attempt) => show(import("./broker.js"), m => m.jobCard(ctx, id, attempt)),
     draft: (title, text) => {
-      ctx.open("office", "tasks");
+      if (!ctx.focus()) ctx.open("office", "tasks");
       return show(import("./office.js"), m => m.newTask(ctx, { title, text }));
     },
     profile: (a, tab) => show(import("./staff.js"), m => m.profile(ctx, a, tab)),

@@ -1,4 +1,5 @@
 import { api, box, button, h, input, stamp, sub, svg, tool } from "../kit.js";
+import { parseRoute } from "../apps.js";
 import { editFamily, kinds } from "./family-editor.js";
 
 const years = p => [p.birth || (p.death && "?"), p.death].filter(Boolean).join(" — ");
@@ -41,9 +42,22 @@ function branch(person, links, pick) {
   return viewport;
 }
 
+function sourceTitle({url, title}) {
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      const link = new URL(url);
+      if (link.origin === location.origin && ["/", "/console", "/console/", location.pathname].includes(link.pathname) &&
+          !link.search && !link.username && !link.password && parseRoute(decodeURIComponent(link.hash.slice(1)))) {
+        return h("a", {href:link.hash}, title);
+      }
+      return h("a", {href:url, target:"_blank", rel:"noopener noreferrer"}, title + " ↗");
+    } catch { /* An invalid archive link still has a readable title. */ }
+  }
+  return h("strong", {}, title);
+}
+
 function sourceCard(s, edit) {
-  const title = /^https?:\/\//i.test(s.url) ?
-    h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.title + " ↗") : h("strong", {}, s.title);
+  const title = sourceTitle(s);
   return box("ft-record", box("ft-row", title, tool("Изменить источник", "edit", () => edit("sources", s))),
     s.notes && box("ft-copy", s.notes), byline(s));
 }
