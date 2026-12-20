@@ -26,15 +26,10 @@ class Decision(BaseModel):
     text: str | None = None
 
 
-async def _get(key: str) -> dict | None:
-    prompts = await prompt_catalog.list_prompts(local_only=not key.startswith("tool:sniffer:"))
-    return next((p for p in prompts if p["key"] == key), None)
-
-
 async def propose(*, key: str, rev: str, after: str, reason: str, evidence: list[str],
                   prompt: dict | None = None) -> str | None:
     """Idempotent on source version and proposed text, including declined changes."""
-    source = prompt if prompt is not None else await _get(key)
+    source = prompt if prompt is not None else await prompt_catalog.get_prompt(key)
     if not source or source["key"] != key or source["rev"] != rev:
         return None
     if not after.strip() or not reason.strip() or after.strip() == source["text"].strip():
@@ -90,9 +85,7 @@ async def decide(ident: str, body: Decision) -> dict:
         until = (datetime.now(UTC) + timedelta(minutes=3)).isoformat()
         await state.put(KIND, ident, {**row, "attempt": attempt, "until": until, "requested": new})
     try:
-        current = await _get(key)
-        if not current:
-            raise HTTPException(409, "Инструкция недоступна. Обновите список.")
+        current = await prompt_catalog.get_prompt(key)
         # An earlier external write might have succeeded before the acknowledgement was saved.
         if current["text"] != new or row.get("requested") != new:
             await prompt_catalog.save_prompt(key, row["rev"], new)

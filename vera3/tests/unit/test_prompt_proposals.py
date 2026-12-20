@@ -58,7 +58,7 @@ async def test_external_retry_checks_actual_result_before_resending(sqlite_db, m
     key = "tool:sniffer:collect"
     ident = await _proposal(key)
     current = {"key": key, "text": "Старое", "rev": "1"}
-    monkeypatch.setattr(catalog, "list_prompts", AsyncMock(return_value=[current]))
+    monkeypatch.setattr(catalog, "get_prompt", AsyncMock(return_value=current))
 
     async def uncertain(*_args):
         assert state._tx.get() is None
