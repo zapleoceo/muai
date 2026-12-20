@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.inbox import history_scope
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import repo as store
 from dashboard.console.studio_team import state as st
@@ -80,6 +81,9 @@ async def reserve(kind: str) -> Row | None:
             .with_for_update(skip_locked=True)
         )
         if job is None:
+            return None
+        if kind == INPUT and job.body.get("tail") and await history_scope.excluded(db, [int(job.id)]):
+            finish(job, "manual", manual_review=True)
             return None
         job.body = {**job.body, "fence": uuid4().hex, "due": stamp(now + LEASE)}
         if kind == INPUT and job.body.get("state") in {"specialist", "fallback"}:

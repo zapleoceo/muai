@@ -26,6 +26,7 @@ from dashboard.console.inbox import (
     ci,
     delivery,
     dispatch,
+    history_scope,
     jobs,
     markers,
     payments,
@@ -274,6 +275,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         job = await jobs.held(db, jobs.INPUT, ticket)
         if not job:
             return None
+        if ticket.get("tail") and (history_scope.protected_facts(result)
+                                   or await history_scope.excluded(db, [ident], lock=True)):
+            jobs.finish(job, "manual", manual_review=True)
+            return None
         previous = await st.find(repo.RECEIPT, str(ident))
         if previous and not jobs.resume_pending(previous, ticket):
             jobs.finish_input(job, "specialist" if previous["decision"] == "pending" else "existing")
@@ -387,6 +392,14 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
 async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
                         target_s: float = 15) -> DispatcherReceipt | None:
     ident = int(ticket["id"])
+    if ticket.get("tail"):
+        async with st.atomic(), st._use() as db:
+            item = await jobs.held(db, jobs.INPUT, ticket)
+            if not item:
+                return None
+            if await history_scope.excluded(db, [ident]):
+                jobs.finish(item, "manual", manual_review=True)
+                return None
     rows = await repo.events(ident=ident)
     if (
         not rows
