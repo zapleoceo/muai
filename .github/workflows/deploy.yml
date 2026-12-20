@@ -402,9 +402,8 @@ jobs:
 
       - name: Trigger restricted deploy
         # The SSH key is wired to `command="/usr/local/bin/vera3-deploy"` on
-        # the server — connecting at all runs git-pull + rsync vera3/ + compose
-        # up. Any other command the client passes is ignored. Worst-case key
-        # leak = attacker can re-run our own deploy, nothing else.
+        # the server. Pass the SHA checked by this run and require the exact
+        # acknowledgement after the existing service checks.
         #
         # Код 15 — «другой деплой уже идёт» (замок на сервере). Это не поломка:
         # ручной прогон или второй раннер держит замок. Ждём и пробуем ещё раз,
@@ -413,10 +412,17 @@ jobs:
         # падаем громко. Код 17 (замок сломан) повтору не подлежит: это уже
         # инфраструктура, и глотать его вместе с 15 нельзя.
         run: |
+          set -o pipefail
+          deploy_log=$(mktemp)
+          trap 'rm -f "$deploy_log"' EXIT
           deploy() {
             ssh -p "$PORT" -o ServerAliveInterval=30 \
                 -o BatchMode=yes -o ConnectTimeout=15 \
-                root@"$HOST"
+                root@"$HOST" "$GITHUB_SHA" | tee "$deploy_log" || return $?
+            if ! grep -Fxq "deployed-sha: $GITHUB_SHA" "$deploy_log"; then
+              echo "::error::Vera did not confirm the tested SHA $GITHUB_SHA"
+              return 18
+            fi
           }
           deploy && exit 0
           rc=$?
