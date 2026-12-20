@@ -54,5 +54,9 @@ export function eventsView(root, { open } = {}) {
   root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "События"),
     box("toolbar", source, status, text), note, list, more));
   load();
-  return { refresh: () => true };
+  return { refresh: ({ keepInput = true } = {}) => {
+    if (keepInput) return true;
+    clearTimeout(timer);
+    return load();
+  } };
 }

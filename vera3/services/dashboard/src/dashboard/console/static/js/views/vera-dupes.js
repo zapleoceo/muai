@@ -17,8 +17,11 @@ export function dupesView(root) {
   let at = 0;
   let keep = null;
   let busy = false;
+  let listRequest = 0;
+  let pairRequest = 0;
 
   async function show() {
+    const request = ++pairRequest;
     if (items.length === 0) {
       stage.replaceChildren(box("empty", "Предложений на проверку нет. Остальных людей объединяйте из карточки в «Людях»."));
       head.textContent = "Очередь пуста";
@@ -32,6 +35,7 @@ export function dupesView(root) {
       const params = new URLSearchParams({ a: item.a, b: item.b });
       if (keep) params.set("keep", String(keep));
       const pair = await api(`vera/duplicates/pair?${params}`);
+      if (request !== pairRequest) return;
       keep = pair.keep;
       const [first, second] = pair.people;
       const stay = pair.keep === first.id ? first : second;
@@ -60,17 +64,27 @@ export function dupesView(root) {
           button("Пропустить", () => { at = (at + 1) % items.length; keep = null; show(); }, "plain")));
       if (pair.would_be_refused) stage.querySelector("button.primary").disabled = true;
     } catch (error) {
+      if (request !== pairRequest) return;
       stage.replaceChildren(h("p", { class: "error", role: "alert" }, error.message),
         items.length > 1 ? button("Следующая пара", () => { at = (at + 1) % items.length; keep = null; show(); }, "plain") : null);
     }
   }
 
   async function load() {
+    const request = ++listRequest;
     try {
       const data = await api("vera/duplicates");
+      if (request !== listRequest) return;
+      const selected = items[at];
       items = data.items;
+      const retained = selected ? items.findIndex(item =>
+        (item.a === selected.a && item.b === selected.b) || (item.a === selected.b && item.b === selected.a)) : -1;
+      if (retained >= 0) at = retained;
+      else keep = null;
       await show();
-    } catch (error) { head.textContent = error.message; }
+    } catch (error) {
+      if (request === listRequest) head.textContent = error.message;
+    }
   }
 
   const analyze = button("Поискать новые пары", async () => {
@@ -82,5 +96,5 @@ export function dupesView(root) {
   }, "plain");
   root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Дубли"), box("toolbar", analyze), head, stage));
   load();
-  return { refresh: () => true };
+  return { refresh: ({ keepInput = true } = {}) => keepInput || busy ? true : load() };
 }
