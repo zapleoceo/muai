@@ -566,6 +566,7 @@ services:
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
+      FINANCE_INBOX: "${FINANCE_INBOX:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}

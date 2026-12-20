@@ -72,19 +72,38 @@ class FinanceSource:
             # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.
             bound = since.replace(tzinfo=UTC) if s.bind.dialect.name == "postgresql" else since
             rows = (await s.execute(stmt, {"after": after_cursor, "since": bound, "limit": limit, "refs": refs})).all()
-        return [
-            InboxCandidate(
-                source_kind="transaction",
-                source_ref=str(r.id),
-                cursor=r.id,
-                source=r.source,
-                received_at=utc_naive_now(),
-                occurred_at=_naive(r.at),
-                kind="transaction",
-                tx_id=r.id,
-            )
-            for r in rows
-        ]
+        now = utc_naive_now()
+        return [_candidate(r.id, r.source, r.at, now) for r in rows]
+
+    async def pending(self, limit: int) -> list[InboxCandidate]:
+        """Восстановить прежние входящие только по всё ещё подтверждённым счетам."""
+        refs = sorted(await self._refs())
+        if not refs:
+            return []
+        stmt = text(
+            "SELECT t.id, t.at, a.source, i.received_at FROM inbox_items i"
+            " JOIN fin_transactions t ON t.id = i.tx_id AND i.source_ref = CAST(t.id AS TEXT)"
+            " JOIN fin_accounts a ON a.id = t.account_id"
+            " WHERE i.source_kind = 'transaction' AND i.status = 'new' AND i.reaction IS NULL"
+            " AND i.decided_at IS NULL AND i.owner_action_id IS NULL"
+            f" AND t.op_type IN ({KINDS}) AND {PERSONAL} ORDER BY i.id LIMIT :limit"
+        ).columns(at=DateTime(timezone=True), received_at=DateTime()).bindparams(bindparam("refs", expanding=True))
+        async with get_session() as s:
+            rows = (await s.execute(stmt, {"refs": refs, "limit": limit})).all()
+        return [_candidate(r.id, r.source, r.at, r.received_at) for r in rows]
+
+
+def _candidate(tx_id: int, source: str, at: datetime, received: datetime | None) -> InboxCandidate:
+    return InboxCandidate(
+        source_kind="transaction",
+        source_ref=str(tx_id),
+        cursor=tx_id,
+        source=source,
+        received_at=received,
+        occurred_at=_naive(at),
+        kind="transaction",
+        tx_id=tx_id,
+    )
 
 
 def _naive(at: datetime) -> datetime:

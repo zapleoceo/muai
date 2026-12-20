@@ -5,6 +5,7 @@ from vera_shared.inbox import repo
 from vera_shared.inbox.contracts import InboxItem
 from vera_shared.inbox.finance_intake import KIND
 from vera_shared.inbox.finance_source import SOURCE_LABELS, shown, visible
+from vera_shared.inbox.routing import TRANSACTION_RULE
 
 from dashboard.console.finance import scope
 
@@ -16,7 +17,8 @@ def row(item: InboxItem, live: dict) -> dict:
     label = SOURCE_LABELS.get(item.source or "", item.source or "")
     return {"id": f"tx:{item.id}", "at": at, "source": "finance", "title": f"{label} · {live["account"]}",
             "text": live["text"], "decision": "action", "importance": None, "project": None, "topics": [],
-            "context": [], "reason": "Новая операция по счёту", "memory": "Операция сохранена в Финансах",
+            "context": [], "reason": "В очереди Финансиста" if item.reaction == TRANSACTION_RULE.reaction
+            else "Операция по счёту", "memory": "Операция сохранена в Финансах",
             "task": None, "can_create": False,
             "mark": {"item_id": item.id, "system": item.source, "account": live["account"], "reaction": item.reaction,
                      "status": item.status, "decision_ms": item.decision_ms, "sla_state": item.sla_state,

@@ -104,12 +104,16 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 (`bybit:<область>`), отбор по `fin_accounts.provider_ref`; `dashboard.console.finance.scope.confirmed_refs` подставляет
 текущий ключ. Нет ключа — нет Bybit. `finance_intake.run_once(source)` кладёт операции в `inbox_items`
 (`source_kind=transaction`, `source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`:
-повтор ничего не создаёт и не перетирает решение диспетчера; финансовые таблицы не пишутся. Воркер
+общий с диспетчером `routing.TRANSACTION_RULE` ставит `to_finance` в той же транзакции PostgreSQL вместе с квитанцией разбора.
+Время решения измеряется от получения по общей цели `inbox.sla.DECISION_SLA_MS`.
+Операция ждёт Финансиста без создания поручения и без вызова модели. `FinanceSource.pending` восстанавливает прежнюю
+неразобранную операцию только в действующем личном контуре. Повтор не дублирует входящее и сохраняет прежнее решение.
+Финансовые таблицы не пишутся. Воркер
 `console/inbox/finance_worker.py` раз в минуту, только при `FINANCE_INBOX=on` (по умолчанию `off`; на показе неверное
 значение = `off`). Лента показывает строки `tx:<id>` (источник `finance`, плитка «Финансы») с действием «Транзакция»;
 текст читается из Финансов при показе (`finance_source.visible`): снят счёт из контура или ключ — строка пропадает.
 Строки идут в общую страницу вместе с сообщениями, курсор считается по всем. Откат: `FINANCE_INBOX=off` и
 `finance_intake.rollback()` (удаляет только `source_kind=transaction`). В журнал идёт только число операций.
 Функции репозитория: `inbox.repo.last_cursor` (наибольший числовой `source_ref`), `inbox.repo.forget_kind` (откат источника).
-Тесты: `tests/unit/test_inbox_finance.py`.
+Тесты: `tests/unit/test_inbox_finance.py` и параллельный приём в `tests/integration/test_finance_tables_pg.py`.
 Функции контура: `finance.scope.mono_docs` (документы `finance_mono` для подсчёта ссылок), `finance.scope.confirmed_refs`.
