@@ -20,6 +20,12 @@
 .ag-resource { margin:6px 0 0 20px; padding-left:9px; border-left:1px dashed var(--line) }
 .ag-resource button { width:100%; min-height:47px; padding-block:5px }
 .ag-resource .ag-route-icon { width:28px; height:28px }
+.ag-mode-control { display:grid; justify-items:start; gap:3px; padding:5px 0 }
+.ag-mode-control > .ag-mode-switch { display:flex; align-items:center; gap:7px; background:transparent; padding:4px 7px }
+.ag-mode-control .error:empty { display:none }
+.ag-switch-track { display:flex; align-items:center; width:24px; height:14px; padding:2px; border-radius:14px; background:var(--line) }
+.ag-switch-track::before { content:""; width:10px; height:10px; border-radius:50%; background:var(--bg) }
+.ag-mode-switch[aria-checked=true] .ag-switch-track { justify-content:end; background:var(--accent) }
 .ag-node[open] > .ag-node-head > svg:last-child { transform:rotate(90deg) }
 .ag-node-body { display:grid; gap:10px; padding:10px; border-top:1px solid var(--line) }
 .ag-people { display:grid; justify-items:start; gap:8px; min-width:0; border:1px solid var(--line); border-radius:14px; padding:10px }

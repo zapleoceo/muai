@@ -382,7 +382,7 @@ async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch
     async def state(_):
         return live
 
-    monkeypatch.setattr(agents_dispatcher, "_live_state", state)
+    monkeypatch.setattr(agents_dispatcher.live_dispatcher, "read_state", state)
     card = (await _get()).json()["dispatcher"]
     assert (card["name"], card["mode"], card["alive"]) == ("Server_Dispatcher", "live", True)
     assert card["host"] == "test-server / dispatcher" and card["room_status"] == "ready"
@@ -429,8 +429,55 @@ async def test_dispatcher_passport_reads_real_d1_pulse(sqlite_db, monkeypatch):
         }))
     found = (await _get()).json()["dispatcher"]
     assert found["alive"] is True and found["host"] == "d1 test" and found["room_status"] == "ready"
+    assert found["owner_control_available"] is False
+    async with client(console_app()) as api:
+        assert (await api.put(URL + "/dispatcher-mode", json={"mode": "paused"})).status_code == 409
     async with sqlite_db() as s:
         row = await s.get(ConsoleStudioItemRow, ("dispatcher_runtime", "live"))
         row.body = {**row.body, "checked_at": (now - timedelta(minutes=2)).isoformat()}
     expired = (await _get()).json()["dispatcher"]
     assert expired["alive"] is False and expired["room_status"] is None
+
+
+async def test_owner_pause_only_switches_d1_and_requires_a_fresh_pulse_on_resume(sqlite_db, monkeypatch):
+    from dashboard.console.studio_team import state as studio
+    from vera_shared.inbox import live_dispatcher
+
+    url = URL + "/dispatcher-mode"
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    monkeypatch.setenv("INBOX_LEGACY_TICK", "on")
+    now = utc_naive_now()
+    config = await studio.put("inbox", "config", {
+        "enabled": True, "fast_dispatch": True, "checked": now.isoformat(),
+    })
+    runtime = await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, {
+        "mode": "live", "status": "ok", "checked_at": now.isoformat(), "last_item_id": 7,
+        "control_version": live_dispatcher.CONTROL_VERSION,
+    })
+    assert await live_dispatcher.active()
+
+    async with client(console_app(), signed_in=False) as api:
+        assert (await api.put(url, json={"mode": "paused"})).status_code == 401
+    async with client(console_app()) as api:
+        cross_origin = await api.put(url, json={"mode": "paused"}, headers={"origin": "https://other.invalid"})
+        assert cross_origin.status_code == 403
+        assert (await api.put(url, json={"mode": "off"})).status_code == 422
+        assert (await api.put(url, json={"mode": "paused"})).json() == {"ok": True}
+        paused = (await api.get(URL)).json()["dispatcher"]
+        assert paused["requested_mode"] == "paused" and paused["mode"] == "legacy"
+        assert paused["owner_control_available"] is True
+        assert not await live_dispatcher.active()
+        assert await studio.find("inbox", "config") == config
+        assert await studio.find(live_dispatcher.KIND, live_dispatcher.KEY) == runtime
+        control = await live_dispatcher.read_control()
+        assert (await api.put(url, json={"mode": "paused"})).json() == {"ok": True}
+        assert await live_dispatcher.read_control() == control
+        assert (await api.put(url, json={"mode": "live"})).json() == {"ok": True}
+        assert not await live_dispatcher.active()
+        await studio.put(live_dispatcher.KIND, live_dispatcher.KEY,
+                         {**runtime, "checked_at": utc_naive_now().isoformat()})
+        assert await live_dispatcher.active()
+
+        monkeypatch.setenv("DISPATCHER_MODE", "off")
+        assert (await api.put(url, json={"mode": "paused"})).status_code == 409
+        assert (await api.get(URL)).json()["dispatcher"]["owner_control_available"] is False

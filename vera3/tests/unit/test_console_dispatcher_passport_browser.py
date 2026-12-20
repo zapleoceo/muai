@@ -21,6 +21,43 @@ BASE = {
 
 
 @pytest.mark.asyncio
+async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 830})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                               "url": served}])
+    state = {**BASE, "owner_control_available": True}
+    changes = []
+
+    async def agents(route):
+        await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
+                                 "counters": {"unassigned_cards": 0}, "accounts": []})
+
+    async def change(route):
+        assert route.request.method == "PUT"
+        desired = route.request.post_data_json["mode"]
+        changes.append(desired)
+        state.update(requested_mode=desired, mode="legacy" if desired == "paused" else "live")
+        await route.fulfill(json={"ok": True})
+
+    await context.route(re.compile(r"/console/api/agents$"), agents)
+    await context.route(re.compile(r"/console/api/agents/dispatcher-mode$"), change)
+    page = await context.new_page()
+    try:
+        await page.goto(f"{served}/console/#agents-live")
+        toggle = page.get_by_role("switch", name="Серверный режим")
+        await expect(toggle).to_be_checked()
+        await toggle.click()
+        await expect(toggle).not_to_be_checked()
+        await expect(page.locator(".ag-dispatcher summary").get_by_text("Прежний разбор", exact=True)).to_be_visible()
+        await expect(page.get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        assert changes == ["paused", "live"]
+    finally:
+        await context.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")

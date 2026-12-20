@@ -9,7 +9,8 @@ import { liveView } from "../view.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
-const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", shadow:"Теневой расчёт", off:"Выключен" };
+const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", shadow:"Теневой расчёт", off:"Выключен",
+  paused:"На паузе", fallback:"Резервный разбор" };
 const STATUS = {
   ready: "Готов", busy: "Занят", sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети",
   enrolling: "Ожидает пробы", expired: "Проба устарела", reconnect: "Нужна повторная регистрация",
@@ -146,7 +147,27 @@ function routeNode(label, detail, symbol, open) {
     h("span", { class: "ag-node-copy" }, h("strong", {}, label), h("small", {}, detail)), icon("next", 14));
 }
 
-function agentFlow(data, active, old, now, open) {
+function dispatcherSwitch(data, reload) {
+  if (!data.available || !data.owner_control_available) return null;
+  const enabled = data.requested_mode === "live";
+  const feedback = h("small", { class: "error", role: "status" });
+  const toggle = h("button", { type: "button", class: "ag-mode-switch", role: "switch", "aria-checked": String(enabled),
+    onclick: async () => {
+      toggle.disabled = true;
+      feedback.textContent = "";
+      try {
+        await api.setDispatcherMode(enabled ? "paused" : "live");
+        await reload();
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        toggle.disabled = false;
+      }
+    } }, h("span", { class: "ag-switch-track", "aria-hidden": "true" }), "Серверный режим");
+  return h("div", { class: "ag-mode-control", "data-key": "dispatcher-control" }, toggle, feedback);
+}
+
+function agentFlow(data, active, old, now, open, reload) {
   const cards = list => h("div", { class: "ag-people-grid" }, ...list.map(p => sessionCard(p, now, open)));
   const arrow = () => h("span", { class: "ag-flow-arrow", "aria-hidden": "true" });
   const route = data.dispatcherChain?.length ? data.dispatcher.queue_name : "Цепочка не подтверждена";
@@ -154,6 +175,7 @@ function agentFlow(data, active, old, now, open) {
   return h("section", { class: "ag-flow", "aria-label": "Маршрут входящих" },
     routeNode("Входящие", incoming, "links", () => open("inbox")), arrow(),
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
+      dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
         routeNode("Брокер", route, "broker", () => open("queues")))), arrow(),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
@@ -179,14 +201,14 @@ export function agentsView(root, { open, teamData }) {
     const room = await overview;
     return {...data, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null};
-  }, (data) => {
+  }, (data, reload) => {
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
-      agentFlow(data, active, old, now, open))];
+      agentFlow(data, active, old, now, open, reload))];
   });
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {
