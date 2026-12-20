@@ -69,13 +69,17 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     await seed_cards(sqlite_db)
     page, problems = await open_console(chromium, served, 1280)
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
-    await tile.get_by_text("1 из 3", exact=True).wait_for()
+    await tile.get_by_text("1 из 2", exact=True).wait_for()
     assert "Не работают" in await tile.inner_text()
+    assert "Не подключены: 1" in await tile.inner_text()
     await tile.click()
     listing = page.locator(".desk-down [data-key='vera/catalog']")
     await listing.wait_for()
     shown = await page.locator(".desk-down").inner_text()
     assert "недоступен (HTTP 503)" in shown and "выключен" in shown
+    inactive = page.get_by_role("list", name="Не подключены", exact=True)
+    assert await inactive.locator("[data-key='vera/telegram']").count() == 1
+    assert await inactive.locator("[data-key='vera/catalog']").count() == 0
     for banned in (SECRET, "hub.example", "https://"):
         assert banned not in shown and banned not in await page.content()
     await page.keyboard.press("Escape")
@@ -89,6 +93,25 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     assert await lane.locator("[data-key='[\"main\",\"T-waiting\"]']").count() == 0
     assert "ждут срока 1" in await lane.locator(".lane-note").inner_text()
     assert problems == []
+
+
+async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage(served, chromium, sqlite_db):
+    ready = await save_upstream(UpstreamSpec("vera", "memory", url="http://fixture"))
+    await set_health(ready, "ok")
+    await save_upstream(UpstreamSpec("vera", "calendar", url="http://fixture"))
+    await save_upstream(UpstreamSpec("personal", "telegram", enabled=False))
+    await save_upstream(UpstreamSpec("sniffer", "catalog", url="https://fixture.example/mcp", auth_kind="bearer"))
+    page, problems = await open_console(chromium, served, 375)
+    tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
+    await tile.get_by_text("1 из 2", exact=True).wait_for()
+    assert await tile.get_attribute("data-tone") != "warn"
+    detail = await tile.inner_text()
+    assert "Не подключены: 2" in detail and "Ждут проверки: 1" in detail and "Не работают" not in detail
+    await tile.click()
+    assert await page.get_by_role("list", name="Не подключены", exact=True).locator("li").count() == 2
+    assert await page.get_by_role("list", name="Ждут проверки", exact=True).locator("li").count() == 1
+    assert not await page.get_by_role("list", name="Не работают", exact=True).count()
+    assert not problems
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -128,3 +151,29 @@ async def test_stuck_lane_says_no_data_instead_of_the_old_rule(served, chromium,
     assert await lane.locator(".lane-head b").inner_text() == "—"
     assert await lane.locator(".ticket").count() == 0
     await context.close()
+
+
+async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium, sqlite_db):
+    uid = await save_upstream(UpstreamSpec("vera", "memory", title="Memory", url="http://fixture"))
+    await set_health(uid, "ok", tool_count=4)
+    page, problems = await open_console(chromium, served, 1280)
+    await page.add_init_script("""window.EventSource = class extends EventTarget {
+      constructor() { super(); window.liveHub = this; }
+      close() {}
+    }""")
+    await page.reload()
+    tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
+    await tile.get_by_text("1 из 1", exact=True).wait_for(state="attached")
+    await page.evaluate("location.hash = 'hub'")
+    window = browser.window(page, "vera")
+    await window.get_by_text("Инструментов 4", exact=False).wait_for()
+    search = window.get_by_role("searchbox")
+    await search.fill("Memory")
+    await set_health(uid, "down", "down: upstream HTTP 503")
+    await page.evaluate("""liveHub.dispatchEvent(new MessageEvent("change", {
+      data: JSON.stringify({topic: "hub", cursor: "second"}), lastEventId: "2"
+    }))""")
+    await tile.get_by_text("0 из 1", exact=True).wait_for(state="attached", timeout=2000)
+    await window.get_by_text("Не активен", exact=True).wait_for(timeout=2000)
+    assert await search.input_value() == "Memory" and await search.evaluate("e => document.activeElement === e")
+    assert not problems

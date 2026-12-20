@@ -1489,9 +1489,30 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
          "transport": "http", "enabled": True, "health": "unknown"},
         {"project": "Demo-Site", "title": "Endpoint Y", "slug": "demo-y", "transport": "http",
          "enabled": True, "health": "needs_secret", "health_at": "2026-12-17T08:00:00"},
+        {"project": "Demo-Site", "title": "Endpoint Off", "slug": "demo-off", "transport": "http",
+         "enabled": False, "health": "ok", "health_at": "2026-12-17T08:00:00"},
+        {"project": "stepan", "title": "Archived Step", "slug": "stepan", "transport": "http",
+         "enabled": True, "health": "ok", "health_at": "2026-12-17T08:00:00", "personal_hub": False},
     ])
     page, errors = await open_console(chromium, served, width)
     page.set_default_timeout(4000)
+    async def hub_setup(route):
+        await route.fulfill(json={"projects": [{"key": "Demo-Site", "title": "Demo-Site"}], "upstreams": [
+            {"id": 1, "project": "Demo-Site", "slug": "demo-off", "title": "Endpoint Off",
+             "personal_hub": True, "enabled": False, "auth_kind": "bearer", "state": "off"},
+        ]})
+
+    async def personal_hub_status(route):
+        await route.fulfill(json={"total": 3, "connected": 1, "ok": 0, "down": 0, "pending": 1,
+                                 "not_connected": 2, "categories": [{"connectors": [
+            {"id": "Demo-Site/demo", "title": "Endpoint X", "enabled": True, "state": "pending"},
+            {"id": "Demo-Site/demo-y", "title": "Endpoint Y", "enabled": True, "state": "no_secret"},
+            {"id": "Demo-Site/demo-off", "title": "Endpoint Off", "enabled": False, "state": "off"},
+        ]}]})
+
+    await page.route("**/console/api/vera/hub/admin", hub_setup)
+    await page.route("**/console/api/hub/status", personal_hub_status)
+    await page.reload()
     for app in ("broker", "vera"):
         content = window(page, app).locator(".content")
         for section in STUDIO_SECTIONS[app]:
@@ -1506,6 +1527,25 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
             if section == "hublog":
                 await content.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
+            if section == "hub":
+                await content.get_by_role("heading", name="Включённые", exact=True).wait_for()
+                await content.get_by_role("heading", name="Требуют настройки", exact=True).wait_for()
+                await content.get_by_role("heading", name="Выключенные", exact=True).wait_for()
+                assert not await content.get_by_text("Archived Step", exact=True).count()
+                await content.get_by_role("button", name="Добавить коннектор").click()
+                await page.get_by_text("Новый сервер", exact=True).wait_for()
+                await page.get_by_role("button", name="Отмена", exact=True).click()
+                await content.get_by_role("button", name="Добавить категорию").click()
+                await page.get_by_text("Новая категория", exact=True).wait_for()
+                await page.get_by_role("button", name="Отмена", exact=True).click()
+                assert await content.get_by_role("button", name="Проверить сейчас").count() == 1
+                row = content.locator(".record").filter(has_text="Endpoint Off")
+                await row.get_by_text("Не активен", exact=True).wait_for()
+                assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
+                await row.get_by_role("button", name="Подключить", exact=True).click()
+                await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
+                assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
+                await page.get_by_role("button", name="Отмена", exact=True).click()
             if section == "connected":
                 await content.get_by_text("Demo-Site", exact=True).wait_for()
                 await content.get_by_text("Нет проверки", exact=True).wait_for()

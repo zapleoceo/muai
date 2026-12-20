@@ -41,6 +41,14 @@ async def _check(up: Upstream, catalog: Catalog, write: HealthWriter) -> None:
     await write(up.id, "ok", "", len(tools), int((time.monotonic() - started) * 1000))
 
 
+async def check_one(registry: Registry, catalog: Catalog, uid: int) -> bool:
+    for up in await registry.upstreams(fresh=True):
+        if up.id == uid and not up.blocker():
+            await _check(up, catalog, set_health)
+            return True
+    return False
+
+
 async def check_all(registry: Registry, catalog: Catalog,
                     write: HealthWriter = set_health) -> None:
     ups = await registry.upstreams(fresh=True)
