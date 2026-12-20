@@ -1,4 +1,4 @@
-/** Правила Офиса (E7): режимы ограничителей и история изменений с откатом; журнал «сработал бы» — отдельным разделом. */
+/** Журнал правил Офиса: режимы, история с откатом и срабатывания. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -24,17 +24,13 @@ const ACTORS = { janitor: null, system: "система" };
 const who = (name) => (name === "system" ? "система" : agentName(name));
 const word = (mode) => MODES[mode] ?? mode;
 
-function lead(items, hits) {
+function lead(items) {
   const blocking = items.filter((g) => g.mode === "enforce").length;
   const title = blocking
     ? `${blocking} ${plural(blocking, "правило блокирует", "правила блокируют", "правил блокируют")} действия`
     : items.some((g) => g.mode === "observe") ? "Правила наблюдают и ничего не блокируют"
       : items.length ? "Все правила выключены" : "Нет настраиваемых правил";
-  const last = hits[0];
-  const line = last
-    ? h("p", {}, `Последний раз сработало бы ${when(last.at)}: ${items.find((g) => g.guard_key === last.guard_key)?.title ?? last.guard_key}.`)
-    : null;
-  return h("header", { class: "lead small" }, h("h1", {}, title), line);
+  return h("header", { class: "lead small" }, h("h1", {}, title));
 }
 
 /** Поле причины появляется, только когда режим выбран другой: пять форм сразу — шум. */
@@ -66,7 +62,7 @@ function guard(entry, reload) {
     slot);
 }
 
-function hit(entry, titles, open) {
+function hit(entry, guards, open) {
   const task = entry.task_id && entry.room
     ? h("button", { type: "button", class: "ghost", onclick: () => open("task", { room: entry.room, taskId: entry.task_id }) }, "задача")
     : null;
@@ -74,7 +70,7 @@ function hit(entry, titles, open) {
   const what = [actor, ACTIONS[entry.action] ?? entry.action].filter(Boolean).join(" · ");
   return h("li", { "data-hit": entry.guard_key },
     h("p", { title: `${entry.guard_key} · ${entry.actor} · ${entry.action}` },
-      h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${what}`),
+      h("b", {}, guards.get(entry.guard_key)?.title ?? entry.guard_key), ` · ${what}`),
     h("p", { class: "muted" }, entry.reason), h("p", { class: "faint" }, when(entry.at), task ? " · " : "", task));
 }
 
@@ -107,30 +103,22 @@ function waiting(data) {
     h("p", { class: "faint" }, ALWAYS))];
 }
 
-export function settingsView(root) {
+export function guardLogView(root, { open }) {
   return liveView(root, () => api.guards(), (data, reload) => {
     if (!data.available) return waiting(data);
     const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
     const locked = data.items.some((g) => !g.enforceable);
     return [h("div", { class: "page" },
-      lead(data.items, data.hits),
+      lead(data.items),
       h("section", {}, h("h2", {}, "Правила"),
         h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
         locked ? h("p", { class: "faint", style: "margin-top:10px" }, LOCKED) : null,
         h("p", { class: "faint", style: "margin-top:6px" }, ALWAYS)),
       h("section", {}, h("h2", {}, "История изменений"),
         !data.history.length ? h("p", { class: "muted" }, "Изменений пока нет") :
-          h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
-  });
-}
-
-/** Журнал правил: последние срабатывания «сработал бы» со ссылкой на задачу. */
-export function guardLogView(root, { open }) {
-  return liveView(root, () => api.guards(), (data) => {
-    if (!data.available) return waiting(data);
-    const titles = new Map(data.items.map((g) => [g.guard_key, g.title]));
-    const title = data.hits.length ? "Сработал бы" : "Пока ни одно правило не сработало бы";
-    return [h("div", { class: "page" }, h("header", { class: "lead small" }, h("h1", {}, title)),
-      data.hits.length ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open))) : null)];
+          h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))),
+      h("section", {}, h("h2", {}, "Срабатывания"),
+        data.hits.length ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, byKey, open))) :
+          h("p", { class: "muted" }, "Пока ни одно правило не сработало бы")))];
   });
 }

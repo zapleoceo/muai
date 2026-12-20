@@ -54,6 +54,7 @@ async def test_project_counts_and_rows_use_full_window_before_limits(sqlite_db, 
         project = (await c.get(url, params={"tab": "done", "project": "A & B"})).json()
         work = (await c.get(url, params={"tab": "done", "project": "A & B", "area": "work"})).json()
         none = (await c.get(url + "&project=")).json()
+        board = (await c.get("/console/api/queue/board")).json()
     assert len(data["items"]) == 100
     assert data["done_projects"]["all"] == {"Other": 501, "A & B": 2, "": 1}
     assert data["done_projects"]["work"] == {"A & B": 1}
@@ -62,6 +63,31 @@ async def test_project_counts_and_rows_use_full_window_before_limits(sqlite_db, 
     assert work["done_day"] == {"all": 1, "work": 1, "personal": 0}
     assert [i["task_id"] for i in work["items"]] == ["STEP-1"]
     assert [i["task_id"] for i in none["items"]] == ["none"]
+    assert board["items"] == []
+    assert board["completed_count"] == 505
+    assert board["done_projects"] == data["done_projects"]
+
+
+@pytest.mark.asyncio
+async def test_completed_pages_keep_all_tied_rows_without_cancelled(sqlite_db):
+    async with sqlite_db() as db:
+        db.add_all(RoomTaskRow(room="main", task_id=f"done-{n:02}", created_by="dot",
+                               status="done", updated_at=NOW) for n in range(51))
+        db.add(RoomTaskRow(room="main", task_id="cancelled", created_by="dot", status="cancelled", updated_at=NOW))
+
+    seen = []
+    before = None
+    async with client(console_app()) as c:
+        for size in (25, 25, 1):
+            params = {"before": before} if before is not None else {}
+            page = (await c.get("/console/api/queue/completed", params=params)).json()
+            assert len(page["items"]) == size
+            seen.extend(item["task_id"] for item in page["items"])
+            before = page["next"]
+        malformed = await c.get("/console/api/queue/completed", params={"before": "not/a/page"})
+    assert before is None
+    assert malformed.status_code == 422
+    assert seen == [f"done-{n:02}" for n in range(51)]
 
 
 @pytest.mark.asyncio

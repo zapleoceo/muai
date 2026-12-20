@@ -1,6 +1,9 @@
 """Очередь и карточка: сериализация того, что уже считают сервисы `/tasks`."""
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -8,7 +11,15 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
-from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
+from vera_shared.room.attention import (
+    CANCELLED,
+    DONE,
+    LEASE_EXPIRED,
+    NEEDS_OWNER,
+    STALE_PROGRESS,
+    UNASSIGNED,
+    WAITING,
+)
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
@@ -16,6 +27,7 @@ from dashboard.console import live_repo, pm_handoff
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
+    CompletedQueue,
     EventView,
     Holder,
     JanitorNote,
@@ -28,12 +40,15 @@ from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
     TaskItem,
+    load_board,
+    load_completed_page,
     load_detail,
     load_recent_done,
     load_tabs,
 )
 
 DONE_LIMIT = 100
+COMPLETED_PAGE_SIZE = 25
 # «закрыто за сутки» на сводке: то же окно, что у клиента (state done, state_since за 24 ч)
 DONE_DAY = timedelta(hours=24)
 
@@ -52,11 +67,15 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
                     account=row.holder_account, lease_until=row.lease_until) if live else None
+    # У задачи без аренды тоже может быть действующий срок ожидания.
+    until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
+        UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=item.attention.state,
         state_label=item.attention.label_ru, state_since=item.attention.since,
+        waiting_until=until, wait_elapsed=until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
         asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
@@ -106,6 +125,54 @@ async def queue_view(tab: str, now: datetime | None = None,
 def is_closed_24h(item: TaskItem, now: datetime) -> bool:
     at = item.attention.since
     return item.attention.state == DONE and at is not None and now - DONE_DAY <= at <= now
+
+
+async def board_view(now: datetime | None = None) -> QueueView:
+    now = now or utc_naive_now()
+    async with get_session() as s:
+        cursor = await live_repo.last_event_id(s)
+    tabs, total = await load_board(now)
+    rules = load_rules()
+    items = tabs["me"] + tabs["work"]
+    notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
+    projects = done_projects(tabs["done"], now, rules)
+    return QueueView(
+        generated_at=now, tab="active", cursor=cursor,
+        counts={"me": len(tabs["me"]), "work": len(tabs["work"]), "done": total},
+        done_day=done_day(projects), done_projects=projects, completed_count=total,
+        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id))) for i in items],
+    )
+
+
+def _parse_before(before: str) -> tuple[datetime, str, str]:
+    try:
+        parts = json.loads(base64.b64decode(before, altchars=b"-_", validate=True))
+        if not isinstance(parts, list) or len(parts) != 3:
+            raise ValueError
+        if not all(isinstance(value, str) and value for value in parts):
+            raise ValueError
+        at, room, task_id = parts
+        stamp = datetime.fromisoformat(at)
+        if stamp.tzinfo is not None or len(room) > 128 or len(task_id) > 128:
+            raise ValueError
+        return stamp, room, task_id
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise ValueError("Некорректная страница завершённых задач") from exc
+
+
+async def completed_view(before: str | None, now: datetime | None = None) -> CompletedQueue:
+    now = now or utc_naive_now()
+    items, tail = await load_completed_page(now, _parse_before(before) if before else None, COMPLETED_PAGE_SIZE)
+    rules = load_rules()
+    notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
+    following = None
+    if tail is not None:
+        value = json.dumps([tail.updated_at.isoformat(), tail.room, tail.task_id], ensure_ascii=False)
+        following = base64.urlsafe_b64encode(value.encode()).decode()
+    return CompletedQueue(
+        items=[queue_item(item, now, rules, notes.get((item.row.room, item.row.task_id))) for item in items],
+        next=following,
+    )
 
 
 def done_day(projects: dict[str, dict[str, int]]) -> dict[str, int]:

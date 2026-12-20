@@ -190,29 +190,26 @@ export const store = {
   },
 };
 
-/* --- Ресурс `tasks`: очередь Офиса (активные и закрытые), дельта по журналу карточек. --- */
-const taskKey = (item) => JSON.stringify([item.room, item.task_id]);
+/* --- Ресурс `tasks`: открытые карточки и счётчики завершённых, дельта по журналу. --- */
+export const taskKey = (item) => JSON.stringify([item.room, item.task_id]);
+
+const queueMeta = (data) => ({
+  doneDay: data.done_day, doneProjects: data.done_projects, completedCount: data.completed_count,
+});
 
 store.define("tasks", {
   topics: ["tasks"],
   cursorTopic: "tasks",
   keyOf: taskKey,
   async load() {
-    const [active, done] = await Promise.all([api.queue("active"), api.queue("done")]);
-    // Между чтениями карточка может сменить колонку. Берём более свежую версию.
-    const records = new Map();
-    for (const batch of [active, done].sort((a, b) => Date.parse(a.generated_at) - Date.parse(b.generated_at))) {
-      for (const item of batch.items) records.set(taskKey(item), item);
-    }
-    const cursors = [active.cursor, done.cursor].filter((c) => c != null);
-    return { items: [...records.values()], cursor: cursors.length ? Math.min(...cursors) : null,
-      meta: { doneDay: done.done_day, doneProjects: done.done_projects } };
+    const data = await api.boardQueue();
+    return { items: data.items, cursor: data.cursor, meta: queueMeta(data) };
   },
   async changes(cursor) {
-    const data = await api.queueChanges(cursor);
+    const data = await api.queueChanges(cursor, true);
     if (data.full) return { full: true };
     return { items: data.items, removed: data.removed.map(([room, id]) => JSON.stringify([room, id])),
-      cursor: data.cursor, meta: { doneDay: data.done_day, doneProjects: data.done_projects } };
+      cursor: data.cursor, meta: queueMeta(data) };
   },
 });
 
