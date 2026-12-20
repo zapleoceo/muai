@@ -47,8 +47,10 @@ async def suggest(kind: str, key: str, payload: dict[str, Any], *, tx_id: int | 
     return bool(result.rowcount)
 
 
-async def reject(suggestion_id: int, by: str = "owner") -> bool:
+async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
     """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова."""
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
     async with get_session() as s:
         result = await s.execute(update(suggestions_table).where(
             suggestions_table.c.id == suggestion_id, suggestions_table.c.status == "open").values(

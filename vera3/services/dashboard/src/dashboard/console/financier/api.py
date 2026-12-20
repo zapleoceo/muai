@@ -25,6 +25,9 @@ async def get_suggestions() -> dict:
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
 async def reject_suggestion(suggestion_id: int = Path(ge=1)) -> dict:
-    if not await suggestions.reject(suggestion_id):
+    result = await suggestions.reject(suggestion_id)
+    if isinstance(result, Unavailable):
+        raise HTTPException(503, "Отклонение предложений будет доступно после обновления хранилища")
+    if not result:
         raise HTTPException(404, "нет открытого предложения")
     return {"ok": True}

@@ -1,8 +1,11 @@
 """F8: предложения владельцу — повтор и отказ не создают их снова; операция, платёж и чек заняты не дважды."""
 import pytest
-from dashboard.console.financier import suggestions
+from dashboard.console import actions
+from dashboard.console.financier import api, suggestions
 from dashboard.console.financier.deps import Unavailable
+from fastapi import FastAPI
 from financier_support import create_tables
+from httpx import ASGITransport, AsyncClient
 
 pytestmark = pytest.mark.asyncio
 
@@ -10,11 +13,28 @@ pytestmark = pytest.mark.asyncio
 async def test_without_journal_nothing_is_written(sqlite_db):
     assert isinstance(await suggestions.suggest("question", "1", {}), Unavailable)
     assert isinstance(await suggestions.open_list(), Unavailable)
+    assert isinstance(await suggestions.reject(1), Unavailable)
     assert await suggestions.count() == 0
     assert await suggestions.seen("tx:1") is None
     await suggestions.remember("tx:1", "p", "done")  # без 108 — тихо ничего
     with pytest.raises(ValueError):
         await suggestions.suggest("mark_paid", "1", {})
+
+
+async def test_reject_endpoint_before_and_after_journal_is_available(sqlite_db):
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[actions.require_same_origin] = lambda: None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        endpoint = "/financier/suggestions/1/reject"
+        missing = await client.post(endpoint)
+        assert missing.status_code == 503
+        assert "после обновления хранилища" in missing.json()["detail"]
+        await create_tables()
+        assert (await client.post(endpoint)).status_code == 404
+        assert await suggestions.suggest("question", "1", {})
+        assert (await client.post(endpoint)).status_code == 200
+        assert (await client.post(endpoint)).status_code == 404
 
 
 async def test_guards_and_owner_rejection(sqlite_db):

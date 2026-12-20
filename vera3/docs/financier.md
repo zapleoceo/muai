@@ -118,6 +118,7 @@
   ошибки (`FinancierError`) и `card.dependencies`. Экран «Агенты» (A3, #306) подключает её второй карточкой.
 - `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения.
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
+  До миграции 108 возвращает HTTP 503 с объяснением, что хранилище ещё не обновлено.
 
 Тесты: `tests/unit/test_financier_matching.py`, `test_financier_deps.py`, `test_financier_suggestions.py`,
 `test_financier_tools.py`, `test_financier_passes.py`, `test_financier_card.py`,
