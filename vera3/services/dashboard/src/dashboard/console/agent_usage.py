@@ -15,6 +15,7 @@ from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.repo import event_task_links
+from vera_shared.llm.usage_receipts import billing_evidence
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.intervals import WORK, build_segments
 from vera_shared.timeutil import utc_naive_now
@@ -22,8 +23,8 @@ from vera_shared.timeutil import utc_naive_now
 _AGENTS = {
     "server-dispatcher": "D1",
     "inbox-dispatch": "Диспетчер Пульта",
-    "triage": "Сортировка",
-    "embed": "Индексация",
+    "triage": "Разбор событий Веры",
+    "embed": "Поисковый индекс Веры",
     "search": "Поиск",
     "agent_loop": "Поиск",
     "media_vision": "Медиа",
@@ -42,10 +43,11 @@ def _label(value: str | None) -> str:
     return "" if re.search(r"[0-9a-fA-F]{24}|\d{12}", value) else value
 
 
-def _bucket(key: tuple[str, ...]) -> Row:
+def _bucket(key: tuple[str, ...], billing: str = "unknown") -> Row:
     day, agent, task, operation, model = key
     return {
         "day": day,
+        "billing": billing,
         "agent": agent,
         "task": task,
         "operation": operation,
@@ -76,26 +78,27 @@ class _Report:
         self.rows: dict[tuple[str, ...], Row] = {}
         self.seen: set[tuple[str, str, str, str, int]] = set()
 
-    def row(self, at: datetime, agent: str, task: str, operation: str, model: str = "") -> Row:
+    def row(self, at: datetime, agent: str, task: str, operation: str, model: str = "",
+            billing: str = "unknown") -> Row:
         key = ((at + self.offset).date().isoformat(), agent, task, operation, model)
-        if key not in self.rows:
-            self.rows[key] = _bucket(key)
-        return self.rows[key]
+        group = (*key, billing)
+        if group not in self.rows:
+            self.rows[group] = _bucket(key, billing)
+        return self.rows[group]
 
     def call(self, c: Any) -> None:
-        at, linked, workflow, capability, event_id, tokens_in, tokens_out, cost, latency, success, meter = c
+        at, linked, workflow, capability, event_id, tokens_in, tokens_out, provider, latency, success, meter = c
         meta = meter or {}
         op = self.label(workflow) or "unknown"
         agent = self.label(meta.get("agent")) or _AGENTS.get(op, "Без агента")
         task = self.label(meta.get("task") or linked)
-        row = self.row(at, agent, task, op, self.label(meta.get("served")))
+        billing, billed = billing_evidence(meta, provider)
+        row = self.row(at, agent, task, op, self.label(meta.get("served")), billing)
         row["calls"] += 1
         row["failed"] += int(not success)
-        # Legacy zero was also written for null cost. Never promote that to a confirmed price.
-        priced = meta.get("priced", cost > 0)
-        if priced:
+        if billed is not None:
             row["priced"] += 1
-            row["usd"] += cost
+            row["usd"] += billed
         if meta.get("timed", bool(latency)):
             row["latency_ms"] += latency or 0
             row["timed"] += 1
@@ -112,9 +115,9 @@ class _Report:
             if key in self.seen:
                 row["repeats"] += 1
                 row["repeat_tokens"] += tokens_in + tokens_out
-                if priced:
+                if billed is not None:
                     row["repeat_priced"] += 1
-                    row["repeat_usd"] += cost
+                    row["repeat_usd"] += billed
             self.seen.add(key)
 
     def work(self, task_id: str, events: list[Any], start: datetime, now: datetime,
@@ -182,7 +185,7 @@ async def agent_usage(days: int, offset_minutes: int) -> Row:
                 Call.event_id,
                 Call.tokens_in,
                 Call.tokens_out,
-                Call.cost_usd,
+                Call.provider,
                 Call.latency_ms,
                 Call.success,
                 Call.meter,

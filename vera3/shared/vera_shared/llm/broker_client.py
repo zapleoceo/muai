@@ -344,7 +344,8 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
     global _embed_model
     _embed_model = str(data.get("model") or "")
     meter = usage_meter({"tokens_in": data.get("tokens_in"), "tokens_out": 0,
-                         "cost_usd": data.get("cost_usd"), "latency_ms": data.get("latency_ms"),
+                         "key_tier": data.get("key_tier"), "billing_type": data.get("billing_type"),
+                         "billed_usd": data.get("billed_usd"), "latency_ms": data.get("latency_ms"),
                          "model_served": data.get("model_served")})
     await _log_usage({**meta, "meter": meter}, "embed", None, "embedding")
     return data.get("embeddings", [])

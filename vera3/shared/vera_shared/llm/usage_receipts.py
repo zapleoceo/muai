@@ -26,8 +26,26 @@ def _name(value: Any, size: int) -> str | None:
     return None
 
 
+def billing_evidence(data: dict[str, Any], provider: str | None = None) -> tuple[str, float | None]:
+    """Only the serving tier and a separately attested debit count. Never infer a tier from cost_usd."""
+    amount = data.get("billed_usd")
+    if type(amount) not in (int, float) or not 0 <= amount < 1e12:
+        amount = None
+    tier = data.get("key_tier")
+    mode = data.get("billing_type")
+    subscription = (provider or data.get("provider")) in ("codex-sub", "claude-sub") or mode == "subscription"
+    free = tier in ("free", "trial") or mode == "free"
+    paid = tier == "paid" or mode == "paid" or (amount is not None and amount > 0)
+    if sum((subscription, free, paid)) != 1:
+        return "unknown", None
+    if paid:
+        return "paid", amount
+    return ("subscription" if subscription else "free"), None
+
+
 def usage_fields(data: dict[str, Any]) -> dict[str, Any]:
     """Whitelist once, before a D1 decision can leave the queue adapter."""
+    billing, billed = billing_evidence(data)
     cost = data.get("cost_usd")
     latency = _counter(data.get("latency_ms"))
     # Subscription jobs can omit provider latency. The broker measures execution
@@ -35,6 +53,8 @@ def usage_fields(data: dict[str, Any]) -> dict[str, Any]:
     if latency is None:
         latency = _counter(data.get("run_ms"))
     return {
+        "billing_type": billing,
+        "billed_usd": billed,
         "tokens_in": _counter(data.get("tokens_in")),
         "tokens_out": _counter(data.get("tokens_out")),
         "cache_read_tokens": _counter(data.get("cache_read_tokens")),
@@ -54,7 +74,9 @@ def usage_meter(
         "item": item,
         "served": values["model_served"],
         "cache": values["cache_read_tokens"],
-        "priced": values["cost_usd"] is not None,
+        "billing_type": values["billing_type"],
+        "billed_usd": values["billed_usd"],
+        "priced": values["billed_usd"] is not None,
         "timed": values["latency_ms"] is not None,
         "counted": values["tokens_in"] is not None and values["tokens_out"] is not None,
     }
