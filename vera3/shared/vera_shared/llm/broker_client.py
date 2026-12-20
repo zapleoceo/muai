@@ -234,6 +234,7 @@ async def chat_async_via_broker(
     require_queue: bool = False,
     idempotency_key: str | None = None,
     expected_prompt_version: str | None = None,
+    no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -256,6 +257,8 @@ async def chat_async_via_broker(
         raise ValueError("A required broker queue needs its name and cannot pin a model")
     payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
                             response_format)
+    if no_shell:
+        payload["no_shell"] = True
     if interactive:
         payload["priority"] = "interactive"
     if free_only:

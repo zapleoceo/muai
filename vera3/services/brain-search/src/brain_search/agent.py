@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.timeutil import utc_naive_now
@@ -112,12 +113,17 @@ async def run_agent(
     self_context: str,
     history_block: str,
     max_steps: int = 6,
+    allow_connectors: bool = True,
 ) -> AgentTrace:
-    tools = await collect_tools()
+    evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
+    # A connector observation may only lead to an answer, never to another tool or memory write.
+    if evidence.text:
+        max_steps = 1
+    tools = [] if evidence.text else await collect_tools()
     tools_block = _render_tools(tools)
     tools_by_name = {t.name: t for t in tools}
 
-    trace = AgentTrace()
+    trace = AgentTrace(cost_usd=evidence.cost)
     transcript: list[dict[str, str]] = []
 
     base_prompt = (
@@ -127,8 +133,10 @@ async def run_agent(
         f"{history_block}"
         f"### Доступные инструменты:\n{tools_block}\n\n"
         f"### Начальный контекст из БД событий (top-K FTS):\n{initial_context}\n\n"
+        f"{evidence.context()}"
         f"### Вопрос Димы:\n{user_query}\n\n"
-        f"Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
+        + ("Используй только action='answer'. " if evidence.text else "")
+        + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
     )
 
     for step in range(1, max_steps + 1):
@@ -149,7 +157,7 @@ async def run_agent(
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
-                workflow="agent_loop", agent="agent-loop",
+                workflow="agent_loop", agent="agent-loop", no_shell=bool(evidence.text),
             ), timeout=AGENT_STEP_TIMEOUT_S)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)
@@ -184,9 +192,14 @@ async def run_agent(
 
         action = parsed.get("action")
         if action == "answer":
-            trace.answer = parsed.get("text", "").strip() or "(пусто)"
+            text = parsed.get("text")
+            trace.answer = (text.strip() if isinstance(text, str) else "") or "(пусто)"
             trace.final_step = step
             trace.steps.append({"step": step, **parsed})
+            return trace
+
+        if evidence.text:
+            trace.answer = "Не удалось получить ответ по данным коннектора."
             return trace
 
         if action == "tool":

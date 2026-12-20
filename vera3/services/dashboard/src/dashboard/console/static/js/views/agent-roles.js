@@ -19,32 +19,48 @@ export function staffRegistry(redraw) {
     }).catch(() => { issue = "Реестр должностей недоступен"; }).finally(() => { loading = null; });
     return loading;
   }
-  function assignment(preselect) {
-    const allowed = items.filter(r=>["translator","investigator","secretary"].includes(r.id));
-    const who = h("select", {}, h("option", {value:"auto"}, "Выбрать автоматически"),
+  function assignment(preselect, reading=false, draft="") {
+    const allowed = reading ? items : items.filter(r=>["translator","investigator","secretary"].includes(r.id));
+    const who = h("select", {}, reading ? null : h("option", {value:"auto"}, "Выбрать автоматически"),
       ...allowed.map(role=>h("option", {value:role.id},role.name)));
     if (allowed.some(r=>r.id===preselect)) who.value = preselect;
-    const task = h("textarea", {rows:5, maxLength:4000, required:true, placeholder:"Что нужно сделать?"});
+    const task = h("textarea", {rows:reading ? 3 : 5, maxLength:4000, required:true, placeholder:"Что нужно сделать?"});
+    task.value = draft;
+    const scope = h("select", {"aria-label":"Доступ"});
+    function scopes() {
+      const tools = items.find(r=>r.id===who.value)?.tools || [];
+      scope.replaceChildren(h("option", {value:""}, "Только должность"),
+        ...tools.map(t=>h("option",{value:t.id}, "С инструментом «" + t.name + "»")));
+    }
+    scopes();
     const result = h("div", {role:"status",class:"stack role-result"});
-    const send = button("Поручить", async () => {
+    const send = button(reading ? "Прочитать" : "Поручить", async () => {
       if (send.disabled || !task.value.trim()) return;
-      send.disabled = task.disabled = who.disabled = true;
+      send.disabled = task.disabled = scope.disabled = who.disabled = true;
       result.textContent = "Выполняется…";
       try {
-        const answer = await http.assignAgent({role:who.value,task:task.value.trim()});
+        const answer = await http.assignAgent({role:who.value,task:task.value.trim(),
+          ...(reading ? {read_only:true,...(scope.value ? {tool:scope.value} : {})} : {})});
         const role = items.find(r=>r.id===answer.role);
         const tool = role?.tools.find(t=>t.id===answer.tool);
-        result.replaceChildren(h("strong",{},[role?.name || answer.role,tool?.name || answer.tool].filter(Boolean).join(" · ")),
+        const title = [role?.name || answer.role,tool?.name || answer.tool].filter(Boolean);
+        result.replaceChildren(h("strong",{},[...new Set(title)].join(" · ")),
           sub(answer.reason || "Причина выбора не записана"),h("p",{},answer.result || "Ответ без текста"));
+        if (reading && result.isConnected) result.scrollIntoView({block:"nearest"});
       } catch (err) {
         result.textContent = err.name==="TimeoutError" ? "Время ожидания истекло. Проверьте активность перед повтором." : err.message;
         send.disabled = false;
-      } finally { task.disabled = who.disabled = false; }
+      } finally { task.disabled = scope.disabled = who.disabled = false; }
     }, "primary");
-    send.disabled = true;
+    send.disabled = !task.value.trim();
     task.oninput = () => { send.disabled = !task.value.trim(); };
-    who.onchange = task.oninput;
-    modal("Поручить задачу",h("div",{class:"stack"},label("Сотрудник",who),label("Задача",task),send,result));
+    who.onchange = () => { scopes(); task.oninput(); };
+    scope.onchange = task.oninput;
+    modal(reading ? "Чтение из источника" : "Поручить задачу",h("div",{class:"stack"},label("Сотрудник",who),
+      reading ? label("Доступ",scope) : null,
+      label(reading ? "Вопрос" : "Задача",task),send,result,
+      reading ? sub("Только данные назначенного источника. Рабочие действия не запускаются.") :
+        button("Прочитать из источника",()=>assignment(who.value==="auto" ? preselect : who.value,true,task.value),"plain")));
   }
   function confirmScope(role, tool, text, submit) {
     const breaks = [...text.matchAll(/\n\n/g)].map(m=>m.index)
