@@ -62,14 +62,17 @@ export function dispatcherCard(d, now, chain = null) {
   if (!d.available) return h("div", { class: "ag-dispatcher ag-node", "data-key": "dispatcher" }, summary);
   const activity = d.pulse_source === "inbox_attempts" ? "последняя попытка" : "последняя проверка";
   const miss = Object.entries(d.misses).map(([k, n]) => `${k}: ${n}`).join(", ");
-  const time = d.model_at ? ` · ${when(d.model_at)}` : "";
+  const model = d.model_served || d.model;
+  const modelAt = d.model_served ? d.last_result_at : d.model_at;
+  const time = modelAt ? ` · ${when(modelAt)}` : "";
   const evidence = facts([
     ["Настроенный режим", MODE[d.requested_mode] || "Не подтверждён"],
     ["Рабочий режим", MODE[d.mode] || "Не определён"],
     ["Где запущен", d.host || "Не подтверждено"],
     ["Пульс", d.pulse_at ? `${activity} ${ago(d.pulse_at, now)}` : "Нет отметки"],
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
-    ["Модель выбранной ступени", d.model ? d.model + time : "Для последнего решения модель не подтверждена"],
+    [d.model_served ? "Модель ответа" : "Модель выбранной ступени",
+      model ? model + time : "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
     ["Очередь", d.queue_name ? `${d.queue_name} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))

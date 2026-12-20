@@ -191,12 +191,16 @@ async def test_known_project_loads_one_profile_and_one_model_pass():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("review_project", "expected"), [("veranda", "no_action"), ("sim", "needs_owner")])
-async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work(review_project, expected):
-    initial = ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "Veranda"}))
-    reviewed = ok_result(json.dumps({"reaction": "no_action", "project": review_project}))
-    initial.usage.update(job_id=501, tokens_in=20)
-    reviewed.usage.update(job_id=502, tokens_in=30)
+@pytest.mark.parametrize(("review_project", "expected", "served_model"), [
+    ("veranda", "no_action", "reported-by-review"),
+    ("veranda", "no_action", None),
+    ("sim", "needs_owner", "reported-by-review"),
+])
+async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work(review_project, expected, served_model):
+    initial = replace(ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "Veranda"})),
+                      served_model="reported-by-first-pass", usage={"job_id": 501, "tokens_in": 20})
+    reviewed = replace(ok_result(json.dumps({"reaction": "no_action", "project": review_project})),
+                       served_model=served_model, usage={"job_id": 502, "tokens_in": 30})
     queue = FakeQueue(initial)
     original = queue.ask
 
@@ -217,6 +221,7 @@ async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_wor
 
     assert (result.reaction, result.project) == (expected, "veranda")
     assert not result.project_confirmed
+    assert result.served_model == served_model
     assert profiles == ["veranda"]
     assert [call[2] for call in queue.calls] == ["d1-7", "d1-7-project-veranda"]
     assert [entry["job_id"] for entry in result.usage] == [501, 502]
@@ -347,6 +352,25 @@ async def test_broker_key_on_submit_and_poll():
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
     assert [(r.method, r.headers["X-Project-Key"]) for r in seen] == [
         ("POST", "broker-key"), ("GET", "broker-key")]
+
+
+@pytest.mark.parametrize("served_model", [None, "gpt-6.1-terra-2026-12-01"])
+@pytest.mark.asyncio
+async def test_job_selection_survives_missing_route_without_inventing_a_step(served_model):
+    responses = [
+        httpx.Response(202, json={"job_id": 9, "status": "pending"}),
+        httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "provider": "codex-sub",
+                                  "model": "codex-sub/gpt-6.1-terra", "model_served": served_model}),
+    ]
+    async with _keyed(responses, []) as http:
+        result = await QueueClient(http, "http://broker").ask([], 5.0, "live-7")
+    decision = await decide(item(), ports(FakeQueue(result), Clock(T0)), idem_prefix="live")
+    assert decision.decided_by == "queue:agent.office@?/?"
+    assert decision.served_model == served_model
+    assert len(decision.attempts) == 1
+    assert decision.attempts[0]["model"] == "codex-sub/gpt-6.1-terra"
+    assert decision.attempts[0]["provider"] == "codex-sub"
+    assert decision.attempts[0]["step"] is None
 
 
 @pytest.mark.asyncio
