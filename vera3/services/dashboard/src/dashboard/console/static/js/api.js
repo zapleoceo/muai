@@ -43,6 +43,7 @@ export const api = {
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
+  inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: async (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
@@ -60,8 +61,8 @@ export const api = {
   },
   queueChanges: (since) => request(`api/queue/changes?since=${enc(since)}`),
   prefs: () => request("api/prefs"),
-  setPref: (key, value) => request(`api/prefs/${enc(key)}`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) }),
+  setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   closeQuestion: (room, id, qid, reason, version) =>
