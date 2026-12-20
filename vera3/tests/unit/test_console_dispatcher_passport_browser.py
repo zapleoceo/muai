@@ -49,7 +49,8 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
         await toggle.click()
         await expect(toggle).not_to_be_checked()
         await expect(page.locator(".ag-dispatcher summary").get_by_text("Прежний разбор", exact=True)).to_be_visible()
-        await expect(page.get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
+        resource = page.get_by_role("group", name="Ресурс диспетчера")
+        await expect(resource.get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
         await toggle.click()
         await expect(toggle).to_be_checked()
         assert changes == ["paused", "live"]
