@@ -16,10 +16,12 @@ from dashboard.console.actions import require_same_origin
 
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
 _NAME = Path(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
-_UNAVAILABLE = "Очереди пока недоступны. Попробуйте позже."
-_ERRORS = {403: "У пульта нет права менять очереди. Включите область queues:write в Брокере.",
-           404: "Очередь или версия не найдены. Обновите список.",
-           409: "Так сделать нельзя: системные очереди закрыты для изменения, версии, на которую можно откатить, нет, или очередь не включена."}
+_UNAVAILABLE = "Цепочки пока недоступны. Попробуйте позже."
+_READ_PENDING = "Просмотр и проверка цепочек ещё не подключены."
+_EDIT_PENDING = "Редактирование цепочек включится после выпуска."
+_ERRORS = {404: "Цепочка или версия не найдены. Обновите список.",
+           409: ("Действие недоступно: цепочка системная или выключена, "
+                 "либо отсутствует версия для отката.")}
 
 
 class _Step(BaseModel):
@@ -55,7 +57,8 @@ class _Rollback(BaseModel):
     op: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
-async def _call(method: str, path: str, json: Any = None, params: dict | None = None) -> Any:
+async def _call(method: str, path: str, json: Any = None, params: dict | None = None,
+                *, write: bool = False) -> Any:
     try:
         async with broker_management._client() as client:
             reply = await client.request(method, "/management" + path, json=json, params=params,
@@ -64,8 +67,10 @@ async def _call(method: str, path: str, json: Any = None, params: dict | None = 
         raise HTTPException(503, _UNAVAILABLE) from None
     if reply.status_code == 422:
         found = _problems(reply)
-        raise HTTPException(422, "Очередь не прошла проверку: " + "; ".join(found) if found
-                            else "Проверьте поля очереди.")
+        raise HTTPException(422, "Цепочка не прошла проверку: " + "; ".join(found) if found
+                            else "Проверьте поля цепочки.")
+    if reply.status_code == 403:
+        raise HTTPException(403, _EDIT_PENDING if write else _READ_PENDING)
     if reply.status_code in _ERRORS:
         raise HTTPException(reply.status_code, _ERRORS[reply.status_code])
     if reply.status_code != 200:
@@ -96,7 +101,7 @@ async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(g
 
 @router.post("/queues/{name}/versions", dependencies=[Depends(require_same_origin)])
 async def queue_draft(name: Annotated[str, _NAME], body: _Draft) -> Any:
-    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump())
+    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump(), write=True)
 
 
 @router.post("/queues/{name}/versions/{version}/check", dependencies=[Depends(require_same_origin)])
@@ -108,9 +113,9 @@ async def queue_check(name: Annotated[str, _NAME], version: Annotated[int, Path(
 async def queue_activate(name: Annotated[str, _NAME], version: Annotated[int, Path(gt=0, le=2**31 - 1)],
                          body: _Activate | None = None) -> Any:
     return await _call("POST", f"/queues/{name}/versions/{version}/activate",
-                       json=body.model_dump() if body else None)
+                       json=body.model_dump() if body else None, write=True)
 
 
 @router.post("/queues/{name}/rollback", dependencies=[Depends(require_same_origin)])
 async def queue_rollback(name: Annotated[str, _NAME], body: _Rollback) -> Any:
-    return await _call("POST", f"/queues/{name}/rollback", json=body.model_dump(exclude_none=True))
+    return await _call("POST", f"/queues/{name}/rollback", json=body.model_dump(exclude_none=True), write=True)
