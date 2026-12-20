@@ -8,6 +8,7 @@
 .bq-list, .bq-detail { overflow: auto; min-width: 0; }
 .bq-row { display: grid; width: 100%; text-align: left; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; cursor: pointer; }
 .bq-row.bq-on { border-color: var(--green); }
+.bq-archive { margin: 4px 0 8px; }
 .bq-head { display: flex; align-items: center; gap: 10px; }
 .bq-head h3 { margin: 0; flex: 1; }
 .bq-stats { display: grid; gap: 2px; margin: 8px 0; }
@@ -22,11 +23,19 @@
 .bq-edit h4 { margin: 0; }
 .bq-edit label { display: grid; gap: 2px; font-size: 13px; }
 .bq-edit-top { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
-.bq-edit-step { display: grid; grid-template-columns: 1.4em 1fr 1fr 7em 6em auto; gap: 6px; align-items: center; }
+.bq-edit-steps { display: grid; gap: 6px; }
+.bq-edit-step { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 7em 6em auto;
+  gap: 6px; align-items: center; padding: 4px; border-radius: 6px; outline: 1px solid var(--line); }
+.bq-edit-step > input, .bq-edit-step > select { width: 100%; min-width: 0; }
+.bq-grip, .bq-del { min-width: 40px; min-height: 40px; }
+.bq-grip { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: grab; touch-action: none; }
+.bq-grip:active { cursor: grabbing; }
+.bq-edit-step.bq-dragging { opacity: .6; }
+.bq-edit-step.bq-drop-target { outline: 2px solid var(--green); }
 .bq-check-label { display: flex !important; align-items: center; gap: 6px; }
 @container (max-width: 640px) {
   .bq-body { grid-template-columns: 1fr; }
-  .bq-edit-step { grid-template-columns: 1.4em 1fr 1fr; }
+  .bq-edit-step { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
 }
 
 .bq-locked { padding: 8px 10px; border-radius: 8px; background: var(--card-2, rgba(128,128,128,.12)); }
