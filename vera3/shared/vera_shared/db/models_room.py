@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     SmallInteger,
@@ -80,6 +81,7 @@ class RoomTaskRow(Base):
     last_progress_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_checkpoint_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     pending_handoff_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    estimate_hours: Mapped[float | None] = mapped_column(Double, nullable=True)
     plan_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     plan_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     project: Mapped[str | None] = mapped_column(String(64), nullable=True)

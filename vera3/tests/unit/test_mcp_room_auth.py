@@ -269,7 +269,9 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
         claim = await call(ROOM_CLAUDE, "room_task_claim", task_id=tid)
         fence = claim["structuredContent"]["task"]["fencing_token"]
         for attempt in range(2):
-            hand = await call(ROOM_CLAUDE, "room_task_handoff", task_id=tid, fencing_token=fence, to="codex")
+            hand = await call(ROOM_CLAUDE, "room_task_handoff", task_id=tid, fencing_token=fence,
+                              to="codex", estimate_hours="1,5" if attempt else 3)
+            assert hand["structuredContent"]["task"]["offered_estimate_hours"] == (1.5 if attempt else 3)
             ident = hand["structuredContent"]["task"]["offer_id"]
             if not attempt:
                 declined = await call(ROOM_CODEX, "room_task_handoff_decline", task_id=tid, offer_id=ident)
@@ -281,5 +283,6 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
         assert stale["isError"]
         reply = await call(ROOM_CODEX, "room_task_handoff_accept", task_id=tid, offer_id=ident)
         assert reply["structuredContent"]["task"]["offer_id"] == ident
+        assert reply["structuredContent"]["task"]["estimate_hours"] == 1.5
         out = (await call(ROOM_CLAUDE, "room_inbox"))["structuredContent"]["messages"]
         assert [m["in_reply_to"] for m in out if m["status"] == "info" and m["message_id"].startswith("accepted-")] == [ident]

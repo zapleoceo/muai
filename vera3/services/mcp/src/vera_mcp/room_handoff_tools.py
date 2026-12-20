@@ -5,7 +5,7 @@ import asyncio
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
-from pydantic import Field
+from pydantic import Field, StrictFloat
 from vera_shared.office.access_library import assignment_view
 from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
@@ -23,11 +23,13 @@ async def room_task_handoff(
     task_id: Ident, fencing_token: Token, to: Agent, ctx: Context, room: Room = "main",
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
+    estimate_hours: Annotated[StrictFloat | str | None, Field(
+        description="Оценка работы в часах, например 1,5. Пропустите, чтобы сохранить прежнюю.")] = None,
 ) -> dict[str, Any]:
     """Предложить задачу агенту to. Аренда остаётся у тебя, пока он не примет (room_task_handoff_accept); ему уйдёт сообщение в комнате. Отозвать — room_task_handoff_decline с cancel=true. Offer a task to another agent; the lease stays yours until accepted."""
     task = await handoff.offer(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                fencing_token=fencing_token, instance=instance,
-                               to_agent=to, note=note)
+                               to_agent=to, note=note, estimate_hours=estimate_hours)
     return {"ok": True, "task": task_view(task)}
 
 
