@@ -213,6 +213,26 @@
   .fin-ledger .fin-panel-header .fin-filters { width: 100%; }
   .fin-ledger .fin-filters select { min-width: 0; }
 }
+.fin-results .fin-entry { width: 100%; }
+.fin-results .fin-entry > summary { display: block; cursor: pointer; }
+.fin-results .fin-entry > summary:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+.fin-results .fin-label { min-width: 0; overflow-wrap: anywhere; }
+.fin-results .fin-value { overflow-wrap: anywhere; }
+
+/* Keep the primary chart and the transaction controls in a single reading flow. */
+.fin-page:has(.fin-head-unified) { gap: 9px; }
+.fin-page .fin-head-unified h1 { font-size: clamp(21px,4.2cqw,28px); }
+@container (max-width:420px) {
+  .fin-page .fin-head-unified ~ .fin-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .fin-page .fin-head-unified ~ .fin-tabs button { grid-area: auto; padding: 6px 2px; font-size: 11px; }
+  .fin-head-unified ~ .fin-period select { min-height: 33px; padding-block: 4px; }
+  .fin-head-unified ~ .fin-card > .fin-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.fin-head-unified ~ .fin-card[aria-label="История транзакций"] { padding: 10px 12px; gap: 7px; }
+@container (max-width:420px) {
+  .fin-page:has(.fin-head-unified) { padding-top: 7px; gap: 6px; }
+  .fin-head-unified ~ .fin-card[aria-label="История транзакций"] .fin-filters select { min-height: 34px; padding: 5px 7px; }
+}
 
 /* Ordinal chart colors are independent of the action and status colors. */
 body {

@@ -43,6 +43,16 @@ def test_estimate_splits_run_but_is_not_a_total():
     assert [r["start"] for r in lines["total"]] == [0, 2]
 
 
+def test_bidv_retains_only_confirmed_closing_balances_on_known_dates():
+    config = [{"id": "VND", "snapshots": [snap("2026-01-01", "BIDV", "1000"),
+                                          snap("2026-01-03", "BIDV", "900", estimated=True),
+                                          snap("2026-01-05", "BIDV", "800")]}]
+    row = {"kind": "expense", "day": "2026-01-02", "amount": "10", "currency": "VND", "account": "BIDV"}
+    result = balances.timeline([row], config, MONTH, confirmed=True)["currencies"]["VND"]
+    assert result["accounts"][0]["values"] == ["1000", None, None, None, "800", None]
+    assert result["totals"] == ["1000", None, None, None, "800", None]
+
+
 def test_two_currencies_are_never_summed():
     cfg = [{"id": "USD", "snapshots": [snap("2026-01-01", "Карта A", "100")]},
            {"id": "VND", "snapshots": [snap("2026-01-01", "Карта V", "50000")]}]

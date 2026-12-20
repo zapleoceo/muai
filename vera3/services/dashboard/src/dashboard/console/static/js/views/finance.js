@@ -165,12 +165,21 @@ function editor(record, draft, data, save, back, undo) {
   }
   kind.onchange=payer.onchange=owner.onchange=mode;
   mode();
+  const sourceDetail = [record.source || record.account_source, record.preview].filter(Boolean).join(" · ");
+  const movementFields = [field("Тип",kind),dateField,field("Сумма",amount),field("Валюта",cur),accountField,categoryField];
+  const knownFields = draft ? movementFields.filter((_,i)=>[
+    !unclear, Boolean(record.day && record.account_source==="Bybit"), Boolean(record.amount), Boolean(record.currency),
+    Boolean(record.account && record.account_id), Boolean(record.category),
+  ][i]) : [];
+  const knownPeople = draft && [record.payer,record.account_owner].every(value=>value && value!=="unknown");
+  const knownDetail = draft && (knownFields.length || knownPeople) ? h("details",{},
+    h("summary",{},"Данные из источника"),div("fields",...knownFields),knownPeople?people:null) : null;
   const submit = h("button",{type:"submit",class:"primary"},draft ? "Подтвердить запись" :
     record.archived ? "Вернуть из архива" : "Сохранить");
   const archive = btn(draft ? "Не учитывать" : "В архив", () => send(true,true), "ghost");
   const form = h("form",{class:"fin-form",autocomplete:"off"},
     pair(title(draft ? "Проверить запись" : record.rev ? "Изменить запись" : "Новая запись"),btn("Отмена",back,"ghost")),
-    draft && note(record.source+" · "+record.preview),
+    draft && sourceDetail && note(sourceDetail),
     draft && record.reason && div("warning",record.reason),
     record.rule && note("Подсказка правила · "+record.rule.name+" → "+record.rule.category),
     record.applied_rule && note("Применено правило · "+record.applied_rule),
@@ -183,8 +192,8 @@ function editor(record, draft, data, save, back, undo) {
     record.monthly_hint && note("Похоже на ежемесячный платёж. Проверьте периодичность."),
     draft && note("Дата сообщения может отличаться от даты операции. Проверьте сумму и направление."),
     draft && record.possible_duplicate && div("warning","Есть такая же сумма в этот день. Проверьте возможный повтор."),
-    field("Название",name),div("fields",field("Тип",kind),dateField,field("Сумма",amount),field("Валюта",cur),
-      accountField, categoryField), people,excluded,destination,repeatField,paid,
+    field("Название",name),div("fields",...movementFields.filter(field=>!knownFields.includes(field))),
+    knownPeople?null:people,knownDetail,excluded,destination,repeatField,paid,
     draft && record.possible_duplicate && field("Подтверждаю отдельную операцию", separate),status,
     div("actions",!stopped(record) && submit,(record.rev || draft) && !record.archived ? archive : null),
     record.can_undo && btn("Отменить последнее изменение",async ()=>{
@@ -535,7 +544,8 @@ export function financeView(root,ctx) {
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified):unifiedHistory(combined,filters,{
-        edit:row=>edit(row),review:row=>edit(drafts?.find(item=>item.id===row.id)||row,true),redraw:()=>preserve(page,draw),
+        edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
+          kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
         async loadOlder() {
           const prev=unified;
           try {

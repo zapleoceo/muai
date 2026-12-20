@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
-from dashboard.console.finance import balances, ledger
+from dashboard.console.finance import balances, ledger, mono_sync
 from dashboard.console.studio_team import state as st
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -70,7 +70,9 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         records = await st.rows(ledger.STORE)
         assert sum(row["title"] == "Исправленная операция" for row in records) == 1
         await view.get_by_role("button", name="История", exact=True).click()
-        await view.get_by_label("Счёт", exact=True).select_option("Карта A")
+        account_filter = view.get_by_label("Счёт", exact=True)
+        account_id, = await account_filter.select_option(label="Карта A")
+        assert account_id != "Карта A"
         await view.get_by_label("Направление", exact=True).select_option("expense")
         assert not await history.get_by_text("Новое поступление", exact=True).is_visible()
         await page.locator("html[data-live=online]").wait_for(state="attached")
@@ -78,7 +80,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         async with page.expect_response(lambda r: "/api/finance/overview" in r.url, timeout=20000):
             await tasks.claim(room="main", task_id="finance-refresh", agent="fixture", lease_seconds=900)
         await history.get_by_text("Списано тогда", exact=True).wait_for()
-        assert await view.get_by_label("Счёт", exact=True).input_value()=="Карта A"
+        assert await account_filter.input_value()==account_id
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator(".fin-lines-plot").press("End")
@@ -96,6 +98,35 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
     finally:
         await page.context.close()
 
+
+@pytest.mark.asyncio
+async def test_finance_statement_panel_uses_account_identity_and_stays_read_only(served, chromium):
+    day = ledger.today().isoformat()
+    for owner, reference, amount in (("self", "mono-a", "-10"), ("mother", "mono-b", "30")):
+        await st.put(mono_sync.STORE, owner, {"accounts": {reference: {
+            "account": "Одинаковая карта", "currency": "USD", "cursor": 0}}, "since": 1})
+        await st.put(mono_sync.CACHE, reference + ":" + day[:7], {"items": {
+            "fixture-transaction": {"day": day, "amount": amount}}})
+
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        history = view.get_by_role("region", name="История транзакций")
+        rows = history.locator(".fin-entry")
+        await history.get_by_text("Только выписка · Другой владелец", exact=True).wait_for()
+        filters = history.get_by_label("Счёт", exact=True)
+        own, = await filters.select_option(label="Одинаковая карта · USD · Mono")
+        assert await rows.count() == 1
+        await rows.locator("summary").click()
+        await rows.get_by_text("Источник: выписка Mono", exact=False).wait_for()
+        assert await view.locator("form.fin-form").count() == 0
+        other, = await filters.select_option(label="Одинаковая карта · USD · Mono · другой владелец")
+        assert own != other and await rows.count() == 1
+        assert await rows.get_by_text("Только выписка · Другой владелец", exact=True).is_visible()
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
 
 
 @pytest.mark.asyncio
