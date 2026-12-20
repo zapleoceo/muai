@@ -115,7 +115,7 @@ async def sweep(min_own: int, dry_run: bool) -> dict[str, int]:
                {peer_sql()} AS chat_id,
                metadata->>'chat_kind'  AS chat_kind,
                metadata->>'media_kind' AS media_kind
-        FROM events WHERE triage_status = 'media_pending'
+        FROM events WHERE source = 'telegram' AND triage_status = 'media_pending'
     """)
     verdicts = await _verdicts(rows, min_own)
     drop = {eid: reason for eid, reason in verdicts.items() if reason is not None}
@@ -139,7 +139,7 @@ async def revisit(min_own: int, dry_run: bool) -> int:
                metadata->>'chat_kind'  AS chat_kind,
                metadata->>'media_kind' AS media_kind
         FROM events
-        WHERE triage_status = 'done'
+        WHERE source = 'telegram' AND triage_status = 'done'
           AND metadata->>'media_skip_reason' = :reason
     """, reason=SKIP_NO_PARTICIPATION)
     verdicts = await _verdicts(rows, min_own)
@@ -192,7 +192,8 @@ async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
                e.metadata->>'media_kind' AS media_kind
         FROM events e
         LEFT JOIN own ON own.chat_id = {peer_sql(aliased=True)}
-        WHERE (
+        WHERE e.source = 'telegram'
+          AND (
                 e.metadata->>'media_recognition' = 'failed'
              OR (e.metadata->>'media_recognition' IS NULL
                  AND e.metadata->>'media_skip_reason' IS NULL)

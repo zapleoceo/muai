@@ -39,7 +39,7 @@ def _clean_cache():
 
 async def _event(get_session, *, chat_id, chat_kind, media_kind, status,
                  direction="received", recognition=None, skip_reason=None,
-                 error=None, permanent=None, tag="", occurred_at=None):
+                 error=None, permanent=None, tag="", occurred_at=None, source="telegram"):
     from vera_shared.db.models import EventRow
     meta = {"chat_id": chat_id, "chat_kind": chat_kind,
             "media_kind": media_kind, "direction": direction}
@@ -53,7 +53,7 @@ async def _event(get_session, *, chat_id, chat_kind, media_kind, status,
         meta["media_permanent"] = "true" if permanent else "false"
     async with get_session() as s:
         row = EventRow(
-            source="telegram",
+            source=source,
             source_event_id=f"tg:{chat_id}:{media_kind}:{status}:{tag}",
             category="message", content_text="[photo]",
             occurred_at=occurred_at or _T0,
@@ -75,6 +75,25 @@ async def _status(get_session, source_event_id):
 def _wire(mp, requeue, sqlite_db):
     mp.setattr(requeue, "get_session", sqlite_db)
     mp.setattr(chat_activity, "get_session", sqlite_db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["sweep", "revisit", "top_up"])
+async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monkeypatch, step):
+    """A private WhatsApp image must never enter the Telegram retry loop."""
+    _wire(monkeypatch, requeue, sqlite_db)
+    status = "media_pending" if step == "sweep" else "done"
+    reason = "no_participation" if step == "revisit" else None
+    for source, chat_id in (("telegram", 101), ("whatsapp", 102)):
+        await _event(sqlite_db, source=source, chat_id=chat_id, media_kind="image",
+                     chat_kind="channel" if step == "sweep" else "private",
+                     status=status, skip_reason=reason)
+
+    await getattr(requeue, step)(min_own=5, dry_run=False)
+
+    assert await _status(sqlite_db, f"tg:102:image:{status}:") == (status, reason)
+    expected = ("pending", "channel") if step == "sweep" else ("media_pending", None)
+    assert await _status(sqlite_db, f"tg:101:image:{status}:") == expected
 
 
 class TestSweep:
