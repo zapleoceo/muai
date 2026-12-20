@@ -18,10 +18,12 @@ from dashboard.console.inbox.policy import (
     CHANNELS,
     SYSTEM,
     VERA,
+    VERANDA_REASON,
     Row,
     channel,
     classify,
     describe_preview,
+    veranda_mail,
     visible,
 )
 from dashboard.console.inbox.sources import tiles
@@ -193,9 +195,12 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             bound = (row["at"], row["id"])
             if not visible(row):
                 continue
-            if not marks.matches_filters(found.get(row["id"]), reaction, waiting):
+            project_mail = veranda_mail(row)
+            if not marks.matches_filters(_mark(found.get(row["id"]), project_mail), reaction, waiting):
                 continue
             label, reason = classify(row, chats)
+            if project_mail and label != "work" and (row["receipt"] or {}).get("reaction") in ("finance", "payment_notice"):
+                label, reason = "memory", VERANDA_REASON
             if decision and not history and decision != label:
                 continue
             title, body, party = describe_preview(row)
@@ -206,7 +211,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                                                          or "Основной")[:40])}
                            if row["source"] in {"telegram", "whatsapp"} else {}),
                         "title": display(title), "text": display(body), "decision": label, "importance": row["importance"],
-                        "project": row["project"], "topics": [redact_view(t) for t in topics if isinstance(t, str)],
+                        "project": "veranda" if project_mail and label != "work" else row["project"],
+                        "_project_mail": project_mail, "topics": [redact_view(t) for t in topics if isinstance(t, str)],
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
                         "ci_notice": row["source"] in SYSTEM or ci.ci_notice(row),
                         "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}",
@@ -219,6 +225,13 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                 return out, f"{_iso(start)}|0000000000000000000"
             return out, None
     return out, f"{_iso(bound[0])}|{bound[1]:019}"
+
+
+def _mark(mark: Row | None, project_mail: bool) -> Row | None:
+    if not mark or not project_mail:
+        return mark
+    return {**mark, "tx_id": None,
+            "reaction": "no_action" if mark["reaction"] == "to_finance" else mark["reaction"]}
 
 
 async def _enrich(items: list, lookup: dict) -> None:
@@ -235,7 +248,7 @@ async def _enrich(items: list, lookup: dict) -> None:
         key = m.pop("key")
         m["id"] = str(ident)
         m["context"] = context.get(ident, [])
-        mark = found.get(ident)
+        mark = _mark(found.get(ident), m.pop("_project_mail", False))
         m["mark"] = mark
         m["waits"] = marks.waits_for_owner(mark)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
@@ -258,7 +271,7 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     projects = set()
     for row in await repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM):
         if visible(row):
-            projects.add(row["project"] or "-")
+            projects.add("veranda" if veranda_mail(row) else row["project"] or "-")
             name = channel(row["source"])
             last.setdefault(name, row["at"])
             counts[name] += 1
