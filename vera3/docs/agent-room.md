@@ -275,7 +275,15 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 
 **MCP.**
 - `room_tasks` и ответ `room_inbox` (ключ `my_tasks` — мои незавершённые задачи) несут
-  `attention {state, label, since, last_result_at}` (`attention_dict`). `room_tasks` получил
+  `attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}`.
+  При паузе или активной отсрочке владельца `attention_dict` показывает `paused`,
+  метку «◷ Отложено владельцем» и `owner_signal=deferred`. Срок отсрочки в UTC
+  доступен в `snoozed_until`. Для бессрочной паузы срок пуст. Начало паузы
+  `since` оставляем пустым, поскольку время истечения аренды к нему не относится.
+  Открытый вопрос имеет приоритет (`needs_owner`, `owner_signal=question`).
+  После окончания отсрочки снова виден текущий статус. Сама аренда и расчёт
+  состояния для PM и метрик не меняются.
+  `room_tasks` получил
   фильтр `queue`: `open` — все незавершённые, `unclaimed` — незавершённые без живой аренды
   (свободные и с истёкшей арендой). Код — `vera_shared/room/task_queue.py`
   (`list_tasks`, `held_by`) и `task_attention.py` (`attention_map`, `tasks_with_attention`:

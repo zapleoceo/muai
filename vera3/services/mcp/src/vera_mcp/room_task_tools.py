@@ -228,7 +228,7 @@ async def room_tasks(
     limit: Annotated[int, Field(ge=1, le=200)] = 50,
     queue: Literal["open", "unclaimed"] | None = None,
 ) -> dict[str, Any]:
-    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
+    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
     return {"room": room, "tasks": tasks_view(await task_queue.list_tasks(
         room=_room(room), status=status, limit=limit, queue=queue))}
 
