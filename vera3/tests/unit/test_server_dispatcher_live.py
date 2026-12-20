@@ -313,3 +313,25 @@ async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_
         await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
     assert order == [("502", "second"), ("501", "first")]
     assert not live_dispatcher.is_fresh(writes.await_args.args[2], live.utc_naive_now())
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_state,allowed", [
+    ("specialist", True), ("fallback", True), ("running", False), (None, False),
+])
+async def test_late_worker_may_only_finish_delegated_work(sqlite_db, monkeypatch, job_state, allowed):
+    from dashboard.console.inbox import dispatch, repo
+
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    monkeypatch.setattr(live_dispatcher, "utc_naive_now", lambda: T0)
+    await state.put(live_dispatcher.KIND, live_dispatcher.KEY, {
+        "mode": "live", "status": "ok", "checked_at": T0.isoformat(),
+    })
+    await state.put("inbox", "config", {"enabled": True, "fast_dispatch": True, "lock": "held"})
+    if job_state:
+        await state.put(jobs.INPUT, "10", {"state": job_state})
+    await state.put(repo.RECEIPT, "10", {"decision": "pending"})
+    async with state.atomic():
+        assert not await dispatch.legacy_owns_event(10, "old")
+        assert await dispatch.legacy_owns_event(10, "held") is allowed
+        await state.put(repo.RECEIPT, "10", {"decision": "memory"})
+        assert not await dispatch.legacy_owns_event(10, "held")

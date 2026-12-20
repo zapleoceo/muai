@@ -1013,3 +1013,65 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
         """)
         await conn.close()
         await close_engine()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inbox_store", ["kv", "tables"])
+async def test_legacy_answer_after_d1_cutover(pg_schema_reset, monkeypatch, inbox_store):
+    """A legacy batch is already at the model when D1 takes ownership."""
+    from dashboard.console.inbox import rapid
+    from vera_shared.inbox import live_dispatcher
+
+    url = _test_url()
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("INBOX_STORE", inbox_store)
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
+            sql = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await worker.configure(True)
+        assert await jobs.activate()
+        first = (await _event("legacy-late", triage_metadata={"needs_action": True}))[0]["event_id"]
+        await conn.execute("UPDATE events SET triage_status='done' WHERE id=$1", first)
+        cfg = await st.find("inbox", "config")
+        await st.put("inbox", "config", {**cfg, "fast_dispatch": False})
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed(rows, job):
+            assert [r["id"] for r in rows] == [first]
+            entered.set()
+            await resume.wait()
+            return {first: {"route": "ops", "brief": "stale result"}}
+
+        async def live(row, budget):
+            return {"route": "memory" if row["id"] == first else "ops"}
+
+        monkeypatch.setattr(dispatch, "decide", delayed)
+        old = asyncio.create_task(worker.tick())
+        try:
+            await asyncio.wait_for(entered.wait(), 4)
+            monkeypatch.setenv("DISPATCHER_MODE", "live")
+            assert await jobs.activate()
+            pulse = {"mode": "live", "status": "ok", "checked_at": utc_naive_now().isoformat()}
+            await st.put(live_dispatcher.KIND, live_dispatcher.KEY, pulse)
+            await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=live, target_s=60)
+            receipt = await st.find(repo.RECEIPT, str(first))
+            assert receipt["decision"] == "memory"
+        finally:
+            resume.set()
+            assert await old == 2
+        assert await st.find(repo.RECEIPT, str(first)) == receipt
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 0
+        assert await conn.fetchval("SELECT count(*) FROM room_messages") == 0
+        second = (await _event("after-cutover"))[0]["event_id"]
+        await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=live, target_s=60)
+        assert (await st.find(repo.RECEIPT, str(second)))["task_id"] == f"vera-inbox-{second}"
+        assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
+    finally:
+        await conn.close()
+        await close_engine()

@@ -147,7 +147,9 @@ async def tick(*, specialists_only: bool = False) -> int:
         delay = 60
         # Входящее не пропадает: до ответа агента оно видно во Входящих как ожидающее разбора.
         for row in rows:
-            await dispatch.save_decision(row["id"], "pending", "Агент-диспетчер недоступен · повтор разбора через минуту")
+            async with st.atomic():
+                if await dispatch.legacy_owns_event(row["id"], cfg["lock"]):
+                    await dispatch.save_decision(row["id"], "pending", "Агент-диспетчер недоступен · повтор разбора через минуту")
     async with st.atomic():
         latest = await st.find("inbox", "config")
         if latest and latest.get("lock") == cfg.get("lock"):
