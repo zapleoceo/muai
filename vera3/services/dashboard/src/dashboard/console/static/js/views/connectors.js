@@ -6,6 +6,7 @@ import { icon } from "../kit.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
+import { telegramAccounts } from "./connectorTelegram.js";
 import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
@@ -14,7 +15,7 @@ const descriptions = {
   whatsapp: ["Личный аккаунт", "Приём сообщений на сервере, даже когда ноутбук выключен.",
     "Подключите WhatsApp с телефона через QR-код в пульте."],
   telegram: ["Личный аккаунт", "Новые сообщения из диалогов Telegram.",
-    "Введите настроенный на сервере номер, затем код Telegram и пароль, если он включён. Для смены работающей сессии может потребоваться перезапуск сервиса."],
+    "Введите номер основного аккаунта в защищённой форме. После входа можно добавить другие аккаунты."],
   gmail: ["Аккаунт Google", "Проверка почты в подключённых ящиках.",
     "Выберите нужный ящик в Google и разрешите доступ. Если вход отменён или срок подтверждения истёк, откройте форму заново."],
   slack: ["Участник рабочего пространства", "Каналы и ответы в обсуждениях Slack.",
@@ -79,13 +80,17 @@ function entry(s, view) {
     panel.append(...zaloDetails(s, view));
     return panel;
   }
+  if (s.key === "telegram" && s.accounts?.length) {
+    panel.append(...telegramAccounts(s, view, states));
+    return panel;
+  }
   if (s.key === "whatsapp" && s.accounts?.length) {
     panel.append(...whatsappAccounts(s, view, states));
     return panel;
   }
   const [type, purpose, guide] = descriptions[s.key];
   panel.append(deviceInfo(s),
-    s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
+    ...(s.key === "listener" ? [] : [h("div", {}, h("strong", {}, type), note(purpose))]), h("p", {}, hint(s, guide)));
   if (s.key === "listener") {
     const actions = deviceActions(s, view);
     if (actions) panel.append(actions);
@@ -113,8 +118,7 @@ function entry(s, view) {
     actions.append(btn("Проверить статус", () => view.check(s.key)));
   }
   if (view.confirming === s.key) {
-    const extra = {slack:"Серверный доступ Slack, если он задан отдельно, сохранится.",
-      telegram:"Уже запущенный клиент может работать до перезапуска сервиса."}[s.key];
+    const extra = s.key === "slack" && "Серверный доступ Slack, если он задан отдельно, сохранится.";
     const yes = btn("Подтвердить отключение", () => view.stop(s), "danger");
     const cancel = btn("Отмена", () => view.confirm(null));
     yes.disabled = cancel.disabled = view.busy;
@@ -153,7 +157,7 @@ export function connectorsView(root, ctx) {
       } else root.querySelector(".connector-form input, .connector-form button")?.focus();
     },
     saved(id, text) {
-      view.key = ["zalo", "whatsapp"].includes(id) ? id : "listener-" + id;
+      view.key = ["zalo", "whatsapp", "telegram"].includes(id) ? id : "listener-" + id;
       view.pending = null;
       view.editing = null;
       view.busy = false;

@@ -67,12 +67,12 @@ async def warm_entity_cache(attempts: int = 30, delay_s: float = 10.0) -> bool:
     return False
 
 
-async def _download(chat_id: int, msg_id: int) -> tuple[bytes | None, str | None, str | None]:
+async def _download(chat_id: int, msg_id: int, slot: str = "primary") -> tuple[bytes | None, str | None, str | None]:
     """Returns (bytes, mime, error)."""
     async with httpx.AsyncClient(timeout=60) as c:
         r = await c.post(
             f"{TELEGRAM_TOOLS_URL}/media/download",
-            json={"chat_id": chat_id, "msg_id": msg_id},
+            json={"chat_id": chat_id, "msg_id": msg_id, **({"telegram_slot": slot} if slot != "primary" else {})},
             headers={"X-Internal-Secret": INTERNAL_SECRET},
         )
     if r.status_code >= 400:
@@ -154,7 +154,9 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     if not chat_id or not msg_id or not kind:
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
-    raw, mime, err = await _download(chat_id, msg_id)
+    slot = meta.get("telegram_slot", "primary")
+    raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
+                      else await _download(chat_id, msg_id, slot))
     if err:
         return "", {}, f"download: {err}"
 
