@@ -25,18 +25,19 @@ export function projectsView(root) {
     const fragment = document.createDocumentFragment();
     const options = [];
     for (const [area, title] of Object.entries(areas)) {
-      const entries = data.projects.filter(p => p.area === area &&
+      const projects = data.projects.filter(p => p.area === area);
+      if (!projects.length) continue;
+      // The compact picker has no search input. Keep the full directory on resize.
+      options.push(h("optgroup", {label:title}, ...projects.map(p => option(p.key, p.label))));
+      const entries = projects.filter(p =>
         [p.key, p.label, ...p.aliases].some(name => norm(name).includes(norm(search.value))));
       if (!entries.length) continue;
       fragment.append(h("h3", {}, title));
-      const group = h("optgroup", {label:title});
       for (const item of entries) {
-        group.append(option(item.key, item.label));
         const count = item.active ? h("span", {class:"pr-count", title:"Открытые задачи"}, String(item.active)) : null;
         fragment.append(h("button", {type:"button", class:"plain", "data-project":item.key,
           "aria-pressed":String(current === item), onclick:() => select(item)}, h("span", {}, item.label), count));
       }
-      options.push(group);
     }
     list.replaceChildren(fragment);
     if (!list.childElementCount) list.append(h("p", {class:"muted"}, "Проект не найден"));
