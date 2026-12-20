@@ -83,11 +83,28 @@ async def test_removed_pages_have_no_handlers_left():
     """Страницы удалены из кода: без перенаправления ответ 404, а не прежняя страница."""
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.router),
                                  base_url="https://testserver") as client:
-        for method, path in (("POST", "/api/approvals/decide"), ("GET", "/api/graph"),
+        for method, path in (("GET", "/approvals"), ("GET", "/graph"),
                              ("POST", "/search-ui"), ("POST", "/control/settings"),
                              ("POST", "/tasks/main/1/answer"), ("POST", "/hub/upstream"),
                              ("GET", "/office/hourly"), ("GET", "/ui/chat/1")):
             assert (await client.request(method, path)).status_code in (404, 405), path
+
+
+@pytest.mark.asyncio
+async def test_graph_and_approval_api_keep_owner_gate():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="https://testserver") as client:
+        for path in ("/api/graph", "/api/graph/entity/1", "/api/graph/entity/1/events",
+                     "/api/graph/people/search"):
+            assert (await client.get(path)).status_code == 401, path
+        for path, body in (
+            ("/api/approvals/decide", {"kind": "proposal", "id": 1, "approve": False}),
+            ("/api/graph/merge/preview", {"a": 1, "b": 2}),
+            ("/api/graph/merge/apply", {"keep_id": 1, "drop_id": 2}),
+            ("/api/graph/move/preview", {"from_id": 1, "to_id": 2}),
+            ("/api/graph/move/apply", {"from_id": 1, "to_id": 2, "rel_ids": [3]}),
+        ):
+            assert (await client.post(path, json=body)).status_code == 401, path
 
 
 def _paths() -> set[str]:

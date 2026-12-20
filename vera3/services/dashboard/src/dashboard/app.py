@@ -14,6 +14,7 @@ from fastapi import FastAPI, Response
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.room.single_executor import single_executor_mode
 
+from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
@@ -26,8 +27,10 @@ from dashboard.console.mount import mount_console
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
+from dashboard.graph_routes import router as graph_router
 from dashboard.instagram_login import router as instagram_login_router
 from dashboard.journal_routes import router as journal_router
+from dashboard.merge_routes import router as merge_router
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_guards_routes import router as office_guards_router
@@ -78,7 +81,7 @@ for router in (
     telegram_login_router, slack_connect_router, source_actions_router,
     connection_router, journal_router, room_oauth_router, office_files_router,
     office_guards_router, office_pending_cancel_router,
-    office_agents_router, voice_command_router,
+    office_agents_router, voice_command_router, approvals_router, graph_router, merge_router,
 ):
     app.include_router(router)
 
