@@ -65,10 +65,20 @@ class PassportView(BaseModel):
     limits_measured_at: datetime | None = None
 
 
+class TimelinePoint(BaseModel):
+    at: datetime
+    kind: str
+    label: str
+    room: str | None
+    task_id: str | None
+    title: str
+
+
 class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
     alive: bool = False
+    activity: list[TimelinePoint] = []
     configured_model: str | None = None
     label: str
     principal: str

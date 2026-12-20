@@ -1,0 +1,45 @@
+"""One hour of discrete Room actions. An event never implies a duration of work."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import and_, func, select, tuple_
+from sqlalchemy.orm import load_only
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.intake_common import office_room
+from vera_shared.redact_view import redact_view
+
+from dashboard.console.activity import LABELS
+from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.overview_contracts import TimelinePoint
+
+
+async def populate_timeline(registered, sessions, now: datetime) -> None:
+    """Attach recent actions only to unambiguous, currently connected sessions."""
+    live = {r.reference: r for r in registered if r.alive}
+    owners = {key: live[ref] for key, (ref, _) in sessions.items() if isinstance(key, tuple) and ref in live}
+    if not owners:
+        return
+    rank = func.row_number().over(partition_by=(Event.agent, Event.session),
+                                  order_by=(Event.at.desc(), Event.id.desc()))
+    points = select(Event.agent, Event.session, Event.room, Event.task_id, Event.at,
+                    Event.kind, rank.label("pos")).where(
+        Event.room == office_room(), Event.at.between(now - timedelta(hours=1), now),
+        Event.kind.in_(LABELS), tuple_(Event.agent, Event.session).in_(list(owners))).subquery()
+    c = points.c
+    query = (select(c.agent, c.session, c.at, c.kind, Task)
+             .join(Task, and_(Task.room == c.room, Task.task_id == c.task_id))
+             .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
+             .where(c.pos <= 40).order_by(c.pos.desc()))
+    rules = load_rules()
+    async with get_session() as db:
+        for agent, session, at, kind, task in await db.execute(query):
+            if at < sessions[agent, session][1]:
+                continue
+            show = area_of(task, rules) == PERSONAL and redact_view(task.task_id) == task.task_id
+            owners[agent, session].activity.append(TimelinePoint(
+                at=at.replace(tzinfo=UTC), kind=kind, label=LABELS[kind],
+                room=task.room if show else None, task_id=task.task_id if show else None,
+                title=redact_view(task.title or task.task_id)[:120] if show else "Рабочая задача"))

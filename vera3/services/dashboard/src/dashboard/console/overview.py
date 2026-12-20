@@ -24,6 +24,7 @@ from dashboard.console.overview_contracts import (
 from dashboard.console.overview_repo import Actor, actor
 from dashboard.console.registrations import registrations
 from dashboard.console.sla import TARGET_S
+from dashboard.console.timeline import populate_timeline
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
 WINDOW = timedelta(hours=24)
@@ -146,11 +147,12 @@ async def overview() -> Overview:
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
             person.registration_reference = env[2]
-        ref = sessions.get(actor(person.agent, person.session))
+        ref, _ = sessions.get(actor(person.agent, person.session), (None, None))
         ref = ref or (env[2] if env else None)
         if ref and ref in alive and (not env or env[2] == ref):
             person.registration_reference = ref
             person.confirmed = True
+    await populate_timeline(registered, sessions, now)
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
         executors=people, registrations=registered,
