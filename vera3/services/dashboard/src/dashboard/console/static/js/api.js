@@ -34,6 +34,7 @@ const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
   connectors: () => request("api/connectors"),
+  telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
     {...target, confirmed:action === "start" || action === "revoke"}),
   listener: (mode, id, data) => post("api/connectors/listener/" +

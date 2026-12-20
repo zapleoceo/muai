@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 import httpx
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_accounts import SLOT, telegram_account
 from vera_shared.telegram_peer import marked_chat_id
 
 from dashboard.console.inbox.policy import Row
@@ -98,10 +99,14 @@ def decode(value: object) -> bytes:
 def _peer(row: Row) -> dict:
     meta = row["meta"]
     chat, msg = marked_chat_id(meta), meta.get("msg_id")
-    if (not chat or type(msg) is not int or msg <= 0 or row["account"] != "userbot"
-            or row["source_event_id"] not in (f"tg:{chat}:{msg}", f"tg:{meta.get('chat_id')}:{msg}")):
+    slot = meta.get("telegram_slot", "primary")
+    if not isinstance(slot, str) or not re.fullmatch(SLOT, slot):
         raise Unavailable
-    return {"chat_id": chat, "msg_id": msg}
+    prefix = "tg" if slot == "primary" else telegram_account(slot)
+    if (not chat or type(msg) is not int or msg <= 0 or row["account"] != telegram_account(slot)
+            or row["source_event_id"] not in (f"{prefix}:{chat}:{msg}", f"{prefix}:{meta.get('chat_id')}:{msg}")):
+        raise Unavailable
+    return {"chat_id": chat, "msg_id": msg, **({"telegram_slot": slot} if slot != "primary" else {})}
 
 
 async def telegram(row: Row, index: int | None) -> tuple[list[File], bytes | None]:

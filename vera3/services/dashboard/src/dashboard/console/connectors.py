@@ -6,7 +6,7 @@ import os
 from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import false, func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -18,6 +18,7 @@ from vera_shared.db.models_sources import (
     TrelloBoardRow,
 )
 from vera_shared.events.visibility import HIDDEN_STATUS
+from vera_shared.telegram_accounts import SLOT, revoke_telegram_slot, telegram_slots
 
 from dashboard.console import direct_login, listener_devices, session, whatsapp, zalo
 from dashboard.console.cf_routes import require_console_origin
@@ -84,6 +85,16 @@ async def _catalog_row(source) -> dict:
     key = source.key
     try:
         state = await _summary(key)
+        if key == "telegram":
+            accounts = [slot.public() for slot in await telegram_slots()]
+            state["accounts"] = accounts
+            if accounts:
+                state["active"] = sum(a["active"] for a in accounts)
+                state["usable"] = sum(a["state"] == "connected" for a in accounts)
+                if state["usable"]:
+                    state["state"] = "partial" if state["usable"] < state["active"] else "connected"
+                else:
+                    state["state"] = next((a["state"] for a in accounts if a["active"]), "inactive")
     except Exception:
         state = {"state": "unknown", "active": 0, "usable": 0}
     can_start = source.connect_url and _ready(key) and state["state"] != "unknown"
@@ -93,7 +104,7 @@ async def _catalog_row(source) -> dict:
     return {
         "key": key, "title": source.title, **state,
         "connect": connect if can_start else None,
-        "disconnect": can_disconnect(key) and state["active"] > 0,
+        "disconnect": key != "telegram" and can_disconnect(key) and state["active"] > 0,
     }
 
 
@@ -124,6 +135,22 @@ async def connector_list() -> list[dict]:
     return listeners + [*rows, wa, zalo_row]
 
 
+class TelegramDisconnect(BaseModel):
+    confirmed: StrictBool
+    id: str = Field(pattern=SLOT)
+    revision: str = Field(pattern=r"^[a-f0-9]{24}$")
+
+
+@router.post("/telegram/revoke", dependencies=[Depends(require_console_origin)])
+async def telegram_revoke(body: TelegramDisconnect) -> dict:
+    if not body.confirmed:
+        raise HTTPException(400, "Подтвердите отключение выбранного аккаунта")
+    if not await revoke_telegram_slot(body.id, body.revision):
+        raise HTTPException(409, "Подключение изменилось. Обновите список")
+    drop_detail_cache("telegram")
+    return {"stopped": 1}
+
+
 class DisconnectConfirmation(BaseModel):
     confirmed: StrictBool
     active: int
@@ -131,7 +158,7 @@ class DisconnectConfirmation(BaseModel):
 
 @router.post("/{key}/disconnect", dependencies=[Depends(require_console_origin)])
 async def connector_disconnect(key: str, body: DisconnectConfirmation) -> dict:
-    if key not in BY_KEY or not can_disconnect(key):
+    if key == "telegram" or key not in BY_KEY or not can_disconnect(key):
         raise HTTPException(404, "Для этого источника отключение в пульте недоступно")
     if not body.confirmed or body.active < 1:
         raise HTTPException(400, "Подтвердите отключение")

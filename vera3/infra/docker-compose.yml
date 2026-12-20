@@ -348,6 +348,8 @@ services:
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
+      # hub Gmail (docs/mcp-hub.md): the mcp service calls /hub/{op} here with this secret
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       # Текст вложений при приёме: выключен; on — только личные ящики из VERA_FINANCE_SOURCES (event-money.md).
       GMAIL_ATTACHMENT_TEXT: "${GMAIL_ATTACHMENT_TEXT:-off}"
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
@@ -569,6 +571,7 @@ services:
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
+      FINANCE_INBOX: "${FINANCE_INBOX:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}

@@ -10,6 +10,8 @@ import logging
 import os
 from typing import Any
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from telethon import TelegramClient, events, utils
 from telethon.sessions import StringSession
@@ -20,6 +22,13 @@ from vera_shared.db.models_sources import TelegramSessionRow
 from vera_shared.ingest import insert_events
 from vera_shared.ingest_policy import is_ignored_chat, is_ignored_sender
 from vera_shared.media_policy import classify_chat_kind, media_skip_reason
+from vera_shared.telegram_accounts import (
+    TelegramSlot,
+    telegram_account,
+    telegram_active,
+    telegram_pulse,
+    telegram_slots,
+)
 from vera_shared.telegram_peer import marked_chat_id, reply_metadata
 from vera_shared.timeutil import utc_naive_now
 
@@ -42,18 +51,22 @@ async def load_session_string() -> str:
             .where(TelegramSessionRow.is_active.is_(True))
         )).scalar_one_or_none()
     if row is None:
-        raise RuntimeError(f"No active session for phone={PHONE}. "
+        raise RuntimeError("No active primary session. "
                            "Run scripts/extract_tg_session.py first.")
     return decrypt(row.session_string_enc)
 
 
-async def save_message(client: TelegramClient, msg) -> None:
+async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = None) -> None:
     """Сохранить одно сообщение как event source='telegram'."""
     try:
         chat = await msg.get_chat()
         sender = await msg.get_sender()
     except Exception as e:
         log.warning("get_chat/sender failed: %s", e)
+        return
+
+    # Telegram's service chat can contain account login codes.
+    if getattr(sender, "id", None) == 777000 or getattr(chat, "id", None) == 777000:
         return
 
     sender_name = "(unknown)"
@@ -154,20 +167,27 @@ async def save_message(client: TelegramClient, msg) -> None:
     chat_id = marked_chat_id({"chat_id": chat.id, "chat_type": chat_type, "chat_kind": chat_kind})
     if chat_id is None:
         chat_id = utils.get_peer_id(chat)
-    own_messages = await own_message_count(chat_id)
+    slot_id = slot.id if slot else "primary"
+    account = telegram_account(slot_id)
+    own_messages = (await own_message_count(chat_id) if slot_id == "primary"
+                    else await own_message_count(chat_id, account=account))
     skip_reason = media_skip_reason(media_kind, chat_kind,
                                    own_messages=own_messages,
                                    min_own_messages=await min_own_messages())
     needs_recognition = skip_reason is None
 
-    source_event_id = f"tg:{chat_id}:{msg.id}"
+    prefix = "tg" if slot_id == "primary" else account
+    source_event_id = f"{prefix}:{chat_id}:{msg.id}"
+    proof = await private_proof(client, msg, chat, sender, me.id) if slot_id == "primary" else {}
+    if slot and not await telegram_active(slot):
+        return
 
     # Дедуп атомарный (ON CONFLICT) — общий с остальными источниками; повтор
     # того же сообщения (live + backfill) не вставляется и не синкает граф.
     inserted = await insert_events([{
         "source": "telegram",
         "source_event_id": source_event_id,
-        "account": "userbot",
+        "account": account,
         "category": chat_type,
         "content_text": content,
         "occurred_at": msg.date.replace(tzinfo=None) if msg.date else utc_naive_now(),
@@ -182,7 +202,9 @@ async def save_message(client: TelegramClient, msg) -> None:
             "author_label": author_label,
             "msg_id": msg.id,
             **reply_metadata(msg),
-            **await private_proof(client, msg, chat, sender, me.id),
+            **proof,
+            "telegram_slot": slot_id,
+            "telegram_label": slot.name if slot else "Основной",
             # chat_kind — единственное поле для различения приватный/группа/
             # канал, см. classify_chat_kind().
             "chat_kind": chat_kind,
@@ -211,66 +233,123 @@ async def save_message(client: TelegramClient, msg) -> None:
         log.warning("entity_sync failed: %s", e)
 
 
+class TelegramReceivers:
+    """Separate live connections. Only the configured primary serves existing actions."""
+
+    def __init__(self):
+        self.clients = {}
+        self.tasks = {}
+        self.offline = build_app(None, media_client=self.media)
+        self.app = self.offline
+
+    async def media(self, slot_id):
+        pair = self.clients.get(slot_id)
+        if not pair or not await telegram_active(pair[0]):
+            raise HTTPException(410, "Telegram account disconnected")
+        return pair[1]
+
+    async def route(self, scope, receive, send):
+        if scope["path"] not in {"/healthz", "/media/download", "/media/info"}:
+            pair = self.clients.get("primary")
+            if not pair or not await telegram_active(pair[0]):
+                return await JSONResponse({"error": "primary offline"}, status_code=503)(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+    async def _heartbeat(self, slot):
+        while True:
+            try:
+                await telegram_pulse(slot, True)
+            except Exception as exc:
+                log.warning("Telegram heartbeat failed (%s)", type(exc).__name__)
+            await asyncio.sleep(30)
+
+    async def listen(self, slot):
+        from ingestor_telegram.avatar_backfill import run_avatar_backfill
+
+        client = TelegramClient(StringSession(decrypt(slot.encrypted)), API_ID, API_HASH)
+        background = []
+
+        @client.on(events.NewMessage(incoming=True, outgoing=True))
+        async def on_new(event):
+            for attempt in range(2):
+                try:
+                    await save_message(client, event.message, slot)
+                    return
+                except Exception as exc:
+                    log.warning("Telegram ingest attempt %d failed (%s)", attempt + 1, type(exc).__name__)
+
+        try:
+            async with asyncio.timeout(45):
+                await client.connect()
+                if not await client.is_user_authorized() or not await telegram_active(slot):
+                    return
+                await client.get_me()
+            self.clients[slot.id] = (slot, client)
+            if slot.id == "primary":
+                self.app = build_app(client, media_client=self.media)
+                background.append(asyncio.create_task(run_avatar_backfill(client)))
+            background.append(asyncio.create_task(self._heartbeat(slot)))
+            log.info("Telegram listener connected (primary=%s)", slot.id == "primary")
+            await client.run_until_disconnected()
+        finally:
+            self.clients.pop(slot.id, None)
+            if slot.id == "primary":
+                self.app = self.offline
+            for job in background:
+                job.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
+            await client.disconnect()
+
+    async def _worker(self, slot):
+        while True:
+            try:
+                await self.listen(slot)
+            except Exception as exc:
+                log.warning("Telegram listener unavailable (%s)", type(exc).__name__)
+            try:
+                await telegram_pulse(slot, False)
+            except Exception as exc:
+                log.warning("Telegram status unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(60)
+
+    async def reconcile(self, slots):
+        active = {s.id: s for s in slots if s.active}
+        for key, (revision, task) in list(self.tasks.items()):
+            if key not in active or active[key].revision != revision or task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self.tasks.pop(key)
+        for key, slot in active.items():
+            if key not in self.tasks:
+                self.tasks[key] = (slot.revision, asyncio.create_task(self._worker(slot)))
+
+    async def watch(self):
+        try:
+            while True:
+                try:
+                    await self.reconcile(await telegram_slots())
+                except Exception as exc:
+                    log.warning("Telegram refresh failed (%s)", type(exc).__name__)
+                await asyncio.sleep(5)
+        finally:
+            await self.reconcile([])
+
+
 async def main():
+    import uvicorn
+
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     await init_engine()
-
-    session_str = await load_session_string()
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
-    await client.connect()
-    if not await client.is_user_authorized():
-        log.error("StringSession не авторизован — нужен заново auth с SMS")
-        return
-
-    me = await client.get_me()
-    log.info("Userbot connected as %s (@%s, id=%s)",
-             me.first_name, me.username, me.id)
-
-    @client.on(events.NewMessage(incoming=True, outgoing=True))
-    async def on_new(event):
-        try:
-            await save_message(client, event.message)
-        except Exception as e:
-            log.warning("Save failed, повтор once: %s", e)
-            try:
-                await save_message(client, event.message)
-            except Exception as e2:
-                # Сообщение потеряно live-путём. ERROR (не warning), чтобы было
-                # видно в мониторинге; backfill подхватит его позже по history.
-                log.error("Save FAILED — сообщение потеряно live (backfill подхватит): "
-                          "chat=%s msg=%s: %s",
-                          getattr(event.message, "chat_id", "?"),
-                          getattr(event.message, "id", "?"), e2)
-
-    log.info("Listening for new messages…")
-
-    # Co-host FastAPI tools server so brain-search can query Telegram live.
-    import uvicorn
-    app = build_app(client)
-    config = uvicorn.Config(app, host="0.0.0.0", port=8000,
-                             log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
-    tools_task = asyncio.create_task(server.serve())
-    log.info("Tools HTTP server up on :8000 (/tools/*)")
-
-    # Slow, throttled profile-photo backfill for the graph/dedup UI. Anti-ban:
-    # ~1 photo / few seconds, pauses with the owner's backfill switch. See
-    # avatar_backfill.py.
-    from ingestor_telegram.avatar_backfill import run_avatar_backfill
-    avatar_task = asyncio.create_task(run_avatar_backfill(client))
-
-    # NOTE: one-shot history backfill (→ 2025-06-01) completed 2026-06-29;
-    # 6067 dialogs, ~323k messages. The backfill_jobs queue + worker were
-    # retired afterwards — see migration 009. Live ingestion below covers
-    # everything going forward.
-
+    pool = TelegramReceivers()
+    config = uvicorn.Config(pool.route, host="0.0.0.0", port=8000, interface="asgi3", lifespan="off",
+                            log_level="warning", access_log=False)
+    watcher = asyncio.create_task(pool.watch())
     try:
-        await client.run_until_disconnected()
+        await uvicorn.Server(config).serve()
     finally:
-        server.should_exit = True
-        avatar_task.cancel()
-        await tools_task
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
 
 
 if __name__ == "__main__":
