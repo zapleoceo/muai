@@ -7,6 +7,7 @@ import os
 
 from fastapi import HTTPException
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.project_rules import inbox_project_key, load_project_rules
 from vera_shared.llm.client import chat_async
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import office_room
@@ -83,11 +84,32 @@ async def revert_owner_rules() -> Row:
 
 async def decide(rows: list[Row], job: int | str | None = None, *,
                  budget: float = 100, routing: Row | None = None) -> dict[int, Row]:
-    payload, links = await context.packet(rows)
+    groups: dict[str | None, list[Row]] = {}
+    for row in rows:
+        groups.setdefault(inbox_project_key(row.get("project")), []).append(row)
+    if not groups:
+        return {}
+    if job is not None and len(groups) != 1:
+        raise ValueError("Результат Брокера относится к пакету одного проекта")
+
     available = await repo.available(utc_naive_now())
     rules = await owner_rules()
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
     prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
+    out: dict[int, Row] = {}
+    for project, batch in groups.items():
+        scoped_prompt = prompt
+        if project:
+            scoped_prompt += f"\nПроект входящих: {project}."
+            if profile := await load_project_rules(project):
+                scoped_prompt += "\nПравила этого проекта:\n" + profile
+        out.update(await _decide_project(batch, scoped_prompt, job, budget, routing))
+    return out
+
+
+async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
+                          budget: float, routing: Row | None) -> dict[int, Row]:
+    payload, links = await context.packet(rows)
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
