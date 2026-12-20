@@ -273,6 +273,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         facts = jobs.receipt_time(fresh.received_at, now, target_ms)
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
+        audit = result.get("_dispatcher")
         await st.put(
             repo.RECEIPT,
             str(ident),
@@ -297,14 +298,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
                 "save": result.get("save") is not False,
                 "fallback": result.get("_failure"),
                 **({"review": True} if result.get("review") else {}),
-                **({"dispatcher_by": result["_dispatcher"]["by"],
-                    "dispatcher_reaction": result["_dispatcher"]["reaction"]}
-                   if result.get("_dispatcher") else {}),
+                **({"dispatcher_by": audit["by"], "dispatcher_reaction": audit["reaction"]} if audit else {}),
+                **({"dispatcher_model_served": audit["served_model"]} if audit and audit.get("served_model") else {}),
                 **({"security": result["security"]} if result.get("security") else {}),
                 **facts,
             },
         )
-        if audit := result.get("_dispatcher"):
+        if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         state = (
             ("fallback" if route == "fallback" else "specialist")

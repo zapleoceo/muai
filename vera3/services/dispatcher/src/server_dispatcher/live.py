@@ -68,7 +68,8 @@ def _route(decision: Decision) -> Row:
                  "to_finance": "finance"}.get(reaction, "memory")
     return {"route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
-                            "reaction": reaction, "attempts": decision.attempts}}
+                            "reaction": reaction, "attempts": decision.attempts,
+                            "served_model": decision.served_model}}
 
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,

@@ -583,7 +583,8 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                 return _route(Decision(item.id, "assign", "queue:agent.office@4/1", 10, "in_time",
                                        now, now, attempts=[{"queue": "agent.office", "step": 1,
                                                            "provider": "codex-sub", "model": "fixture",
-                                                           "outcome": "ok", "ms": 1}]))
+                                                           "outcome": "ok", "ms": 1}],
+                                       served_model="fixture-reported"))
 
             receipt = await rapid.process_event(replacement, agent=agent, target_s=60)
             assert receipt == rapid.DispatcherReceipt(item.id, "ready")
@@ -595,6 +596,10 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         assert row.decision_ms >= 23000 and row.sla_state == "in_time"
         records = await attempts.attempts(item.id)
         assert len(records) == 1 and records[0]["model"] == "fixture"
+        assert await conn.fetchval(
+            "SELECT body->>'dispatcher_model_served' FROM console_studio_items "
+            "WHERE kind='inbox_receipt' AND id=$1", str(ident),
+        ) == "fixture-reported"
         assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 1
         assert not await server.run_one(jobs.INPUT)
 
