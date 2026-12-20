@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from pathlib import Path
 
 import asyncpg
@@ -10,10 +11,20 @@ from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
+ROLLBACK = MIGRATIONS / "rollback/106_fin_explanations.down.sql"
 
 
 def _sql(path: Path) -> str:
     return "\n".join(line for line in path.read_text(encoding="utf8").splitlines() if not line.startswith("\\"))
+
+
+async def _close_test_connections(conn: asyncpg.Connection) -> None:
+    try:
+        # Sibling tests share this database and reset fin_transactions.
+        await conn.execute(_sql(ROLLBACK))
+    finally:
+        await conn.close()
+        await close_engine()
 
 
 @pytest.mark.asyncio
@@ -56,12 +67,11 @@ async def test_migration_twice_check_constraints_and_exact_rollback(pg_schema_re
             await conn.execute("INSERT INTO fin_explain_rules (pattern, explanation) VALUES ('  ', 'x')")
         await conn.execute("DELETE FROM fin_transactions WHERE id = $1", tx)  # каскад: объяснение уходит с операцией
         assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
-        await conn.execute(_sql(MIGRATIONS / "rollback/106_fin_explanations.down.sql"))
+        await conn.execute(_sql(ROLLBACK))
         assert await conn.fetchval("SELECT to_regclass('fin_explanations')") is None
         assert await conn.fetchval("SELECT to_regclass('fin_transactions')") is not None
     finally:
-        await conn.close()
-        await close_engine()
+        await _close_test_connections(conn)
 
 
 @pytest.mark.asyncio
@@ -110,5 +120,6 @@ async def test_revoke_waits_for_our_commit_then_nothing_is_written(pg_schema_res
     finally:
         if revoke is not None and not revoke.done():
             revoke.cancel()
-        await conn.close()
-        await close_engine()
+            with suppress(asyncio.CancelledError):
+                await revoke
+        await _close_test_connections(conn)
