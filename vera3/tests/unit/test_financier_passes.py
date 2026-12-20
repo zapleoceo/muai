@@ -85,6 +85,39 @@ async def test_failing_operation_holds_cursor_until_attempts_run_out(sqlite_db, 
     assert (await passes.daily_pass(CTX))["cursor"] == 2  # после MAX_ATTEMPTS курсор идёт дальше
 
 
+async def test_bad_model_reply_leaves_the_item_pending_and_can_be_retried(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
+    monkeypatch.setenv("FINANCIER", "on")
+    await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, steps)"
+                         " VALUES (5, 'transaction', 'tx:1', 'decided', 'to_finance', 1, '[]')")
+    replies = iter(("malformed", '{"done":{}}', '{"done":{"summary":"reviewed"}}'))
+
+    async def ask(_messages):
+        return next(replies), {"model": "fixture"}
+
+    first = await passes.daily_pass(CTX, ask)
+    assert (first["status"], first["cursor"], first["inbox"]) == ("partial", 0, 0)
+    assert (await suggestions.seen("inbox:5"))["outcome"] == "error"
+    empty = await passes.daily_pass(CTX, ask)
+    assert (empty["status"], empty["cursor"], empty["inbox"]) == ("partial", 0, 0)
+    assert (await suggestions.seen("inbox:5"))["attempts"] == 2
+    second = await passes.daily_pass(CTX, ask)
+    assert (second["status"], second["cursor"], second["inbox"]) == ("ok", 2, 1)
+    assert (await suggestions.seen("inbox:5"))["outcome"] == "done"
+
+    # A failed review after new evidence must not erase the earlier valid review.
+    verified = await suggestions.seen("tx:1")
+    await sql(sqlite_db, "UPDATE fin_transactions SET description='New evidence' WHERE id=1")
+    tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
+    replies = iter(("malformed", '{"done":{"summary":"reviewed with fresh evidence"}}'))
+    assert await passes._review(tx, CTX, ask) is None
+    assert await suggestions.seen("tx:1") == verified
+    assert (await suggestions.seen("retry:tx:1"))["outcome"] == "error"
+    assert await passes._review(tx, CTX, ask) is not None
+    assert (await suggestions.seen("tx:1"))["fingerprint"] != verified["fingerprint"]
+    assert (await suggestions.seen("retry:tx:1"))["attempts"] == 0
+
+
 async def test_inbox_items_once_and_inbox_not_written(sqlite_db, monkeypatch):
     await _sim(sqlite_db, monkeypatch)
     await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, summary, steps)"
@@ -117,6 +150,7 @@ async def test_inbox_retries_restored_transaction_below_cursor(sqlite_db, monkey
     monkeypatch.setattr(passes, "review_tx", flaky)
     failed = await passes.daily_pass(CTX)
     assert failed["inbox"] == 0 and failed["inbox_cursor"] == 6
+    assert failed["status"] == "partial" and failed["failed"] == 1
     assert (await suggestions.seen("inbox:1"))["outcome"] == "error"
     retried = await passes.daily_pass(CTX)
     assert retried["inbox"] == 1 and retried["inbox_cursor"] == 6

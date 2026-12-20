@@ -70,7 +70,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
     item, events = await _candidates(tx, ctx, out)
     full = suggestions.fingerprint(tx_print(tx), item and item["id"], sorted(e["event_id"] for e in events))
     subject = f"tx:{tx['id']}"
-    if suggestions.settled(await suggestions.seen(subject), full):
+    previous = await suggestions.seen(subject)
+    if suggestions.settled(previous, full):
         out["skipped"] = True
         return out
     out["suggested"] = await _suggest(tx, item, events, out["explained"])
@@ -80,7 +81,11 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
         event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=has_receipt),
                  "candidate_plan_item": plan_fields(item)}
         result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"]), ask)
+        if result.outcome != "done" or not result.summary.strip():
+            raise RuntimeError("financier model review did not produce a result")
         out["agent"], out["model"] = result.outcome, result.model
         out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
     await suggestions.remember(subject, full, "done")
+    if previous and previous["outcome"] == "done":
+        await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
     return out

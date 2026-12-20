@@ -37,12 +37,18 @@ async def _review(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None) -> dict[s
         return await review_tx(tx, ctx, ask)
     except Exception as exc:  # noqa: BLE001 — одна операция не должна ронять прогон; тип ошибки — в журнал
         log.warning("financier: tx %s: %s", tx["id"], type(exc).__name__)
-        await suggestions.remember(f"tx:{tx['id']}", tx_print(tx), "error")
+        subject = f"tx:{tx['id']}"
+        known = await suggestions.seen(subject)
+        if known and known["outcome"] == "done":
+            subject = f"retry:{subject}"
+        await suggestions.remember(subject, tx_print(tx), "error")
         return None
 
 
 async def _gave_up(tx_id: int) -> bool:
     memory = await suggestions.seen(f"tx:{tx_id}")
+    if memory and memory["outcome"] == "done":
+        memory = await suggestions.seen(f"retry:tx:{tx_id}")
     return memory is None or memory["attempts"] >= suggestions.MAX_ATTEMPTS
 
 
@@ -59,7 +65,7 @@ def _tally(results: list[dict[str, Any]], missing: set[str], failed: int) -> dic
 async def _finish(kind: str, started: Any, summary: dict[str, Any], missing: set[str]) -> dict[str, Any]:
     summary["missing"] = sorted(missing)
     summary["open_suggestions"] = await suggestions.count()
-    status = "partial" if missing else "ok"
+    status = "partial" if missing or summary["failed"] else "ok"
     await runs.record(kind, started, utc_naive_now(), status, summary, model=summary.pop("model", None))
     return {**summary, "status": status}
 
@@ -98,16 +104,16 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
         missing.add(found.dep)
         found = []
     done: dict[int, Any] = {}
-    blocked, failed = False, 0
+    blocked = False
     for tx in found:
         done[tx["id"]] = await _review(tx, ctx, ask)
         if done[tx["id"]] is None:
-            failed += 1
             blocked = blocked or not await _gave_up(tx["id"])
         if not blocked:
             cursor = tx["id"]
     handled, inbox_cursor = await _inbox(ctx, ask, done)
     results = [r for r in done.values() if r is not None]
+    failed = len(done) - len(results)
     summary = {**_tally(results, missing, failed), "inbox": handled, "cursor": cursor, "inbox_cursor": inbox_cursor}
     return await _finish("daily", started, summary, missing)
 
