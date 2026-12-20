@@ -62,7 +62,7 @@ async def test_boundary_dedup_and_missing_nights(sqlite_db, deps):
     ask.assert_not_awaited()
 
 
-async def test_only_matching_evidence_and_no_self_edit(sqlite_db, deps):
+async def test_matching_evidence_and_owner_review_including_analyst(sqlite_db, deps):
     _, collect, catalog, ask, propose = deps
     collect.return_value = [note(1), note(1), note(2, "other"), note(3, "vera")]
     project = prompt("project:vera")
@@ -75,7 +75,8 @@ async def test_only_matching_evidence_and_no_self_edit(sqlite_db, deps):
     (stage, first), (second_stage, second) = (call.args for call in ask.await_args_list)
     assert stage == "select" and second_stage == "propose"
     assert "Body" not in str(first) and "Private" not in str(first)
-    assert [p["key"] for p in first["prompts"]] == ["project:vera", "rules:common"]
+    assert [p["key"] for p in first["prompts"]] == [
+        "project:vera", "rules:common", "tool:vera:nightly-analyst"]
     assert len(first["feedback"]) == 3
     assert [f["context"] for f in second["feedback"]] == ["Private 1"]
     assert second["prompt"]["text"] == project["text"] and "evidence" not in str(second)

@@ -12,7 +12,7 @@ INDEX = ("key", "label", "kind")
 
 def _allowed(prompt: dict, row: dict) -> bool:
     key = prompt["key"]
-    if not prompt["text"].strip() or "nightly-analyst" in key.split(":"):
+    if not prompt["text"].strip():
         return False
     return not key.startswith("project:") or key[8:] == inbox_project_key(row["project"])
 
