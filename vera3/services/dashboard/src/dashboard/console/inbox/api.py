@@ -10,7 +10,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, session, whatsapp
-from dashboard.console.inbox import feed, live_feed, marks, message, rules_editor
+from dashboard.console.inbox import (
+    clarifications,
+    feed,
+    live_feed,
+    marks,
+    message,
+    rules_editor,
+)
 from dashboard.console.inbox.dispatcher_route import (
     OfficeDispatcherRoute,
     office_dispatcher_route,
@@ -19,6 +26,8 @@ from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
 
+router.add_api_route("/{event_id}/clarification", clarifications.answer, methods=["POST"],
+                     dependencies=[Depends(actions.require_same_origin)])
 router.add_api_route("/{event_id}/message", message.detail, methods=["GET"])
 router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["GET"])
 

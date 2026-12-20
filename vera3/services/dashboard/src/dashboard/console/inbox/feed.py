@@ -12,7 +12,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, finance_rows, marks, repo
+from dashboard.console.inbox import ci, clarifications, finance_rows, marks, repo
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
@@ -142,6 +142,9 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
             group = _group(item.state, delivery) if tab != "done" else None
             checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
             task = {"task_id": key, "room": item.room, "title": item.title,
+                    "owner_signal": item.owner_signal,
+                    "snoozed_until": _iso(item.snoozed_until) if item.snoozed_until else None,
+                    "next_checkpoint_at": _iso(item.next_checkpoint_at) if item.next_checkpoint_at else None,
                     "holder": holder, "delivery": delivery, "group": group,
                     "next": item.next_step, "progress": item.progress_text,
                     "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
@@ -328,12 +331,19 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             if visible(raw):
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
+    questions = await clarifications.pending()
+    pending = {question["event_id"]: question for question in questions}
+    for item in items:
+        if item.get("event_number") in pending:
+            item["clarification"] = pending[item["event_number"]]
+            item["can_create"] = False
+            item["waits"] = True
     config = await st.find("inbox", "config") or {}
     sources = await tiles(last, counts)
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+    return {"clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

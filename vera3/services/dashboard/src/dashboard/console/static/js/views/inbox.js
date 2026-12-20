@@ -7,8 +7,10 @@ import { h } from "../dom.js";
 import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
-import { icon } from "../kit.js";
+import { icon, toast } from "../kit.js";
 import { decisions, inboxItem, reactions } from "./inbox-item.js";
+import { preparations, showQuestions } from "./inbox-questions.js";
+import { recovery } from "./inbox-recovery.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
 
 const ROW = Symbol("row");
@@ -49,6 +51,7 @@ const button = (title, onclick, attrs = {}) => h("button", {type:"button", class
 
 export function inboxView(root, ctx) {
   let source = "", reaction = "", mineOnly = false, decision = "open", timer, data, waiting = false, rendered = null;
+  let target = ctx.params?.question;
   const fresh = new Set();
   const cursors = [""];
   const groups = TASK_GROUPS;
@@ -93,12 +96,17 @@ export function inboxView(root, ctx) {
   const columns = div("columns", ...["Номер", "Задача или сообщение", "Статус и исполнитель", "Что дальше", "Дата"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
-  root.replaceChildren(div("screen", header, notice,
+  const questions = div("questions"), preparing = div("preparing"), backlog = div("backlog");
+  questions.hidden = preparing.hidden = true;
+  root.replaceChildren(div("screen", header, notice, questions, preparing, backlog,
     div("toolbar", div("mode-row", modes, mine), totals),
     div("search", div("find", icon("search", 17), search), optionsToggle, resetAll),
     options, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
+  const recoveryView = recovery(backlog, ctx);
+  const showPreparations = preparations(preparing);
+  showPreparations();
   const creating = new Set();
   const open = task => ctx.open("task", {room:task.room, taskId:task.task_id});
   async function markExpected(id) {
@@ -330,16 +338,44 @@ export function inboxView(root, ctx) {
     if (state.error) notice.replaceChildren(state.error.message, button("Повторить", () => store.refresh("inbox")));
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
+    showQuestions(questions, data.clarifications);
+    focusQuestion();
     const before = content?.scrollTop;
     draw();
     // Правка строки не должна сдвигать окно, если строка поменяла высоту.
     if (content && before !== undefined && content.scrollTop !== before) content.scrollTop = before;
   }
 
-  load();
+  function focusQuestion() {
+    if (!target) return;
+    const entry = [...questions.children].find(node => node.dataset.event === target);
+    if (!entry) return;
+    target = null;
+    entry.open = true;
+    entry.querySelector("textarea").focus();
+  }
+  async function aim(params) {
+    target = params?.question;
+    if (!target) return;
+    await store.refresh("inbox");
+    focusQuestion();
+    if (target === params.question) {
+      toast("Вопрос уже закрыт или недоступен");
+      target = null;
+    }
+  }
+
+  const initial = load();
   store.subscribe("inbox", show);
+  if (target) initial.then(() => { if (target) aim(ctx.params); });
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
-    refresh: ({keepInput = false} = {}) => keepInput ? Promise.resolve(true) : store.refresh("inbox"),
+    refresh: ({keepInput = false} = {}) => {
+      recoveryView.refresh();
+      showPreparations();
+      return keepInput ? Promise.resolve(true) : store.refresh("inbox");
+    },
+    aim,
+    destroy: () => recoveryView.destroy(),
   };
 }

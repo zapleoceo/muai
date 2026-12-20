@@ -93,6 +93,7 @@ export function inboxItem(row, source, actions) {
       h("strong", {class:"inbox-subject", title}, title),
       h("span", {class:"inbox-meta"}, h("b", {}, source), row.project && h("span", {}, row.project))),
     h("span", {class:"inbox-outcome"},
+      row.clarification && h("span", {class:"inbox-stage", "data-tone":"wait"}, "? Нужен ваш ответ"),
       status ? h("span", {class:"inbox-stage", "data-tone":status.tone}, status.label)
         : h("span", {class:"inbox-kind", "data-decision":row.decision}, decision(row)),
       row.mark?.reaction && h("span", {class:"inbox-reaction", "data-reaction":row.mark.reaction,
@@ -136,7 +137,11 @@ export function inboxItem(row, source, actions) {
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
-    row.source!=="office" && message, originInfo, path(row),
+    row.source!=="office" && message, originInfo,
+    row.clarification && h("button", {type:"button", class:"plain", onclick:() => {
+      const entry = card.closest(".inbox-screen").querySelector('.inbox-questions [data-event="' + number + '"]');
+      if (entry) { entry.open = true; entry.querySelector("textarea").focus(); }
+    }}, "Ответить на вопрос диспетчера"), path(row),
     /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
       h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),
     row.mark?.tx_id && h("a", {class:"plain", "data-action":"transaction", href:"#finance"}, "Транзакция"),
