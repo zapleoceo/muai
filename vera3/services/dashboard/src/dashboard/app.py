@@ -27,6 +27,7 @@ from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
+from dashboard.console.pult_bridge import router as pult_bridge_router
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.events_routes import router as events_router
@@ -107,6 +108,7 @@ for router in (
     app.include_router(router)
 
 mount_console(app)
+app.include_router(pult_bridge_router)
 
 
 @app.get("/favicon.svg")
