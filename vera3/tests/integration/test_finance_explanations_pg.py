@@ -8,6 +8,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
+from vera_shared.db import models_console  # noqa: F401 - register KV storage in the isolated PG fixture.
 from vera_shared.db.engine import close_engine, init_engine
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
