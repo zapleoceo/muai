@@ -13,6 +13,13 @@
 Пульт возобновляет переход по этим ссылкам после входа владельца через Telegram.
 Сервис Sniffer сохраняет собственную базу, сборщики, Telegram-бота и MCP.
 
+На карте агентов Пульт получает список `ManagedAgent` в поле `managed` ответа
+`GET /console/api/agents`. Для SnifferBot обработчик `agent_settings` читает
+`GET /console/api/sniffer/agent-settings` через MCP `agent_settings`.
+При сохранении `update_agent_settings` передаёт изменения и версию прочитанных настроек
+в `agent_settings_update` через POST на тот же адрес. При несовпадении версий
+владелец может перечитать настройки, чтобы не затереть чужие правки.
+
 Для `GET /console/api/sniffer/` обработчики `overview`, `inventory`, `request_detail`,
 `user_detail` и `session_status` используют сессию владельца и серверный
 `SNIFFER_OWNER_HUB_TOKEN`. Ключу выдают отдельный грант `sniffer/owner`.
