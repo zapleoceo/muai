@@ -18,13 +18,15 @@ from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Body, HTTPException
 from fastapi import Request as HttpRequest
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from vera_shared.auth import internal_secret_ok
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.hub import google as hub
+from vera_shared.projects.rules import ACCOUNT_RULES
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com/gmail/v1/users/me/"
@@ -51,10 +53,19 @@ def google_client() -> httpx.AsyncClient:
 
 
 async def _accounts() -> list[GmailAccountRow]:
+    work_membership = select(ProjectMembershipRow.key).where(
+        ProjectMembershipRow.project == "itstep",
+        ProjectMembershipRow.kind == "account",
+        func.lower(ProjectMembershipRow.key) == func.lower(GmailAccountRow.email),
+    ).exists()
+    personal_accounts = select(GmailAccountRow).where(
+        GmailAccountRow.is_active.is_(True),
+        GmailAccountRow.needs_reauth.is_(False),
+        ~work_membership,
+        *(GmailAccountRow.email.not_ilike(pattern) for pattern in ACCOUNT_RULES["itstep"]),
+    ).order_by(GmailAccountRow.id)
     async with get_session() as db:
-        return list((await db.scalars(select(GmailAccountRow).where(
-            GmailAccountRow.is_active.is_(True), GmailAccountRow.needs_reauth.is_(False)
-        ).order_by(GmailAccountRow.id))).all())
+        return list((await db.scalars(personal_accounts)).all())
 
 
 async def _account(email: str | None) -> GmailAccountRow:

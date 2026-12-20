@@ -16,6 +16,7 @@ from telegram_duet_support import SECRET as INTERNAL
 from vera_mcp import google_hub_tools
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_sources import GmailAccountRow
@@ -165,6 +166,29 @@ async def test_ambiguous_account_needs_a_choice(monkeypatch, sqlite_db):
         refused = (await call(app, "gmail_read", message_id="abc123")).json()["result"]
         assert refused["isError"] is True
         assert payload(await call(app, "gmail_read", message_id="abc123", account=MAILBOX))["id"] == "abc123"
+
+
+async def test_work_mailboxes_never_reach_the_personal_hub(monkeypatch, sqlite_db):
+    work_domain = "work@ITStep.org"
+    work_alias = "work-alias@example.test"
+    async with apps(monkeypatch) as app:
+        await seed("dot", "claude-duet")
+        async with get_session() as db:
+            for address in (work_domain, work_alias):
+                db.add(GmailAccountRow(email=address, refresh_token_enc=encrypt(REFRESH)))
+            db.add(ProjectMembershipRow(
+                project="itstep", kind="account", key=work_alias.upper(), source="test",
+            ))
+
+        for agent in ("dot", "claude-duet"):
+            assert payload(await call(app, "gmail_accounts", agent=agent))["accounts"] == [MAILBOX]
+            for address in (work_domain.lower(), work_alias):
+                search = await call(app, "gmail_search", agent=agent, query="from:someone", account=address)
+                read = await call(app, "gmail_read", agent=agent, message_id="abc123", account=address)
+                assert search.json()["result"]["isError"] is True
+                assert read.json()["result"]["isError"] is True
+        assert not app.google.requests
+        assert payload(await call(app, "gmail_read", message_id="abc123"))["id"] == "abc123"
 
 
 async def test_the_connector_row_and_the_agent_rights_are_the_real_switch(monkeypatch, sqlite_db):
