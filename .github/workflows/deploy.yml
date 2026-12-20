@@ -40,6 +40,7 @@ env:
   CI_EVENT: ${{ github.event_name }}
   CI_BEFORE: ${{ github.event.before }}
   CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+  CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
   CI_HEAD: ${{ github.sha }}
 
 jobs:
@@ -333,7 +334,8 @@ jobs:
       - id: changed
         shell: bash
         run: |
-          services=$(python3 vera3/scripts/ci_docker_services.py "$CI_PR_BASE" "$CI_HEAD")
+          BASE="$(bash vera3/scripts/ci_diff_base.sh)"
+          services=$(python3 vera3/scripts/ci_docker_services.py "$BASE" "$CI_HEAD")
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Early Docker builds: $services"
 
