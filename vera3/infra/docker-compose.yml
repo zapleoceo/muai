@@ -135,6 +135,7 @@ services:
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
       OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -324,6 +325,7 @@ services:
       # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
@@ -581,6 +583,8 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       DASHBOARD_BASE_URL: https://dima.veranda.my
