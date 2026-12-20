@@ -6,7 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
-from dashboard.console import agent_prompts, deps, live, projects, prompt_proposals, session
+from dashboard.console import (
+    agent_prompts,
+    deps,
+    live,
+    projects,
+    prompt_proposals,
+    session,
+)
 from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.agent_activity import AgentActivityView, agent_activity
 from dashboard.console.agent_usage import agent_usage
