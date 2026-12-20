@@ -6,7 +6,7 @@
 .bq-error { color: var(--red, #c0392b); }
 .bq-body { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; flex: 1; min-height: 0; gap: 12px; padding: 0 15px 15px; }
 .bq-list, .bq-detail { overflow: auto; min-width: 0; }
-.bq-row { display: grid; width: 100%; text-align: left; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; cursor: pointer; }
+.bq-row { display: grid; width: 100%; text-align: left; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .bq-row.bq-on { border-color: var(--green); }
 .bq-archive { margin: 4px 0 8px; }
 .bq-head { display: flex; align-items: center; gap: 10px; }

@@ -8,6 +8,7 @@ const enc = encodeURIComponent;
 const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
   "structured", "prefilter", "translate", "vision"];
 const STATUS = { active: "включена", draft: "черновик", retired: "снята", builtin: "встроенная" };
+const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
 const percent = share => Math.round(share * 100) + "%";
 const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
 const modelName = s => s.model?.startsWith(s.provider + "/") ? s.model : [s.provider, s.model].filter(Boolean).join(" / ");
@@ -48,7 +49,7 @@ export function brokerQueues(root, ctx) {
       return h("button", { type: "button", class: "bq-row" + (current?.name === q.name ? " bq-on" : ""),
         onclick: () => select(q.name) },
         h("strong", {}, q.name), h("small", {}, active ? active.capability + " · v" + active.version : "нет активной версии"),
-        h("small", {}, active ? active.steps.map(s => s.provider).join(" → ") : ""));
+        h("small", {}, active ? active.steps.map(s => s.model?.split("/").at(-1) || s.provider).join(" → ") : ""));
     }));
     if (archivedCount) list.append(button(showArchive ? "Скрыть архив" : "Архив · " + archivedCount, () => {
       showArchive = !showArchive;
@@ -99,7 +100,7 @@ export function brokerQueues(root, ctx) {
     const q = current;
     const canRollback = q.rollback_to != null;
     detail.replaceChildren(
-      box("bq-head", h("h3", {}, q.name), h("small", {}, q.kind),
+      box("bq-head", h("h3", {}, q.name), h("small", {}, KIND[q.kind] || q.kind),
         button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
       q.kind === "system" ? box("bq-locked", h("small", {},
         "Системная цепочка для обычного чата всех проектов.")) : null,
@@ -161,7 +162,7 @@ export function brokerQueues(root, ctx) {
     const steps = (source?.steps?.length ? source.steps : [{ provider: "", timeout_ms: 8000 }]).map(s => ({ ...s }));
     const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
-      ...["agent", "request_type"].map(k => h("option", { value: k }, k)));
+      ...["agent", "request_type"].map(k => h("option", { value: k }, KIND[k])));
     const options = [...new Set([...CAPABILITIES, ...(source ? [source.capability] : [])])];
     const cap = h("select", { "aria-label": "Тип запроса", disabled: system }, ...options.map(c => h("option", { value: c }, c)));
     cap.value = source?.capability || "chat:fast";
@@ -183,7 +184,7 @@ export function brokerQueues(root, ctx) {
       say(`Шаг перемещён на позицию ${to + 1}`);
     }
     function drawSteps() {
-      add.disabled = steps.length >= 6;
+      add.disabled = steps.length >= (system ? 20 : 6);
       rows.replaceChildren(...steps.map((s, i) => {
         const set = (key, val) => { if (val === "" || val == null) delete s[key]; else s[key] = val; };
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
