@@ -2,6 +2,7 @@
 import { api, box, button, form, h, label, modal, select, span, stamp, sub } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 import { finished, mergeDialog } from "./vera-merge.js";
+import { typeNames } from "./vera-graph.js";
 
 const roleName = (r) => `${r.label || r.predicate}${r.source === "history" ? " (из переписки)"
   : r.inferred ? (r.support ? " (+ общение)" : " (выведено)") : ""}`;
@@ -39,17 +40,19 @@ async function roleDialog(card, done) {
 }
 
 function connection(card, conn, focus, done) {
-  const weight = Math.round(Math.max(0.04, Math.min(1, conn.weight)) * 100);
+  const weight = Number.isFinite(conn.weight) ? Math.round(Math.max(0, Math.min(1, conn.weight)) * 100) : null;
+  const activity = conn.interaction?.active_days;
   return h("li", {}, box("row between wrap",
     button(conn.other_name, () => focus(conn.other_id), "text"),
-    sub(`вес ${weight}%${conn.interaction?.active_days ? ` · ${conn.interaction.active_days} дн. общения` : ""}`)),
+    weight !== null && box("row", h("progress", { max: 100, value: weight, "aria-label": "Вес связи" }), sub(weight + "%"))),
   box("toolbar", ...[conn.main, ...conn.also].map((r, i) => span(roleName(r), i === 0 ? "tag" : "faint"))),
+  activity && sub(`${activity} дн. общения`),
   [conn.main, ...conn.also].some(editable) && button("Изменить связь", () => manageDialog(card, conn, done), "plain"),
   ...(conn.possible_same ?? []).map((p) => sub(`возможно, тот же человек: ${p.name}`)));
 }
 
 /** @param {HTMLElement} panel @param {number} id */
-export async function showPerson(panel, id, { focus, done }) {
+export async function showPerson(panel, id, { focus, done, topic }) {
   panel.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
   let card;
   try { card = await api(`vera/people/${id}?all=true`); } catch (error) {
@@ -65,12 +68,15 @@ export async function showPerson(panel, id, { focus, done }) {
         ...(data.events.length === 0 ? [sub("Событий нет")] : []), ...(data.partial ? [sub("Список неполный: поиск не уложился во время")] : []));
     } catch (error) { events.replaceChildren(h("p", { class: "error" }, error.message)); } finally { more.disabled = false; }
   }, "plain");
-  const facts = [["Тип", card.type], ["Ник", card.username && "@" + card.username], ["Почта", card.email], ...card.profile.map((p) => ["", p])]
+  const facts = [["Ник", card.username && "@" + card.username], ["Почта", card.email], ["Тема", topic?.()]]
     .filter(([, value]) => value);
   panel.replaceChildren(
-    box("row", h("img", { src: `api/vera/people/${id}/avatar`, alt: "", width: 48, height: 48, loading: "lazy" }), h("h2", {}, card.name)),
-    h("dl", { class: "facts" }, ...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
-    card.aliases.length > 0 && sub("Идентификаторы: " + card.aliases.map((a) => `${a.source}: ${a.identifier}`).join("; ")),
+    box("vera-person-hero", h("img", { src: `api/vera/people/${id}/avatar`, alt: "", width: 52, height: 52 }),
+      box("vera-person-name", h("h2", {}, card.name), sub(typeNames[card.type] || card.type))),
+    facts.length > 0 && h("dl", { class: "facts" }, ...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
+    ...card.profile.map(p => sub(p)),
+    card.aliases.length > 0 && h("details", {}, h("summary", {}, "Идентификаторы"),
+      ...card.aliases.map(a => h("div", {}, a.source + " · " + a.identifier))),
     box("toolbar", button("Это тот же человек…", () => mergeDialog(card, done), "plain"),
       button("Указать связь…", () => roleDialog(card, done).catch((error) => modal("Ошибка", h("p", { class: "error" }, error.message))), "plain")),
     h("h3", {}, `Связи: ${card.connections_total}`),

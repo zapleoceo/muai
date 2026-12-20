@@ -131,23 +131,47 @@ async def test_approval_decision_reaches_the_service(served, chromium):
         assert problems == []
 
 
-async def test_people_graph_card_and_merge_preview(served, chromium):
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_people_graph_card_and_merge_preview(served, chromium, width):
     a = await repo.upsert_entity(type="person", name="Anna Test", source="telegram", identifier="user:1")
     b = await repo.upsert_entity(type="person", name="Anna T.", source="telegram", identifier="user:2")
     c = await repo.upsert_entity(type="person", name="Boris Test", source="telegram", identifier="user:3")
     for subject in (a, b):
         await repo.upsert_relationship(subject_entity_id=subject, object_entity_id=c, predicate="coworker_of", confidence=0.8)
-    page, problems = await open_console(chromium, served, 1280)
+    page, problems = await open_console(chromium, served, width)
     await go(page, "vera", "vera-people")
     view = pane(page, "vera-people")
     await view.get_by_label("Сколько связей показывать").select_option("1")
     await view.get_by_label("Вид связи").select_option("coworker_of")
-    query = view.get_by_label("Найти человека")
-    async with page.expect_response(lambda r: filtered_get(
-        r, "people/graph", min_degree="1", predicate="coworker_of", q="Anna Test",
-    )):
-        await query.fill("Anna Test")
+    graph = view.get_by_role("region", name="Граф людей")
+    await graph.get_by_role("button", name="Anna Test", exact=True).wait_for()
+    await view.get_by_role("button", name="Приблизить").click()
+    await view.get_by_label("Масштаб").get_by_text("130%").wait_for()
+    await view.get_by_role("button", name="Наклон").click()
+    await view.get_by_role("button", name="Наклон", pressed=True).wait_for()
+    node = graph.get_by_role("button", name="Anna Test", exact=True)
+    old_position = await node.evaluate("el => el.style.translate")
+    await graph.press("ArrowLeft")
+    await page.wait_for_function(
+        "old => document.querySelector('.vera-net-node[aria-label=\"Anna Test\"]').style.translate !== old",
+        arg=old_position,
+    )
+    await view.get_by_role("button", name="Наклон").click()
+    await view.get_by_role("button", name="Показать весь граф на экране").click()
+    await node.click()
     await view.get_by_role("heading", name="Anna Test").wait_for()
+    assert await graph.get_by_role("button").count() == 3
+    canvas = graph.locator("canvas")
+    assert await canvas.evaluate("el => el.width > 0")
+    query = view.get_by_label("Найти человека")
+    async with page.expect_response(lambda r: filtered_get(r, "people/search", q="Anna Test")):
+        await query.fill("Anna Test")
+    await query.press("Enter")
+    await view.get_by_role("heading", name="Anna Test").wait_for()
+    async with page.expect_response(lambda r: filtered_get(
+        r, "people/graph", min_degree="1", predicate="coworker_of", focus=str(a),
+    )):
+        await view.get_by_role("button", name="Связи выбранного").click()
     async with page.expect_response(lambda r: filtered_get(
         r, "people/graph", min_degree="1", predicate="coworker_of", focus=str(a),
     )):
@@ -155,6 +179,7 @@ async def test_people_graph_card_and_merge_preview(served, chromium):
     assert await query.input_value() == "Anna Test"
     assert await view.get_by_label("Сколько связей показывать").input_value() == "1"
     assert await view.get_by_label("Вид связи").input_value() == "coworker_of"
+    assert await no_sideways_scroll(page)
     await view.get_by_role("button", name="Это тот же человек…").click()
     dialog = window(page, "vera").locator(".inspector")
     await dialog.get_by_label("Кого искать").fill("Anna T.")
