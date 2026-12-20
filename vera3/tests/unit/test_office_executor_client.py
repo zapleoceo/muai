@@ -32,7 +32,7 @@ class Server:
         queued = self.fail.get(name)
         if queued:
             raise queued.pop(0)
-        if name == "room_instance_hello":
+        if name in {"room_instance_hello", "room_executor_register"}:
             self.issued += 1
             return {"instance": f"li_{self.issued}~s"}
         if name == "office_hello":
@@ -79,12 +79,18 @@ def test_account_is_repeated_on_hello_required(monkeypatch, state):
     monkeypatch.delenv("VERA_MCP_URL", raising=False)
     monkeypatch.setattr(oec, "require", lambda *_: "fixture")
     monkeypatch.setattr(oec, "call_tool", lambda u, t, n, a, **kw: server(n, a))
-    client = oec._client(oec.argparse.Namespace(projects="Vera", machine="test", max_parallel=1), state)
+    args = oec.argparse.Namespace(projects="Vera", machine="test", max_parallel=1,
+                                 runtime=oec.RUNTIME, session=None, model=None,
+                                 effort=None, provider=None, workspace_id=None)
+    monkeypatch.setenv("OFFICE_PROVIDER_ACCOUNT", "old-shell@example.invalid")
+    client = oec._client(args, state)
     server.fail["office_wait"] = [ToolError(HELLO)]
     client.beat()
     claims = [args for name, args in server.calls if name == "office_hello"]
     assert len(claims) == 2
     assert all(c["account"] == "claude" and c["registration_version"] == 2 for c in claims)
+    assert all("model" not in claim and "provider_account" not in claim for claim in claims)
+    assert "office_access_probe" not in _names(server)
 
 
 def test_beat_enrolls_and_echoes_the_probe(state) -> None:
@@ -97,6 +103,56 @@ def test_beat_enrolls_and_echoes_the_probe(state) -> None:
         "li_1~s", ["Vera"], 2)
     assert server.calls[3][1]["answer"] == "c-1"
     assert (result["status"], result["ready_until"]) == ("ready", "2026-12-13T01:00:00+00:00")
+
+
+def test_unverified_workspace_does_not_handle_offers(monkeypatch, state) -> None:
+    server = Server()
+
+    def call(name, args):
+        result = server(name, args)
+        if name == "office_wait":
+            result["offers"] = [{"offer_id": "off-1", "offer_epoch": 1}]
+        if name == "office_access_probe":
+            raise ToolError("Error executing tool office_access_probe: access_rejected:out_of_scope")
+        return result
+
+    offers = oec.OfferHandler(call)
+    monkeypatch.setattr(offers, "handle", lambda *_: pytest.fail("offer handled without workspace proof"))
+    client = oec.Client(
+        call, projects=["Vera"], machine="acer", max_parallel=1, state=state, offers=offers,
+        runtime="codex-cli", session="Acer_Vera", account="dot", workspace_id="ws-acer",
+        passport={"model": {"declared": "codex-test-3"},
+                  "provider_account": {"label": "fixture@example.invalid"}},
+    )
+    assert client.beat()["workspace_access"] == "access_rejected:out_of_scope"
+    assert _names(server)[-1] == "office_access_probe"
+    assert server.calls[1][1]["session"] == "Acer_Vera"
+
+
+def test_cli_registers_v3_with_its_private_account_label(monkeypatch, tmp_path, capsys) -> None:
+    server = Server()
+    server.fail["office_access_probe"] = [ToolError(DISABLED)]
+    label = "fixture@example.invalid"
+    monkeypatch.setattr(oec, "load_env", lambda: None)
+    monkeypatch.setenv("OFFICE_EXECUTOR_ACCOUNT", "dot")
+    monkeypatch.setenv("OFFICE_PROVIDER_ACCOUNT", label)
+    monkeypatch.delenv("VERA_MCP_URL", raising=False)
+    monkeypatch.setattr(oec, "require", lambda *_: "fixture")
+    monkeypatch.setattr(oec, "call_tool", lambda u, t, n, a, **kw: server(n, a))
+    state_path = tmp_path / "acer-vera.json"
+    assert oec.main([
+        "once", "--projects", "Vera", "--runtime", "codex-cli", "--machine", "ACERDZ",
+        "--session", "Acer_Vera", "--model", "codex-test-3", "--effort", "high",
+        "--provider", "openai", "--workspace-id", "ws-acer", "--state-file", str(state_path),
+    ]) == 0
+    issued, hello = server.calls[:2]
+    assert issued[0] == "room_executor_register"
+    assert hello[1]["registration_version"] == 3
+    assert hello[1]["provider_account"] == {"provider": "openai", "label": label}
+    assert hello[1]["model"] == {"declared": "codex-test-3", "effort": "high"}
+    assert state_path.is_file()
+    out = capsys.readouterr().out
+    assert "workspace_access=tools_disabled" in out and label not in out
 
 
 def test_saved_handle_is_resumed_and_only_an_explicitly_stale_one_replaced(state) -> None:
