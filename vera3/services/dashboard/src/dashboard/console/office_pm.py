@@ -168,6 +168,10 @@ async def _publish(row: dict, target: str) -> None:
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:
+                if source.isdecimal() and int(source) != row["event_id"]:
+                    from dashboard.console.inbox.routing_gate import notify
+                    if not await notify(db, task, int(source)):
+                        raise ValueError("PM fact does not match the task")
                 label = "Прямое поручение" if row["trusted"] else "Внутренняя оценка"
                 await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
         await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
