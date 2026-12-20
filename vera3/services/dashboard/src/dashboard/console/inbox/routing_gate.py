@@ -15,6 +15,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
 from vera_shared.voice_help.attest_state import attestation_for
 
+from dashboard.console.inbox import markers
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -42,19 +43,16 @@ def _simple(row: Row) -> bool:
 
 def _delivery(row: Row, item: Row, text: str) -> Row:
     choice = row.get("_project_choice")
-    if not choice or choice.reason != "unknown_project" or item.get("project"):
+    if (item.get("route") != "ask" or item.get("owner_decision") is not True or item.get("review")
+            or not choice or choice.question or not choice.project or choice.project != item.get("project")
+            or item.get("linked") or item.get("same") or markers.own_bot(row)):
         return {}
     meta = row.get("meta") or {}
     identity = policy.source_identity(row.get("source") or "", row.get("account") or "", meta)
-    if not _important(row):
-        return {"manual_only": True}
     if not identity:
         return {}
-    # Dates and summaries describe individual events. The pending project question
-    # is the same for the same signal types in this topic. Keep all events in UI.
-    types = sorted({str(s.get("type")) for s in signals(row)})
-    key = (identity, meta.get("message_thread_id"), text, types)
-    return {"signal_group": sha256(json.dumps(key).encode()).hexdigest()}
+    key = (identity, meta.get("message_thread_id"), " ".join(re.findall(r"\w+", text.casefold())))
+    return {"owner_decision": True, "signal_group": sha256(json.dumps(key).encode()).hexdigest()}
 
 
 def routine(row: Row) -> bool:

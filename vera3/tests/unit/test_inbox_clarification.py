@@ -35,14 +35,16 @@ async def _request(*, old=False, legacy=False):
     async with get_session() as db:
         db.add(Item(kind="inbox", id="recovery", body={"since": (now-timedelta(hours=1)).isoformat()}))
         event = EventRow(source="telegram", source_event_id="msg", metadata_={"chat_id": "15"},
-                         received_at=now - timedelta(days=int(old)), occurred_at=now)
+                         received_at=now - timedelta(days=int(old)), occurred_at=now, importance=90,
+                         triage_metadata={"needs_action": True}, triage_status="done", project="personal")
         db.add(event)
         await db.flush()
         ident = event.id
         if not legacy:
             db.add(Item(kind="inbox_job", id=str(ident), body={"id": str(ident), "fence": "old", "state": "decided"}))
         db.add(Item(kind="inbox_receipt", id=str(ident), body={"decision": "memory", "review": True}))
-        assert await request_clarification(db, ident, "Какой проект?")
+        assert await request_clarification(db, ident, "Одобрить перенос встречи?", project="personal",
+                                           owner_decision=True, signal_group="one")
         assert await request_clarification(db, ident, "Повтор?")
     return ident
 
@@ -53,7 +55,7 @@ async def test_single_question_answer_and_replay(sqlite_db):
     assert await office.send_next(send, 123, 456)
     assert not await office.send_next(send, 123, 456)
     original = send.await_args.args[1]
-    assert "Какой проект?" in original
+    assert "Одобрить перенос встречи?" in original
     assert f"https://my.zapleo.com/#inbox:{ident}" in original
     reply = _reply(original, "Запомни: проект SIM")
     assert await office.handle_reply(reply, 123, 456)
@@ -117,3 +119,45 @@ async def test_room_retry_and_work_words(sqlite_db):
     saved = await questions.questions_of("main", "itstep")
     assert len(saved) == 1 and saved[0]["answers"][0]["text"] == "IT STEP сегодня"
     assert not await office.send_next(AsyncMock(), 123, 456)
+
+
+@pytest.mark.parametrize("state", ["pending", "rejected"])
+async def test_old_queue_is_untouched_and_never_retried(sqlite_db, state):
+    ident = await _request()
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(ident)))
+        before = {k: v for k, v in item.body.items() if k != "owner_decision"}
+        before.update(question="К какому проекту?", delivery=state, retry_at="2020-01-01")
+        item.body = before
+    assert not await office.send_next(AsyncMock(), 123, 456)
+    async with get_session() as db:
+        assert (await db.get(Item, (KIND, str(ident)))).body == before
+        assert await answer_clarification(db, ident, "personal")
+    assert await owner_answer(ident) == "personal"
+
+
+@pytest.mark.parametrize("case", ["history", "hidden", "low", "notice", "card", "tail", "closed"])
+async def test_recheck_before_retry(sqlite_db, case):
+    ident = await _request()
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(ident)))
+        item.body = {**item.body, "delivery": "rejected", "retry_at": "2020-01-01"}
+        event = await db.get(EventRow, ident)
+        if case == "history":
+            event.occurred_at -= timedelta(hours=25)
+        if case == "hidden":
+            event.triage_status = "hidden"
+        if case == "low":
+            event.importance = 20
+        if case == "notice":
+            event.metadata_ = {"notification": True}
+        if case == "card":
+            (await db.get(Item, ("inbox_receipt", str(ident)))).body = {"task_id": "existing"}
+        if case == "tail":
+            (await db.get(Item, ("inbox_job", str(ident)))).body = {"tail": True}
+        if case == "closed":
+            assert await answer_clarification(db, ident, "Да")
+    assert not await office.send_next(AsyncMock(), 123, 456)
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(ident)))
+        assert item.body["status"] == ("answered" if case == "closed" else "open")

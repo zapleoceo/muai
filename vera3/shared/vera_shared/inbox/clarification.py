@@ -1,6 +1,7 @@
 ﻿"""One question per inbox event. The answer and the single requeue commit together."""
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -17,7 +18,7 @@ KIND = "inbox_clarification"
 
 
 def _recent(event: EventRow, since: str | None, now: datetime) -> bool:
-    if not since or event.occurred_at < now - timedelta(days=7):
+    if not since or not now - timedelta(days=1) <= event.occurred_at <= now:
         return False
     try:
         start = datetime.fromisoformat(since)
@@ -25,12 +26,42 @@ def _recent(event: EventRow, since: str | None, now: datetime) -> bool:
         return False
     if start.tzinfo:
         start = start.astimezone(UTC).replace(tzinfo=None)
-    return event.received_at >= start
+    return event.received_at >= start and event.occurred_at >= start
+
+
+async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, project: str | None,
+                           now: datetime) -> bool:
+    """Check both at enqueue and immediately before claiming a delivery, including retries."""
+    meta = event.metadata_ or {}
+    flags = ("bulk", "notification", "summary", "from_me", "is_bot", "sender_is_bot")
+    if (not project or project in {"other", "unknown", "news"}
+            or event.source not in {"telegram", "whatsapp", "gmail"}
+            or event.triage_status != "done" or (event.importance or 0) < 70
+            or (event.triage_metadata or {}).get("needs_action") is not True
+            or event.nature in ("noise", "derived_fact")
+            or any(meta.get(k) for k in flags)
+            or meta.get("kind") in ("notification", "digest", "summary", "service")
+            or meta.get("direction") in ("sent", "outgoing") or meta.get("author_role") == "self"
+            or not 10 <= len(question) <= 220
+            or not question.endswith("?") or question.count("?") != 1
+            or re.search(r"проект|карточк|исполнител|project|https?://|что сделать"
+                         r"|как поступить|к чему отнести|куда отнести|кому передать",
+                         question, re.I)):
+        return False
+    cutoff = await db.get(Item, ("inbox", "recovery"))
+    if not _recent(event, cutoff.body.get("since") if cutoff else None, now):
+        return False
+    key = str(event.id)
+    job = await db.get(Item, ("inbox_job", key))
+    receipt = await db.get(Item, ("inbox_receipt", key))
+    return not ((job and any(job.body.get(k) for k in ("tail", "manual_retry", "clarification")))
+                or (receipt and (receipt.body.get("task_id")
+                                  or receipt.body.get("decision") == "action")))
 
 
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
-                                manual_only: bool = False) -> bool:
+                                owner_decision: bool = False, manual_only: bool = False) -> bool:
     """Keep the backlog visible without sending historical questions."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
@@ -39,24 +70,25 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     existing = await db.get(Item, (KIND, key))
     if existing:
         return existing.body["status"] == "open"
-    cutoff = await db.get(Item, ("inbox", "recovery"))
     now = utc_naive_now()
-    recent = not manual_only and _recent(event, cutoff.body.get("since") if cutoff else None, now)
+    prompt = redact_view(question.strip())[:3000]
+    eligible = (owner_decision is True and signal_group and not manual_only
+                and await telegram_allowed(db, event, prompt, project, now))
     related = None
-    if recent and signal_group:
+    if eligible:
         # Dispatcher callers hold the cross-process Studio lock. Only coalesce
         # delivery, never the question row or its event-specific answer.
         related = await db.scalar(select(Item.id).where(
             Item.kind == KIND, Item.body["room"].as_string() == office_room(),
-            Item.body["status"].as_string() == "open",
             Item.body["signal_group"].as_string() == signal_group,
             Item.body["at"].as_string() >= (now - timedelta(days=1)).isoformat(),
             Item.body["delivery"].as_string() != "manual",
         ).order_by(Item.body["at"].as_string()).limit(1))
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
-        "at": now.isoformat(), "project": project, "question": redact_view(question.strip())[:3000],
-        "delivery": "pending" if recent and not related else "manual",
+        "at": now.isoformat(), "project": project, "question": prompt,
+        **({"owner_decision": True} if eligible and not related else {}),
+        "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),
     }))
@@ -83,7 +115,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     job = await db.get(Item, ("inbox_job", key), with_for_update=True)
     event = await db.get(EventRow, event_id, with_for_update=True)
     item = await db.get(Item, (KIND, key), with_for_update=True, populate_existing=True)
-    if not item or item.body["room"] != office_room() or not event or event.triage_status == "hidden":
+    if (not item or item.body["room"] != office_room()
+            or not event or event.triage_status == "hidden"):
         raise ValueError("Вопрос недоступен")
     if item.body["status"] != "open":
         return False

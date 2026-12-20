@@ -113,6 +113,9 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
         if answer := answers.get(entry["id"]):
             entry["owner_answer"] = answer
     prompt += " Учти ответ владельца owner_answer. Укажи confidence (0..1), при неуверенности ask_owner."
+    prompt += (" Только для ask_owner по важному обращению, где требуется одно конкретное решение"
+               " исключительно владельца, добавь owner_decision=true и один короткий вопрос."
+               " При сомнениях, выборе проекта, карточки или исполнителя этот признак запрещён.")
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."

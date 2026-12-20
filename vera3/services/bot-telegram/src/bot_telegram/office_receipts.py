@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND as INBOX
+from vera_shared.inbox.clarification import telegram_allowed
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
@@ -39,19 +40,22 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     query = (select(Item).where(
         Item.kind == INBOX, body["room"].as_string() == office_room(),
         body["status"].as_string() == "open",
-        or_(body["delivery"].as_string() == "pending", body["retry_at"].as_string() <= now),
+        body["owner_decision"].as_boolean().is_(True),
+        or_(body["delivery"].as_string() == "pending",
+            (body["delivery"].as_string() == "rejected") & (body["retry_at"].as_string() <= now)),
     ).order_by(body["at"].as_string()).limit(1).with_for_update(skip_locked=True))
     item = await db.scalar(query)
     if not item:
         return None
     event = await db.get(EventRow, item.body["event_id"])
-    if not event or event.triage_status == "hidden":
+    if not event or not await telegram_allowed(
+            db, event, item.body["question"], item.body.get("project"), utc_naive_now()):
         item.body = {**item.body, "delivery": "manual"}
         item.body.pop("retry_at", None)
         return None
-    return reserve(item, f"{INCOMING}{item.id} · {event.source} · {event.occurred_at:%d.%m.%Y %H:%M} UTC\n"
-                   f"https://my.zapleo.com/#inbox:{item.id}\n\n{item.body['question']}\n\n"
-                   "Ответьте текстом на это сообщение. Я продолжу разбор исходного обращения.")
+    return reserve(item, f"{INCOMING}{item.id} · {event.source}\n"
+                   f"{item.body['question']}\nhttps://my.zapleo.com/#inbox:{item.id}\n"
+                   "Ответьте на это сообщение.")
 
 
 def _link(db: AsyncSession, item: Item, key: str, mid: int) -> None:
