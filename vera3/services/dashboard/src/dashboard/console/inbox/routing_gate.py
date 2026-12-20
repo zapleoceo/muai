@@ -69,12 +69,23 @@ def routine(row: Row) -> bool:
                 and not (signals(row) or triage.get("needs_action") or row.get("nature") == "my_intent"))
 
 
-async def prepare(row: Row) -> Row | None:
+async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
     if (row.get("receipt") or {}).get("clarification") and not row.get("owner_answer"):
         row["owner_answer"] = await owner_answer(row["id"])
     choice = await policy.resolve_project(row)
     row["_project_choice"] = choice
     row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
+    meta = row.get("meta") or {}
+    if (automatic and rules.allowed and choice.project == "news" and choice.reason == "verified"
+            and policy.SOURCE_KIND in choice.evidence and row.get("source") == "telegram"
+            and meta.get("is_channel") is True and meta.get("is_group") is False
+            and not meta.get("is_supergroup") and not row.get("owner_answer")
+            and row.get("nature") != "my_intent" and not any(
+                s.get("type") in {"anomaly", "security_alert"} for s in signals(row))):
+        # A broadcast explicitly marked news by its owner is not an assignment.
+        return {"route": "memory", "reaction": "no_action", "save": True, "review": False,
+                "project": choice.project, "evidence": choice.evidence, "policy": rules.receipt,
+                "reason": "Канал отмечен владельцем как источник новостей"}
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
                 and not row.get("owner_answer") and not _important(row) and not routine(row)):

@@ -248,7 +248,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         source = NAMES[channel(row["source"])]
         goal = context.brief(summary)
         if not facts:
-            if await gate.prepare(row):
+            if await gate.prepare(row, automatic=automatic):
                 raise HTTPException(409, "Сначала уточните проект входящего")
             facts = await gate.stamped(row, {})
         if facts.get("project") in ("itstep", "sinos"):
