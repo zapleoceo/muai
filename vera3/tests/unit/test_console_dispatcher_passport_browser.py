@@ -61,7 +61,7 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
@@ -70,7 +70,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
-                                 "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0}, "accounts": [{
+                                 "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0},
+                                 "managed": [{"id": "sniffer", "name": "SnifferBot", "queue_name": "agent.sniffer"}],
+                                 "accounts": [{
                                      "label": "Исполнительский аккаунт", "provider": "codex",
                                      "windows": [{"window": "5h", "percent_used": 27,
                                                   "resets_at": "2026-12-20T04:00:00"}],
@@ -106,11 +108,15 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await route.fulfill(json={"enabled": True, "available": True, "alive": True, "model": "finance-fixture",
                                   "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57"})
 
+    vera = {"agent": "vera", "session": None}
     dispatcher = {"agent": "dispatcher", "session": None}
     acer = {"agent": "dot", "session": "Acer_Office"}
     backup = {"agent": "dot", "session": None, "reference": "acer_alt"}
     sender = {"agent": "outside", "session": "External_Cloud"}
     items = [
+            {"id": "5", "at": "2026-12-20T03:20:00", "kind": "request", "label": "Запрос Веры",
+             "room": "main", "task_id": "T-held", "title": "Поручение диспетчеру",
+             "source": vera, "target": dispatcher},
             {"id": "4", "at": "2026-12-20T03:19:59", "kind": "assign", "label": "Отдельная сессия Acer",
              "room": "main", "task_id": "T-held", "title": "Карточка резервного исполнителя",
              "source": dispatcher, "target": backup},
@@ -143,6 +149,12 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     await context.route(re.compile(r"/console/api/agents/activity$"), activity)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
+    await context.route("**/console/api/studio/team", lambda route: route.fulfill(json={
+        "agents": [{"agent_def_id": "engineer", "name": "Инженер Веры", "version": 1, "active": True,
+                    "policy": {"department": "Разработка", "role": "Разработчик"}}],
+        "plans": [], "runs": [], "scheduler_enabled": False,
+    }))
+    await context.route("**/console/api/inbox/rules", lambda route: route.fulfill(json={"text": "Общие правила"}))
     await context.route(re.compile(r"/console/api/finance/financier$"), financier)
     await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
     await context.route(re.compile(r"/console/api/sniffer/session$"),
@@ -153,12 +165,33 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     try:
         entry = "team" if width == 1280 else "agents-live"
         await page.goto(f"{served}/console/#{entry}")
-        view = page.locator(".win[data-win='team'] [data-view='agents-live']")
+        window = page.locator(".win[data-win='team']")
+        view = window.locator("[data-view='agents-live']")
         card = view.locator(".ag-dispatcher")
         route_map = view.get_by_role("region", name="Маршрут входящих")
         graph = view.get_by_role("region", name="Карта связей")
-        await expect(graph.locator(".am-lines > path")).to_have_count(3)
+        await expect(graph.locator(".am-lines > path")).to_have_count(4)
         await expect(graph.locator(".am-history li")).to_have_count(len(items))
+        center = graph.locator('[data-kind="coordinator"]')
+        await expect(center).to_have_attribute("aria-label", "Вера")
+        assert await center.evaluate("(node) => node.style.getPropertyValue('--map-x')") == "50%"
+        assert await center.evaluate("(node) => node.style.getPropertyValue('--map-y')") == "50%"
+        dispatcher_node = graph.locator('[data-kind="dispatcher"]')
+        assert await dispatcher_node.evaluate("(node) => node.style.getPropertyValue('--map-y')") != "50%"
+        await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
+        await expect(graph.locator("[data-kind=group]")).to_have_count(2)
+        for name in ("Вера", "Диспетчер", "Разработка", "ОТК", "SnifferBot"):
+            label = graph.get_by_role("button", name=name, exact=True).locator(".am-node-label")
+            assert await label.evaluate("""el =>
+                el.scrollWidth <= el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis'
+            """), name
+        assert await graph.locator(".am-stage").evaluate("""stage => {
+            const labels = [...stage.querySelectorAll('.am-node-label')].map(el => el.getBoundingClientRect());
+            return labels.every((a, i) => labels.slice(i + 1).every(b =>
+                a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1));
+        }""")
+        for edge in await graph.locator(".am-lines > path").evaluate_all("paths => paths.map(p => p.dataset.key)"):
+            assert "group" not in edge and "sniffer" not in edge  # no event named those subjects
         clipped_nodes = await graph.locator(".am-stage").evaluate("""stage => {
             const rect = stage.getBoundingClientRect();
             return [...stage.querySelectorAll('.am-node')].filter(node => {
@@ -168,10 +201,38 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             }).map(node => ({ name: node.title, position: node.getBoundingClientRect().toJSON(), stage: rect.toJSON() }));
         }""")
         assert not clipped_nodes
-        await graph.locator('[data-dispatcher="true"]').press("Enter")
+        await browser.shot(page, f"agents-coordination-{width}")
+        await center.press("Enter")
+        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(1)
+        await expect(graph.locator(".am-history li")).to_have_count(1)
+        await expect(graph.get_by_text("Запрос Веры")).to_be_visible()
+        selected = graph.get_by_role("region", name="Выбранный участник")
+        await expect(selected.get_by_role("button", name="Входящие Офиса")).to_be_visible()
+        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
+        await expect(selected.get_by_role("list", name="Профили группы")).to_contain_text("Инженер Веры")
+        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(0)
+        await graph.get_by_role("button", name="ОТК", exact=True).press("Enter")
+        await expect(selected).to_contain_text("Нет подтверждённых профилей")
+        await graph.get_by_role("button", name="SnifferBot", exact=True).press("Enter")
+        await expect(selected).to_contain_text("agent.sniffer")
+        await expect(selected).to_contain_text("observed-sniffer-model")
+        await dispatcher_node.press("Enter")
         selected = graph.get_by_role("region", name="Выбранный участник")
         await expect(selected).to_contain_text("model-that-replied")
         await expect(selected).not_to_contain_text("model-from-result")
+        await selected.get_by_role("button", name="Настроить диспетчер").click()
+        if await view.locator("[data-dispatcher-prompt]").count():
+            prompt = window.locator("dialog.inspector")
+            await expect(prompt.get_by_role("heading", name="Промпт диспетчера")).to_be_visible()
+            await expect(prompt.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
+            await prompt.get_by_role("button", name="Закрыть карточку").click()
+            await expect(prompt).to_be_hidden()
+        else:
+            rules = view.locator(".ag-rules details")
+            await expect(rules).to_have_attribute("open", "")
+            await expect(rules.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
+            await rules.locator("summary").click()
+            await expect(rules).not_to_have_attribute("open", "")
         mapped_acer = graph.get_by_role("button", name="Acer Office", exact=True)
         await mapped_acer.press("Enter")
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
@@ -179,6 +240,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("codex-fixture")
         await expect(graph.locator(".am-history li")).to_have_count(2)
         await expect(graph.get_by_text("Без получателя")).not_to_be_visible()
+        if width == 1280:
+            await page.set_viewport_size({"width": 768, "height": 830})
+            await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
+            assert await graph.evaluate("el => el.scrollWidth <= el.clientWidth")
+            await page.set_viewport_size({"width": 1280, "height": 830})
         await graph.get_by_label("Участник карты").select_option(value='["outside","External_Cloud"]')
         await expect(graph.locator(".am-history li")).to_have_count(1)
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("Паспорт не подтверждён")
