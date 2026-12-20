@@ -29,11 +29,11 @@ async def latest(db, row):
                            Event.kind.in_(KINDS)).order_by(Event.id.desc()).limit(1))
 
 
-async def require_delivery(db, row):
+async def require_review(db, row):
     event = await latest(db, row)
-    if event and (event.kind != "qa_deployed" or event.fencing_token != row.fencing_token
+    if event and (event.kind not in ("qa_passed", "qa_deployed") or event.fencing_token != row.fencing_token
                   or event.data.get("project") != row.project or event.data.get("developer") != row.lease_holder):
-        raise TaskBusy("ОТК: сдайте код через room_task_qa_submit. Нужны приёмка, CI и проверка выпуска.")
+        raise TaskBusy("ОТК: сдайте PR и SHA через room_task_qa_submit и дождитесь заключения о коде.")
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):
@@ -66,15 +66,17 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         return {"status": event.kind, "revision": event.id}
 
 
-async def pending(room: str, after: int = 0) -> list[dict[str, Any]]:
+async def pending(room: str, after: int = 0, *, review_only: bool = False) -> list[dict[str, Any]]:
+    states = ("qa_submitted", "qa_running") if review_only else ("qa_submitted", "qa_running", "qa_passed")
+    fields = ("repo", "pr", "sha", "ci", "base", "tree", "job") if review_only else ("repo", "pr", "sha", "ci", "base", "tree")
     async with get_session() as db:
         ids = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(KINDS)).group_by(Event.task_id)
         q = select(Event).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
-            Event.id.in_(ids), Event.id > after, Event.kind.in_(("qa_submitted", "qa_running", "qa_passed")),
+            Event.id.in_(ids), Event.id > after, Event.kind.in_(states),
             Task.fencing_token == Event.fencing_token, Task.lease_until > utc_naive_now(),
             Task.status.in_(("in_progress", "blocked"))).order_by(Event.id).limit(30)
         return [{"revision": e.id, "task_id": e.task_id, "state": e.kind,
-                 **{k: e.data.get(k) for k in ("repo", "pr", "sha", "ci", "base", "tree")}}
+                 **{k: e.data.get(k) for k in fields}}
                 for e in await db.scalars(q)]
 
 
@@ -90,8 +92,8 @@ async def _current(db, room, task_id, revision, kinds):
 
 
 async def start(room, task_id, revision, ci, base, tree):
-    if ci <= 0 or not SHA.fullmatch(base) or not SHA.fullmatch(tree):
-        raise ValueError("Не подтверждены CI и дерево PR")
+    if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
+        raise ValueError("Не подтверждена версия PR")
     async with get_session() as db:
         row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running"))
         if old.kind == "qa_running" and old.data.get("job"):
@@ -101,6 +103,17 @@ async def start(room, task_id, revision, ci, base, tree):
         data = {**old.data, "ci": ci, "base": base, "tree": tree, "submission": old.data.get("submission", old.id)}
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")
         return event.id, data, f"{row.title}\n{row.next_action or ''}"
+
+
+async def reject_source(room, task_id, revision, reason):
+    """Return a submission whose exact code cannot be read, without inventing a review."""
+    async with get_session() as db:
+        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running"))
+        if old.data.get("job"):
+            raise TaskBusy("ОТК уже проверяет версию")
+        event = await _write(db, row, "qa_rejected", old.data, f"ОТК не прочитал код. {reason}",
+                             to=old.data["developer"])
+        return {"status": event.kind, "revision": event.id}
 
 
 async def remember_job(room, task_id, revision, job, policy):
@@ -135,7 +148,10 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
             data.update(evidence)
         data["reviewer"] = reviewer
         ref = f"https://github.com/zapleoceo/{data['repo']}/pull/{data['pr']} {data['sha']}"
-        if approved is None:
+        if approved is None and data["ci"] is None:
+            event = await _write(db, row, "qa_rejected", data, f"ОТК {ref}. Проверка модели не завершилась. {reason}",
+                                 to=data["developer"])
+        elif approved is None:
             recipient = "dot" if data["developer"] == "claude-duet" else "claude-duet"
             data["recipient"] = recipient
             text = (f"ОТК {ref}. Технический отказ: {reason}. Проверьте код и результат CI. "

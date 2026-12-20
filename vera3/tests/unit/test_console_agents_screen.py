@@ -81,6 +81,7 @@ async def test_managed_services_do_not_create_fake_executor_sessions(sqlite_db, 
     assert len(managed) == len(data["managed"])
     assert {k: a["queue_name"] for k, a in managed.items()} == {
         "sniffer": "agent.sniffer", "finance": "agent.office", "triage": "agent.triage",
+        "otk": "agent.office.qa",
         "media-vision": "agent.media-vision", "session-parser": "agent.session-parser",
     }
     assert managed["sniffer"]["name"] == "SnifferBot"

@@ -23,6 +23,7 @@ from vera_shared.llm.queue_route import (
     TRIAGE_QUEUE,
 )
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.agents_contracts import (
@@ -202,6 +203,8 @@ def _managed() -> list[ManagedAgent]:
     return [
         ManagedAgent(id="sniffer", name="SnifferBot", queue_name="agent.sniffer",
                      description="Ищет объявления в каталоге и проверяет соответствие запросу."),
+        ManagedAgent(id="otk", name="ОТК", queue_name=OFFICE_QA_QUEUE,
+                     description="Серверный агент логической проверки изменений в коде."),
         ManagedAgent(id="finance", name="Финансист", queue_name="agent.office",
                      description="Сверяет платежи и обязательства. Цепочка общая с диспетчером."),
         ManagedAgent(id="triage", name="Разбор входящих", queue_name=TRIAGE_QUEUE,

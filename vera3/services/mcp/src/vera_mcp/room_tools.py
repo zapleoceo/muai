@@ -159,8 +159,8 @@ async def room_inbox(
             **({"development_qa": qa, "qa_instruction": (
                 "Для разработки сдайте точный PR и SHA через room_task_qa_submit. "
                 "После qa_rejected исправьте замечания в той же задаче и сдайте новый SHA. "
-                "Публикуйте только qa_passed для текущего SHA и зелёного CI. "
-                "Закрывайте через room_task_release(done) после qa_deployed."
+                "ОТК проверяет логику изменений и возвращает заключение для текущего SHA. "
+                "После qa_passed выпускайте и закрывайте задачу по обычным правилам проекта."
             )} if qa else {}),
             "messages": viewed,
             "cursor": cursor,

@@ -197,8 +197,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
                              f"({', '.join(state.reasons())}); release only to blocked")
         if status == "done":
-            from vera_shared.room.qa import require_delivery
-            await require_delivery(s, row)
+            from vera_shared.room.qa import require_review
+            await require_review(s, row)
         row.status = status
         row.lease_holder = None
         row.lease_until = None
