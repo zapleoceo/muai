@@ -35,3 +35,36 @@ async def test_summary_uses_dispatcher_deadline(sqlite_db):
         ])
     summary = await marks.sla_summary()
     assert (summary["target_ms"], summary["decided"], summary["late"]) == (60_000, 4, 2)
+
+
+@pytest.mark.asyncio
+async def test_marks_and_waiting_count_use_live_receipt_with_owner_overrides(sqlite_db):
+    from vera_shared.db.models_inbox import InboxItemRow
+    from vera_shared.timeutil import utc_naive_now
+
+    now = utc_naive_now()
+    broker = "queue:agent.office@2/1"
+    examples = (
+        ("event", "401", "no_action", "needs_owner", "decided", "kv:receipt"),
+        ("event", "402", None, "reply_needed", "deciding", None),
+        ("event", "403", "expected", "needs_owner", "decided", "owner:dima"),
+        ("event", "404", "security_alert", "spam", "decided", "kv:receipt"),
+        ("event", "405", "no_action", "needs_owner", "closed", "kv:receipt"),
+        ("transaction", "406", "to_finance", "needs_owner", "decided", "finance:import"),
+    )
+    async with sqlite_db() as session:
+        for kind, ref, reaction, live, status, author in examples:
+            session.add(InboxItemRow(
+                source_kind=kind, source_ref=ref, received_at=now, status=status,
+                reaction=reaction, decided_by=author,
+                kv_receipt={"dispatcher_reaction": live, "dispatcher_by": broker},
+            ))
+
+    found = await marks.marks([401, 402, 403, 404, 405, 406])
+    assert {number: row["reaction"] for number, row in found.items()} == {
+        401: "needs_owner", 402: "reply_needed", 403: "expected",
+        404: "security_alert", 405: "needs_owner",
+    }
+    assert found[401]["decided_by"] == found[402]["decided_by"] == broker
+    assert found[403]["decided_by"] == "owner:dima"
+    assert (await marks.sla_summary())["waiting"] == 3
