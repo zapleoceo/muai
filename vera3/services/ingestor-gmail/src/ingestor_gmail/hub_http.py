@@ -1,9 +1,9 @@
-"""Internal path of the MCP hub to the owner's Gmail: read-only, Duet and DOT only.
+"""Internal path of the MCP hub to the owner's Gmail and Calendar: read-only, Duet and DOT only.
 
 The Gmail ingestor already holds and decrypts the stored refresh tokens (`gmail.readonly`), so
 the reads run here and the mcp service only forwards. `POST /hub/{operation}` needs the
 INTERNAL_SECRET and a hub agent; the hub's own tables (`personal/google` row, agent, allow) are
-re-read on every call. Nothing is sent, labelled or changed, no new OAuth scope is requested,
+re-read on every call. Calendar has its own grant. No mail or event is changed,
 and no mail text, token or Google response body reaches a log, an audit row or an error.
 """
 from __future__ import annotations
@@ -28,12 +28,14 @@ from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.hub import google as hub
 from vera_shared.projects.rules import ACCOUNT_RULES
 
+from ingestor_gmail.calendar_events import calendar_events
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com/gmail/v1/users/me/"
 AUDIT_KIND = "google_hub"
 BODY_LIMIT = 8000
 HEADERS = ("From", "To", "Cc", "Subject", "Date")
-OPERATIONS = ("accounts", "search", "read")
+OPERATIONS = ("accounts", "search", "read", "calendar_events")
 Account = Annotated[str | None, Field(min_length=3, max_length=255)]
 
 
@@ -176,6 +178,9 @@ def router() -> APIRouter:
             if not await hub.hub_agent_may(db, agent):
                 raise HTTPException(401, "invalid_grant")
         await _audit(agent, operation)
+        if operation == "calendar_events":
+            async with google_client() as client:
+                return await calendar_events(client, body)
         if operation == "accounts":
             return {"accounts": [r.email for r in await _accounts()]}
         if operation == "search":

@@ -48,6 +48,8 @@ async def telegram_connect(slot: str, request: Request):
 @router.get("/sources/{key}/connect")
 async def connector_start(key: str, request: Request):
     """Вход из пульта только по адресу из каталога и с отдельной сессией дашборда."""
+    if key == "calendar":  # отдельное разрешение хаба, без фонового сбора событий
+        return _connect(request, "/sources/calendar/connect", "/api/calendar/start", "Google Календаря")
     src = resolve_source(key)
     if not src.connect_url:
         return HTMLResponse("Нет формы подключения", status_code=404)

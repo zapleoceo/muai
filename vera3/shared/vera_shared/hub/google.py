@@ -14,7 +14,7 @@ PROJECT, UPSTREAM = "personal", "google"
 HUB_REALM = "google_hub"
 HUB_PATH = "/mcp/google-hub"
 HUB_AGENTS = frozenset({duet.ACTOR, "dot"})
-TOOLS = ("gmail_accounts", "gmail_search", "gmail_read")
+TOOLS = ("gmail_accounts", "gmail_search", "gmail_read", "calendar_events")
 
 
 async def connector_on(db: AsyncSession) -> bool:
