@@ -282,6 +282,7 @@ export function desktop({ render, mount, onChange, layout }) {
 
   function highlight(w) {
     const key = innerWidth < NARROW ? w.section : parentOf(w.section);
+    if (w.id === "team") w.side.parentElement.hidden = w.section === "agents-live" && w.sections.options.length === 1;
     for (const btn of w.side.querySelectorAll("button[data-section]")) {
       btn.classList.toggle("selected", btn.dataset.section === key);
     }

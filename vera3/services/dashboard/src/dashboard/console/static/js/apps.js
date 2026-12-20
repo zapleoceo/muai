@@ -94,10 +94,7 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["department", "Команда", "team"], ["agents-live", "Исполнители", "exec", agentsScreenView],
-      ["disconnected", "Отключились", "clock"],
-      ["people", "Участники", "overview"], ["org", "Проекты", "zones"],
-      ["duties", "Роли и дежурства", "links"],
+      ["agents-live", "Агенты", "team", agentsScreenView],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
@@ -143,7 +140,8 @@ export const APPS = {
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
   sla: "tasks", events: "settings",
-  disconnected: "department", people: "department", org: "department", assignment: "models",
+  department: "agents-live", disconnected: "agents-live", people: "agents-live",
+  org: "agents-live", duties: "agents-live", assignment: "models",
   processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
   hublog: "hub", connected: "hub", "vera-hub-edit": "hub",
 };
@@ -151,6 +149,8 @@ export const parentOf = key => PARENT[key] ?? key;
 
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [
+  ["department", "Команда", "team"], ["disconnected", "Отключились", "clock"],
+  ["people", "Участники", "overview"], ["org", "Проекты", "zones"], ["duties", "Роли и дежурства", "links"],
   ["dispatch", "Журнал агентов", "jobs"], ["tools", "Инструменты", "settings"],
   ["knowledge", "Центр правды", "links"], ["flows", "Процессы", "links"],
 ];
