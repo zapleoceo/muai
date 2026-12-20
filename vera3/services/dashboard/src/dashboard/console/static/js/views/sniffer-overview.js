@@ -7,15 +7,18 @@ const REQUEST_STATUS = { running: "В работе", completed: "Готово", 
 const status = request => REQUEST_STATUS[request?.status] ?? request?.status;
 const title = user => user?.username ? "@" + user.username : user?.tg_user_id;
 
-export function chainCard(chain, open) {
-  const state = {
+export function snifferChainState(chain) {
+  return {
     missing: "Цепочка Sniffer ещё не создана",
     unavailable: "Связь с Брокером недоступна",
     configured: chain.active === false ? "Цепочка выключена" : chain.active === true ? "Цепочка активна" : "Цепочка настроена",
-  }[chain.status];
+  }[chain.status] ?? "Проверяем цепочку Брокера…";
+}
+
+export function chainCard(chain, open) {
   const configured = chain.status === "configured";
   return box("sn-chain",
-    box("sn-chain-state", h("strong", {}, state ?? "Проверяем цепочку Брокера…"),
+    box("sn-chain-state", h("strong", {}, snifferChainState(chain)),
       chain.name ? note(chain.name) : null,
       chain.jobs_24h == null ? null : note("Заданий за 24 ч · " + count(chain.jobs_24h)),
       configured ? note(chain.last_served_model ? "Подтверждённая модель · " + chain.last_served_model :
