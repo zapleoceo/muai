@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Единственное место со списком зависимостей CI. Режимы:
 #   lint — только линтеры/сканеры (job quality, пакеты не нужны);
+#   monitor — только pytest для shell-проверок монитора (job quality);
 #   test — все пакеты проекта + инструменты покрытия (job test-shard);
 #   report — только сводка покрытия и diff-cover (job test, пакеты не нужны);
 #   e2e  — дашборд и Chromium (job console-e2e);
@@ -20,6 +21,9 @@ MODE="${1:-}"
 case "$MODE" in
   lint)
     pip install "$RUFF" "$VULTURE"
+    ;;
+  monitor)
+    pip install 'pytest>=8.0'
     ;;
   test)
     pip install -e "$ROOT/shared[dev]" aiosqlite
@@ -42,7 +46,7 @@ case "$MODE" in
     python -m playwright install --with-deps chromium
     ;;
   *)
-    echo "usage: ci_install.sh lint|test|report|typecheck|e2e" >&2
+    echo "usage: ci_install.sh lint|monitor|test|report|typecheck|e2e" >&2
     exit 2
     ;;
 esac
