@@ -25,23 +25,29 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      somewhere in `vera3/docs/`; each **removed** name must NOT remain
      in `vera3/docs/` (orphaned reference = stale doc). Opt-out:
      `docs-not-needed`.
-3. **`test` job** — ONE pytest run (live `pgvector/pgvector:pg16` service,
-   `RUN_INTEGRATION_TESTS=1`) whose `coverage.xml` feeds:
+3. **`test-shard` jobs** — pytest split into six parallel jobs (live
+   `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
+   `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
+   `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
+   time from `tests/ci_shard_timings.json`; a file missing there is estimated
+   at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
+   everything. One process took 15–23 of a 21–30 minute run (20.12.2026).
+3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
    - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
-     `media_worker`, `brain_search` must be ≥75% covered (the report is
-     narrowed to those packages with `coverage xml --include`, same scope
-     as before the workflows were merged). Caught: "added a function
+     `media_worker`, `brain_search`, `mcp`, `mcp-hub`, `dispatcher` must be
+     ≥75% covered (`coverage xml --include`). Caught: "added a function
      without a test";
    - informational (`continue-on-error`): whole-tree `ruff`.
-   - `timeout-minutes: 20` — pytest alone takes ~10.5 min; at 12 the tail
-     step was cut off and the job failed with green tests (12.12.2026).
-3a. **`typecheck` job** — informational `mypy shared/vera_shared`, in
-   parallel with `test` (`continue-on-error`, not in `deploy`'s `needs`).
-4. **`build` job** — all eleven service images build (`push: false`, GHA
-   layer cache). Runs on PRs too.
+3a. **`typecheck` job** — informational `mypy shared/vera_shared`
+   (`continue-on-error`, not in `deploy`'s `needs`).
+3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
+   docs, quality, test-shard, typecheck and console-e2e all start at once.
+4. **`build` job** — all service images build (`push: false`, GHA
+   layer cache). Push to `master` only; starts after `test-shard`, in parallel
+   with `test`.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test, build]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e, build]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"` — anything the client sends
    is ignored.
@@ -50,7 +56,7 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
 Shared CI plumbing lives in two scripts so it exists once:
-`vera3/scripts/ci_install.sh lint|test` (the ONLY dependency list — add a new
+`vera3/scripts/ci_install.sh lint|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
 push vs pull request). Concurrency: PR runs are grouped per branch and
 superseded runs are cancelled; push/dispatch runs share one queue and are
