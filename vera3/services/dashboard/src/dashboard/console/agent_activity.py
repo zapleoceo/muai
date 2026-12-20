@@ -8,11 +8,11 @@ from sqlalchemy import String, and_, case, cast, literal, null, or_, select, uni
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
-from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 

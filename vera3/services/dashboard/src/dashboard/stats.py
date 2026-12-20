@@ -86,7 +86,7 @@ async def _event_source_totals() -> list[tuple[str, int]]:
         rows = await session.execute(text(
             "SELECT source, COUNT(*) AS total FROM events GROUP BY source ORDER BY total DESC, source"
         ))
-        return [(source, total) for source, total in rows]
+        return list(rows.tuples())
 
 
 async def get_event_sources() -> list[tuple[str, int]]:
