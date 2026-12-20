@@ -195,6 +195,8 @@ async def test_known_project_loads_one_profile_and_one_model_pass():
 async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work(review_project, expected):
     initial = ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "Veranda"}))
     reviewed = ok_result(json.dumps({"reaction": "no_action", "project": review_project}))
+    initial.usage.update(job_id=501, tokens_in=20)
+    reviewed.usage.update(job_id=502, tokens_in=30)
     queue = FakeQueue(initial)
     original = queue.ask
 
@@ -217,6 +219,7 @@ async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_wor
     assert not result.project_confirmed
     assert profiles == ["veranda"]
     assert [call[2] for call in queue.calls] == ["d1-7", "d1-7-project-veranda"]
+    assert [entry["job_id"] for entry in result.usage] == [501, 502]
     assert "Обычные уведомления" not in queue.calls[0][0][0]["content"]
     assert "Обычные уведомления" in queue.calls[1][0][0]["content"]
 

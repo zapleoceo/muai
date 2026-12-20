@@ -66,6 +66,7 @@ class Decision:
     linked_task: str | None = None
     project: str | None = None
     project_confirmed: bool = False
+    usage: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -102,6 +103,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     trace.add("picked", "ok")
     project = inbox_project_key(project)
     project_confirmed = project is not None
+    usage: list[dict[str, Any]] = []
 
     def done(reaction: str, decided_by: str, breach: str | None = None, **extra: Any) -> Decision:
         ms = trace.elapsed_ms()
@@ -109,7 +111,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         trace.add("decided", "ok", f"{reaction} {state}")
         return Decision(item_id=item.id, reaction=reaction, decided_by=decided_by, decision_ms=ms,
                         sla_state=state, received_at=received, decided_at=ports.clock(),
-                        steps=trace.steps, project=project, project_confirmed=project_confirmed, **extra)
+                        steps=trace.steps, project=project, project_confirmed=project_confirmed,
+                        usage=usage, **extra)
 
     if hit := by_rule(item, ports.clock()):
         trace.add("rule", "ok", hit.rule)
@@ -137,6 +140,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             trace.add("project_rules", "ok", project)
         prompt = build_prompt(rules, item, context, project=project, project_rules=profile)
         result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
+        if result.usage.get("job_id"):
+            usage.append(result.usage)
         attempts.extend(_attempts(queue, result))
         if result.outcome != "ok":
             trace.add("model", "fail", result.outcome)

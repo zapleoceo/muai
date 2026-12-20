@@ -26,6 +26,7 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox.policy import CHANNELS, Row
 from dashboard.console.inbox.selection import presence
 from dashboard.console.inbox.store import (
+    JOB,
     direct_receipts,
     job_delegated_event,
     job_holds_event,
@@ -50,6 +51,7 @@ async def work_chats() -> set[str]:
 
 
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
+                 missing_job_since: datetime | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
@@ -65,6 +67,12 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if missing_job_since is not None:
+        # The writer still owns KV even when the dashboard reads the mirror.
+        recorded = select(Item.id).where(
+            Item.kind.in_((JOB, RECEIPT)), Item.id == cast(E.id, String)
+        ).exists()
+        stmt = stmt.where(E.received_at >= missing_job_since, receipt.body.is_(None), ~recorded)
     if tg:
         stmt = stmt.where(E.source == "telegram", func.coalesce(E.account, "userbot") == telegram_account(tg))
     if wa:
