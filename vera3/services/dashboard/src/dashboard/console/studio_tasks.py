@@ -84,8 +84,10 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 @router.get("/pm-preparations")
 async def preparations() -> dict[str, Any]:
     rows = await st.rows(office_pm.KIND, states=office_pm.ACTIVE)
+    fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
+              "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],
-                       **{k: row[k] for k in ("title", "project", "at", "attempts", "reason")}} for row in rows]}
+                       **{k: row[k] for k in fields if k in row}} for row in rows]}
 
 
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],

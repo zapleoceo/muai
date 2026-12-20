@@ -79,3 +79,12 @@ async def test_selected_tool_receives_its_employee_and_the_actual_task(sqlite_db
     assert sent["messages"][0]["content"] == ROLES[role][1] + "\n\n" + registry.TEMPLATES[tool]
     assert sent["messages"][1] == messages[1]
     assert sent["labels"]["employee"] == role and sent["labels"]["agent"] == tool
+
+
+async def test_qa_receives_review_scope_and_reason_in_broker_request(sqlite_db):
+    original = registry.TEMPLATES["otk"] + "\nПравила проекта"
+    request = await registry.prepare_payload("otk", {
+        "messages": [{"role": "system", "content": original}, {"role": "user", "content": "Проверить PR"}]})
+    prompt = request["messages"][0]["content"]
+    assert all(part in prompt for part in ("раз в час", "сразу", "Dot и Duet", "лимиты", "SHA", original))
+    assert request["messages"][1]["content"] == "Проверить PR"

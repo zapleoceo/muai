@@ -70,6 +70,10 @@ export function preparations(root) {
       root.hidden = !items.length;
       root.replaceChildren(...items.map(item => h("p", {class:"muted"},
         "PM готовит ТЗ · " + item.title + (item.status === "retry" ? " · Повторная попытка" : ""),
+        item.executor_model ? " · " + item.executor_model :
+          item.models?.length ? " · Подойдут " + item.models.join(" или ") : "",
+        item.qa_required === true ? " · Нужен ОТК" : item.qa_required === false ? " · Без ОТК" : "",
+        item.decision_reason && item.decision_reason !== item.reason && " · " + item.decision_reason,
         item.reason && " · " + item.reason)));
     } catch (err) {
       if (mine !== sequence) return;
