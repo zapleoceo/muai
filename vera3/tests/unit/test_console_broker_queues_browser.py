@@ -334,3 +334,120 @@ async def test_legacy_id_and_structured_defaults(served, chromium):
                   {"provider": "local", "model": "local/fixture", "timeout_ms": 8000}],
     }]
     await context.close()
+
+
+async def test_video_queue_filters_catalogue_and_uses_normal_version_actions(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 850}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    name = "video.generate"
+    model = "gemini/gemini-omni-1.2-flash"
+    video_model = {
+        "id": model, "name": "Omni Flash", "owned_by": "gemini", "capabilities": ["video"],
+        "billing_type": "api", "output_modalities": ["video"],
+        "price": {"kind": "override", "input_usd_per_mtok": 1.5, "output_usd_per_mtok": 12},
+    }
+    versions, writes = [], []
+    active = None
+
+    def queue():
+        return {"name": name, "kind": "request_type", "active_version": active,
+                "rollback_to": 0 if active else None, "versions": versions}
+
+    async def api(route):
+        nonlocal active
+        request = route.request
+        path = request.url.split("/api/studio/", 1)[1].split("?")[0]
+        if request.method == "POST":
+            writes.append((path, request.post_data_json))
+        if path == "broker/queues":
+            result = [queue()] if versions else []
+        elif path == "models":
+            result = [video_model,
+                      {**video_model, "id": "heygen/fixture", "owned_by": "heygen", "name": "HeyGen fixture"},
+                      {**video_model, "id": "vivix/fixture", "owned_by": "vivix", "name": "Vivix fixture"},
+                      {**video_model, "id": "gemini/unpriced", "name": "Unpriced fixture", "price": {}},
+                      {**video_model, "id": "gemini/unavailable", "name": "Unavailable fixture",
+                       "available": False},
+                      {**video_model, "id": "gemini/chat", "name": "Chat fixture",
+                       "capabilities": ["chat:fast"]}]
+        elif path.endswith("/versions"):
+            versions.insert(0, version(len(versions) + 1, "draft", **{
+                k: v for k, v in request.post_data_json.items() if k != "kind"
+            }))
+            result = queue()
+        elif path.endswith("/check"):
+            result = {"ok": True, "live": False, "problems": [],
+                      "steps": [{"step": 1, **versions[0]["steps"][0]}]}
+        elif path.endswith("/activate"):
+            active = versions[0]["version"]
+            versions[0]["status"] = "active"
+            result = queue()
+        elif path.endswith("/stats"):
+            result = {"jobs": 0, "spend_usd": 0, "answered": []}
+        else:
+            await route.fulfill(status=404, json={"detail": "Unexpected fixture request"})
+            return
+        await route.fulfill(json=result)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("dialog", lambda dialog: dialog.accept())
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_role("button", name="Новая цепочка").click()
+    await view.get_by_label("Имя цепочки").fill(name)
+    await view.get_by_role("button", name="Добавить шаг").click()
+    await view.get_by_text("Параметры", exact=True).click()
+    await view.get_by_label("Дедлайн, с").fill("54")
+    capability = view.get_by_label("Тип запроса")
+    await capability.select_option("video")
+    assert await view.locator(".bq-edit-step").count() == 1
+    assert not await view.get_by_role("button", name="Добавить шаг").is_visible()
+    assert not await view.get_by_label("Дневной бюджет, USD").is_visible()
+    assert not await view.get_by_label("Формат ответа").is_visible()
+    assert not await view.get_by_text("Модели вручную").is_visible()
+    assert await view.locator(".bq-detail").evaluate("(node) => node.scrollWidth <= node.clientWidth + 1")
+    assert await view.get_by_label("Дедлайн, с").input_value() == "420"
+    assert await view.get_by_label("Таймаут шага 1, с").input_value() == "420"
+    await capability.select_option("chat:fast")
+    assert await view.locator(".bq-edit-step").count() == 2
+    assert await view.get_by_label("Дедлайн, с").input_value() == "54"
+    await capability.select_option("video")
+    await view.get_by_role("button", name="Сохранить черновик").click()
+    await view.get_by_text("Выберите модель Gemini для генерации видео.").wait_for()
+    assert writes == []
+    await view.get_by_role("button", name="Выбрать модель").click()
+    picker = page.get_by_role("dialog")
+    await picker.get_by_role("button", name=re.compile("Omni Flash")).wait_for()
+    assert await picker.locator("button.record").count() == 1
+    await picker.get_by_role("button", name=re.compile("Omni Flash")).click()
+    await view.get_by_text("gemini · Платный ключ").wait_for()
+    await view.get_by_label("Дедлайн, с").fill("300")
+    await view.get_by_role("button", name="Сохранить черновик").click()
+    await view.get_by_text("Таймаут шага должен укладываться в дедлайн.").wait_for()
+    assert writes == []
+    await view.get_by_label("Дедлайн, с").fill("420")
+    await view.get_by_role("button", name="Сохранить черновик").click()
+    await view.get_by_text("Черновик сохранён", exact=False).wait_for()
+    first = {"capability": "video", "kind": "request_type", "deadline_ms": 420000,
+             "steps": [{"provider": "gemini", "model": model, "tier": "paid", "timeout_ms": 420000}]}
+    queue_path = f"broker/queues/{name}/versions"
+    assert writes[0] == (queue_path, first)
+    await view.locator(".bq-check").click()
+    await view.get_by_text("запросы к поставщикам не отправлялись").wait_for()
+    await view.locator(".bq-activate").click()
+    await view.get_by_text("Версия 1 включена").wait_for()
+    await view.get_by_text("Параметры", exact=True).click()
+    await view.get_by_label("Дедлайн, с").fill("385")
+    await view.get_by_label("Таймаут шага 1, с").fill("385")
+    await view.get_by_role("button", name="Сохранить черновик").click()
+    await view.get_by_text("Черновик сохранён", exact=False).wait_for()
+    assert [path for path, _ in writes] == [
+        queue_path, f"{queue_path}/1/check", f"{queue_path}/1/activate", queue_path,
+    ]
+    assert writes[-1][1] == {"capability": "video", "deadline_ms": 385000,
+                             "steps": [first["steps"][0] | {"timeout_ms": 385000}]}
+    assert not errors
+    await context.close()

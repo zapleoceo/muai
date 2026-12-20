@@ -13,11 +13,20 @@ function getModels() {
   return catalogue;
 }
 
+function supportsCapability(model, capability) {
+  if (!model.owned_by || !model.capabilities?.includes(capability)) return false;
+  if (capability !== "video") return true;
+  return model.available !== false && model.owned_by === "gemini" && model.id.startsWith("gemini/") &&
+    model.output_modalities?.includes("video") &&
+    Number.isFinite(model.price?.input_usd_per_mtok) && Number.isFinite(model.price?.output_usd_per_mtok);
+}
+
 export async function pickStepModel(capability, step, chosen, panel = modal("Выбрать модель")) {
   panel.replaceChildren(sub("Загружаем каталог Брокера…"));
   try {
-    const models = (await getModels()).filter(model => model.owned_by && model.capabilities?.includes(capability));
+    const models = (await getModels()).filter(model => supportsCapability(model, capability));
     if (!panel.isConnected) return;
+    const video = capability === "video";
     const providers = [...new Set(models.map(model => model.owned_by))].sort();
     const provider = select([["", "Все провайдеры"], ...providers.map(name => [name, name])],
       providers.includes(step.provider) ? step.provider : "");
@@ -35,11 +44,13 @@ export async function pickStepModel(capability, step, chosen, panel = modal("В�
           chosen(model);
         } }, box("copy", h("b", {}, model.name || model.id),
           model.name && model.name !== model.id && sub(model.id),
-          model.billing_type === "subscription" && sub(model.available === false ? "Подписка · сейчас недоступна" : "Подписка")));
+          video ? sub("Платный ключ") : model.billing_type === "subscription" &&
+            sub(model.available === false ? "Подписка · сейчас недоступна" : "Подписка")));
       }) : [sub("В каталоге нет моделей по этому фильтру.")]));
     }
 
-    panel.replaceChildren(box("stack", sub(capability), label("Поиск модели", search), label("Провайдер", provider), result));
+    panel.replaceChildren(box("stack", sub(video ? "Gemini · генерация видео" : capability),
+      label("Поиск модели", search), video ? null : label("Провайдер", provider), result));
     search.oninput = render;
     provider.onchange = render;
     render();

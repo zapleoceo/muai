@@ -6,15 +6,18 @@ import { stepHandle } from "./broker-step-order.js";
 const base = "studio/broker/queues";
 const enc = encodeURIComponent;
 const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
-  "structured", "prefilter", "translate", "vision"];
+  "structured", "prefilter", "translate", "vision", "video"];
+const VIDEO_TIMEOUT_MS = 420_000;
 const STATUS = { active: "включена", draft: "черновик", retired: "снята", builtin: "встроенная" };
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
 const NAMES = { "chat-fast": "Быстрые ответы", "chat-smart": "Сложные запросы", "agent.office": "Диспетчер Офиса",
   "agent.triage": "Разбор входящих", "agent.media-vision": "Распознавание изображений",
-  "agent.session-parser": "Разбор сессий", "agent.pult-smoke-20261220": "Проверка редактора" };
+  "agent.session-parser": "Разбор сессий", "agent.pult-smoke-20261220": "Проверка редактора",
+  "video.generate": "Генерация видео" };
 const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": "Сложный запрос", "chat:sales": "Продажи",
   "chat:code": "Код", "chat:edit": "Редактирование", "chat:batch": "Пакетный запрос",
-  structured: "Структурированные данные", prefilter: "Предварительный отбор", translate: "Перевод", vision: "Изображения" };
+  structured: "Структурированные данные", prefilter: "Предварительный отбор",
+  translate: "Перевод", vision: "Изображения", video: "Видео" };
 const percent = share => Math.round(share * 100) + "%";
 const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
 const queueName = name => Object.hasOwn(NAMES, name) ? NAMES[name] : name;
@@ -195,7 +198,20 @@ export function brokerQueues(root, ctx) {
     return stepsForm(q.name, source, true, q.kind === "system");
   }
   function stepsForm(name, source, existing, system = false) {
-    const steps = (source?.steps?.length ? source.steps : [{ provider: "", timeout_ms: 8000 }]).map(s => ({ ...s }));
+    const sourceIsVideo = source?.capability === "video";
+    const initialSteps = source?.steps?.map(step => ({ ...step })) || [];
+    const otherDraft = {
+      steps: !sourceIsVideo && initialSteps.length ? initialSteps : [{ provider: "", timeout_ms: 8000 }],
+      deadline: (sourceIsVideo ? 30000 : source?.deadline_ms ?? 30000) / 1000,
+      kind: "agent",
+    };
+    const videoDraft = {
+      steps: sourceIsVideo && initialSteps.length ? initialSteps :
+        [{ provider: "gemini", tier: "paid", timeout_ms: VIDEO_TIMEOUT_MS }],
+      deadline: (sourceIsVideo ? source.deadline_ms : VIDEO_TIMEOUT_MS) / 1000,
+      kind: "request_type",
+    };
+    let draft = sourceIsVideo ? videoDraft : otherDraft;
     const selectedModels = new WeakMap();
     const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
@@ -204,7 +220,7 @@ export function brokerQueues(root, ctx) {
     const cap = h("select", { "aria-label": "Тип запроса", disabled: system },
       ...options.map(c => h("option", { value: c }, requestName(c))));
     cap.value = source?.capability || "chat:fast";
-    const deadline = h("input", { type: "number", min: "1", step: "1", "aria-label": "Дедлайн, с", value: (source?.deadline_ms ?? 30000) / 1000 });
+    const deadline = h("input", { type: "number", "aria-label": "Дедлайн, с", value: draft.deadline });
     const conc = h("input", { type: "number", min: "1", step: "1", placeholder: "без лимита", "aria-label": "Параллельность", value: source?.max_concurrency ?? "" });
     const budget = h("input", { type: "number", min: "0", step: "any", placeholder: "без лимита",
       "aria-label": "Дневной бюджет, USD", value: source?.budget_usd_day ?? "" });
@@ -221,8 +237,19 @@ export function brokerQueues(root, ctx) {
     const rows = box("bq-edit-steps");
     const timeouts = box("bq-timeouts");
     const manualSteps = box("bq-manual-steps");
-    const add = button("Добавить шаг", () => { steps.push({ provider: "", timeout_ms: 8000 }); drawSteps(); }, "bq-add", "plus");
+    const add = button("Добавить шаг", () => {
+      draft.steps.push({ provider: "", timeout_ms: 8000 });
+      drawSteps();
+    }, "bq-add", "plus");
+    const concurrencyField = h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно."));
+    const budgetField = h("label", {}, "Дневной бюджет, USD", budget);
+    const formatField = h("label", {}, "Формат ответа", output);
+    const policyField = h("label", {}, "Политика данных", personal);
+    const manual = h("details", { class: "bq-manual" }, h("summary", {}, "Модели вручную"), manualSteps);
+    const deadlineHelp = h("small", {});
+    const stepHelp = h("p", { class: "bq-help" });
     function move(from, to) {
+      const { steps } = draft;
       if (to < 0 || to >= steps.length || from === to) return;
       const [step] = steps.splice(from, 1);
       steps.splice(to, 0, step);
@@ -231,30 +258,37 @@ export function brokerQueues(root, ctx) {
       say(`Шаг перемещён на позицию ${to + 1}`);
     }
     function drawSteps() {
-      add.disabled = steps.length >= (system ? 20 : 6);
+      const { steps } = draft;
+      const video = draft === videoDraft;
+      add.disabled = video || steps.length >= (system ? 20 : 6);
       const manualRows = [];
       rows.replaceChildren(...steps.map((s, i) => {
         const pick = h("button", { type: "button", class: "bq-model-picker" });
         function displayModel() {
           const model = selectedModels.get(s);
-          const title = model?.name || s.model?.split("/").at(-1) || (s.provider ? "Модель по умолчанию" : "");
+          const title = model?.name || s.model?.split("/").at(-1) || (!video && s.provider ? "Модель по умолчанию" : "");
           const billing = billingType(model || {});
           const tier = billing === "local" ? "Локальная" : billing === "subscription" || subscription(s.provider)
             ? "Подписка" : s.tier === "free" ? "Бесплатно" : s.tier === "paid" ? "Платный ключ" : "Авто";
           pick.setAttribute("aria-label", title ? "Выбрать модель: " + title : "Выбрать модель");
           pick.replaceChildren(box("bq-model-copy", h("b", {}, title || "Выбрать модель"),
-            title && h("small", {}, [s.provider, tier, s.follow_latest && "Обновляется"].filter(Boolean).join(" · "))),
+            (title || video) && h("small", {}, [s.provider, tier, s.follow_latest && "Обновляется"].filter(Boolean).join(" · "))),
           icon("search", 15));
         }
         pick.onclick = () => pickStepModel(cap.value, s, model => {
           if (s.provider !== model.owned_by) delete s.follow_latest;
           s.provider = model.owned_by;
           s.model = model.id;
-          setModelTier(s, model);
+          if (video) s.tier = "paid";
+          else setModelTier(s, model);
           selectedModels.set(s, model);
           drawSteps();
           rows.children[i].querySelector(".bq-model-picker")?.focus({ preventScroll: true });
         });
+        if (video) {
+          displayModel();
+          return box("bq-edit-step bq-edit-video", pick);
+        }
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
           onchange: event => {
             if (event.target.checked) s.follow_latest = true;
@@ -291,23 +325,55 @@ export function brokerQueues(root, ctx) {
       }));
       manualSteps.replaceChildren(...manualRows);
       timeouts.replaceChildren(...steps.map((s, i) => h("label", {}, "Шаг " + (i + 1),
-        h("input", { type: "number", min: "0.2", step: "any", value: s.timeout_ms / 1000,
+        h("input", { type: "number", min: "0.2", step: "any", max: video ? "3600" : null,
+          required: video, value: s.timeout_ms / 1000,
           "aria-label": "Таймаут шага " + (i + 1) + ", с",
           oninput: e => { s.timeout_ms = Math.round(e.target.valueAsNumber * 1000); } }))));
     }
-    drawSteps();
+    function drawCapability() {
+      const video = draft === videoDraft;
+      deadline.min = video ? "0.2" : "1";
+      deadline.step = video ? "any" : "1";
+      deadline.max = video ? "3600" : "";
+      deadline.required = video;
+      deadlineHelp.textContent = video ? "Время первоначальной попытки." : "Максимальное время всей цепочки.";
+      [add, concurrencyField, budgetField, formatField, policyField, manual].forEach(field => { field.hidden = video; });
+      stepHelp.textContent = video
+        ? "Таймаут охватывает запуск и получение клипа. Действуют бюджет проекта и лимиты платного ключа."
+        : "Таймаут задаёт максимальное время отдельного шага, прежде чем цепочка перейдёт к следующему.";
+      if (nameInput) {
+        nameInput.placeholder = video ? "video.generate" : "agent.triage";
+        kindSelect.value = draft.kind;
+      }
+      drawSteps();
+    }
+    cap.onchange = () => {
+      draft.deadline = deadline.value;
+      if (kindSelect) draft.kind = kindSelect.value;
+      draft = cap.value === "video" ? videoDraft : otherDraft;
+      deadline.value = draft.deadline;
+      drawCapability();
+    };
+    drawCapability();
     const save = async event => {
       event.preventDefault();
       const target = existing ? name : nameInput.value.trim();
       if (!target) return say("Укажите имя цепочки", true);
+      const { steps } = draft;
+      const video = draft === videoDraft;
+      if (video && !steps[0].model) return say("Выберите модель Gemini для генерации видео.", true);
+      const deadlineMs = Math.round(Number(deadline.value) * 1000);
+      if (video && steps[0].timeout_ms > deadlineMs) return say("Таймаут шага должен укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
       const body = {
         capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || 8000 })),
-        deadline_ms: Math.round(Number(deadline.value) * 1000),
-        json_required: output.value === "json" || (output.value === "auto" && cap.value === "structured"),
-        data_policy: personal.value,
-        ...(conc.value ? { max_concurrency: Number(conc.value) } : {}),
-        ...(budget.value !== "" ? { budget_usd_day: budget.valueAsNumber } : {}),
+        deadline_ms: deadlineMs,
+        ...(!video ? {
+          json_required: output.value === "json" || (output.value === "auto" && cap.value === "structured"),
+          data_policy: personal.value,
+          ...(conc.value ? { max_concurrency: Number(conc.value) } : {}),
+          ...(budget.value !== "" ? { budget_usd_day: budget.valueAsNumber } : {}),
+        } : {}),
         ...(note.value.trim() ? { note: note.value.trim() } : {}),
         ...(!existing ? { kind: kindSelect.value } : {}),
       };
@@ -323,14 +389,12 @@ export function brokerQueues(root, ctx) {
       rows,
       add,
       h("details", { class: "bq-parameters" }, h("summary", {}, "Параметры"),
-        box("bq-fields", h("label", {}, "Дедлайн, с", deadline, h("small", {}, "Максимальное время всей цепочки.")),
-          h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно.")),
-          h("label", {}, "Дневной бюджет, USD", budget)),
-        h("p", { class: "bq-help" }, "Таймаут задаёт максимальное время отдельного шага, прежде чем цепочка перейдёт к следующему."),
+        box("bq-fields", h("label", {}, "Дедлайн, с", deadline, deadlineHelp),
+          concurrencyField, budgetField),
+        stepHelp,
         timeouts,
-        h("details", { class: "bq-manual" }, h("summary", {}, "Модели вручную"), manualSteps),
-        box("bq-fields", h("label", {}, "Формат ответа", output), h("label", {}, "Политика данных", personal),
-          h("label", {}, "Заметка", note))),
+        manual,
+        box("bq-fields", formatField, policyField, h("label", {}, "Заметка", note))),
       h("button", { type: "submit", class: "bq-save" }, icon("check"), "Сохранить черновик"));
   }
   function newQueue() {
