@@ -124,9 +124,9 @@ async def test_settings_use_sniffer_storage_and_reject_stale_edits(sqlite_db, mo
     async with client(console_app()) as api:
         assert (await api.get(path)).json() == state
         edit = {"expected_version": 0, "enabled": False, "prompt": "  Updated  ",
-                "max_turns": 8, "max_calls": 12, "deadline_s": 20}
+                "max_turns": 8, "max_calls": 12, "deadline_s": 60}
         for invalid in ({"enabled": 1}, {"prompt": " "}, {"queue": "other"}, {"catalog_mode": "catalog"},
-                        {"max_calls": 13}, {"max_turns": 1}, {"deadline_s": 21}, {"expected_version": -1}):
+                        {"max_calls": 13}, {"max_turns": 1}, {"deadline_s": 61}, {"expected_version": -1}):
             result = await api.post(path, headers=SAME, json={**edit, **invalid})
             assert result.status_code == 422 and "Updated" not in result.text
         assert not writes

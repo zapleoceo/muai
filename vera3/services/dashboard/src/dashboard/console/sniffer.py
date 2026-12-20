@@ -32,7 +32,7 @@ class _AgentOptions(_Write):
     prompt: str = Field(min_length=1, max_length=3000)
     max_turns: int = Field(ge=2, le=8)
     max_calls: int = Field(ge=1, le=12)
-    deadline_s: int = Field(ge=1, le=20)
+    deadline_s: int = Field(ge=1, le=60)
 
 
 class _AgentUpdate(_AgentOptions):
