@@ -1,10 +1,11 @@
 """«Люди»: граф связей, карточка человека и поиск; чтение тех же данных, что `/graph`."""
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
 from fastapi import HTTPException, Path, Query, Response
-from vera_shared.graph.avatars import get_avatar
+from vera_shared.graph.avatars import available_avatar_ids, get_avatar
 from vera_shared.graph.clusters import get_clusters
 from vera_shared.graph.connections import CONNECTIONS_LIMIT
 from vera_shared.graph.dedup import get_entity_context
@@ -56,10 +57,13 @@ async def vera_graph(min_degree: Annotated[int, Query(ge=1, le=50)] = 2,
     snap = await graph_snapshot(min_degree=min_degree, limit=limit,
                                 predicate=predicate or None, focus_id=focus_id)
     snap["focus_id"] = focus_id
-    clusters = await get_clusters()
+    nodes = snap["nodes"]
+    clusters, avatar_ids = await asyncio.gather(get_clusters(), available_avatar_ids([n["id"] for n in nodes]))
+    for node in nodes:
+        node["has_avatar"] = node["id"] in avatar_ids
     if clusters:
         assign = clusters.get("assign", {})
-        for node in snap["nodes"]:
+        for node in nodes:
             node["cluster"] = assign.get(str(node["id"]))
         snap["cluster_labels"] = clusters.get("labels", {})
         snap["clusters_at"] = clusters.get("computed_at")
