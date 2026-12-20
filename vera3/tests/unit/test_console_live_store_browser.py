@@ -86,17 +86,16 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
     calls: list[str] = []
 
     async def queue(route):
-        active = "tab=active" in route.request.url
         await route.fulfill(json={"generated_at": AT, "tab": "active", "counts": {}, "cursor": 10,
-                                  "items": items if active else [], "done_day": {"all": 0}})
+                                  "items": items, "done_day": {"all": 0}, "completed_count": 0})
 
     async def changes(route):
-        assert parse_qs(urlsplit(route.request.url).query)["since"] == ["10"]
+        assert parse_qs(urlsplit(route.request.url).query) == {"since": ["10"], "active_only": ["true"]}
         await route.fulfill(json={"generated_at": AT, "cursor": 11, "full": False, "removed": [],
                                   "items": [task(5, title="Задача 5 б"), task(59, title="Новая")],
-                                  "done_day": {"all": 0}, "done_projects": {}})
+                                  "done_day": {"all": 0}, "done_projects": {}, "completed_count": 0})
 
-    await context.route(re.compile(r"/console/api/queue\?"), queue)
+    await context.route("**/api/queue/board", queue)
     await context.route(re.compile(r"/console/api/queue/changes\?"), changes)
     page.on("request", lambda r: calls.append(r.url.split("/api/")[1]) if "/api/queue" in r.url else None)
     await page.goto(f"{served}/console/#tasks")
@@ -134,13 +133,73 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
         && document.querySelector("[data-task='T-59']"))""")
     assert elapsed <= 2000, f"изменение видно через {elapsed} мс"
     await page.wait_for_load_state("networkidle")
-    assert calls == ["queue/changes?since=10"], calls
+    assert calls == ["queue/changes?since=10&active_only=true"], calls
     assert await page.evaluate("""() => [document.activeElement === kept, kept.isConnected,
       outside, cls]""") == [True, True, 0, 0]
     assert abs(await content.evaluate("el => el.scrollTop") - scroll) < 1
     assert await board.locator("[data-task]").count() == 41
     assert not problems
     await context.close()
+
+
+async def test_completed_board_loads_pages_on_demand_and_removes_reopened_card(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    archive = [task(i, state="done", state_label="готово") for i in range(26)]
+    calls = []
+    requests = []
+    cursor = "opaque +/cursor"
+
+    async def board(route):
+        await route.fulfill(json={"items": [], "cursor": 10, "completed_count": 26,
+                                  "done_day": {"all": 1}, "done_projects": {}})
+
+    async def completed(route):
+        before = parse_qs(urlsplit(route.request.url).query).get("before", [None])[0]
+        calls.append(before)
+        if before is None:
+            await route.fulfill(json={"items": archive[:25], "next": cursor})
+        elif len(calls) == 2:
+            await route.fulfill(status=503, json={"detail": "Повторите загрузку"})
+        else:
+            await route.fulfill(json={"items": archive[24:], "next": None})
+
+    async def changes(route):
+        assert parse_qs(urlsplit(route.request.url).query) == {"since": ["10"], "active_only": ["true"]}
+        await route.fulfill(json={"items": [task(0)], "removed": [], "cursor": 11,
+                                  "completed_count": 25, "done_day": {"all": 1}, "done_projects": {}})
+
+    try:
+        await context.route("**/api/queue/board", board)
+        await context.route(re.compile(r"/api/queue/completed(?:\?|$)"), completed)
+        await context.route(re.compile(r"/api/queue/changes\?"), changes)
+        page.on("request", lambda request: requests.append(request.url))
+        await page.goto(f"{served}/console/#tasks")
+        lane = browser.view(page, "tasks").locator("[data-column=done]")
+        await lane.get_by_role("heading", name=re.compile(r"Готово\s*26")).wait_for()
+        assert not await lane.locator("[data-task]").count()
+        assert calls == [] and not any("tab=done" in request for request in requests)
+
+        await lane.get_by_role("button", name="Загрузить", exact=True).click()
+        await lane.locator("[data-task='T-24']").wait_for()
+        assert await lane.locator("[data-task]").count() == 25
+        await lane.get_by_role("button", name="Загрузить ещё").click()
+        await lane.get_by_role("alert").get_by_text("Повторите загрузку").wait_for()
+        await lane.get_by_role("button", name="Повторить").click()
+        await lane.locator("[data-task='T-25']").wait_for()
+        assert calls == [None, cursor, cursor]
+        assert await lane.locator("[data-task]").count() == 26
+        assert not await lane.get_by_role("button", name="Загрузить ещё").count()
+
+        await lane.locator("[data-task='T-0']").focus()
+        await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10'}}, 10)")
+        await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
+        await lane.get_by_role("heading", name=re.compile(r"Готово\s*25")).wait_for()
+        await browser.view(page, "tasks").locator("[data-column=work] [data-task='T-0']").wait_for()
+        assert not await lane.locator("[data-task='T-0']").count()
+        assert await lane.locator("[data-task]").count() == 25
+        assert not problems
+    finally:
+        await context.close()
 
 
 def inbox_rows(title: str = "Письмо 0", extra: list | None = None) -> list[dict]:
@@ -239,11 +298,10 @@ async def test_missed_event_is_caught_up_after_reconnect(served, chromium):
     items = [task(i) for i in range(10)]
 
     async def queue(route):
-        active = "tab=active" in route.request.url
         await route.fulfill(json={"generated_at": AT, "tab": "active", "counts": {}, "cursor": 10,
-                                  "items": items if active else [], "done_day": {"all": 0}})
+                                  "items": items, "done_day": {"all": 0}, "completed_count": 0})
 
-    await context.route(re.compile(r"/console/api/queue\?"), queue)
+    await context.route("**/api/queue/board", queue)
     await page.goto(f"{served}/console/#tasks")
     board = browser.view(page, "tasks").locator(".board")
     await board.locator("[data-task='T-9']").wait_for()

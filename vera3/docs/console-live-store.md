@@ -103,9 +103,11 @@ data: {"topic":"inbox","cursor":"90212"}
 
 ## Как догоняются пропуски
 
-- **Снимок и курсор.** `queue_view` читает курсор журнала *до* строк: событие между ними не
-  попадает в снимок, но попадает в дельту `since=cursor` (повтор задачи безвреден). Ресурс
-  `tasks` берёт меньший курсор из двух чтений (`active`, `done`).
+- **Снимок и курсор.** `board_view` читает курсор журнала *до* строк: событие между ними не
+  попадает в снимок, но попадает в дельту `since=cursor` (повтор задачи безвреден).
+  При первом открытии доски архив не читается. Колонка «Готово» показывает
+  `completed_count` и загружает по кнопке до 25 карточек за запрос к
+  `GET /console/api/queue/completed`. Следующая порция использует `before` из `next`.
 - **Поздний коммит.** id журнала выдаётся до коммита. В окне 64 id ниже курсора поток и
   дельта перечитывают события каждый раз. Ниже окна поток раз в 5 тиков пересчитывает события
   в хвосте 1024 id (`live._late_commit`, `live_repo.events_between`): число выросло —
@@ -132,7 +134,7 @@ data: {"topic":"inbox","cursor":"90212"}
 
 | Ресурс | Полное чтение | Изменения |
 |---|---|---|
-| `tasks` | `GET /console/api/queue?tab=active` и `?tab=done` (поле `cursor`) | `GET /console/api/queue/changes?since=N`: задачи с видимыми событиями после `N` (окно 64 id ниже — поздний коммит), `removed` — `[room, task_id]` пропавших; больше 500 событий — `full` |
+| `tasks` | `GET /console/api/queue/board` (поле `cursor`) | `GET /console/api/queue/changes?since=N&active_only=true`: активные карточки с событиями после `N` (окно 64 id ниже), завершённые выходят в `removed`, счётчик обновляется отдельно; больше 500 событий — `full` |
 | `inbox` | `GET /console/api/inbox?…` (поле `etag`) | тот же адрес с `since=<etag>` → `{unchanged: true, etag}`; построчная дельта — часть I2 на `inbox_items` |
 | `inbox_feed` | `GET /console/api/inbox/feed` (поле `etag`; шаги из `inbox_items` и `inbox_attempts`, лента дашборда `views/inbox-feed.js`) | `since=<etag>` → `{unchanged: true, etag}`; курсор темы — `max(updated_at)\|max(id)` из `inbox_items` |
 

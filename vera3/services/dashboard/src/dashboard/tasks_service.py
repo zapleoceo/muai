@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import owner_actions, owner_task_actions, questions, recovery
@@ -133,29 +134,59 @@ async def load_tabs(now: datetime | None = None) -> dict[str, list[TaskItem]]:
     now = now or utc_naive_now()
     async with get_session() as s:
         rows = await tasks_repo.all_tasks(s)
-        amap = await attention_map(s, rows, now)
-        delivery = await load_voice_delivery(s, rows, now)
-        closed = await tasks_repo.closed_times(s, list(delivery))
-    return split_tabs([_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
-                       for r in rows for key in [(r.room, r.task_id)]])
+        return split_tabs(await _items(s, rows, now))
+
+
+async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> list[TaskItem]:
+    amap = await attention_map(s, rows, now)
+    delivery = await load_voice_delivery(s, rows, now)
+    closed = await tasks_repo.closed_times(s, list(delivery))
+    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
+            for r in rows for key in [(r.room, r.task_id)]]
+
+
+async def load_board(now: datetime) -> tuple[dict[str, list[TaskItem]], int]:
+    async with get_session() as s:
+        rows = await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW)
+        items = await _items(s, rows, now)
+        return split_tabs(items), await _completed_count(s, items)
+
+
+async def completed_count(items: list[TaskItem]) -> int:
+    async with get_session() as s:
+        return await _completed_count(s, items)
+
+
+async def _completed_count(s: AsyncSession, items: list[TaskItem]) -> int:
+    delivering = sum(item.row.status == DONE and classify(item.attention) != "done" for item in items)
+    return max(0, await tasks_repo.count_completed(s) - delivering)
 
 
 async def load_items(keys: list[tuple[str, str]], now: datetime) -> list[TaskItem]:
     """Только названные задачи — для дельты живых обновлений; пропавшие строки не возвращает."""
     async with get_session() as s:
         rows = await tasks_repo.tasks_by_keys(s, keys)
-        amap = await attention_map(s, rows, now)
-        delivery = await load_voice_delivery(s, rows, now)
-        closed = await tasks_repo.closed_times(s, list(delivery))
-    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
-            for r in rows for key in [(r.room, r.task_id)]]
+        return await _items(s, rows, now)
 
 
 async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
     async with get_session() as s:
         rows = await tasks_repo.recent_done_rows(s, since)
-        delivery = await load_voice_delivery(s, rows, now)
-        closed = await tasks_repo.closed_times(s, list(delivery))
+        return await _done_items(s, rows, now)
+
+
+async def load_completed_page(now: datetime, before: tuple[datetime, str, str] | None,
+                              limit: int) -> tuple[list[TaskItem], RoomTaskRow | None]:
+    async with get_session() as s:
+        rows = await tasks_repo.completed_rows(s, before, limit + 1)
+        tail = rows[limit - 1] if len(rows) > limit else None
+        items = await _done_items(s, rows[:limit], now)
+    return [item for item in items if classify(item.attention) == "done"], tail
+
+
+async def _done_items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> list[TaskItem]:
+    delivery = await load_voice_delivery(s, rows, now)
+    closed = await tasks_repo.closed_times(s, list(delivery))
     return [_task_item(r, attention(r, now), delivery.get(key), now, closed.get(key))
             for r in rows for key in [(r.room, r.task_id)]]
 

@@ -13,6 +13,7 @@ from dashboard.console.agents_screen import agents_screen
 from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
+    CompletedQueue,
     ExecutorsView,
     GuardsView,
     QueueChanges,
@@ -26,7 +27,7 @@ from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore
 from dashboard.console.queue_changes import queue_changes
-from dashboard.console.queue_view import queue_view, task_card
+from dashboard.console.queue_view import board_view, completed_view, queue_view, task_card
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
@@ -62,8 +63,21 @@ async def get_queue(tab: str = "work", area: Area | None = None,
 
 
 @api.get("/queue/changes", response_model=QueueChanges)
-async def get_queue_changes(since: Annotated[int, Query(ge=0)]) -> QueueChanges:
-    return await queue_changes(since)
+async def get_queue_changes(since: Annotated[int, Query(ge=0)], active_only: bool = False) -> QueueChanges:
+    return await queue_changes(since, active_only=active_only)
+
+
+@api.get("/queue/board", response_model=QueueView)
+async def get_board_queue() -> QueueView:
+    return await board_view()
+
+
+@api.get("/queue/completed", response_model=CompletedQueue)
+async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None) -> CompletedQueue:
+    try:
+        return await completed_view(before)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @api.get("/tasks/{room}/{task_id}", response_model=TaskCard)

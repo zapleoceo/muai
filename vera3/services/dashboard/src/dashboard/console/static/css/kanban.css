@@ -17,6 +17,8 @@
   border-bottom: 1px solid var(--line); overflow-wrap:anywhere; }
 .kcol-head .count { color: var(--text-3); font-weight: 500; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .kempty { color: var(--text-3); opacity: .5; text-align: center; padding: 12px 0; }
+.karchive:not([hidden]) { display: grid; gap: 6px; }
+.karchive p { font-size: 12px; overflow-wrap: anywhere; }
 .kcards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .kcard { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-s);
   padding: 8px 10px; cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }

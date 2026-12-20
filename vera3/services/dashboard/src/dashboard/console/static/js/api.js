@@ -26,6 +26,19 @@ const post = (path, payload) => request(path, {
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
+async function queueRequest(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    return await request(path, { signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const api = {
   connectors: () => request("api/connectors"),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
@@ -44,22 +57,17 @@ export const api = {
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
-  queue: async (tab, area = null, project = null) => {
+  queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
     if (project !== null) query.set("project", project);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    try {
-      return await request(`api/queue?${query}`, { signal: controller.signal });
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return queueRequest(`api/queue?${query}`);
   },
-  queueChanges: (since) => request(`api/queue/changes?since=${enc(since)}`),
+  boardQueue: () => queueRequest("api/queue/board"),
+  queueCompleted: (before = null) => queueRequest(
+    before === null ? "api/queue/completed" : `api/queue/completed?before=${enc(before)}`),
+  queueChanges: (since, activeOnly = false) =>
+    request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),
   setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
