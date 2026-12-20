@@ -14,6 +14,7 @@ from dashboard.console import deps, pm_handoff, protected, session
 from dashboard.console.agents_contracts import DispatcherMode
 from dashboard.console.agents_dispatcher import set_dispatcher_mode
 from dashboard.console.contracts import GuardMode, TaskCard
+from dashboard.console.pending_cancel import ApplyResult, apply_pending
 from dashboard.console.ports import (
     GuardConflict,
     GuardNotFound,
@@ -66,6 +67,11 @@ class AnswerBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
 
 
+class ApplyCancellationsBody(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    shown: dict[str, str] = Field(min_length=1, max_length=100)
+
+
 class CloseQuestionBody(ReasonBody):
     qid: int = Field(ge=1, le=2**31 - 1)
     expected_fencing_token: int = Field(ge=0, le=2**62)
@@ -95,6 +101,14 @@ async def _run(call: Callable[[], Awaitable[Any]]) -> dict[str, bool]:
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     return {"ok": True}
+
+
+@router.post("/pending-cancellations/apply")
+async def apply_pending_cancellations(body: ApplyCancellationsBody) -> ApplyResult:
+    try:
+        return await apply_pending(body.revision, body.shown)
+    except TaskBusy as exc:
+        raise HTTPException(409, "Список или доступность задач изменились. Проверьте отмены заново.") from exc
 
 
 @router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)

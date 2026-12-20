@@ -9,7 +9,10 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.source_kind import HUMAN, writing_as
@@ -40,17 +43,26 @@ async def cancel_by_owner(*, room: str, task_id: str, reason: str,
             raise TaskNotFound(room, task_id)
         if expected_updated_at is not None and row.updated_at.isoformat() != expected_updated_at:
             raise TaskBusy("task changed since confirmation")
-        if row.status == "cancelled":
-            return {**task_dict(row), "changed": False}
-        if row.status == "done":
-            raise TaskBusy(f"task {task_id!r} is already done")
-        if await attestation_for(s, room, task_id):
-            raise TaskBusy("attested task is cancelled through dot, not by the owner button")
-        with writing_as(HUMAN):
-            await apply_cancel(s, row, agent=OWNER_AGENT, fencing_token=row.fencing_token,
-                               reason=reason, extra=_who(actor, via))
-        await s.refresh(row)
-        return {**task_dict(row), "changed": True}
+        changed = await cancel_locked_by_owner(s, row, reason=reason, actor=actor, via=via)
+        if changed:
+            await s.refresh(row)
+        return {**task_dict(row), "changed": changed}
+
+
+async def cancel_locked_by_owner(s: AsyncSession, row: RoomTaskRow, *, reason: str,
+                                 actor: str = OWNER_AGENT, via: str = "dashboard") -> bool:
+    """Отменить уже заблокированную строку в текущей транзакции."""
+    reason = _clean_reason(reason)
+    if row.status == "cancelled":
+        return False
+    if row.status == "done":
+        raise TaskBusy(f"task {row.task_id!r} is already done")
+    if await attestation_for(s, row.room, row.task_id):
+        raise TaskBusy("attested task is cancelled through dot, not by the owner button")
+    with writing_as(HUMAN):
+        await apply_cancel(s, row, agent=OWNER_AGENT, fencing_token=row.fencing_token,
+                           reason=reason, extra=_who(actor, via))
+    return True
 
 
 async def continue_by_owner(*, room: str, task_id: str, reason: str,
