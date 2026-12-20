@@ -1,4 +1,6 @@
-import { api, box, button, empty, errorPanel, form, h, input, label, modal, number, sub } from "../kit.js";
+import { api, box, button, empty, errorPanel, form, h, input, label, modal, number, sub, tool, usd } from "../kit.js";
+import { measured } from "./owner-usage.js";
+import { projectLimits } from "./project-limits.js";
 
 const base = "studio/broker/";
 const path = id => base + "projects/" + id;
@@ -95,51 +97,135 @@ function confirmAction(title, description, run) {
 }
 
 export function brokerProjects(root) {
-  let revision = 0;
-  const list = box("bl-content stack");
-  const create = button("Новый проект", async () => {
-    const panel = modal("Новый проект", sub("Загрузка…"));
+  let revision = 0, detailRevision = 0, selected, limits;
+  let projects = [], report = null;
+  const list = box("bp-grid");
+  const period = sub("Этот месяц · UTC");
+  const details = h("aside", { class: "bp-details", "aria-label": "Настройки проекта", hidden: true });
+  const reload = tool("Обновить", "refresh", refresh);
+  const directory = box("bp-directory", box("bp-toolbar", period,
+    button("Новый проект", () => {
+      if (!limits || limits.mayLeave()) void openForm("Новый проект", options => projectForm(options, null, load));
+    }, "primary", "plus"), reload), list);
+  const layout = box("bp-layout", directory, details);
+  root.replaceChildren(layout);
+
+  async function openForm(title, render) {
+    const panel = modal(title, sub("Загрузка…"));
     try {
       const options = await api(base + "project-options");
-      panel.replaceChildren(projectForm(options, null, load));
+      panel.replaceChildren(render(options));
     } catch (err) {
-      panel.replaceChildren(h("p", { role: "alert" }, err.message));
+      panel.replaceChildren(errorPanel(err, () => openForm(title, render)));
     }
-  }, "plain", "plus");
-  root.replaceChildren(box("ba-bar", create, button("Обновить", () => load(), "plain", "refresh")), list);
+  }
 
-  async function details(row) {
-    const target = modal(row.name, sub("Загрузка…"));
-    try {
-      const [project, options] = await Promise.all([api(path(row.id) + "/detail"), api(base + "project-options")]);
-      target.replaceChildren(
-        sub(project.is_active ? "Проект включён" : "Проект выключен"),
-        sub("Запросов · " + number(project.total_requests_used)),
-        h("code", { hidden: !project.project_key_prefix }, project.project_key_prefix ?? ""),
-        box("row",
-          button("Изменить", () => modal(project.name, projectForm(options, project, load)), "plain", "edit"),
-          button("Доступ агентов", () => modal(project.name, agentForm(project, options, load)), "plain"),
-          button("Заменить ключ", () => confirmAction("Заменить ключ", "Текущий ключ перестанет работать сразу.",
-            () => api(path(row.id) + "/rotate", {})), "plain"),
-          button("Удалить проект", () => confirmAction("Удалить проект", "Доступ проекта прекратится.",
-            async () => { await api(path(row.id) + "/delete", {}); await load(); }), "danger")));
-    } catch (err) {
-      target.replaceChildren(h("p", { role: "alert" }, err.message));
+  function cards() {
+    const totals = new Map((report?.by_project ?? []).map(item => [item.project, item]));
+    list.replaceChildren(...(projects.length ? projects.map(row => {
+      const total = totals.get(row.name) ?? {};
+      const metric = (name, format) => report ? format(measured(report, total, name)) : "—";
+      return h("button", { type: "button", class: "bp-card", "aria-label": row.name,
+        "aria-pressed": String(row.id === selected), onclick: () => select(row) },
+      box("bp-card-heading", h("strong", {}, row.name),
+        h("span", { class: "bp-state", "data-active": String(row.is_active) }, row.is_active ? "Активен" : "Выключен")),
+      box("bp-card-metrics",
+        box("bp-metric", sub("Запросы"), h("b", {}, metric("requests", number))),
+        box("bp-metric", sub("Расходы API"), h("b", {}, metric("cost_usd", usd)))));
+    }) : [empty("Проектов нет.")]));
+  }
+
+  function hide(focus = false) {
+    const last = selected;
+    selected = limits = null;
+    ++detailRevision;
+    details.hidden = true;
+    details.replaceChildren();
+    reload.hidden = false;
+    layout.classList.remove("bp-has-details");
+    cards();
+    if (focus) list.children[projects.findIndex(row => row.id === last)]?.focus({ preventScroll: true });
+  }
+
+  function select(row) {
+    if (selected !== row.id && (!limits || limits.mayLeave())) show(row, true);
+  }
+
+  function show(row, focus = false) {
+    selected = row.id;
+    const current = ++detailRevision;
+    limits = projectLimits(row, project => {
+      projects = projects.map(item => item.id === project.id ? project : item);
+      cards();
+    });
+    const title = h("h3", { tabIndex: -1 }, row.name);
+    const settings = box("bp-actions", sub("Загрузка настроек…"));
+    details.replaceChildren(box("bp-details-head", box("stack", sub("Настройки проекта"), title),
+      box("row", tool("Обновить", "refresh", refresh),
+        tool("Закрыть настройки", "close", () => { if (limits.mayLeave()) hide(true); }))),
+    box("bl-content bp-details-body", limits.view, settings));
+    details.hidden = false;
+    reload.hidden = true;
+    layout.classList.add("bp-has-details");
+    cards();
+    if (focus) {
+      root.scrollTop = 0;
+      title.focus({ preventScroll: true });
     }
+    void loadSettings(row.id, current, settings);
+  }
+
+  async function loadSettings(id, current, target) {
+    try {
+      const project = await api(path(id) + "/detail");
+      if (current !== detailRevision) return;
+      const afterLimits = run => () => { if (limits.mayLeave()) return run(); };
+      target.replaceChildren(
+        h("h3", {}, "Доступ и ключ"),
+        project.project_key_prefix && box("row between wrap", sub("Префикс ключа"), h("code", {}, project.project_key_prefix)),
+        box("row wrap",
+          button("Изменить проект", afterLimits(() => openForm(project.name, options => projectForm(options, project, load))), "plain", "edit"),
+          button("Доступ агентов", afterLimits(() => openForm("Доступ агентов", options => agentForm(project, options, load))), "plain"),
+          button("Заменить ключ", () => confirmAction("Заменить ключ", "Текущий ключ перестанет работать сразу.", async () => {
+            const receipt = await api(path(id) + "/rotate", {});
+            if (selected === id) void loadSettings(id, current, target);
+            return receipt;
+          }), "plain"),
+          button("Удалить проект", () => confirmAction("Удалить проект", "Доступ проекта прекратится.",
+            async () => { await api(path(id) + "/delete", {}); await load(); }), "danger")));
+    } catch (err) {
+      if (current === detailRevision) target.replaceChildren(errorPanel(err, () => loadSettings(id, current, target)));
+    }
+  }
+
+  function refresh() {
+    if (!limits || limits.mayLeave()) return load();
   }
 
   async function load() {
     const current = ++revision;
-    list.replaceChildren(sub("Загрузка…"));
+    if (!projects.length) list.replaceChildren(sub("Загрузка…"));
+    const usage = api(base + "usage").catch(() => null);
     try {
-      const projects = await api(base + "projects");
+      const data = await api(base + "projects");
       if (current !== revision) return;
-      list.replaceChildren(...(projects.length ? projects.map(row => button(
-        row.name + (row.is_active ? "" : " · Выключен"), () => details(row), "record")) : [empty("Проектов нет.")]));
+      if (!Array.isArray(data)) throw Error("Не удалось загрузить проекты.");
+      projects = data;
+      const active = projects.find(project => project.id === selected);
+      if (active) show(active);
+      else hide();
     } catch (err) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
+      return;
     }
+    const data = await usage;
+    if (current !== revision) return;
+    report = data?.scope === "owner" && Array.isArray(data.by_project) && data.coverage?.api &&
+      data.coverage?.jobs ? data : null;
+    period.textContent = report ? "Этот месяц · UTC" : "Статистика недоступна";
+    cards();
   }
+
   load();
-  return { refresh: ({ keepInput } = {}) => { if (!keepInput) return load(); } };
+  return { refresh: ({ keepInput } = {}) => { if (!keepInput && !limits?.editing()) return load(); } };
 }

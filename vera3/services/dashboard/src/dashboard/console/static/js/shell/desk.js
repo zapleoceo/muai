@@ -11,7 +11,7 @@ import { preserve } from "../preserve.js";
 
 const NARROW = 851;
 const primaryTab = { sources: "Состояние", hub: "Серверы", settings: "Режимы",
-  tools: "Каталог", flows: "Сценарии", models: "Каталог" };
+  tools: "Каталог", flows: "Сценарии" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
 /**

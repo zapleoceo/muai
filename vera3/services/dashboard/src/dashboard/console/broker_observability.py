@@ -12,8 +12,9 @@ router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(se
 _REQUEST_FILTERS = frozenset({
     "range", "from", "to", "project", "workflow", "capability", "provider", "model",
     "status", "type", "q", "label", "sort", "dir", "page", "tz",
+    "request_id", "request_kind", "project_name", "provider_name", "model_name",
+    "latency_min", "latency_max", "tokens_min", "tokens_max", "cost_min", "cost_max",
 })
-_AUDIT_FILTERS = frozenset({"before", "actor", "action"})
 _UNAVAILABLE = "Не удалось получить данные Брокера. Попробуйте позже."
 _NOT_CONNECTED = "Этот раздел ещё не подключён к Брокеру."
 _JSON_LIMIT = 2_000_000
@@ -77,18 +78,3 @@ async def request_queue(request: Request) -> dict[str, Any]:
 async def request_detail(ref: Annotated[str, Path(pattern=r"^(?:job-)?[1-9][0-9]{0,18}$")],
                          request: Request) -> dict[str, Any]:
     return await _read(f"/requests/{ref}", request)
-
-
-@router.get("/audit")
-async def audit_list(request: Request) -> dict[str, Any]:
-    return await _read("/audit", request, _AUDIT_FILTERS)
-
-
-@router.get("/holds")
-async def holds_list(request: Request) -> dict[str, Any]:
-    return await _read("/holds", request, frozenset({"page", "project", "kind", "aged"}))
-
-
-@router.get("/settings")
-async def broker_settings(request: Request) -> dict[str, Any]:
-    return await _read("/settings", request, frozenset({"tz"}))
