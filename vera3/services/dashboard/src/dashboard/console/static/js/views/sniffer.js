@@ -6,6 +6,7 @@ import { filterMap, href, note } from "./sniffer-kit.js";
 import { chainCard, overview, requestDetail, userDetail } from "./sniffer-overview.js";
 import { inventory } from "./sniffer-inventory.js";
 import { sessionPanel } from "./sniffer-session.js";
+import { searchSettings } from "./sniffer-settings.js";
 
 const TABS = [["overview", "Обзор"], ["database", "База"], ["session", "Сессия Telegram"]];
 const DETAIL = new Set(["request", "user"]);
@@ -15,7 +16,8 @@ export function snifferSettings(root, ctx) {
   const status = h("p", { class: "sn-note", role: "status" });
   const content = box("sn-content");
   const reload = button("Обновить состояние", () => refresh(), "plain");
-  const panel = box("sniffer sn-settings",
+  const search = searchSettings();
+  const panel = box("sniffer sn-settings", search.form,
     box("sn-strip", h("strong", {}, "Сессия Telegram"), reload), status, content);
   root.replaceChildren(panel);
   let controller, destroyed = false, editable, checked = 0;
@@ -31,7 +33,7 @@ export function snifferSettings(root, ctx) {
       if (request.signal.aborted) return;
       if (!Array.isArray(data?.sessions)) throw new Error();
       checked = Date.now();
-      const [summary, action] = sessionPanel(data, saved, true);
+      const [summary, action] = sessionPanel(data, saved);
       const previous = content.firstElementChild;
       if (previous) previous.replaceWith(summary);
       else content.append(summary);
@@ -57,8 +59,9 @@ export function snifferSettings(root, ctx) {
     });
   }
   void refresh();
-  return { refresh, destroy() {
+  return { refresh: options => Promise.all([refresh(options), search.refresh()]), destroy() {
     destroyed = true;
+    search.destroy();
     controller?.abort();
     panel.remove();
   } };
@@ -115,7 +118,6 @@ export function snifferView(root, ctx) {
       let nodes;
       if (page === "overview") nodes = overview(data, filters);
       else if (page === "database") nodes = inventory(data, filters, retry);
-      else if (page === "session") nodes = sessionPanel(data, message => go(target, message));
       else nodes = [
         h("a", { class: "sn-back", href: href("overview") }, "← К обзору"),
         ...(data.item == null ? [note("Запись не найдена.")] : page === "request" ? requestDetail(data.item) : userDetail(data.item)),

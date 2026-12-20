@@ -1,7 +1,7 @@
 /** Telegram verification values live only in the current form. */
 import { box, button, h, label } from "../kit.js";
 import { api } from "../api.js";
-import { at, heading, list, note, table } from "./sniffer-kit.js";
+import { at, list, note } from "./sniffer-kit.js";
 
 const ERRORS = {
   invalid_input: "Проверьте введённые данные.",
@@ -9,7 +9,7 @@ const ERRORS = {
   verify_failed: "Telegram не подтвердил вход. Проверьте данные или запросите новый код.",
 };
 
-export function sessionPanel(data, updated, compact = false) {
+export function sessionPanel(data, updated) {
   const rows = list(data.sessions);
   const action = box("sn-session");
   if (!data.can_reauth) {
@@ -71,16 +71,11 @@ export function sessionPanel(data, updated, compact = false) {
     }
   }
 
-  if (compact) {
-    const summary = box("sn-sessions", ...rows.map(row => box("sn-strip",
-      h("strong", {}, row.phone || "Telegram"),
-      h("span", {}, row.is_active ? "Активна" : "Не активна"),
-      row.last_ok_at && note("Подтверждена · " + at(row.last_ok_at)),
-      row.last_error && note([at(row.last_error_at), row.last_error].join(" · "), "sn-error"))));
-    if (!rows.length) summary.append(note("Нет подключённых сессий Telegram."));
-    return [summary, action];
-  }
-  return [heading("Сессия Telegram", table("Сессия Telegram", ["Номер", "Состояние", "Подтверждена", "Ошибка", "Когда"],
-    rows, row => [row.phone, row.is_active ? "Активна" : "Не активна", at(row.last_ok_at), row.last_error, at(row.last_error_at)])),
-    heading("Переавторизация", action)];
+  const summary = box("sn-sessions", ...rows.map(row => box("sn-strip",
+    h("strong", {}, row.phone || "Telegram"),
+    h("span", {}, row.is_active ? "Активна" : "Не активна"),
+    row.last_ok_at && note("Подтверждена · " + at(row.last_ok_at)),
+    row.last_error && note([at(row.last_error_at), row.last_error].join(" · "), "sn-error"))));
+  if (!rows.length) summary.append(note("Нет подключённых сессий Telegram."));
+  return [summary, action];
 }

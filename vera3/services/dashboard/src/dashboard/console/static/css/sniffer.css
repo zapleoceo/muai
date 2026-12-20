@@ -27,3 +27,11 @@
 .sn-settings .sn-note:empty{display:none}
 .sn-settings .sn-strip{border:0;padding:0}
 .sn-settings button{white-space:normal}
+.sn-settings .sn-search-settings,.sn-settings .sn-search-fields{display:grid;gap:10px;padding:0;border:0;margin:0}
+.sn-settings .sn-search-settings{padding-bottom:12px;border-bottom:1px solid var(--line)}
+.sn-settings .sn-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px}
+.sn-settings .sn-limits label{display:grid;align-content:space-between}
+.sn-settings .sn-search-toggle{display:flex;align-items:center;gap:8px}
+.sn-settings .sn-search-toggle input{flex:0 0 auto;width:1em;height:1em}
+.sn-settings textarea{width:100%;resize:vertical}
+.sn-settings .sn-search-fields button{justify-self:start}
