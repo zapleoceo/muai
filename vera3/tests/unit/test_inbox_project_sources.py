@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from dashboard.console.inbox.project_sources import is_veranda_sepay
+from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
 
 _LINK = "https://my.sepay.vn/transactions/details/123456"
 _SENDER = {"sender_id": 5683180860, "sender_username": "Autopay_Telebot", "direction": "received"}
@@ -47,3 +47,10 @@ def test_unverified_or_abnormal_receipts_remain_in_normal_routing(body: str) -> 
 def test_sepay_accepts_a_known_success_phrase_with_its_transaction_link() -> None:
     row = {"source": "telegram", "meta": _SENDER, "content": "Payment received\n" + _LINK}
     assert is_veranda_sepay(row)
+
+
+def test_other_verified_sepay_messages_still_receive_the_veranda_project() -> None:
+    alert = {"source": "telegram", "meta": _SENDER, "content": "new login", "project": "other"}
+    assert not is_veranda_sepay(alert)
+    assert known_inbox_project(alert) == "veranda"
+    assert known_inbox_project({**alert, "project": "IT STEP"}) == "itstep"

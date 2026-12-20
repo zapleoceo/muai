@@ -7,7 +7,7 @@ import os
 
 from fastapi import HTTPException
 from vera_shared.inbox import live_dispatcher
-from vera_shared.inbox.project_rules import inbox_project_key, load_project_rules
+from vera_shared.inbox.project_rules import load_project_rules
 from vera_shared.llm.client import chat_async
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import office_room
@@ -23,6 +23,7 @@ from dashboard.console.inbox.policy import (
     classify,
     visible,
 )
+from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as st
 
 ROLES = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
@@ -86,7 +87,7 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
                  budget: float = 100, routing: Row | None = None) -> dict[int, Row]:
     groups: dict[str | None, list[Row]] = {}
     for row in rows:
-        groups.setdefault(inbox_project_key(row.get("project")), []).append(row)
+        groups.setdefault(known_inbox_project(row), []).append(row)
     if not groups:
         return {}
     if job is not None and len(groups) != 1:

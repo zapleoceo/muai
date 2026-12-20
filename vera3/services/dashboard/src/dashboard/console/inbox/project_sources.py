@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from vera_shared.ingest.envelope import message_body
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.projects.source_identity import is_sepay_sender
 
 from dashboard.console.inbox import markers, payments
@@ -27,6 +28,13 @@ def _plain(line: str) -> str:
         char for char in unicodedata.normalize("NFD", line).casefold()
         if not unicodedata.combining(char)
     ).replace("đ", "d")
+
+
+def known_inbox_project(row: Row) -> str | None:
+    project = inbox_project_key(row.get("project"))
+    if project != "itstep" and is_sepay_sender(row.get("source"), row.get("meta")):
+        return "veranda"
+    return project
 
 
 def is_veranda_sepay(row: Row) -> bool:

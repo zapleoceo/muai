@@ -8,13 +8,12 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from vera_shared.inbox import live_dispatcher
-from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import ci, context, dispatch, markers, repo, selection
 from dashboard.console.inbox.policy import Row, visible, work
-from dashboard.console.inbox.project_sources import is_veranda_sepay
+from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -80,7 +79,7 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
         by_id = {r["id"]: r for r in rows}
         if all(n in by_id for n in cfg["ids"]):
             resume = [by_id[n] for n in cfg["ids"]]
-            projects = {inbox_project_key(row.get("project")) for row in resume}
+            projects = {known_inbox_project(row) for row in resume}
             if len(projects) == 1 and (not cfg.get("job") or projects == {cfg.get("job_project")}):
                 return resume
         cfg.pop("job", None)
@@ -92,8 +91,8 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
     for i, row in enumerate(rows):
         first.setdefault(context.thread(row), i)
     ordered = sorted(rows, key=lambda row: first[context.thread(row)])
-    project = inbox_project_key(ordered[0].get("project"))
-    return [row for row in ordered if inbox_project_key(row.get("project")) == project][:cfg.get("batch", BATCH)]
+    project = known_inbox_project(ordered[0])
+    return [row for row in ordered if known_inbox_project(row) == project][:cfg.get("batch", BATCH)]
 
 
 async def tick(*, specialists_only: bool = False) -> int:
@@ -115,7 +114,7 @@ async def tick(*, specialists_only: bool = False) -> int:
         for key in ("job", "job_project", "ids", "batch", "error"):
             cfg.pop(key, None)
     except LLMJobPending as exc:
-        project = inbox_project_key(rows[0].get("project")) if rows else None
+        project = known_inbox_project(rows[0]) if rows else None
         cfg.update(job=exc.job_id, job_project=project, detail="Диспетчер ждёт результат от Брокера")
     except Exception as exc:
         cfg.pop("job", None)

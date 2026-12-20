@@ -10,6 +10,7 @@ from pathlib import Path
 
 from dashboard.console.inbox import dispatch, jobs, rapid, selection
 from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.project_rules import inbox_project_key
@@ -77,7 +78,7 @@ def _route(decision: Decision) -> Row:
 
 
 def _project(row: Row) -> str | None:
-    project = inbox_project_key(row.get("project"))
+    project = known_inbox_project(row)
     if project in (None, "personal"):
         named = selection.project_for(None, (row.get("content") or "")[:1000])
         if named != "Office":
