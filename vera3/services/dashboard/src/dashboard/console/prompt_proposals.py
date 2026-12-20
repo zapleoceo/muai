@@ -1,0 +1,109 @@
+"""Nightly analysis may propose changes. Only an explicit console decision applies one."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict
+
+from dashboard.console import actions, prompt_catalog
+from dashboard.console.studio_team import state
+
+router = APIRouter(prefix="/prompt-proposals")
+KIND = "prompt_proposal"
+PUBLIC = ("id", "key", "label", "before", "after", "reason", "evidence", "created_at")
+LINK = re.compile(r"#[A-Za-z0-9_.:-]{1,320}")
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["accept", "reject"]
+    text: str | None = None
+
+
+async def _get(key: str) -> dict | None:
+    prompts = await prompt_catalog.list_prompts(local_only=not key.startswith("tool:sniffer:"))
+    return next((p for p in prompts if p["key"] == key), None)
+
+
+async def propose(*, key: str, rev: str, after: str, reason: str, evidence: list[str],
+                  prompt: dict | None = None) -> str | None:
+    """Idempotent on source version and proposed text, including declined changes."""
+    source = prompt if prompt is not None else await _get(key)
+    if not source or source["key"] != key or source["rev"] != rev:
+        return None
+    if not after.strip() or not reason.strip() or after.strip() == source["text"].strip():
+        return None
+    links = list(dict.fromkeys(link for link in evidence if LINK.fullmatch(link)))
+    ident = hashlib.sha256(json.dumps([key, rev, after.strip()]).encode()).hexdigest()
+    async with state.atomic():
+        if await state.find(KIND, ident):
+            return None
+        now = state.clock()
+        await state.put(KIND, ident, {
+            "key": key, "label": source["label"], "rev": rev, "before": source["text"],
+            "after": after, "reason": reason, "evidence": links, "created_at": now, "at": now,
+            "state": "pending",
+        })
+    return ident
+
+
+def _busy(row: dict) -> bool:
+    return bool(row.get("until") and datetime.fromisoformat(row["until"]) > datetime.now(UTC))
+
+
+@router.get("")
+async def proposals(response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    rows = await state.rows(KIND, states=("pending",))
+    return {"items": [{**{k: row[k] for k in PUBLIC}, "status": "pending"} for row in rows]}
+
+
+async def _finish(row: dict, status: str, text: str | None = None) -> dict:
+    await state.put(KIND, row["id"], {**row, "state": status, "decided_at": state.clock(),
+                                      "applied": text, "until": None, "attempt": None})
+    return {"status": status}
+
+
+@router.post("/{ident}", dependencies=[Depends(actions.require_same_origin)])
+async def decide(ident: str, body: Decision) -> dict:
+    async with state.atomic():
+        row = await state.require(KIND, ident)
+        if row["state"] != "pending" or _busy(row):
+            raise HTTPException(409, "Решение уже принято или сохраняется. Обновите список.")
+        if body.action == "reject":
+            return await _finish(row, "rejected")
+        new = row["after"] if body.text is None else body.text
+        if not new.strip() or new == row["before"]:
+            raise HTTPException(422, "Введите изменённый текст инструкции.")
+        key = row["key"]
+        if not key.startswith(("tool:sniffer:", "persona:")):
+            await prompt_catalog.save_prompt(key, row["rev"], new)
+            return await _finish(row, "accepted", new)
+        # Never keep the Studio transaction open during an external service call.
+        attempt = uuid4().hex
+        until = (datetime.now(UTC) + timedelta(minutes=3)).isoformat()
+        await state.put(KIND, ident, {**row, "attempt": attempt, "until": until, "requested": new})
+    try:
+        current = await _get(key)
+        if not current:
+            raise HTTPException(409, "Инструкция недоступна. Обновите список.")
+        # An earlier external write might have succeeded before the acknowledgement was saved.
+        if current["text"] != new or row.get("requested") != new:
+            await prompt_catalog.save_prompt(key, row["rev"], new)
+    except Exception:
+        async with state.atomic():
+            saved = await state.require(KIND, ident)
+            if saved.get("attempt") == attempt:
+                await state.put(KIND, ident, {**saved, "until": None})
+        raise
+    async with state.atomic():
+        saved = await state.require(KIND, ident)
+        if saved.get("attempt") != attempt:
+            raise HTTPException(409, "Изменился статус предложения. Обновите список.")
+        return await _finish(saved, "accepted", new)
