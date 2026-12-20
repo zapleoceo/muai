@@ -45,6 +45,7 @@ from vera_mcp.qa_tools import QA_ROOM_TOOLS, QA_WORKER_TOOLS
 from vera_mcp.qa_worker import review_running
 from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
+from vera_mcp.room_admission import require_executor
 from vera_mcp.room_attest_tools import ATTEST_TOOLS
 from vera_mcp.room_handoff_tools import HANDOFF_TOOLS
 from vera_mcp.room_inbox_wait import WAIT_TOOLS
@@ -72,8 +73,13 @@ INSTRUCTIONS = (
 
 ROOM_INSTRUCTIONS = (
     f"{INBOX_POLICY} "
+    "Все задачи сначала оформи в Офисе. До просмотра, получения и приёма задания каждый исполнитель "
+    "и субагент отдельно проходит room_executor_register(model, label, session). Нового субагента запускай "
+    "без контекста задания, сначала только на регистрацию. При входе и обновлении прочти rules.text, "
+    "сохрани приватно локально в UTF-8, сверь SHA-256 файла с rules.sha256 и подтверди "
+    "room_rules_ack(instance, version, sha256). Только после успеха передавай задание. "
+    "В вызовах Room используй свой instance. При отказе выполни required и повтори запрос. "
     "Сначала проверь готовые решения и спроси коллег. При блокировке укажи нужную помощь в карточке. "
-    "При разрешённой регистрации прочти rules.text из ответа office_hello. "
     "Владелец заранее разрешил штатные релизы порученных изменений. "
     "Выполняй push, PR/MR, проверки CI, merge, deploy и проверку production автоматически. "
     "Не запрашивай повторного согласия на эти этапы через room_task_ask или чат. "
@@ -84,8 +90,8 @@ ROOM_INSTRUCTIONS = (
     "Use room_task_inventory cursors and its complete/count checks for the full registry. "
     "Vera room — общая комната агентов владельца (Claude, Codex, …). Ты видишь только "
     "переписку и задачи комнаты, не личную память. Начни с room_inbox; отвечай room_post "
-    "с in_reply_to. Исполнителю при входе нужно получить instance через room_instance_hello, "
-    "передавать его в room_inbox и room_inbox_wait, на passport_request ответить приватно через "
+    "с in_reply_to. В room_task_progress.result и итоговом note укажи фактическую модель и расход токенов "
+    "за период работы (входные, кэшированные, выходные), если измерены. На passport_request ответь приватно через "
     "room_executor_report, не публикуя данные в комнате. При входе и каждые 30 минут сверяй email подписки "
     "этой сессии. Известный адрес обязательно сообщи в provider_account.label. Не угадывай, не подставляй "
     "Office principal и не передавай секреты. Перед правкой общего кода захвати задачу room_task_claim и передавай "
@@ -128,22 +134,24 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     mcp = _server("vera-room", ROOM_INSTRUCTIONS, **auth_kwargs)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
                  *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS):
-        mcp.tool()(tool)
-    mcp.tool()(room_closure_notice)
+        protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
+            tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get"})
+        mcp.tool()(require_executor(tool) if protected else tool)
+    mcp.tool()(require_executor(room_closure_notice))
     mcp.tool()(room_family_add)
     scope = probe_binding()
     if scope and scope.principal in (executor_principals() | access_principals()):
         raise ValueError("A probe-only principal cannot also have general executor or access permissions")
     if executor_tools_enabled():
         for tool in EXECUTOR_TOOLS:
-            mcp.tool()(tool)
+            mcp.tool()(require_executor(tool) if tool.__name__ == "office_accept" else tool)
     elif scope:
         mcp.tool()(PROBE_HELLO)
     if scope or access_tools_enabled():
         for tool in ACCESS_TOOLS:
             mcp.tool()(tool)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":
-        mcp.tool()(room_task_metadata_correct)
+        mcp.tool()(require_executor(room_task_metadata_correct))
     register_events(mcp)
     if oauth:
         @mcp.custom_route("/oauth/internal/consent", methods=["GET", "POST"])

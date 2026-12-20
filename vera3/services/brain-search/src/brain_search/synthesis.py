@@ -7,6 +7,7 @@ import logging
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.templates_search import TEMPLATES
 from vera_shared.redact_view import redact_fields, redact_tree, redact_view
@@ -165,6 +166,7 @@ async def answer(
             self_context=self_ctx,
             history_block=history_block + notes,
             max_steps=query.max_steps,
+            allow_connectors=not query.filters,
         )
         return AnswerResponse(
             answer=redact_view(trace.answer or "(пусто)"),
@@ -176,13 +178,15 @@ async def answer(
             agent_trace=redact_tree(trace.steps),
         )
 
+    scoped = project or summary or query.filters
+    evidence = Observation() if scoped else await read_context("tool:vera:search", query.q)
     prompt = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
-                          history_block=history_block, notes=notes)
+                          history_block=history_block, notes=notes) + evidence.context()
     try:
         answer_text, meta = await asyncio.wait_for(
             chat_async(messages=[{"role": "user", "content": prompt}],
                        capability="chat:smart", max_tokens=900,
-                       temperature=0.5, workflow="search", agent="search"),
+                       temperature=0.5, workflow="search", agent="search", no_shell=bool(evidence.text)),
             timeout=90,
         )
         provider, cost = meta.get("provider"), meta.get("cost_usd") or 0.0
@@ -193,5 +197,5 @@ async def answer(
         provider, cost = None, 0.0
 
     return AnswerResponse(answer=redact_view(answer_text), results=results,
-                          provider=provider, cost_usd=cost,
+                          provider=provider, cost_usd=cost + evidence.cost,
                           history_used=len(history))

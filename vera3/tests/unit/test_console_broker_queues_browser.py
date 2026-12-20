@@ -393,7 +393,7 @@ async def test_video_queue_filters_catalogue_and_keeps_form_on_save_error(served
     capability = view.get_by_label("Тип запроса")
     await capability.select_option("video")
     assert await view.locator(".bq-edit-step").count() == 1
-    assert not await view.get_by_role("button", name="Добавить шаг").is_visible()
+    assert await view.get_by_role("button", name="Добавить шаг").is_enabled()
     assert not await view.get_by_label("Дневной бюджет, USD").is_visible()
     assert not await view.get_by_label("Формат ответа").is_visible()
     assert not await view.get_by_text("Модели вручную").is_visible()
@@ -405,7 +405,7 @@ async def test_video_queue_filters_catalogue_and_keeps_form_on_save_error(served
     assert await view.get_by_label("Дедлайн, с").input_value() == "54"
     await capability.select_option("video")
     await view.get_by_role("button", name=SAVE).click()
-    await view.get_by_text("Выберите модель Gemini для генерации видео.").wait_for()
+    await view.get_by_text("Выберите видеомодель для каждого шага.").wait_for()
     assert writes == []
     picker = view.get_by_role("combobox", name="Модель шага 1")
     option = model_option({"provider": "gemini", "model": model})
@@ -414,7 +414,7 @@ async def test_video_queue_filters_catalogue_and_keeps_form_on_save_error(served
     await picker.select_option(option)
     await view.get_by_label("Дедлайн, с").fill("300")
     await view.get_by_role("button", name=SAVE).click()
-    await view.get_by_text("Таймаут шага должен укладываться в дедлайн.").wait_for()
+    await view.get_by_text("Сумма таймаутов шагов должна укладываться в дедлайн.").wait_for()
     assert writes == []
     await view.get_by_label("Дедлайн, с").fill("420")
     await view.get_by_role("button", name=SAVE).click()

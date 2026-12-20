@@ -9,8 +9,10 @@ Postgres, MCP-инструменты и выход в маршрутизацию
 
 ## Поток исполнителя
 
-1. `room_instance_hello` (E0, [office-lease-identity.md](./office-lease-identity.md)) —
-   handle экземпляра; исполнитель = экземпляр (`executor_id = instance_id`).
+1. Каждый исполнитель вызывает `room_executor_register(model, label, session)` и сохраняет
+   личный handle (`executor_id = instance_id`). До получения заданий прочтите и сохраните
+   локально правила, сверьте SHA-256 и вызовите `room_rules_ack`. См. [правила](agent-room.md)
+   и [описание экземпляра](./office-lease-identity.md).
 2. `office_hello(instance, runtime, machine, account, projects_available, max_parallel, registration_version)` —
    строка `office_executors`, статус `enrolling`. Принципал — из токена, tier — из
    серверного конфига. `projects_available` и прочее — заявка клиента (`HelloClaim`), в
@@ -259,7 +261,7 @@ workspace, эпоха и срок пробы. Чтение этих данных
 ## Клиент исполнителя (`scripts/office_executor_client.py`)
 
 Минимальный клиент для машины с сессиями Claude, только стандартная библиотека. Один
-процесс на машину регистрирует её исполнителем и держит живой: `room_instance_hello`
+процесс на машину без модели выполняет только технические пробы: `room_instance_hello`
 (resume прежнего handle из `~/.vera/office_executor.json`; протухший — новый экземпляр) →
 `office_hello` (заявка `--projects`, `--max-parallel`, `--machine`) → цикл `office_wait` с
 ответом на пробы живости → `office_state offline` при остановке. Задач не берёт и сессии
@@ -342,7 +344,7 @@ python vera3/scripts/office_executor_client.py once --projects Vera --machine AC
   (`fresh_session_for`) — сразу fenced release в `open`.
 - **После accept** (`executor_offers.OfferHandler`) задача передаётся сессии
   (`hand_over` → `<id>.task.json`). Команда сессии печатает её и выходит, сессия
-  просыпается и забирает аренду своим экземпляром: `room_instance_hello`, затем
+  забирает аренду своим зарегистрированным до выставления маяка экземпляром через
   `room_task_claim(task_id, instance=<свой>, takeover=true)`.
 - **ACK подхвата** — событие `rebind` с экземпляра клиента, видное на сервере
   (`room_task_history`). Нет его за 60 с — передача снимается (`take_task`), задача
@@ -371,7 +373,7 @@ email из `OFFICE_ACCOUNT_EMAIL`, без токенов и `extraUsage`). На�
 
 ### Приватный запрос паспорта через Room
 
-При подключении исполнитель вызывает `room_instance_hello` или `room_executor_register`
+При подключении исполнитель вызывает `room_executor_register`
 и хранит выданный `instance` у себя. В ответе приходит `passport_request` с полями
 `text`, `tool` и `interval_s=1800`. Чтобы получать последующие вопросы, передавайте
 этот экземпляр в `room_inbox`, `room_inbox_wait` и `room_task_progress`.

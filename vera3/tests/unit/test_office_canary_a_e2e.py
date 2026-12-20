@@ -47,10 +47,16 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 def server(monkeypatch):
     from mcp.server.mcpserver import MCPServer
-    from vera_mcp import office_executor_tools, room_instance_tools, room_task_tools
+    from vera_mcp import (
+        office_executor_tools,
+        room_admission,
+        room_enrollment,
+        room_instance_tools,
+        room_task_tools,
+    )
     from vera_shared.office.dispatch import accept
 
-    for module in (office_executor_tools, room_instance_tools, room_task_tools):
+    for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools, room_task_tools):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setattr(accept, "office_accept",
                         functools.partial(accept.office_accept, access=SyntheticAccess()))
@@ -61,7 +67,8 @@ def server(monkeypatch):
     for tool in (*room_instance_tools.INSTANCE_TOOLS, *office_executor_tools.EXECUTOR_TOOLS,
                  room_task_tools.room_task_claim, room_task_tools.room_task_history,
                  room_task_tools.room_task_release):
-        built.tool()(tool)
+        protected = tool.__name__.startswith("room_task") or tool.__name__ == "office_accept"
+        built.tool()(room_admission.require_executor(tool) if protected else tool)
     return built
 
 
@@ -93,11 +100,18 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
         task = sessions.take_task("s1", root)
         if task is None:
             return
-        own = call("room_instance_hello", {"label": "session-s1"})["instance"]
+        own = taken["registered"]
         call("room_task_claim", {"task_id": task["task_id"], "instance": own,
                                  "takeover": True})
         taken.update(handle=own, task=task)
 
+    issued = await asyncio.to_thread(call, "room_executor_register",
+                                     {"model": "session-model-1", "label": "session-s1", "session": "s1"})
+    taken["registered"] = issued["instance"]
+    rules = issued["rules"]
+    ack = await asyncio.to_thread(call, "room_rules_ack", {
+        "instance": issued["instance"], "version": rules["version"], "sha256": rules["sha256"]})
+    assert ack["ok"]
     session_side(0)
     clock = iter(range(0, 10_000, 5))
     handler = OfferHandler(call, root=root, clock=lambda: float(next(clock)),
@@ -105,7 +119,8 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
     state = StateFile(tmp_path / "office_executor.json").__enter__()
     try:
         client = oec.Client(call, projects=["Office"], machine="acer", max_parallel=1,
-                            state=state, offers=handler)
+                            state=state, offers=handler, account="claude",
+                            passport={"model": {"declared": "agent-1"}})
         await asyncio.to_thread(client.beat)  # регистрация и проба → ready
         await set_policy(sqlite_db, ["claude"])
         await open_task(sqlite_db, "t1")

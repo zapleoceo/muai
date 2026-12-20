@@ -18,10 +18,25 @@ def _sample(period):
     points = [{"ts": (start + timedelta(hours=i if hourly else i * 24)).isoformat(),
                "requests": n, "errors": failures[i]} for i, n in enumerate(calls)]
     series = {"names": ["Atlas", "Orion"], "series": [[int(n*.6) for n in calls], [int(n*.4) for n in calls]]}
+    def breakdown(names):
+        remaining = list(calls)
+        rows = []
+        for i, name in enumerate(names):
+            chunks = [int(n * ((j + i) % 5) / 12) for j, n in enumerate(remaining)] if i else []
+            if i == len(names) - 1:
+                chunks = remaining
+            elif not i:
+                chunks = [max(f, n // 3) for n, f in zip(calls, failures, strict=True)]
+            remaining = [n - c for n, c in zip(remaining, chunks, strict=True)]
+            rows.append({"name": name, "calls": chunks, "errors": failures if not i else [0] * len(calls)})
+        return rows
+
     return {"bucket": "hour" if hourly else "day", "period": period, "series": points,
             "attempts": {"calls": 1628, "err_n": 44, "spend": 12.52, "success": 97.3, "avg_lat": 364,
                          "p95_ms": 780, "cache_read": 42500, "tin": 125000, "tout": 12580, "cache_hit": 34},
             "previous_attempts": {"calls": 1268, "spend": 13.80}, "end": "2026-12-02T00:00:00Z",
+            "activity": {"chains": breakdown(["chat-smart", "chat-fast", "agent.office.pm", "agent.office.qa"]),
+                         "models": breakdown(["Atlas", "Orion", "Lumen", "Polaris", "Nova"])},
             "models": {"calls": series, "spend": {"names": [], "series": []}},
             "projects": [{"name": "Пример", "calls": 825, "spend": 7.5}],
             "providers": [{"provider": "Atlas", "alive": 3, "total": 4, "cooling": 1, "dead": 0,
@@ -43,7 +58,7 @@ async def test_overview_monitoring(served, chromium, width, monkeypatch):
         await page.reload()
         monitor = shared.window(page, "broker").locator(".bm")
         await monitor.locator(".bm-traffic").wait_for()
-        assert await monitor.locator(".bm-card").count() == 3
+        assert await monitor.locator(".bm-card").count() == 2
         assert await monitor.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
         assert await monitor.locator(".bm-card").first.evaluate(
             "el=>getComputedStyle(el).borderTopWidth === '0px'")
@@ -53,8 +68,22 @@ async def test_overview_monitoring(served, chromium, width, monkeypatch):
         await shared.shot(page, f"broker-overview-light-{width}")
         await theme.click()
         rate = monitor.get_by_role("slider", name="Доля ошибок")
+        chain = monitor.get_by_role("slider", name="chat-smart")
+        main = monitor.get_by_role("slider", name="Запросы и ошибки")
+        assert await main.locator("rect[rx]").count() > 0
+        await monitor.locator(".bm-activity").scroll_into_view_if_needed()
+        await shared.shot(page, f"activity-{width}")
+        await monitor.get_by_text("Показать все · 5").click()
+        await monitor.get_by_role("slider", name="Nova").wait_for()
+        await chain.press("End")
+        assert "ошибок 0" in await main.get_attribute("aria-valuetext")
+        assert await monitor.locator(".bm-activity .bm-readout b").all_text_contents() == ["0"] * 18
+        assert await chain.locator("rect[rx]").count() > 0
         await rate.press("End")
         assert await rate.get_attribute("aria-valuetext") == "01.12 23:00 UTC · —"
+        assert await monitor.locator(".bm-model .bm-legend b").all_text_contents() == ["0", "0"]
+        assert await monitor.locator(".bm-model .bm-mini").count() == 2
+        assert await monitor.locator(".bm-card").first.locator(".bm-x small").count() == 5
         await rate.press("Home")
         assert await rate.get_attribute("aria-valuetext") == "01.12 00:00 UTC · 0 %"
         await monitor.get_by_role("button", name="Расходы", exact=True).click()

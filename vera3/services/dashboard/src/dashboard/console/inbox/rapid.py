@@ -33,6 +33,7 @@ from dashboard.console.inbox import (
     payments,
     project_sources,
     repo,
+    reread,
     revisits,
     security,
     selection,
@@ -423,6 +424,10 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
                     result = await _reaction(row, target_s - 3, agent)
             except (TimeoutError, ValueError, LookupError):
                 result = {}
+        if ticket["revisit"].get("batch"):
+            if result.get("route"):
+                await _prepare(row, result)
+            return await reread.complete(ticket, row, result, _commit)
         await revisits.finish(ticket, result)
         return None
     if ticket.get("clarification"):

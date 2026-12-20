@@ -25,6 +25,7 @@ export const GROUPS = [
   ["me", "Ждёт тебя"],
   ["new", "Новые"],
   ["work", "В работе"],
+  ["waiting", "Ждут срока"],
   ["stuck", "Застряло"],
   ["done", "Готово за 24 ч"],
 ];
@@ -45,7 +46,9 @@ export function statusOf(item) {
   if (item.owner_signal === "question" || item.asks_owner) return { ...STATUS.needs_owner, word: "? Нужен ваш ответ" };
   if (item.owner_signal === "deferred") return { ...STATUS.paused, word: "◷ Отложено вами" };
   if (item.state === "needs_owner") return CHECK;
-  if (item.state === "unassigned" && item.waiting_until && !item.wait_elapsed) return STATUS.waiting;
+  if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
+    return { ...STATUS.waiting, group:"waiting" };
+  }
   return STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
 export const agentName = (agent) => NAMES[agent] ?? agent;

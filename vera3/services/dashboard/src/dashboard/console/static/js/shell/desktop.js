@@ -7,6 +7,7 @@ import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { duration, when } from "../format.js";
 import { timeline } from "./timeline.js";
+import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
@@ -92,6 +93,9 @@ export function widgets(ctx, open) {
   const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
   const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
   const history = timeline(ctx);
+  const schedule = gantt(ctx);
+  schedule.root.append(h("details", {class:"desk-agent-history"},
+    h("summary", {}, "События агентов"), history));
   const people = metric("Исполнители", "team", () => {
     names.hidden = !names.hidden;
     people.node.setAttribute("aria-expanded", String(!names.hidden));
@@ -112,7 +116,7 @@ export function widgets(ctx, open) {
   const queue = h("div", { class: "ov", "data-view": "summary" });
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, history, queue);
+  const side = h("section", { class: "desk-side" }, schedule.root, queue);
   root.append(h("div", { class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side));
 
@@ -203,6 +207,7 @@ export function widgets(ctx, open) {
     return updateFeed(current);
   }
   function updateStats(id) {
+    schedule.refresh();
     overviewData().then(data => { if (lastStats === id) roster(data); })
       .catch(() => { if (lastStats === id) roster(null); });
     daySla().then(day => {

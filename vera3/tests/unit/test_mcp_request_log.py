@@ -80,12 +80,13 @@ async def test_incoming_request_id_honoured_and_sanitized(caplog: pytest.LogCapt
 @pytest.mark.asyncio
 async def test_tool_name_logged_arguments_never(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="vera_mcp.request")
-    body = _rpc_body(params={"name": "room_post", "arguments": {"text": SECRET}})
+    body = _rpc_body(params={"name": "room_post", "arguments": {"body": SECRET, "instance": "li_TEST.private-handle"}})
     h = Harness(body)
     await RequestLogMiddleware(_ok_app)(_scope(), h.receive, h.send)
     (line,) = _lines(caplog)
     assert "tool=room_post" in line
-    assert all("SUPERSECRET" not in r.getMessage() for r in caplog.records)
+    assert all("SUPERSECRET" not in r.getMessage() and "private-handle" not in r.getMessage()
+               for r in caplog.records)
 
 
 @pytest.mark.asyncio

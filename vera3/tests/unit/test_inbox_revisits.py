@@ -1,8 +1,16 @@
 """Separate reviews, never bulk answers. All tests use local rows and a fake dispatcher."""
 from datetime import timedelta
 
+import httpx
 import pytest
-from dashboard.console.inbox import clarifications, rapid, revisit_match, revisits
+from dashboard.console.inbox import (
+    clarifications,
+    rapid,
+    reread,
+    revisit_match,
+    revisits,
+)
+from fastapi import FastAPI, HTTPException
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -51,7 +59,8 @@ async def _seed(index, *, project="personal", thread=51, question=QUESTION, chat
 
 async def _ticket(ident):
     async with get_session() as db:
-        db.add(Item(kind="inbox", id="config", body={"enabled": True, "fast_dispatch": True}))
+        if not await db.get(Item, ("inbox", "config")):
+            db.add(Item(kind="inbox", id="config", body={"enabled": True, "fast_dispatch": True}))
         item = await db.get(Item, ("inbox_job", str(ident)))
         item.body = {**item.body, "fence": "test"}
         return dict(item.body)
@@ -164,3 +173,143 @@ async def test_unassigned_questions_stay_in_the_same_verified_thread(sqlite_db):
     await _seed(3, project="family")
     result = await clarifications.answer(source, {"answer": TEXT})
     assert result["revisiting"] == 1
+
+
+async def _enabled():
+    async with get_session() as db:
+        db.add(Item(kind="inbox", id="config", body={"enabled": True, "fast_dispatch": True}))
+
+
+async def test_owner_reread_only_same_thread_examples_and_updated_question(sqlite_db):
+    await _enabled()
+    source = await _seed(1)
+    target = await _seed(2)
+    unrelated = await _seed(3, thread=444)
+    await clarifications.answer(source, {"answer": "Занятия перенёс на пятницу"})
+    await clarifications.answer(unrelated, {"answer": "Другой диалог"})
+    assert await reread.revisit_open() == {"queued": 1, "pending": 0, "skipped": 0}
+    assert await reread.revisit_open() == {"queued": 0, "pending": 1, "skipped": 0}
+    ticket = await _ticket(target)
+    assert "Занятия" not in repr(ticket)
+    seen = []
+
+    async def decide(row, budget):
+        seen.append(row["_related_example"])
+        return {"route": "ask", "question": "Предупредить группу о новом времени?"}
+
+    await rapid.process_event(ticket, agent=decide)
+    await rapid.process_event(ticket, agent=decide)
+    assert seen == [{"current_question": QUESTION, "examples": [
+        {"question": QUESTION, "example": "Занятия перенёс на пятницу"}]}]
+    question, = await clarifications.pending()
+    assert question["question"] == "Предупредить группу о новом времени?" and not question["revisiting"]
+    assert not await owner_answer(target)
+    assert await reread.revisit_open() == {"queued": 0, "pending": 0, "skipped": 1}
+    async with get_session() as db:
+        db.add(Item(kind="inbox", id="rules", body={"text": "Уточнять изменения расписания"}))
+    assert (await reread.revisit_open())["queued"] == 1
+
+
+async def test_reread_protects_manual_paused_and_changed_rules(sqlite_db):
+    await _enabled()
+    target = await _seed(1)
+    await _seed(2, project="sim")
+    await _seed(3, project="veranda")
+    for index, flag in enumerate(("snooze_until", "owner_paused", "manual_decision", "owner_action_id"), 4):
+        other = await _seed(index)
+        async with get_session() as db:
+            receipt = await db.get(Item, ("inbox_receipt", str(other)))
+            receipt.body = {**receipt.body, flag: True}
+    assert await reread.revisit_open() == {"queued": 1, "pending": 0, "skipped": 6}
+
+    async def decide(row, budget):
+        assert row["_related_example"]["examples"] == []
+        async with get_session() as db:
+            db.add(Item(kind="inbox", id="rules", body={"text": "Правила изменены"}))
+        return {"route": "memory", "confidence": 1}
+
+    await rapid.process_event(await _ticket(target), agent=decide)
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(target)))
+        assert item.body["status"] == "open" and item.body["revisit"]["state"] == "skipped"
+
+
+async def test_reread_verified_mapping_routes_to_pm_once(sqlite_db):
+    await _enabled()
+    source = await _seed(1, project="unknown")
+    target = await _seed(2, project="unknown")
+    await clarifications.answer(source, {"answer": "Всегда проект personal"})
+    assert (await reread.revisit_open())["queued"] == 1
+    ticket = await _ticket(target)
+
+    async def decide(row, budget):
+        return {"route": "tech", "confidence": 0.99, "brief": "Проверить расписание"}
+
+    await rapid.process_event(ticket, agent=decide)
+    await rapid.process_event(ticket, agent=decide)
+    async with get_session() as db:
+        pm = await db.get(Item, ("office_pm", f"vera-inbox-{target}"))
+        assert pm.body["sources"] == [str(target)] and not pm.body["trusted"]
+    assert not await clarifications.pending()
+    async with get_session() as db:
+        receipt = await db.get(Item, ("inbox_receipt", str(target)))
+        assert receipt.body["task_id"] == f"vera-inbox-{target}"
+        assert receipt.body["project"] == "personal"
+
+
+async def test_reread_owner_response_during_processing_wins(sqlite_db):
+    await _enabled()
+    target = await _seed(1)
+    await reread.revisit_open()
+
+    async def decide(row, budget):
+        await clarifications.answer(target, {"answer": "Я уже решил вопрос"})
+        return {"route": "memory", "confidence": 1}
+
+    await rapid.process_event(await _ticket(target), agent=decide)
+    assert await owner_answer(target) == "Я уже решил вопрос"
+
+
+async def test_live_reread_keeps_dispatcher_result_and_uses_audit_confidence(sqlite_db):
+    await _enabled()
+    target = await _seed(1)
+    assert (await reread.revisit_open())["queued"] == 1
+
+    async def decide(row, budget):
+        return {"route": "memory", "review": False, "project": "personal",
+                "_dispatcher": {"item_id": 501, "by": "test", "confidence": 0.99,
+                                "attempts": [], "reaction": "no_action"}}
+
+    result = await rapid.process_event(await _ticket(target), agent=decide)
+    assert result.item_id == 501 and result.task_id is None
+    assert not await clarifications.pending()
+    assert await reread.revisit_open() == {"queued": 0, "pending": 0, "skipped": 0}
+
+
+async def test_reread_paused_dispatcher(sqlite_db):
+    await _enabled()
+    target = await _seed(1)
+    async with get_session() as db:
+        db.add(Item(kind="dispatcher_control", id="live", body={"mode": "paused"}))
+    with pytest.raises(HTTPException) as error:
+        await reread.revisit_open()
+    assert error.value.status_code == 409
+    async with get_session() as db:
+        assert not await db.get(Item, ("inbox_job", str(target)))
+
+
+async def test_reread_http_console_session_and_same_origin(sqlite_db):
+    from dashboard.console import session
+    from dashboard.console.inbox.api import router
+
+    await _enabled()
+    await _seed(1)
+    app = FastAPI()
+    app.include_router(router)
+    url = "/console/api/inbox/clarifications/revisit"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test.local") as client:
+        assert (await client.post(url)).status_code == 401
+        app.dependency_overrides[session.require_console] = lambda: None
+        assert (await client.post(url, headers={"Origin": "https://outside.invalid"})).status_code == 403
+        response = await client.post(url, headers={"Origin": "https://test.local"})
+        assert response.status_code == 200 and response.json() == {"queued": 1, "pending": 0, "skipped": 0}

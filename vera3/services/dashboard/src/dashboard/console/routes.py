@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import (
+    agent_connectors,
     agent_prompts,
     deps,
     live,
@@ -30,6 +31,7 @@ from dashboard.console.contracts import (
     SlaView,
     TaskCard,
 )
+from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
 from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
@@ -52,6 +54,7 @@ from dashboard.console.task_source import task_source
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+api.include_router(agent_connectors.router)
 api.include_router(projects.router)
 api.include_router(prompt_proposals.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
@@ -73,6 +76,11 @@ async def console_index(request: Request) -> HTMLResponse:
 @api.get("/activity", response_model=ActivityView)
 async def get_activity() -> ActivityView:
     return await activity_view()
+
+
+@api.get("/desktop/gantt", response_model=DesktopGantt)
+async def get_desktop_gantt(period: Period = "day") -> DesktopGantt:
+    return await desktop_gantt(period)
 
 
 @api.get("/queue", response_model=QueueView)

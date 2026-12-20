@@ -73,7 +73,7 @@ async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str,
 
 
 async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
-    """The owner's executor registration stays mandatory; the rules ack does not (G1)."""
+    """Additional guard for direct clients. Public MCP tools also check the rules receipt."""
     registered, _ = await _registered(actor, instance)
     if registered or not _strict(actor):
         return {}
@@ -88,8 +88,6 @@ async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
 async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
     """Hint for room_inbox: missing registration or an outdated rules ack."""
     registered, info = await _registered(actor, instance)
-    if not registered and not _strict(actor):
-        return {}
     if (
         registered
         and info.get("rules_version") == office_rules.VERSION

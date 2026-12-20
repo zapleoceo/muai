@@ -7,7 +7,7 @@
 .ksla strong { font-variant-numeric:tabular-nums }
 .ksla[data-tone=good] strong { color:var(--green) }
 .ksla[data-tone=warning] strong { color:var(--warning) }
-.board { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:start;
+.board { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); align-items:start;
   gap:12px; min-width:0; max-width:100%; }
 .kcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .kcol-head { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:3px 4px;
@@ -37,6 +37,7 @@
 .kmeta > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .kcol-head { min-height:32px; }
 .kcol[data-column=work] .count { color:var(--accent); }
+.kcol[data-column=waiting] .count { color:var(--warning); }
 .kcol > .kcards { gap:8px; }
 @container (max-width:680px) {
   .kbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }

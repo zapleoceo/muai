@@ -42,7 +42,7 @@ body.dark {
   }
 }
 #bar, #dock, .win, #popover, #toast, .signin main, body>dialog,
-.desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel,
+.desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel, .desktop .desk-gantt,
 .desktop .desk-kanban, .desktop .desk-actions {
   -webkit-backdrop-filter:var(--glass-blur);
   backdrop-filter:var(--glass-blur);
@@ -129,7 +129,7 @@ body.dark .tabs button[aria-pressed=true] { background:var(--press); }
 .primary:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .tag { border-radius:9px; }
 :where(#popover,.signin) .item:hover { background:var(--tint); }
-.desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel,
+.desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel, .desktop .desk-gantt,
 .desktop .desk-kanban, .desktop .desk-actions { border-radius:var(--radius-widget); }
 .desk-side .tile:where(div,section) { background:transparent; border:0; box-shadow:none; }
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {

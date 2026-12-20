@@ -160,7 +160,9 @@ async def test_console_broker_range_and_metadata(sqlite_db, monkeypatch):
             assert kwargs == {"status": "error", "cursor": "abc_1", "limit": "40", "label.source": "vera-studio"}
             return {"jobs": [row, {**row, "labels": {"source": "other"}}], "next_cursor": "abc_2"}
         if path == "models":
-            return {"data": [{**MODEL, "price": {"input_usd_per_mtok": 1.5, "key": "private"}}]}
+            return {"data": [{**MODEL, "price": {"input_usd_per_mtok": 1.5, "key": "private"}},
+                             {"id": "vivix/vivix-w1", "video_queue_eligible": True, "video_queue_active": False,
+                              "capabilities": ["video"], "output_modalities": ["video"], "key": "private"}]}
         assert path == "jobs/7"
         return row
 
@@ -176,7 +178,9 @@ async def test_console_broker_range_and_metadata(sqlite_db, monkeypatch):
         jobs = (await c.get(ROOT + "/jobs?status=error&cursor=abc_1")).json()
         assert len(jobs["jobs"]) == 1 and jobs["next_cursor"] == "abc_2"
         assert jobs["jobs"][0]["retry_count"] == 2
-        model = (await c.get(ROOT + "/models")).json()[0]
+        model, vivix = (await c.get(ROOT + "/models")).json()
+        assert vivix["video_queue_eligible"] is True and vivix["video_queue_active"] is False
+        assert vivix["output_modalities"] == ["video"] and "key" not in vivix
         assert model["price"] == {"input_usd_per_mtok": 1.5} and model["eligible"]
         detail = (await c.get(ROOT + "/jobs/7")).json()
         assert detail["tokens_out"] == 16 and detail["provider"] == "atlas"
