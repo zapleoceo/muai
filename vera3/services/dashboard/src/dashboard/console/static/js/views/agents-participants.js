@@ -118,6 +118,20 @@ export function participants(data, people) {
     return id;
   }
   const events = (data.activity?.items || []).map(e => ({ ...e, from:resolve(e.source), to:resolve(e.target) }));
+  const registered = new Map([["dispatcher", dispatcherId]]);
+  for (const a of actors.values()) {
+    const s = a.service;
+    if (s && (!s.project || s.project === "vera")) registered.set(s.id === "session-parser" ? "claude-session" : s.id, a.id);
+  }
+  const broker = serviceId("office-broker");
+  for (const call of data.activity?.broker || []) {
+    const from = registered.get(call.agent);
+    if (!from) continue;
+    add({id:broker, kind:"broker", label:"Брокер", symbol:"broker", detail:"Принимает запросы агентов к моделям."});
+    events.push({id:call.id, at:call.at, from, to:broker, kind:"broker",
+      label:call.success ? "Запрос выполнен" : "Ошибка запроса"});
+  }
+  events.sort((a,b) => Date.parse(b.at) - Date.parse(a.at));
   return {actors, events};
 }
 

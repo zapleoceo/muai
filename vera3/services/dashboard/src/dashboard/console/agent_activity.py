@@ -7,6 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import String, and_, case, cast, literal, null, or_, select, union_all
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import UsageLogRow as Call
+from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -44,9 +46,17 @@ class AgentActivityItem(BaseModel):
     target: AgentActivityActor | None = None
 
 
+class BrokerActivity(BaseModel):
+    id: str
+    at: datetime
+    agent: str
+    success: bool
+
+
 class AgentActivityView(BaseModel):
     generated_at: datetime
     items: list[AgentActivityItem]
+    broker: list[BrokerActivity]
 
 
 def _actor(agent: str | None, session: str | None = None) -> AgentActivityActor | None:
@@ -144,4 +154,13 @@ async def agent_activity() -> AgentActivityView:
             ))
             if len(items) == LIMIT:
                 break
-    return AgentActivityView(generated_at=now, items=items)
+        # Limit by receipt id first. No scan of the entire accounting history on each refresh.
+        receipts = await db.execute(
+            select(Call.id, Call.created_at, Call.meter["agent"].as_string(), Call.success)
+            .order_by(Call.id.desc()).limit(48)
+        )
+        broker = [
+            BrokerActivity(id=f"call:{key}", at=at.replace(tzinfo=UTC), agent=agent, success=ok)
+            for key, at, agent, ok in receipts if since <= at <= until and agent in CATALOG
+        ][:16]
+    return AgentActivityView(generated_at=now, items=items, broker=broker)

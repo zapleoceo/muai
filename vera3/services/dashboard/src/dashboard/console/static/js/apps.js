@@ -10,6 +10,7 @@ import { snifferRoute } from "./sniffer-route.js";
 const sheets = new Map();
 export function style(name) {
   if (!name) return;
+  if (Array.isArray(name)) return Promise.all(name.map(style));
   if (sheets.has(name)) return sheets.get(name);
   const link = document.createElement("link");
   link.rel = "stylesheet";
@@ -51,7 +52,7 @@ const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsVi
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
-const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
+const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");

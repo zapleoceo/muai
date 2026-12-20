@@ -276,7 +276,7 @@ async def chat_async_via_broker(
         try:
             return await _poll_job(c, resume_job_id, ceiling=ceiling, poll_after_s=2.0,
                                    workflow=workflow, event_id=event_id,
-                                   capability=capability)
+                                   capability=capability, agent=agent)
         except (BrokerJobGone, BrokerJobErrored) as e:
             if resume_only:
                 raise
@@ -296,7 +296,7 @@ async def chat_async_via_broker(
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
-                           workflow=workflow, event_id=event_id, capability=capability)
+                           workflow=workflow, event_id=event_id, capability=capability, agent=agent)
 
 
 async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
@@ -315,12 +315,12 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
                     poll_after_s: float, workflow: str | None, event_id: int | None,
-                    capability: str, interactive: bool = False) -> tuple[str, dict[str, Any]]:
+                    capability: str, interactive: bool = False, agent: str | None = None) -> tuple[str, dict[str, Any]]:
     data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s,
                           interactive=interactive)
     meta = _chat_meta(data)
     receipt = f"job:{job_id}" if type(job_id) is int and 0 < job_id < 2**63 else None
-    await _log_usage({**meta, "meter": usage_meter(data), "receipt_key": receipt,
+    await _log_usage({**meta, "meter": usage_meter(data, agent=agent), "receipt_key": receipt,
                       "latency_ms": usage_fields(data)["latency_ms"]},
                      workflow, event_id, capability)
     return data.get("text", ""), meta
@@ -346,7 +346,7 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
     meter = usage_meter({"tokens_in": data.get("tokens_in"), "tokens_out": 0,
                          "key_tier": data.get("key_tier"), "billing_type": data.get("billing_type"),
                          "billed_usd": data.get("billed_usd"), "latency_ms": data.get("latency_ms"),
-                         "model_served": data.get("model_served")})
+                         "model_served": data.get("model_served")}, agent="embedding")
     await _log_usage({**meta, "meter": meter}, "embed", None, "embedding")
     return data.get("embeddings", [])
 

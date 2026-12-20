@@ -239,6 +239,8 @@ function selectedPassport(actor, data, open, choose) {
   const d = data.dispatcher;
   const person = actor.person;
   const dispatcher = actor.kind === "dispatcher";
+  if (actor.kind === "broker") return h("button", {class:"text", type:"button",
+    onclick:() => open("broker-requests")}, "Посмотреть запросы");
   if (actor.kind === "coordinator") {
     return h("div", { class: "am-passport" },
       h("button", { class: "text", type: "button", onclick: () => open("inbox") }, "Входящие Офиса"),
