@@ -194,6 +194,8 @@ def _why(item: Row) -> str:
 async def attach(ident: int, card: str, reason: str, **facts: object) -> Row:
     """Факт дописывается в карточку комментарием без текста модели. Статус карточки не меняется."""
     if card not in await repo.outstanding({card}):
+        if await gate.defer_pm_link(card, ident):
+            return await save_decision(ident, "action", "Факт передан PM", card, pm_preparing=True, **facts)
         return await save_decision(ident, "memory", "Вопрос владельцу · карточка закрыта или недоступна. "
                                    + reason, review=True, **facts)
     digest = hashlib.sha256(f"{card}:{ident}".encode()).hexdigest()[:32]

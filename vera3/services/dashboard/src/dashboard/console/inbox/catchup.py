@@ -10,7 +10,7 @@ from sqlalchemy import text
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, repo
+from dashboard.console.inbox import jobs, recovery, repo
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -101,6 +101,8 @@ async def loop() -> None:
     while True:
         try:
             count = await recover_missing_jobs()
+            if not first:
+                count += int(await recovery.recover_one())
             if first or count:
                 log.info("inbox jobs recovered: %d", count)
                 first = False

@@ -118,7 +118,7 @@ def finish(item: Item, state: str, *, due: datetime | None = None, **facts: obje
 
 def resume_pending(receipt: Row, ticket: Row) -> bool:
     return bool(receipt.get("decision") == "pending" and not receipt.get("task_id")
-                and (ticket.get("rechecks") or ticket.get("manual_retry")
+                and (ticket.get("rechecks") or ticket.get("manual_retry") or ticket.get("tail")
                      or ticket.get("clarification") and receipt.get("clarification")))
 
 
@@ -126,7 +126,7 @@ async def already_done(ticket: Row, row: Row) -> bool:
     receipt = row.get("receipt")
     boundary = (await st.find("inbox", "recovery") or {}).get("since")
     if (boundary and (ticket.get("at") or stamp(row["received_at"])) < boundary
-            and not ticket.get("manual_retry") and not ticket.get("clarification") and not receipt):
+            and not ticket.get("manual_retry") and not ticket.get("tail") and not ticket.get("clarification") and not receipt):
         async with st.atomic(), st._use() as db:
             if item := await held(db, INPUT, ticket):
                 finish(item, "manual")

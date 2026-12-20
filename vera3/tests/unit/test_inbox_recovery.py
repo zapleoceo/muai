@@ -8,6 +8,7 @@ from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
+from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.clarification import answer_clarification
 from vera_shared.timeutil import utc_naive_now
@@ -115,3 +116,67 @@ async def test_policy_change_stops_issue_and_pm_gates_tech(sqlite_db):
     assert receipt["reaction"] == "finance" and not receipt["task_id"]
     async with sqlite_db() as db:
         assert not list(await db.scalars(select(RoomTaskRow)))
+
+
+async def test_tail_throttled_across_workers_and_no_historical_push(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    old = now - timedelta(days=14)
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    await add(sqlite_db, *(event(i, at=old, received_at=old, project=None) for i in (1, 2, 3)))
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    await st.put(repo.RECEIPT, "2", {"decision": "memory", "review": True})
+    await st.put(repo.RECEIPT, "3", {"decision": "memory", "review": True, "clarification": True})
+    assert await recovery.recover_one()
+    assert not await recovery.recover_one()
+    [job] = await st.rows(jobs.INPUT)
+    assert job["id"] == "2" and job["tail"] and not job["manual_retry"]
+    await rapid.process_event(await lease(2, tail=True), agent=AsyncMock())
+    assert (await st.find("inbox_clarification", "2"))["delivery"] == "manual"
+    marker = await st.find("inbox", "recovery")
+    await st.put("inbox", "recovery", {**marker, "next": ""})
+    assert await recovery.recover_one()
+    assert (await st.find(jobs.INPUT, "1"))["tail"]
+    assert not await st.find(jobs.INPUT, "3")
+
+
+async def test_same_batch_link_waits_for_pm_and_publishes_once(sqlite_db, monkeypatch):
+    from dashboard.console import office_pm
+    from office_pm_helpers import subscription
+
+    await configure()
+    await add(sqlite_db, event(1), event(2))
+    await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": "tech"}))
+    key = (await st.find(repo.RECEIPT, "1"))["task_id"]
+    await rapid.process_event(await lease(2), agent=AsyncMock(return_value={"route": "linked", "linked": key}))
+    assert (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
+    subscription(monkeypatch)
+    monkeypatch.setattr(office_pm.selection, "select_executor",
+                        AsyncMock(return_value=("Acer_Office", "dot", "free")))
+    assert await office_pm.tick()
+    assert not (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
+    async with sqlite_db() as db:
+        rows = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))
+        assert len(rows) == 1 and rows[0].task_id == key and "#event:2" in rows[0].body
+
+
+async def test_historical_needs_owner_protects_finance_closed_and_open_questions(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    old = now - timedelta(days=2)
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    await add(sqlite_db, *(event(i, received_at=old) for i in range(1, 6)))
+    for i in range(1, 6):
+        await st.put(repo.RECEIPT, str(i), {"decision": "memory", "dispatcher_reaction": "needs_owner"})
+        await st.put(jobs.INPUT, str(i), {"state": "decided"})
+    await st.put("inbox_clarification", "4", {"status": "open"})
+    await add(sqlite_db, InboxItemRow(source_kind="event", source_ref="2", tx_id=20),
+              InboxItemRow(source_kind="event", source_ref="3", status="closed"),
+              InboxItemRow(source_kind="event", source_ref="5", reaction="to_finance"))
+    assert [r["event_id"] for r in (await recovery.backlog())["items"]] == [1]
+    for protected in range(2, 6):
+        with pytest.raises(HTTPException):
+            await recovery.retry_one(protected)
+    assert await recovery.recover_one()
+    assert (await st.find(jobs.INPUT, "1"))["tail"]
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "pending"

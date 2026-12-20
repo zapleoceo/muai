@@ -14,6 +14,7 @@ from vera_shared.room.messages import add_message
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
+from dashboard.console.studio_team import state as st
 
 
 def routine(row: Row) -> bool:
@@ -103,3 +104,15 @@ async def pm_task(ident: int, project: str, role: str, goal: str, priority: int)
         return None
     return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
                                    goal=goal, event_id=ident, priority=priority, trusted=False)
+
+
+async def defer_pm_link(card: str, ident: int) -> bool:
+    """A follow-up in the same batch can arrive before the PM publishes the task."""
+    from dashboard.console import office_pm
+
+    pending = await st.find(office_pm.KIND, card)
+    if not pending or pending["state"] not in office_pm.ACTIVE:
+        return False
+    if str(ident) not in pending["sources"]:
+        await st.put(office_pm.KIND, card, {**pending, "sources": [*pending["sources"], str(ident)]})
+    return True

@@ -182,6 +182,9 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     room = office_room()
     if result.get("linked"):
         prior = await db.get(Task, (room, result["linked"]), with_for_update=True)
+        if prior is None and await gate.defer_pm_link(result["linked"], ident):
+            result["pm_preparing"] = True
+            return result["linked"]
         if (
             prior
             and area_of(prior, load_rules()) == "personal"
@@ -393,14 +396,15 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     row = rows[0]
     if await jobs.already_done(ticket, row):
         return None
-    if not (ticket.get("manual_retry") or ticket.get("clarification")) and row["at"] < utc_naive_now() - timedelta(days=7):
+    retrying = ticket.get("manual_retry") or ticket.get("tail") or ticket.get("clarification")
+    if not retrying and row["at"] < utc_naive_now() - timedelta(days=7):
         archived = await gate.stamped(row, {"route": "memory", "reaction": "archive"})
         await _commit(ticket, row, archived,
                       target_ms=int(target_s * 1000))
         return None
     started = utc_naive_now()
     age = (started - row["received_at"]).total_seconds()
-    if ticket.get("clarification") or ticket.get("manual_retry") or ticket.get("rechecks") or age >= target_s - 3:
+    if retrying or ticket.get("rechecks") or age >= target_s - 3:
         row["_renew_budget"] = True
         age = 0
     budget = target_s - 3 - age
