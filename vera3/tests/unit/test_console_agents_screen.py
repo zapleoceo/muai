@@ -472,11 +472,18 @@ async def test_owner_pause_only_switches_d1_and_requires_a_fresh_pulse_on_resume
         control = await live_dispatcher.read_control()
         assert (await api.put(url, json={"mode": "paused"})).json() == {"ok": True}
         assert await live_dispatcher.read_control() == control
+        unsupported = {key: value for key, value in runtime.items() if key != "control_version"}
+        await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, unsupported)
+        old_worker = (await api.get(URL)).json()["dispatcher"]
+        assert old_worker["requested_mode"] == "paused" and old_worker["mode"] == "live"
+        assert old_worker["owner_control_available"] is False
+        await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, runtime)
         assert (await api.put(url, json={"mode": "live"})).json() == {"ok": True}
         assert not await live_dispatcher.active()
         await studio.put(live_dispatcher.KIND, live_dispatcher.KEY,
                          {**runtime, "checked_at": utc_naive_now().isoformat()})
         assert await live_dispatcher.active()
+        assert not live_dispatcher.owner_control_available({**runtime, "error": "stopped"}, utc_naive_now())
 
         monkeypatch.setenv("DISPATCHER_MODE", "off")
         assert (await api.put(url, json={"mode": "paused"})).status_code == 409

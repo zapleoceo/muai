@@ -25,7 +25,9 @@ def configured_live() -> bool:
 
 def owner_control_available(state: dict[str, Any], now: datetime) -> bool:
     """A current dispatcher must advertise that it follows owner mode changes."""
-    if not configured_live() or state.get("control_version") != CONTROL_VERSION:
+    if not configured_live() or state.get("mode") != "live" or state.get("error") == "stopped":
+        return False
+    if state.get("control_version") != CONTROL_VERSION:
         return False
     try:
         age = (now - datetime.fromisoformat(state["checked_at"])).total_seconds()
@@ -65,11 +67,13 @@ async def read_state(db: AsyncSession | None = None) -> dict[str, Any]:
     data = dict(bodies.get(KIND, {}))
     control = bodies.get(CONTROL_KIND, {})
     paused = control.get("mode") == "paused"
+    controlled = data.get("control_version") == CONTROL_VERSION
     now = utc_naive_now()
     data["owner_paused"] = paused
     data["owner_control_available"] = owner_control_available(data, now)
-    live = configured_live() and not paused
-    data["active"] = live and is_fresh(data, now, control.get("changed_at"))
+    live = configured_live() and not (controlled and paused)
+    change = control.get("changed_at") if controlled else None
+    data["active"] = live and is_fresh(data, now, change)
     return data
 
 
