@@ -9,6 +9,7 @@ import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
+import { staffRegistry } from "./agent-roles.js";
 import { groupPassport, mapData, revealSettings, settingsPanel } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
@@ -44,7 +45,7 @@ const ago = (iso, now) => (iso ? duration(age(iso, now)) + " назад" : "не
 export function counters(c) {
   const cell = (n, label) => h("span", { class: "ag-count" }, h("strong", {}, String(n)), " ", label);
   return h("p", { class: "ag-counters", "data-key": "counters" },
-    cell(c.alive, "на связи"), cell(c.busy, "заняты"), cell(c.unassigned_cards, "карточек без исполнителя"));
+    cell(c.alive, "на связи"), cell(c.busy, c.busy === 1 ? "занят" : "заняты"), cell(c.unassigned_cards, "без исполнителя"));
 }
 
 function brokerChain(queues, name) {
@@ -248,6 +249,7 @@ function selectedPassport(actor, data, open, choose) {
       h("button", { class: "text", type: "button", onclick: () => open("sources") }, "Источники Веры"));
   }
   if (actor.kind === "group") return groupPassport(actor, data, choose, open, STATUS);
+  if (actor.role) return null;
   if (actor.profile || actor.hub || actor.kind === "financier") return null;
   if (actor.kind === "service") {
     const service = actor.service;
@@ -266,14 +268,17 @@ export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
   let latest;
-  const registry = promptRegistry(() => {
+  const redraw = () => {
     if (latest && root.isConnected) patchChildren(root, draw(latest.data, latest.reload));
-  });
+  };
+  const registry = promptRegistry(redraw);
+  const staff = staffRegistry(redraw);
   let pendingAgent = ctx.params?.agent;
   let actors;
   function go(params) {
     pendingAgent = params?.agent;
-    const target = pendingAgent && actors && [...actors.values()].find(a => a.service?.id === pendingAgent);
+    const target = pendingAgent && actors && [...actors.values()].find(a => a.service?.id === pendingAgent ||
+      a.role?.id === pendingAgent || a.role?.tools.some(tool=>tool.id===pendingAgent));
     if (!target) return;
     pendingAgent = null;
     choose(target.id, true);
@@ -292,6 +297,7 @@ export function agentsView(root, ctx) {
     revealSettings(root);
   };
   const view = liveView(root, async () => {
+    const positions = staff.load();
     const team = teamData().catch(() => null);
     if (!hub || Date.now() >= hub.expires) {
       hub = {expires:Date.now() + CHAIN_TTL_MS, data:api.hubAgents(AbortSignal.timeout(2500)).catch(() => null)};
@@ -312,6 +318,7 @@ export function agentsView(root, ctx) {
       cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
     }
     const room = await overview;
+    await positions;
     return {...data, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
@@ -323,15 +330,34 @@ export function agentsView(root, ctx) {
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
     const directory = mapData(data, registry);
+    directory.roles = staff.items();
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
-    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
+    return [h("div", { class: "page ag-screen" },
+      h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
+      counters(present),
       agentMap(directory, people, selection, choose, open,
         actor => selectedPassport(actor, data, open, choose),
         (actor, all) => {
           actors = all;
-          return settingsPanel(actor,
-            agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved, registry),
-            connectedAgents({...data, managed:directory.managed}, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true), registry));
+          const flow = agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved, registry);
+          const finance = financierCard(data.financier, open, saved, true);
+          if (actor?.role) {
+            const related = directory.managed.filter(service=>actor.role.tools.some(t=>
+              t.id === (service.id === "session-parser" ? "claude-session" : service.id)) &&
+              (!service.project || service.project===actor.role.project));
+            const controls = connectedAgents({...data,managed:related,profiles:[]},ctx,refreshAgents,saved,mounted,finance,registry);
+            return staff.panel(actor.role,registry,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group");
+          }
+          const managed = directory.managed.filter(service=>!directory.roles.some(role=>
+            role.project === (service.project || "vera") && role.tools.some(t=>
+              t.id === (service.id === "session-parser" ? "claude-session" : service.id))));
+          if (directory.roles.length) {
+            flow.querySelector(".ag-dispatch").remove();
+            flow.querySelector("[data-key=financier]")?.remove();
+          }
+          const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
+          return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
+            ctx,refreshAgents,saved,mounted,finance,registry));
         }))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.

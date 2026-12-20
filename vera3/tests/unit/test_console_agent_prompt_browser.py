@@ -40,6 +40,8 @@ async def test_dispatcher_prompt_is_discoverable_and_persists_for_the_real_dispa
 
     page = await _settings_page(served, chromium, width)
     try:
+        await page.locator('.am-node[data-role="secretary"]').click()
+        await page.locator('[data-key="tool:dispatcher"] > summary').click()
         action = page.get_by_role("button", name="Промпт диспетчера", exact=True)
         await action.click()
         editor = page.locator(".win[data-win='team'] .inspector[open]")

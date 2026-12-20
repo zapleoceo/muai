@@ -44,6 +44,8 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
     page = await context.new_page()
     try:
         await page.goto(f"{served}/console/#agents-live")
+        await page.locator('.am-node[data-role="secretary"]').click()
+        await page.locator('[data-key="tool:dispatcher"] > summary').click()
         toggle = page.get_by_role("switch", name="Серверный режим")
         await expect(toggle).to_be_checked()
         await browser.shot(page, "agents-owner-control-live-375")
@@ -147,6 +149,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
     await context.route(re.compile(r"/console/api/agents$"), agents)
     await context.route(re.compile(r"/console/api/agents/activity$"), activity)
+    # Legacy registries still expose independent service nodes during rolling deployments.
+    await context.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
     departments = ["Входящие", "Медиа", "Сессии", "Память и поиск", "Автоматизация", "Аналитика",
@@ -434,6 +438,7 @@ async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(serv
 
     for path in fixtures:
         await context.route("**/console/api/" + path, respond)
+    await context.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
     page = await context.new_page()
     try:
         await page.goto(f"{served}/console/#agents-live")

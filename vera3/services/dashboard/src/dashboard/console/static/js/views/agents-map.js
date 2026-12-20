@@ -7,6 +7,27 @@ import { participants, orderedNodes, veraId } from "./agents-participants.js";
 function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
   const width = stage.clientWidth;
+  if (stage.dataset.staff === "true" && width > 0) {
+    const cols = width >= 475 ? 5 : 3;
+    const rows = Math.ceil(nodes.length / cols);
+    const gap = Math.max(width >= 475 ? 91 : 76,stage.parentElement.clientHeight / rows);
+    const height = rows * gap;
+    const center = Math.floor(nodes.length/2);
+    nodes.splice(center,0,nodes.shift());
+    stage.style.height = height+"px";
+    stage.style.setProperty("--am-ring", Math.min(width*.68, height*.75)+"px");
+    return new Map(nodes.map((node,i)=>{
+      const leading = Math.floor((rows*cols-nodes.length)/2);
+      const row = Math.floor((i+leading)/cols);
+      const start = Math.max(0,row*cols-leading);
+      const count = Math.min(nodes.length,(row+1)*cols-leading)-start;
+      const x = (i-start+.5)*width/count, y = (row+.5)*gap-8;
+      node.style.setProperty("--map-x",x+"px");
+      node.style.setProperty("--map-y",y+"px");
+      node.style.width = Math.min(138,width/cols-4)+"px";
+      return [node.dataset.node,{x,y,r:i===center ? 26 : 21}];
+    }));
+  }
   const n = nodes.length - 1;
   // Split overflow evenly above and below the central ring. Keep room for two-line captions.
   const extra = Math.max(0, n - 8);
@@ -107,7 +128,7 @@ class AgentOrbit extends HTMLElement {
       this.scope = this.dataset.scope;
       this.width = this.clientWidth;
       this.viewport = scroller.clientHeight;
-      this.offset = target.y + 12 - scroller.clientHeight / 2;
+      this.offset = this.dataset.staff === "true" && !this.focusId ? 0 : target.y + 12 - scroller.clientHeight / 2;
     }
     scroller.scrollTop = this.offset;
     this.offset = scroller.scrollTop;
@@ -151,7 +172,7 @@ function nodeButton(actor, selected, choose, centerId) {
   const center = actor.id === centerId;
   const size = actor.children?.length;
   return h("button", { class:"am-node", type:"button", "data-key":actor.id, "data-node":actor.id,
-    "data-live":String(actor.alive), "data-kind":actor.kind, "data-center":String(center),
+    "data-live":String(actor.alive), "data-kind":actor.kind, "data-role":actor.role?.id, "data-center":String(center),
     "data-primary":(actor.pinned || center) ? "true" : null,
     "aria-label":actor.label, "aria-pressed":String(actor.id === selected),
     title:[actor.title || actor.label, actor.detail, actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
@@ -209,7 +230,8 @@ export function agentMap(data, people, selected, choose, open, passport, control
         ? h("button", { type:"button", class:"am-back", onclick:() => choose(null) }, "← Назад")
         : h("h2", {}, "Карта связей"), filter),
       h("div", { class:"am-scroll" },
-        h("vera-agent-orbit", { class:"am-stage", "data-scope":center.id, "data-update":++update,
+        h("vera-agent-orbit", { class:"am-stage", "data-staff":String(!!data.roles?.length && !group),
+          "data-scope":center.id, "data-update":++update,
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
           connections(routes, nodes, selected, group), ...nodes.map(a => nodeButton(a, selected, choose, center.id)))),
       h("div", { class:"am-legend" }, h("small", {}, "Стрелка — связь по событию"),

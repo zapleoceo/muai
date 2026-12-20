@@ -115,7 +115,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       ctx.studio && button("Создать агента", () => edit(), "plain"),
       data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
     registry.controls(),
-    registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
+    !data.roles?.length && registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
       button("К системному шаблону диспетчера", event => {
         const field = event.currentTarget.closest(".ag-screen").querySelector('[data-key="prompt:vera:dispatcher"] textarea');
         const group = field?.closest("details");

@@ -1,4 +1,32 @@
 /* A single, persistent set of editors inside the map panel. */
+.role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
+.role-heading h1 { margin:0 }
+.role-actions button { min-height:38px; padding:8px 12px }
+.role-settings .role-edit label { display:grid; gap:6px; font-weight:600 }
+.role-settings .role-edit textarea { padding:9px; line-height:1.45; font-weight:400 }
+.role-settings .role-tool { border:1px solid var(--line); border-radius:12px; background:var(--surface) }
+.role-tool > summary { cursor:pointer; font-size:13px; font-weight:600; padding:12px; min-height:44px }
+.role-tool > .stack { padding:0 10px 10px }
+.role-tool[open] > summary { color:var(--accent) }
+.role-settings .role-tool > .stack,.role-settings .ag-dispatch { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:9px }
+.role-result p { white-space:pre-wrap; overflow-wrap:anywhere }
+.am-orbit .am-node[data-role] .am-node-icon { background:var(--tint); color:var(--accent); border-radius:14px }
+.am-orbit .am-node[data-role]:is([aria-pressed=true],:hover) .am-node-icon { background:var(--accent-fill); color:var(--on-accent) }
+.am-orbit .am-node[data-role] .am-node-label { background:var(--pane); border-radius:5px }
+.am-orbit .am-node[data-role=transcriber] .am-node-label { font-size:11px; padding-inline:0 }
+.am-orbit:has([data-staff=true]) { grid-template-columns:minmax(0,1.35fr) minmax(310px,1fr) }
+@container (max-width:690px) {
+  .am-orbit:has([data-staff=true]) {grid-template-columns:minmax(0,1fr)}
+  .role-heading h1 {font-size:16px}
+  .role-actions button {font-size:12px; padding:6px 8px}
+  .ag-screen:has([data-staff=true]) .ag-counters {gap:4px}
+  .ag-screen:has([data-staff=true]) .ag-count {font-size:11px; padding:3px 5px}
+  .ag-screen:has([data-staff=true]) .ag-count strong {font-size:13px}
+  .am-orbit .am-stage[data-staff=true] .am-node-icon {width:36px; height:36px}
+  .am-orbit .am-stage[data-staff=true] .am-node {transform:translate(-50%,-18px)}
+  .am-orbit:has([data-staff=true]) .am-graphic {height:470px}
+  .am-orbit:has(.ag-settings[data-active=true]) .am-graphic {height:auto}
+}
 .ag-settings {
   display:grid;
   grid-template-columns:minmax(0,1fr);

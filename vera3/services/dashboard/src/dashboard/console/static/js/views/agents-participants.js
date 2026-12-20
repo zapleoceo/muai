@@ -64,12 +64,26 @@ export function participants(data, people) {
   };
   add({ id:veraId, label:"Вера", kind:"coordinator", detail:"Координация Офиса", symbol:"vera" });
   const d = data.dispatcher;
-  add({ id:dispatcherId, label:"Диспетчер", title:d.name, alive:d.alive, kind:"dispatcher",
-    detail:"Разбор и доставка поручений", symbol:"jobs", pinned:true });
   for (const label of departments.keys()) add({id:groupId(label), label, kind:"group",
     symbol:"team", detail:"Группа", members:[], children:[], pinned:true});
+  const staff = new Map(), tools = new Map();
+  const symbols = {secretary:"jobs", translator:"globe", transcriber:"broker", investigator:"search",
+    finance:"wallet", analyst:"gauge", pm:"tasks", developer:"exec", otk:"check"};
+  for (const role of data.roles || []) {
+    const group = role.id === "developer" ? "Разработка" : role.id === "otk" ? "ОТК" : null;
+    const id = group ? groupId(group) : role.id === "secretary" ? dispatcherId : JSON.stringify(["role",role.id]);
+    const actor = add({id,kind:"role",label:role.name});
+    Object.assign(actor,{role,symbol:symbols[role.id],pinned:true,
+      detail:role.id === "secretary" ? "Диспетчер и разбор входящих" : "Должность"});
+    if (id === dispatcherId) actor.alive = d.alive;
+    staff.set(role.id,id);
+    for (const tool of role.tools) tools.set(tool.id, {id,tool});
+  }
+  if (!staff.has("secretary")) add({ id:dispatcherId, label:"Диспетчер", title:d.name, alive:d.alive, kind:"dispatcher",
+    detail:"Разбор и доставка поручений", symbol:"jobs", pinned:true });
   for (const service of data.managed || []) {
     const local = !service.project || service.project === "vera";
+    if (local && tools.has(service.id === "session-parser" ? "claude-session" : service.id)) continue;
     const key = service.project ? service.project + ":" + service.id : service.id;
     const [label, detail] = local && Object.hasOwn(roles,service.id) ? roles[service.id] : [];
     add({ id:serviceId(key), label:label || service.name, kind:"service", symbol:"broker",
@@ -78,7 +92,7 @@ export function participants(data, people) {
       priority:local && service.id === "pm" ? 100 : 0 },
       local ? routes.get(service.id) : service.id === "sniffer" ? null : service.project);
   }
-  if (data.financier && !data.managed?.some(s => s.id === "finance" && (!s.project || s.project === "vera"))) {
+  if (!staff.has("finance") && data.financier && !data.managed?.some(s => s.id === "finance" && (!s.project || s.project === "vera"))) {
     add({id:serviceId("financier"), label:"Финансист", kind:"financier", symbol:"broker", detail:"Разбирает финансовые операции"});
   }
   for (const hub of data.hubs || []) {
@@ -125,10 +139,12 @@ export function participants(data, people) {
   }
   const broker = serviceId("office-broker");
   for (const call of data.activity?.broker || []) {
-    const from = registered.get(call.agent);
+    const match = tools.get(call.agent);
+    const from = staff.get(call.role) || match?.id || registered.get(call.agent);
     if (!from) continue;
     add({id:broker, kind:"broker", label:"Брокер", symbol:"broker", detail:"Принимает запросы агентов к моделям."});
     events.push({id:call.id, at:call.at, from, to:broker, kind:"broker",
+      title:staff.size ? [match?.tool.name || call.agent, call.reason || "Причина выбора не записана"].join(" · ") : null,
       label:call.success ? "Запрос выполнен" : "Ошибка запроса"});
   }
   events.sort((a,b) => Date.parse(b.at) - Date.parse(a.at));

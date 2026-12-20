@@ -42,7 +42,7 @@ export function promptRegistry(redraw) {
       error && sub(error), ...unavailable.map(id => sub("Недоступны промпты · " + (names[id] || id))));
   }
 
-  function editor(project, id) {
+  function editor(project, id, caption = "Промпт агента") {
     const k = project + ":" + id;
     const row = rows.get(k);
     if (!row) return null;
@@ -91,7 +91,7 @@ export function promptRegistry(redraw) {
       disabled && sub("Связь потеряна. Показана последняя загруженная версия."),
       conflict && label("Действующая версия", h("textarea", {rows:5, readOnly:true, value:row.prompt})),
       conflict && sub("Версия изменилась. Скопируйте нужные правки перед возвратом к актуальному тексту."),
-      label(conflict ? "Ваш черновик" : "Промпт агента", field),
+      label(conflict ? "Ваш черновик" : caption, field),
       box("toolbar", save, discard), message);
   }
 
