@@ -527,7 +527,7 @@ export function financeView(root,ctx) {
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items,...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
-    const sections=[["history","История"],["calendar","Календарь"],["unresolved","Неразобранные"],
+    const sections=[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
       ...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
     const switcher=sectionTabs(sections,primary,key=>{primary=key;filters.visible=50;draw();});
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),

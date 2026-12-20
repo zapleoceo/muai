@@ -51,7 +51,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         window = await browser.window(page, "finance").bounding_box()
         assert filters and window and filters["y"] + filters["height"] <= window["y"] + window["height"]
         await browser.shot(page, f"synthetic-finance-history-{width}")
-        await view.get_by_role("button", name="Неразобранные", exact=True).click()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
         await history.get_by_text("Уточнить:", exact=False).wait_for()
         assert not await history.get_by_text("Списано тогда", exact=True).is_visible()
         await browser.shot(page, f"synthetic-finance-unresolved-{width}")
