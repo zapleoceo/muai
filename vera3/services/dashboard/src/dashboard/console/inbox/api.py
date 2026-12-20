@@ -7,6 +7,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, session, whatsapp
 from dashboard.console.inbox import feed, live_feed, marks, message
@@ -26,18 +27,21 @@ router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["
 async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
                     before: str = Query("", max_length=512), owner: str = Query("", max_length=256),
                     wa: str | None = Query(None, pattern=whatsapp.SLOT),
+                    tg: str | None = Query(None, pattern=SLOT),
                     since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
                     waiting: bool = False, oldest: bool = False,
                     project: str = Query("", max_length=128)) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
+    if tg and source != "telegram":
+        raise HTTPException(422, "Выберите Telegram")
     if wa and source != "whatsapp":
         raise HTTPException(422, "Выберите WhatsApp")
     if reaction and reaction not in marks.REACTIONS:
         raise HTTPException(422, "Неизвестная реакция")
     page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
-                            oldest=oldest, project=project)
+                            oldest=oldest, project=project, tg=tg)
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 

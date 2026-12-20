@@ -56,7 +56,7 @@ export function inboxView(root, ctx) {
   const modes = div("modes");
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
   const sourceSelect = h("select", {"aria-label":"Источник входящих", onchange:() => selectSource(sourceSelect.value)});
-  const whatsapp = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
+  const accountFilter = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
   const project = h("select", {"aria-label":"Проект", onchange:() => reset()});
   const oldest = h("select", {"aria-label":"Сортировка по дате", onchange:() => reset()},
     h("option", {value:""}, "Сначала новые"), h("option", {value:"1"}, "Сначала старые"));
@@ -105,7 +105,7 @@ export function inboxView(root, ctx) {
   columns.setAttribute("aria-hidden", "true");
   const route = inboxRoute(root, name => ctx.open("queues", name ? {key:name, name} : {}));
   root.replaceChildren(div("screen", header, route.node, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, reactionSelect, mine, resetAll),
+    div("search", icon("search", 17), search, owners, sourceSelect, accountFilter, reactionSelect, mine, resetAll),
     div("view-options", project, oldest), rules, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
@@ -128,7 +128,8 @@ export function inboxView(root, ctx) {
   }
 
   const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
-    before:cursors.at(-1), oldest:oldest.value, project:project.value, ...(source === "whatsapp" && whatsapp.value ? {wa:whatsapp.value} : {})});
+    before:cursors.at(-1), oldest:oldest.value, project:project.value, ...(accountFilter.value && source === accountFilter.dataset.source ?
+      {[source === "telegram" ? "tg" : "wa"]:accountFilter.value} : {})});
 
   function load() {
     clearTimeout(timer);
@@ -137,7 +138,7 @@ export function inboxView(root, ctx) {
   }
 
   function reset(delay = 0) {
-    if (source !== "whatsapp") whatsapp.value = "";
+    if (source !== accountFilter.dataset.source) accountFilter.value = "";
     cursors.length = 1;
     clearTimeout(timer);
     resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || project.value || oldest.value || (decision && !["history","open"].includes(decision)));
@@ -152,7 +153,7 @@ export function inboxView(root, ctx) {
     mine.setAttribute("aria-pressed", String(mineOnly));
     owners.hidden = !isTasks();
     filters.hidden = isTasks() || decision === "history";
-    if (source !== "whatsapp") whatsapp.hidden = true;
+    if (source !== accountFilter.dataset.source) accountFilter.hidden = true;
     for (const node of [...totals.children, ...filters.children])
       node.setAttribute("aria-pressed", String(node.dataset.filter === decision));
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
@@ -223,18 +224,21 @@ export function inboxView(root, ctx) {
       if (sourceSelect.value !== source) sourceSelect.value = source;
     }
     owners.hidden = !isTasks();
-    const accounts = data.sources.find(s => s.id === "whatsapp")?.accounts || [];
-    const active = whatsapp.value;
+    const provider = source === "telegram" ? "Telegram" : "WhatsApp";
+    const accounts = data.sources.find(s => s.id === source)?.accounts || [];
+    accountFilter.dataset.source = source;
+    accountFilter.setAttribute("aria-label", "Аккаунт " + provider);
+    const active = accountFilter.value;
     const accountOptions = active && !accounts.some(a => a.id === active)
-      ? [...accounts, {id:active, name:whatsapp.selectedOptions[0].textContent}] : accounts;
-    const key = JSON.stringify(accountOptions);
-    if (whatsapp.dataset.options !== key) {
-      whatsapp.replaceChildren(h("option", {value:""}, "Все аккаунты WhatsApp"),
+      ? [...accounts, {id:active, name:accountFilter.selectedOptions[0].textContent}] : accounts;
+    const key = JSON.stringify([provider, accountOptions]);
+    if (accountFilter.dataset.options !== key) {
+      accountFilter.replaceChildren(h("option", {value:""}, "Все аккаунты " + provider),
         ...accountOptions.map(a => h("option", {value:a.id}, a.name)));
-      whatsapp.value = active;
-      whatsapp.dataset.options = key;
+      accountFilter.value = active;
+      accountFilter.dataset.options = key;
     }
-    whatsapp.hidden = source !== "whatsapp" || !accountOptions.length;
+    accountFilter.hidden = !["whatsapp","telegram"].includes(source) || !accountOptions.length;
     filters.hidden = mode !== "";
     search.placeholder = "Текст или номер входящего";
     patchChildren(filters, Object.entries(decisions).map(([id, label]) =>

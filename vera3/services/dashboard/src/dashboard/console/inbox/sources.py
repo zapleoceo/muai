@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.telegram_accounts import telegram_slots
+
 from dashboard.console import listener_devices, whatsapp
 from dashboard.console.inbox.policy import NAMES
 from dashboard.console.studio_team import state as st
@@ -60,6 +63,14 @@ async def tiles(last: dict, counts: dict) -> list:
             state = await state_of(key)
             flag = None if state.broken else state.connected
             detail = "Состояние подключения недоступно" if state.broken else NAMES[key]
+            if key == "telegram" and not state.broken:
+                try:
+                    slots = await telegram_slots()
+                    accounts = [{"id": s.id, "name": s.name} for s in slots]
+                    if slots:
+                        flag = any(s.state == "connected" for s in slots)
+                except SQLAlchemyError:
+                    flag = None
         elif key == "voice":
             title = "Listener · Голос"
             flag, detail = await _listener_state()

@@ -102,10 +102,6 @@
 .inbox-next { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--muted); font-size:13px; line-height:1.4 }
 @container(max-width:560px) {
   .inbox-totals { gap:4px }
-  .inbox-search:has(select:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto }
-  .inbox-search:has(select:not([hidden])) svg { top:11px }
-  .inbox-search select { grid-row:2; max-width:100% }
-  .inbox-search input { grid-column:1/-1 }
   .ov .inbox-modes button { font-size:13px }
 }
 
@@ -119,10 +115,13 @@
   .inbox-number { grid-area:2 / 1 }
   .inbox-item > summary > svg { grid-area:1 / 3 / span 2 / 4 }
   .inbox-next { font-size:12px }
-  .inbox-search:has(select:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto }
+  .inbox-header { flex-wrap:wrap }
+  .inbox-header .inbox-sla { order:1; flex-basis:100% }
+  .inbox-search:has(select:not([hidden])) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
   .inbox-search:has(select:not([hidden])) input { grid-column:1/-1 }
   .inbox-search:has(select:not([hidden])) svg { top:11px }
-  .inbox-search select { grid-row:2; max-width:100% }
+  .inbox-search select { width:100%; max-width:100% }
+  .inbox-search button { white-space:nowrap }
 }
 .inbox-message { display:grid; gap:12px; width:100%; min-width:0; overflow-wrap:anywhere }
 .inbox-message:empty, .inbox-file-status:empty { display:none }

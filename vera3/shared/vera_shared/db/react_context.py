@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import Text, cast, select
+from sqlalchemy import Text, cast, func, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -30,13 +30,14 @@ async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10) -> list
     """Oldest first, ending with the message being answered."""
     async with get_session() as db:
         anchor = await db.get(EventRow, up_to_event_id)
-        if anchor is None:
+        if anchor is None or anchor.account not in (None, "userbot"):
             return []
         # Text, like the (metadata->>'chat_id') indexes (046): supergroup ids overflow INTEGER.
         # Both spellings of the chat id are looked up, then only rows of this very chat kept:
         # a raw channel id can equal a user's id.
         found = (await db.scalars(select(EventRow).where(
             EventRow.source == "telegram", EventRow.id <= up_to_event_id,
+            func.coalesce(EventRow.account, "userbot") == "userbot",
             EventRow.occurred_at >= anchor.occurred_at - WINDOW,
             cast(EventRow.metadata_["chat_id"].as_string(), Text).in_(stored_chat_ids(chat_id)))
             .order_by(EventRow.occurred_at.desc(), EventRow.id.desc()).limit(limit * 3))).all()
@@ -49,5 +50,5 @@ async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10) -> list
 async def source_message_id(event_id: int) -> int | None:
     async with get_session() as db:
         row = await db.get(EventRow, event_id)
-    msg_id = (row.metadata_ or {}).get("msg_id") if row else None
+    msg_id = (row.metadata_ or {}).get("msg_id") if row and row.account in (None, "userbot") else None
     return msg_id if isinstance(msg_id, int) else None
