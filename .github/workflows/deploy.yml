@@ -1,10 +1,8 @@
 name: Deploy vera3 to Hetzner
 
-# Единственный воркфлоу vera3: docs → quality → test → build → deploy.
-# Раньше то же самое делали три файла (deploy.yml, vera3-tests.yml,
-# docs-check.yml): docs-гейт, pytest с покрытием и сборка одиннадцати образов
-# гонялись по два раза на каждый пуш. Теперь каждая работа выполняется один
-# раз; на PR идёт всё, кроме deploy.
+# Единый воркфлоу Vera 3: документы, качество, тесты и выпуск.
+# PR проверяет сборку затронутых образов. Production образы собирает VPS
+# после успешных CI-гейтов и до проверки реально работающих сервисов.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
@@ -300,38 +298,33 @@ jobs:
         # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
         run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
 
-  # ─── 4. Build gate ───────────────────────────────────────────────────────
-  # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
-  # на боевом хосте. Пуша нет — только сборка. Образы всё равно собираются на
-  # хосте: цель гейта — отделить «код не собирается» от «код не работает».
+  # ─── 4. Early Docker validation on PRs ──────────────────────────────────
+  image-plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      services: ${{ steps.changed.outputs.services }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: changed
+        shell: bash
+        run: |
+          services=$(python3 vera3/scripts/ci_docker_services.py "$CI_PR_BASE" "$CI_HEAD")
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Early Docker builds: $services"
+
   build:
-    # Образы собираются только на master (перед deploy): на PR это две трети занятых раннеров.
-    if: github.event_name != 'pull_request'
-    # После шардов pytest, а не после сводки покрытия: сборка идёт одновременно
-    # с job test и не удлиняет прогон, но пятнадцать раннеров не тратятся на
-    # код с красными тестами.
-    needs: test-shard
+    needs: [image-plan, test-shard]
+    if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
-      fail-fast: false          # хотим видеть ВСЕ сломанные образы за один прогон
+      fail-fast: false
       matrix:
-        service:
-          - bot-telegram
-          - brain-search
-          - brain-triage
-          - dashboard
-          - dispatcher
-          - gateway
-          - mcp
-          - mcp-hub
-          - ingestor-gmail
-          - ingestor-instagram
-          - ingestor-slack
-          - ingestor-telegram
-          - ingestor-trello
-          - ingestor-whatsapp
-          - media-worker
+        service: ${{ fromJSON(needs.image-plan.outputs.services) }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -356,7 +349,7 @@ jobs:
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    needs: [docs, quality, test-shard, test, console-e2e, build]
+    needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
@@ -442,7 +435,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, test-shard, test, console-e2e, build, deploy]
+    needs: [docs, quality, test-shard, test, console-e2e, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и

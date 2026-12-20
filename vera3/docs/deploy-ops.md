@@ -3,9 +3,10 @@
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
-is the **only** vera3 workflow. Pull requests run the same pipeline minus
-`deploy`. Jobs run in a chain, so a red gate stops the later (more
-expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
+runs the release pipeline. Docs, quality, unit and integration tests, and
+Chromium checks run in parallel. Pull requests check affected Docker images
+before merge. The VPS builds the production images and verifies the
+running stack.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
@@ -43,11 +44,15 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
    (`continue-on-error`, not in `deploy`'s `needs`).
 3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
    docs, quality, test-shard, typecheck and console-e2e all start at once.
-4. **`build` job** — all service images build (`push: false`, GHA
-   layer cache). Push to `master` only; starts after `test-shard`, in parallel
-   with `test`.
+4. **`image-plan` and `build` jobs** — on pull requests only, the exact
+   diff selects Docker images for an early build check (`push: false`).
+   Dashboard changes also test the Dispatcher image, which copies Dashboard
+   sources. Shared and unknown inputs, Dockerfile changes, and an unavailable
+   comparison base check all known images. Docs and test changes alone skip
+   early image builds. The production release builds with Compose once on the
+   VPS, then verifies the running images and service health.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e, build]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
    `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
