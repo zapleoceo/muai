@@ -123,10 +123,10 @@ async def get_agent(agent: str, *, runtime: bool = False) -> dict:
         return _runtime(_entry(agent, by_kind.get(KIND)), _role(role, by_kind.get(ROLE_KIND)))
 
 
-async def save_role(role: str, prompt: str, expected_version: int) -> dict:
+async def save_role(role: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
     if role not in ROLES:
         raise KeyError(role)
-    return _role(role, await _save(ROLE_KIND, role, prompt, expected_version))
+    return _role(role, await _save(ROLE_KIND, role, prompt, expected_version, session))
 
 
 async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
