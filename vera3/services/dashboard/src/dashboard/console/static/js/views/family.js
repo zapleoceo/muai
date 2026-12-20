@@ -1,152 +1,207 @@
-import { api, box, button, h, input, stamp, sub, svg, tool } from "../kit.js";
+import { api, box, button, h, input, modal, stamp, sub, tool } from "../kit.js";
 import { editFamily, kinds } from "./family-editor.js";
+import { createFamilyGraph } from "./family-graph.js";
 
-const years = p => [p.birth || (p.death && "?"), p.death].filter(Boolean).join(" — ");
 const labels = { spouse: "Супруг(а)", partner: "Партнёр", sibling: "Брат / сестра" };
 const initials = name => name.trim().split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
-
-// Each edge refers only to the selected person. Never infer a second parent from a marriage.
-function branch(person, links, pick) {
-  const groups = [
-    links.filter(l => l.role === "Родитель"),
-    [{ person, role: "В центре" }],
-    links.filter(l => l.role === "Ребёнок")
-  ];
-  const peers = links.filter(l => l.edge.kind !== "parent");
-  peers.forEach((peer, i) => i % 2 ? groups[1].unshift(peer) : groups[1].push(peer));
-  const depth = groups[0].length ? 1 : 0;
-  const pitch = 158, step = 122;
-  const width = Math.max(...groups.map(row => row.length)) * pitch;
-  const height = (1 + depth + Number(!!groups[2].length)) * step;
-  const cx = width / 2 - (peers.length % 2) * pitch / 2, cy = depth * step + step / 2;
-  const wires = svg("svg", { width, height, "aria-hidden": "true" });
-  const tree = box("ft-tree", wires);
-  groups.forEach((row, index) => row.forEach(({ person: p, role, edge }, i) => {
-    const x = width / 2 + (i - (row.length - 1) / 2) * pitch;
-    const y = cy + (index - 1) * step;
-    if (edge) {
-      const mid = (y + cy) / 2;
-      const path = index === 1 ? "M" + cx + " " + (cy - 38) + " V" + (cy - 53) + " H" + x + " V" + cy :
-        "M" + cx + " " + cy + " V" + mid + " H" + x + " V" + y;
-      wires.append(svg("path", { d: path, class: index === 1 ? "ft-peer" : "" }));
-    }
-    const node = h("button", { type: "button", class: "ft-node", title: p.name,
-      "aria-pressed": !edge, onclick: () => pick(p) }, sub(role), h("strong", {}, p.name), sub(years(p) || p.place || "·"));
-    node.style.left = x + "px";
-    node.style.top = y + "px";
-    tree.append(node);
-  }));
-  const viewport = box("ft-viewport", tree);
-  requestAnimationFrame(() => { viewport.scrollLeft = cx - viewport.clientWidth / 2; });
-  return viewport;
-}
-
-function sourceCard(s, edit) {
-  const title = /^https?:\/\//i.test(s.url) ?
-    h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.title + " ↗") : h("strong", {}, s.title);
-  return box("ft-record", box("ft-row", title, tool("Изменить источник", "edit", () => edit("sources", s))),
-    s.notes && box("ft-copy", s.notes), byline(s));
-}
-
+const searchKey = value => value.toLocaleLowerCase("ru-RU").replaceAll("ё", "е");
 const byline = row => row.actor && sub([row.actor, stamp(row.updated_at)].join(" · "));
 
+function sourceCard(source, edit) {
+  const title = /^https?:\/\//i.test(source.url) ?
+    h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer" }, source.title) :
+    h("strong", {}, source.title);
+  return box("ft-record", box("ft-row", title, tool("Изменить источник", "edit", () => edit("sources", source))),
+    source.notes && box("ft-copy", source.notes), byline(source));
+}
+
+function initialPerson(people, relations) {
+  const connections = new Map();
+  for (const { from_id, to_id } of relations) {
+    for (const id of [from_id, to_id]) connections.set(id, (connections.get(id) || 0) + 1);
+  }
+  return people.reduce((best, person) =>
+    (connections.get(person.id) || 0) > (connections.get(best.id) || 0) ? person : best).id;
+}
+
 export function familyView(root) {
-  let data, focus, tab = "tree", sequence = 0;
-  const content = box("ft-content"), tabs = box("ft-row"), status = h("small", { role: "status" });
-  const search = input("Поиск по имени или месту", { type: "search", "aria-label": "Поиск по семье" });
-  function pick(p) {
-    focus = p.id;
+  let data, focus, graph, graphKey, sequence = 0;
+  let people = new Map(), sources = new Map(), searchMatches = [];
+  const counts = h("small", { role: "status" });
+  const notice = h("small", { role: "status", class: "ft-notice" });
+  const diagram = box("ft-diagram");
+  const profile = h("aside", { class: "ft-profile", "aria-label": "Карточка человека" });
+  const layout = box("ft-split", diagram, profile);
+  const search = input("Имя или место", {
+    type: "search", "aria-label": "Поиск по семье", "aria-controls": "family-person-results", "aria-expanded": "false"
+  });
+  const results = h("div", { id: "family-person-results", class: "ft-results", hidden: true });
+
+  function hideSearch() {
     search.value = "";
-    tab = "tree";
-    render();
-  }
-  function edit(type, item = {}) {
-    editFamily(type, item, data, focus, (key, row) => {
-      if (key === "people") { focus = row.id; tab = "tree"; }
-      if (key === "relations" && ![row.from_id, row.to_id].includes(focus)) focus = row.from_id;
-      search.value = "";
-      refresh(true);
-    });
-  }
-  function evidence(row) {
-    const sources = data.sources.filter(s => row.source_ids?.includes(s.id));
-    return box("ft-facts", row.notes && box("ft-copy", row.notes),
-      row.confidence && sub("Достоверность · " + row.confidence),
-      row.questions && box("ft-copy", "Вопросы · " + row.questions),
-      ...sources.map(s => sourceCard(s, edit)), byline(row));
-  }
-  function render() {
-    if (!data) return;
-    const { people, relations, sources } = data;
-    const query = search.value.toLocaleLowerCase().trim();
-    const mode = query ? "people" : tab;
-    tabs.replaceChildren(...[["tree", "Дерево"], ["people", "Люди"], ["sources", "Источники"]].map(([key, title]) =>
-      h("button", { type: "button", class: "plain", "aria-pressed": mode === key, onclick: () => {
-        tab = key; search.value = ""; render();
-      } }, title)));
-    content.replaceChildren();
-    if (mode === "sources") {
-      content.append(button("Добавить источник", () => edit("sources"), "plain", "plus"),
-        ...sources.map(s => sourceCard(s, edit)));
-      if (!sources.length) content.append(sub("Сохраните ссылку на документ или запишите семейное воспоминание."));
-      return;
-    }
-    if (!people.length) {
-      content.append(box("ft-empty", h("h2", {}, "Начните с одного человека"),
-        sub("После добавления второго человека можно указать родство и связать записи с источниками.")));
-      return;
-    }
-    if (mode === "people") {
-      const found = people.filter(p => [p.name, p.place].join(" ").toLocaleLowerCase().includes(query));
-      if (!found.length) content.append(sub("Совпадений нет"));
-      content.append(box("ft-list", ...found.map(p => h("button", { class: "plain", type: "button",
-        onclick: () => pick(p) }, h("strong", {}, p.name), sub([years(p), p.place].filter(Boolean).join(" · "))))));
-      return;
-    }
-    const lookup = new Map(people.map(p => [p.id, p]));
-    if (!lookup.has(focus)) {
-      const degree = new Map();
-      for (const e of relations) for (const id of [e.from_id, e.to_id]) degree.set(id, (degree.get(id) || 0) + 1);
-      focus = people.reduce((a, b) => (degree.get(a.id) || 0) >= (degree.get(b.id) || 0) ? a : b).id;
-    }
-    const p = lookup.get(focus);
-    const links = relations.filter(e => [e.from_id, e.to_id].includes(focus)).map(edge => {
-      const direct = edge.from_id === focus;
-      const role = edge.kind === "parent" ? direct ? "Ребёнок" : "Родитель" : labels[edge.kind] || kinds[edge.kind];
-      return { edge, person: lookup.get(direct ? edge.to_id : edge.from_id), role };
-    }).filter(l => l.person);
-    const profile = box("ft-profile", box("ft-row", box("ft-initials", initials(p.name)), h("h2", {}, p.name),
-      tool("Изменить человека", "edit", () => edit("people", p))),
-      sub([years(p), p.place, { male: "Мужской", female: "Женский" }[p.gender]].filter(Boolean).join(" · ")),
-      evidence(p), box("ft-row", h("strong", {}, "Связи · " + links.length),
-        people.length > 1 ? button("Добавить связь", () => edit("relations"), "plain", "plus") : sub("Добавьте ещё человека")),
-      ...links.map(({ edge, person, role }) => box("ft-record", box("ft-row",
-        button(role + " · " + person.name, () => pick(person), "text"),
-        tool("Изменить связь", "edit", () => edit("relations", edge))), evidence(edge))));
-    content.append(box("ft-split", box("ft-branch", branch(p, links, pick),
-      sub(links.length ? "Выберите человека, чтобы увидеть его ближайших родственников." : "Для этого человека пока нет связей.")), profile));
+    searchMatches = [];
+    results.hidden = true;
+    search.setAttribute("aria-expanded", "false");
   }
 
-  async function refresh(force = false) {
+  function selectPerson(id, { reveal = false, showProfile = false } = {}) {
+    if (!people.has(id)) return;
+    focus = id;
+    hideSearch();
+    graph?.select(id, { reveal });
+    renderProfile();
+    if (showProfile && layout.clientWidth < 760) profile.scrollIntoView({ block: "nearest" });
+  }
+
+  function edit(type, item = {}) {
+    editFamily(type, item, data, focus, (key, saved) => {
+      if (key === "people") focus = saved.id;
+      if (key === "relations" && ![saved.from_id, saved.to_id].includes(focus)) focus = saved.from_id;
+      notice.textContent = "Сохранено в Вере";
+      refresh();
+    });
+  }
+
+  function showSources() {
+    modal("Источники дерева",
+      button("Добавить источник", () => edit("sources"), "primary", "plus"),
+      ...data.sources.map(source => sourceCard(source, edit)));
+  }
+
+  function evidence(row) {
+    const linked = (row.source_ids || []).map(id => sources.get(id)).filter(Boolean);
+    return box("ft-facts",
+      row.confidence && h("span", { class: "ft-confidence" }, "Достоверность · " + row.confidence),
+      row.notes && box("ft-copy", row.notes),
+      row.questions && box("ft-copy", h("strong", {}, "Открытые вопросы"), h("div", {}, row.questions)),
+      ...linked.map(source => sourceCard(source, edit)));
+  }
+
+  function personFacts(person) {
+    const details = [["Рождение", person.birth], ["Смерть", person.death], ["Место", person.place],
+      ["Пол", { male: "Мужской", female: "Женский" }[person.gender]]];
+    const visible = details.filter(([, value]) => value);
+    return visible.length && h("dl", { class: "ft-details" }, ...visible.map(([label, value]) =>
+      box("ft-detail", h("dt", {}, label), h("dd", {}, value))));
+  }
+
+  function renderProfile() {
+    const person = people.get(focus);
+    if (!person) {
+      profile.hidden = true;
+      return;
+    }
+    profile.hidden = false;
+    const links = data.relations.filter(edge => [edge.from_id, edge.to_id].includes(focus)).map(edge => {
+      const direct = edge.from_id === focus;
+      const name = edge.kind === "parent" ? direct ? "Ребёнок" : "Родитель" : labels[edge.kind] || kinds[edge.kind];
+      return { edge, person: people.get(direct ? edge.to_id : edge.from_id), name };
+    }).filter(link => link.person);
+    profile.replaceChildren(
+      box("ft-identity", box("ft-initials", initials(person.name)), h("h2", {}, person.name)),
+      button("Изменить", () => edit("people", person), "plain ft-edit", "edit"),
+      personFacts(person),
+      evidence(person),
+      byline(person),
+      box("ft-row", h("strong", {}, "Родственные связи"),
+        people.size > 1 && button("Добавить связь", () => edit("relations"), "plain", "plus")),
+      ...links.map(({ edge, person: related, name }) => box("ft-record", box("ft-row",
+        button(name + " · " + related.name, () => selectPerson(related.id, { reveal: true }), "text"),
+        tool("Изменить связь", "edit", () => edit("relations", edge))), evidence(edge))));
+  }
+
+  function renderGraph() {
+    if (!people.size) {
+      graph?.dispose();
+      graph = null;
+      graphKey = "";
+      diagram.replaceChildren(box("ft-empty", h("h2", {}, "Добавьте первого человека")));
+      renderProfile();
+      return;
+    }
+    if (!people.has(focus)) focus = initialPerson(data.people, data.relations);
+    const key = JSON.stringify([
+      data.people.map(({ id, name, birth, death, place, confidence }) => [id, name, birth, death, place, confidence]),
+      data.relations.map(({ id, from_id, to_id, kind, confidence }) => [id, from_id, to_id, kind, confidence])
+    ]);
+    if (key !== graphKey) {
+      graph?.dispose();
+      graph = createFamilyGraph({
+        people: data.people, relations: data.relations, selectedId: focus,
+        onPick: id => selectPerson(id, { showProfile: true })
+      });
+      diagram.replaceChildren(graph.element);
+      graphKey = key;
+    }
+    graph.select(focus);
+    renderProfile();
+  }
+
+  function renderSearch() {
+    const query = searchKey(search.value.trim());
+    searchMatches = query ? [...people.values()].filter(p =>
+      searchKey([p.name, p.place].join(" ")).includes(query)).slice(0, 20) : [];
+    results.replaceChildren(...searchMatches.map(p =>
+      button(p.name, () => selectPerson(p.id, { reveal: true, showProfile: true }), "plain")));
+    if (query && !searchMatches.length) results.append(sub("Совпадений нет"));
+    results.hidden = !query;
+    search.setAttribute("aria-expanded", String(Boolean(query)));
+  }
+
+  search.oninput = renderSearch;
+  const searchBox = box("ft-search", search, results);
+  searchBox.onkeydown = event => {
+    if (event.key === "Escape" && !results.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      hideSearch();
+      search.focus();
+    } else if (event.target === search && event.key === "ArrowDown") {
+      const first = results.querySelector("button");
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
+    } else if (event.target === search && event.key === "Enter" && searchMatches.length) {
+      event.preventDefault();
+      selectPerson(searchMatches[0].id, { reveal: true, showProfile: true });
+    }
+  };
+  searchBox.onfocusout = event => {
+    if (!searchBox.contains(event.relatedTarget)) {
+      results.hidden = true;
+      search.setAttribute("aria-expanded", "false");
+    }
+  };
+  search.onfocus = renderSearch;
+
+  const addPerson = button("Добавить человека", () => edit("people"), "primary", "plus");
+  const library = button("Источники", showSources, "plain");
+  addPerson.disabled = library.disabled = search.disabled = true;
+
+  async function refresh() {
     const mine = ++sequence;
     try {
       const next = await api("family");
       if (mine !== sequence) return;
-      status.textContent = "Людей " + next.people.length + "   ·   Связей " + next.relations.length + "   ·   Источников " + next.sources.length;
-      if (force || JSON.stringify(data) !== JSON.stringify(next)) {
-        data = next;
-        add.disabled = false;
-        render();
-      }
+      counts.textContent = "Людей " + next.people.length + " · Связей " + next.relations.length +
+        " · Источников " + next.sources.length;
+      if (JSON.stringify(data) === JSON.stringify(next)) return;
+      data = next;
+      people = new Map(data.people.map(person => [person.id, person]));
+      sources = new Map(data.sources.map(source => [source.id, source]));
+      addPerson.disabled = library.disabled = search.disabled = false;
+      renderGraph();
     } catch (err) {
-      if (mine === sequence) status.textContent = "Не удалось обновить дерево. " + err.message;
+      if (mine === sequence) counts.textContent = "Не удалось обновить дерево. " + err.message;
     }
   }
-  search.oninput = render;
-  const add = button("Добавить человека", () => edit("people"), "primary", "plus");
-  add.disabled = true;
-  root.replaceChildren(box("page ft-page", box("ft-row", box("ft-heading", h("h1", {}, "Семейное дерево"), status),
-    tool("Обновить дерево", "refresh", () => refresh(true)), add), box("ft-row", tabs, search), content));
+
+  profile.hidden = true;
+  root.replaceChildren(box("page ft-page",
+    box("ft-toolbar", box("ft-heading", h("h1", {}, "Семейное дерево"), counts), searchBox,
+      library, tool("Обновить дерево", "refresh", refresh), addPerson),
+    notice, layout));
   refresh();
-  return { refresh: () => refresh() };
+  return { refresh };
 }
