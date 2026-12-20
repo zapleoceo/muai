@@ -17,7 +17,11 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.agents_contracts import AgentError, DispatcherCard, DispatcherMode
+from dashboard.console.agents_contracts import (
+    AgentError,
+    DispatcherCard,
+    DispatcherMode,
+)
 from dashboard.console.ports import NotAvailable
 from dashboard.console.sla import TARGET_S, percentile
 from dashboard.console.studio_team import state as studio
