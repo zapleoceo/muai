@@ -18,3 +18,30 @@
   .inspector > header { gap:8px; padding:10px 14px; }
   .inspector > header h2 { font-size:16px; }
 }
+
+/* The dialog header is sticky. A task title inside it stays in the document flow. */
+.inspector .page > header.task-head {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:6px; position:static;
+  min-width:0; padding:0; border:0; background:none; box-shadow:none;
+}
+.inspector .task-head > :is(h1,p) { margin:0; }
+.inspector .page:has(> .task-head) > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.inspector .page:has(> .task-head) .ask { margin:0; padding:0 0 0 12px; }
+.inspector .page:has(> .task-head) .question { font-size:16px; }
+.inspector .page:has(> .task-head) :is(input,textarea,select,button) {
+  min-width:0; max-width:100%; box-sizing:border-box;
+}
+.inspector .page:has(> .task-head) button { white-space:normal; }
+.inspector .page details.task-source {
+  border:0; border-block:1px solid var(--line); border-radius:0; background:transparent;
+}
+.inspector .task-source > summary, .inspector .task-source .source-content { padding-inline:4px; }
+.inspector .inbox-message > * { min-width:0; max-width:100%; }
+.inspector .inbox-message .inbox-text { max-height:none; }
+@container (max-width:500px) {
+  .inspector .page:has(> .task-head) { gap:14px; }
+  .inspector .task-head h1 { font-size:19px; }
+  .inspector .task-head .meta { font-size:13px; }
+  .inspector .task-head .status { white-space:normal; }
+  .inspector .page:has(> .task-head) :is(input,textarea,select) { font-size:16px; }
+}

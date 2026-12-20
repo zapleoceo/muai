@@ -103,8 +103,10 @@ export function inboxView(root, ctx) {
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
   const questions = div("questions"), preparing = div("preparing"), backlog = div("backlog");
+  const questionCount = h("summary");
+  const pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, questions);
   questions.hidden = preparing.hidden = true;
-  root.replaceChildren(div("screen", header, notice, questions, preparing, backlog,
+  root.replaceChildren(div("screen", header, notice, pending, preparing, backlog,
     div("toolbar", div("mode-row", modes, mine), totals),
     div("search", div("find", icon("search", 17), search), optionsToggle, resetAll),
     options, restricted, filters, columns, div("newer-slot", newer), list, pager));
@@ -342,6 +344,10 @@ export function inboxView(root, ctx) {
     else if (notice.firstChild) notice.replaceChildren();
     data = {...state.meta, items: state.order.map(id => state.items.get(id))};
     showQuestions(questions, data.clarifications);
+    const count = data.clarifications?.length || 0;
+    if (pending.hidden) pending.open = count <= 2;
+    pending.hidden = !count;
+    questionCount.textContent = "Вопросы к вам · " + count;
     focusQuestion();
     const before = content?.scrollTop;
     draw();
@@ -354,6 +360,7 @@ export function inboxView(root, ctx) {
     const entry = [...questions.querySelectorAll("[data-event]")].find(node => node.dataset.event === target);
     if (!entry) return;
     target = null;
+    pending.open = true;
     const group = entry.parentElement.closest("details[data-group]");
     if (group) group.open = true;
     entry.open = true;
