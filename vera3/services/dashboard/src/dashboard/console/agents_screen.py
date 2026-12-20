@@ -17,6 +17,11 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.llm.queue_route import (
+    MEDIA_VISION_QUEUE,
+    SESSION_PARSER_QUEUE,
+    TRIAGE_QUEUE,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -27,6 +32,7 @@ from dashboard.console.agents_contracts import (
     AgentsScreen,
     DispatcherCard,
     LimitBar,
+    ManagedAgent,
 )
 from dashboard.console.agents_dispatcher import dispatcher_card
 from dashboard.console.overview_contracts import RegisteredExecutor
@@ -190,6 +196,23 @@ async def _dispatcher(s: AsyncSession, now: datetime) -> DispatcherCard:
         return DispatcherCard(available=False)
 
 
+def _managed() -> list[ManagedAgent]:
+    # Broker and Sniffer own the settings. Listing services must not perform a remote
+    # call on each pulse or imply that an available queue means the worker is running.
+    return [
+        ManagedAgent(id="sniffer", name="SnifferBot", queue_name="agent.sniffer",
+                     description="Ищет объявления в каталоге и проверяет соответствие запросу."),
+        ManagedAgent(id="finance", name="Финансист", queue_name="agent.office",
+                     description="Сверяет платежи и обязательства. Цепочка общая с диспетчером."),
+        ManagedAgent(id="triage", name="Разбор входящих", queue_name=TRIAGE_QUEUE,
+                     description="Определяет тему и содержание поступивших событий."),
+        ManagedAgent(id="media-vision", name="Распознавание изображений", queue_name=MEDIA_VISION_QUEUE,
+                     description="Извлекает текст и сведения из изображений."),
+        ManagedAgent(id="session-parser", name="Разбор сессий", queue_name=SESSION_PARSER_QUEUE,
+                     description="Извлекает итоги и решения из рабочих сессий."),
+    ]
+
+
 async def agents_screen() -> AgentsScreen:
     now = utc_naive_now()
     async with get_session() as s:
@@ -204,7 +227,7 @@ async def agents_screen() -> AgentsScreen:
         busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
         unassigned_cards=cards)
     return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S, stale_after_s=STALE_AFTER_S,
-                        counters=counters, dispatcher=dispatcher, accounts=groups)
+                        counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())
 
 
 __all__ = ["agents_screen", "build_groups", "missing_passport"]

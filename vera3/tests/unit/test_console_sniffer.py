@@ -31,11 +31,11 @@ async def test_sniffer_facade_refuses_unauthenticated_and_cross_origin(sqlite_db
     monkeypatch.setattr(sniffer, "_call", unexpected_call)
     app = console_app()
     async with client(app, signed_in=False) as anon:
-        for part in ("overview", "inventory", "session", "chain", "requests/1", "users/1"):
+        for part in ("overview", "inventory", "session", "chain", "agent-settings", "requests/1", "users/1"):
             assert (await anon.get(f"{BASE}/{part}")).status_code == 401
         assert (await anon.post(BASE + "/session/start", json={}, headers=SAME)).status_code == 401
     async with client(app) as owner:
-        for part in ("session/start", "session/verify", "reject-retry"):
+        for part in ("session/start", "session/verify", "reject-retry", "agent-settings"):
             assert (await owner.post(f"{BASE}/{part}", json={}, headers={"origin": "https://other.invalid"})).status_code == 403
         invalid_code = "test-code-must-not-appear"
         malformed = await owner.post(BASE + "/session/verify", headers=SAME,
@@ -100,3 +100,45 @@ async def test_sniffer_chain_reports_only_observed_queue_model(sqlite_db, monkey
         monkeypatch.setattr(sniffer.broker_queues, "queue_stats", missing_stats)
         result = await owner.get(BASE + "/chain")
         assert result.json() == {"name": "agent.sniffer", "status": "configured", "active": True}
+
+
+async def test_settings_use_sniffer_storage_and_reject_stale_edits(sqlite_db, monkeypatch):
+    state = {"version": 0, "enabled": True, "prompt": "Search", "max_turns": 2, "max_calls": 1,
+             "deadline_s": 10, "queue": "agent.sniffer", "catalog_mode": "pilot"}
+    writes = []
+
+    async def remote(tool, arguments=None):
+        if tool == "agent_settings":
+            assert arguments is None
+            return state
+        assert tool == "agent_settings_update"
+        writes.append(arguments)
+        if arguments["expected_version"] != state["version"]:
+            return {"error": "version_conflict"}
+        state.update({k: v for k, v in arguments.items() if k != "expected_version"})
+        state["version"] += 1
+        return state
+
+    monkeypatch.setattr(sniffer, "_call", remote)
+    path = BASE + "/agent-settings"
+    async with client(console_app()) as api:
+        assert (await api.get(path)).json() == state
+        edit = {"expected_version": 0, "enabled": False, "prompt": "  Updated  ",
+                "max_turns": 8, "max_calls": 12, "deadline_s": 60}
+        for invalid in ({"enabled": 1}, {"prompt": " "}, {"queue": "other"}, {"catalog_mode": "catalog"},
+                        {"max_calls": 13}, {"max_turns": 1}, {"deadline_s": 61}, {"expected_version": -1}):
+            result = await api.post(path, headers=SAME, json={**edit, **invalid})
+            assert result.status_code == 422 and "Updated" not in result.text
+        assert not writes
+        saved = await api.post(path, headers=SAME, json=edit)
+        assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
+        assert writes == [{**edit, "prompt": "Updated"}]
+        assert saved.json()["version"] == 1 and not saved.json()["enabled"]
+        assert (await api.get(path)).json() == saved.json()
+        assert (await api.post(path, headers=SAME, json=edit)).status_code == 409
+        state.update(error="invalid_settings")
+        assert (await api.get(path)).status_code == 422
+        state.clear()
+        state.update(private_key="do-not-echo")
+        unavailable = await api.get(path)
+        assert unavailable.status_code == 503 and "do-not-echo" not in unavailable.text

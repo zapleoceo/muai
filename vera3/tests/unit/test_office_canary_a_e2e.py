@@ -109,7 +109,11 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
         await asyncio.to_thread(client.beat)  # регистрация и проба → ready
         await set_policy(sqlite_db, ["claude"])
         await open_task(sqlite_db, "t1")
-        await offered(sqlite_db, "t1")
+        # Allow the same setup budget as test_office_accept on busy CI runners.
+        # Restore the production deadline before the real client handles the offer.
+        with pytest.MonkeyPatch.context() as setup:
+            setup.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
+            await offered(sqlite_db, "t1")
         session_side(0)
         waited = await asyncio.to_thread(client.beat)
     finally:

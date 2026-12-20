@@ -136,7 +136,7 @@ async def test_right_token_lists_every_tool(mcp_client):
         "remember", "update_event", "hide_event", "unhide_event", "entity_rename",
         "entity_add_alias", "relationship_set", "relationship_retire", "entity_merge",
         "entity_unmerge", "undo", "event_participants", "co_occurrence", "voice_speaker_set",
-        "entity_add_nickname"}
+        "entity_add_nickname", "family_tree", "family_save"}
 
 
 @pytest.mark.asyncio

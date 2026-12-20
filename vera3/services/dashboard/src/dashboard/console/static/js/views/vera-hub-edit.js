@@ -108,7 +108,7 @@ function upstreamForm(item, {projects, categories = []}, done) {
   item?.has_secret && label("Стереть сохранённый секрет", f.clear), label("Включён", f.enabled), item && advanced));
 }
 
-function agentForm(item, done) {
+export function agentForm(item, done) {
   const name = input("Имя: a-z, 2–32", { value: item?.name ?? "", maxLength: 32, required: true, disabled: Boolean(item) });
   const allow = input("vera, aib/video", { value: (item?.allow ?? []).join(", "), maxLength: 2000 });
   const note = input(item?.has_note ? "Заметка задана. Оставьте пустой, чтобы не менять" : "Заметка", { maxLength: 500 });
@@ -118,6 +118,14 @@ function agentForm(item, done) {
     const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), allow: grants, ...(note.value.trim() ? { note: note.value.trim() } : {}) });
     if (close()) { done(); if (result.token) tokenWindow(name.value.trim(), result.token); else toast("Сохранено"); }
   }, label("Имя", name), label("Разрешённые серверы через запятую", allow), item && label("Включён", enabled), label("Заметка", note)));
+}
+
+export function rotateHubToken(a, load) {
+  modal("Новый токен для " + a.name, h("p", {}, "Старый токен перестанет работать сразу."),
+    form("Выдать новый токен", async (close) => {
+      const result = await api("vera/hub/agent/rotate", { id: a.id });
+      if (close()) { tokenWindow(a.name, result.token); load(); }
+    }, sub("Подтвердите замену")));
 }
 
 export function hubEditView(root) {
@@ -146,11 +154,7 @@ export function hubEditView(root) {
           data.agents.length > 0 ? h("ul", { class: "rows" }, ...data.agents.map((a) => h("li", {}, box("row between wrap",
             button(`${a.name} · ${a.token_prefix}…`, () => agentForm(a, load), "text"),
             box("toolbar", sub(`${a.enabled ? "включён" : "выключен"} · ${(a.allow ?? []).join(", ") || "нет прав"}`),
-              button("Новый токен", () => modal(`Новый токен для ${a.name}`, h("p", {}, "Старый токен перестанет работать сразу."),
-                form("Выдать новый токен", async (close) => {
-                  const result = await api("vera/hub/agent/rotate", { id: a.id });
-                  if (close()) { tokenWindow(a.name, result.token); load(); }
-                }, sub("Подтвердите замену"))), "plain")))))) : sub("Агентов нет")));
+              button("Новый токен", () => rotateHubToken(a, load), "plain")))))) : sub("Агентов нет")));
     } catch (error) { body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message)); }
   }
   root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Хаб MCP: настройка"), body));

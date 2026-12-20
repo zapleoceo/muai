@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -24,6 +24,25 @@ Payload = TypeVar("Payload", bound=BaseModel)
 
 class _Write(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _AgentOptions(_Write):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    enabled: bool
+    prompt: str = Field(min_length=1, max_length=3000)
+    max_turns: int = Field(ge=2, le=8)
+    max_calls: int = Field(ge=1, le=12)
+    deadline_s: int = Field(ge=1, le=60)
+
+
+class _AgentUpdate(_AgentOptions):
+    expected_version: int = Field(ge=0, le=2**63 - 1)
+
+
+class _AgentSnapshot(_AgentOptions):
+    version: int = Field(ge=0, le=2**63 - 1)
+    catalog_mode: Literal["legacy", "shadow", "pilot", "catalog", "listings", "listings_pilot"]
+    queue: Literal["agent.sniffer"]
 
 
 class _Retry(_Write):
@@ -97,6 +116,29 @@ async def user_detail(user_id: RowId) -> dict[str, Any]:
 @router.get("/session")
 async def session_status() -> dict[str, Any]:
     return await _call("session_status")
+
+
+def _settings_result(data: dict[str, Any]) -> dict[str, Any]:
+    if data.get("error") == "version_conflict":
+        raise HTTPException(409, "Настройки SnifferBot уже изменились. Обновите карточку.")
+    if data.get("error") == "invalid_settings":
+        raise HTTPException(422, "Проверьте настройки SnifferBot.")
+    try:
+        return _AgentSnapshot.model_validate(data).model_dump()
+    except ValidationError:
+        raise HTTPException(503, _UNAVAILABLE) from None
+
+
+@router.get("/agent-settings")
+async def agent_settings() -> dict[str, Any]:
+    return _settings_result(await _call("agent_settings"))
+
+
+@router.post("/agent-settings", dependencies=[Depends(require_same_origin)])
+async def update_agent_settings(request: Request) -> dict[str, Any]:
+    # Sniffer is the only source of truth. Never mirror a failed save in Studio.
+    options = await _payload(request, _AgentUpdate)
+    return _settings_result(await _call("agent_settings_update", options))
 
 
 @router.get("/chain")

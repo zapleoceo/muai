@@ -27,6 +27,7 @@ from dashboard.console.inbox.policy import (
     visible,
 )
 from dashboard.console.inbox.project_sources import known_inbox_project
+from dashboard.console.inbox.store import DELEGATED, JOB
 from dashboard.console.studio_team import state as st
 
 ROLES = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
@@ -257,31 +258,49 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
     return {"room": room, "task_id": receipt["task_id"]}
 
 
+async def legacy_owns_event(ident: int, lock: str) -> bool:
+    """Recheck under the Studio transaction used by D1, after waiting for the model."""
+    cfg = await st.find("inbox", "config")
+    if not cfg or not cfg.get("enabled") or cfg.get("lock") != lock:
+        return False
+    receipt = await st.find(repo.RECEIPT, str(ident))
+    if receipt and (receipt.get("task_id") or receipt.get("decision") != "pending"):
+        return False
+    job = await st.find(JOB, str(ident))
+    if job and job.get("state") in DELEGATED:
+        return True
+    if job and cfg.get("fast_dispatch"):
+        return False
+    async with st._use() as db:
+        return not (await live_dispatcher.read_state(db))["active"]
+
+
 async def process(rows: list[Row], job: int | str | None = None, lock: str | None = None) -> None:
     decisions = await decide(rows, job)
-    if lock and (await st.find("inbox", "config") or {}).get("lock") != lock:
-        return
     cards: dict[int, str] = {}
     for row in rows:
         ident = row["id"]
-        item = decisions[ident]
-        route, why = item["route"], _why(item)
-        if route in SKIP:
-            await save_decision(ident, route, f"Агент: {why}" if why else SKIP[route])
-            continue
-        if route == "linked" and (card := item.get("linked") or cards.get(item.get("same"))):
-            cards[ident] = (await attach(ident, card, why or "продолжение переписки")).get("task_id")
-            continue
-        if route in ("ask", "linked"):
-            question = item.get("question") if isinstance(item.get("question"), str) else ""
-            await save_decision(ident, "memory", "Вопрос владельцу · " + (question.strip()[:300] or why
-                                or "агент не смог решить сам"), review=True)
-            continue
-        try:
-            task = await enqueue(ident, route, None, automatic=True, executor=item.get("executor", "acer"),
-                                 summary=item.get("brief", ""), note=why)
-        except HTTPException as exc:
-            if exc.status_code in (404, 409):
+        async with st.atomic():
+            if lock and not await legacy_owns_event(ident, lock):
                 continue
-            raise
-        cards[ident] = task["task_id"]
+            item = decisions[ident]
+            route, why = item["route"], _why(item)
+            if route in SKIP:
+                await save_decision(ident, route, f"Агент: {why}" if why else SKIP[route])
+                continue
+            if route == "linked" and (card := item.get("linked") or cards.get(item.get("same"))):
+                cards[ident] = (await attach(ident, card, why or "продолжение переписки")).get("task_id")
+                continue
+            if route in ("ask", "linked"):
+                question = item.get("question") if isinstance(item.get("question"), str) else ""
+                await save_decision(ident, "memory", "Вопрос владельцу · " + (question.strip()[:300] or why
+                                    or "агент не смог решить сам"), review=True)
+                continue
+            try:
+                task = await enqueue(ident, route, None, automatic=True, executor=item.get("executor", "acer"),
+                                     summary=item.get("brief", ""), note=why)
+            except HTTPException as exc:
+                if exc.status_code in (404, 409):
+                    continue
+                raise
+            cards[ident] = task["task_id"]

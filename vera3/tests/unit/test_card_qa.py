@@ -1,11 +1,9 @@
-"""Правки по живому QA: журнал без «#None», карточка без лишних запросов, один «Разорвать» на
+"""Правки по живому QA: карточка без лишних запросов, один «Разорвать» на
 связь, единые даты и значки, подписи дублей, строки-карточки на телефоне."""
 from __future__ import annotations
 
 import base64
 import os
-from datetime import datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
@@ -18,7 +16,6 @@ from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from dashboard.event_text import parse_content  # noqa: E402
 from dashboard.event_view import header_pairs  # noqa: E402
-from dashboard.journal_view import describe_entry, relationship_ids  # noqa: E402
 from dashboard.ui.icons import source_icon  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from vera_shared.graph.panel_events import SNIPPET_CHARS, snippet  # noqa: E402
@@ -32,35 +29,6 @@ def _cookie() -> dict[str, str]:
     resp = Response()
     _set_session_cookie(resp)
     return {COOKIE_NAME: resp.headers["set-cookie"].split(";")[0].split("=", 1)[1]}
-
-
-def _row(**kw):
-    base = {"id": 1, "client": "sql", "tool": "relationship_retire", "args": {}, "status": "applied",
-            "target_kind": "relationship", "target_id": 7, "undo_of": None,
-            "created_at": datetime(2026, 10, 4), "before": None, "after": None}
-    return SimpleNamespace(**{**base, **kw})
-
-
-class TestJournalNeverShowsNone:
-    def test_entry_without_snapshot_uses_the_relationship_row(self):
-        row = _row(args={"relationship_id": 7})
-        assert relationship_ids([row]) == [7]
-        text = describe_entry(row, {1: "Анна", 2: "Дима"}, {7: (1, "boss_of", 2)})
-        assert text == "Связь погашена: Анна — начальник — Дима"
-
-    def test_args_with_subject_and_object_are_enough(self):
-        row = _row(tool="relationship_set", args={"subject_id": 1, "object_id": 2, "predicate": "friend_of"})
-        assert relationship_ids([row]) == []
-        assert "Анна — дружит с — Дима" in describe_entry(row, {1: "Анна", 2: "Дима"})
-
-    def test_unresolvable_entry_names_the_record_not_none(self):
-        text = describe_entry(_row(), {}, {})
-        assert "None" not in text and "#" not in text and "запись №7" in text
-
-    def test_unknown_person_id_is_not_hash_none(self):
-        row = _row(args={"subject_id": 5, "object_id": 6, "predicate": "friend_of"})
-        text = describe_entry(row, {}, {})
-        assert "None" not in text and "человек №5" in text
 
 
 class TestCardEndpoints:
@@ -144,6 +112,6 @@ class TestEventPageHeader:
         assert "<script>" not in dict(header_pairs(parsed, "", {}))["От"]
 
 
-@pytest.mark.parametrize("path", ["/journal", "/graph", "/sources"])
+@pytest.mark.parametrize("path", ["/graph", "/sources"])
 def test_pages_still_need_login(path):
     assert client.get(path, follow_redirects=False).status_code in (303, 401, 403)

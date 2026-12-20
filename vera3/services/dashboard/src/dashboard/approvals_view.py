@@ -62,8 +62,7 @@ def memory_html(row: EventRow) -> str:
 def approvals_body(proposals: list[McpAuditRow], memories: list[EventRow]) -> str:
     head = ('<div class="page-head"><div><h1>Подтверждения</h1>'
             '<p>Агенты читают чужие письма и чаты, поэтому разрушительные правки и '
-            'факты, записанные агентом, ждут вашего решения. Подтверждённое можно '
-            'вернуть в журнале правок.</p></div></div>')
+            'факты, записанные агентом, ждут вашего решения.</p></div></div>')
     if not proposals and not memories:
         return head + '<div class="empty"><strong>Ждущих решения нет</strong></div>'
     parts = [head]

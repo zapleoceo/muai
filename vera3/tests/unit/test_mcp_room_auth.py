@@ -160,7 +160,7 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_task_handoff_accept", "room_task_handoff_decline",
                      "room_task_attest", "room_task_attested_complete",
                      "room_task_cancel", "room_task_inventory", "room_task_image",
-                     "room_task_changes",
+                     "room_task_changes", "room_family_add",
                      "room_inbox_wait", "room_closure_notice", "room_task_intake",
                      "room_instance_hello", "room_executor_register", "room_rules_ack", "office_guard_check"}
 

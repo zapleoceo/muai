@@ -68,6 +68,7 @@ const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js")
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
+const familyView = lazy(() => import("./views/family.js"), "familyView", "family");
 const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera");
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
@@ -128,6 +129,7 @@ export const APPS = {
       ["sources", "Источники", "links"], ["processing", "Оповещения и очередь", "settings"],
       ["vera-progress", "Ход разбора", "gauge", progressView], ["vera-connect", "Подключить источник", "plus", connectView],
       ["vera-search", "Поиск", "search", searchView], ["vera-events", "События", "jobs", eventsView],
+      ["family-tree", "Семейное дерево", "team", familyView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
       ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
@@ -173,6 +175,9 @@ export function parseRoute(key) {
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   const sniffer = snifferRoute(key);
+  if (sniffer?.page === "session") {
+    return { app: "team", section: "agents-live", params: { agent: "sniffer", routeKey: "agents-live" } };
+  }
   if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");

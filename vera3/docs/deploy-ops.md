@@ -70,7 +70,11 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 Shared CI plumbing lives in two scripts so it exists once:
 `vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
-push vs pull request). Concurrency: PR runs are grouped per branch and
+push vs pull request). For a GitHub PR merge ref, the checked merge commit's first
+parent is the base when its second parent matches the event's PR head. This keeps
+the quality gates, diff coverage and image plan on the same tree even if the
+event reports a stale base. Other checkouts keep the event base.
+Concurrency: PR runs are grouped per branch and
 superseded runs are cancelled; push/dispatch runs share one queue and are
 never cancelled, so an in-flight deploy cannot be interrupted.
 
@@ -1500,6 +1504,12 @@ sha256sum /var/www/vera3/scripts/vera-backup-prune.sh /usr/local/bin/vera-backup
 
 Алерты `vera3-monitor.sh`:
 
+- Уведомление о нехватке памяти показывает число подтверждённых остановок
+  процессов за час и отличает остановки в группах с лимитом. Строки ядра
+  с диагностикой и остановкой одного процесса больше не суммируются.
+  Проверка формата без чтения журнала и отправки: `vera3-monitor.sh --check-oom`
+  читает пример журнала из стандартного ввода. Если живой журнал недоступен,
+  монитор сохраняет предыдущее состояние тревоги.
 - диск >= 85% warn, >= 92% critical (были);
 - `disk_runway`: прогноз дней до 92% < `DISK_RUNWAY_ALERT_DAYS` (7). Темп из
   `$STATE_DIR/disk_history` (замер раз в час, окно 14 суток: старейший замер

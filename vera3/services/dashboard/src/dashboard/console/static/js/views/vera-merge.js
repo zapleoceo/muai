@@ -12,7 +12,7 @@ function countsText(counts) {
     .map(([key, value]) => `${COUNT_NAMES[key]}: ${value}`).join(", ") || "ничего, кроме карточки";
 }
 
-/** Итог с кнопкой «Вернуть»: откат идёт тем же журналом, что и прежняя страница. */
+/** Итог с кнопкой «Вернуть»: доступна для последней правки людей в течение пяти минут. */
 export function finished(title, ids, done) {
   done();
   modal(title, h("p", {}, "Готово."), box("toolbar", button("Вернуть", async () => {

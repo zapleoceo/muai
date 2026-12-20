@@ -1,0 +1,106 @@
+/** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
+import { style } from "../apps.js";
+import { h } from "../dom.js";
+import { button, icon, sub, toast } from "../kit.js";
+import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
+import { snifferChainState } from "./sniffer-overview.js";
+import { inboxRulesEditor } from "./inbox-rules.js";
+
+function editor(node, load) {
+  if (!node || node.dataset.mounted) return;
+  node.dataset.mounted = "1";
+  node.textContent = "Загрузка…";
+  load(node).catch(() => {
+    delete node.dataset.mounted;
+    node.replaceChildren(button("Повторить загрузку", () => editor(node, load), "plain"));
+  });
+}
+
+export function queueEditor(name, saved, dispatcher = false) {
+  const panel = h("div", {class:"ag-queue", "data-local":name});
+  return h("details", {class:"ag-agent-queue", "data-key":"queue:" + name, ontoggle(event) {
+    if (!event.currentTarget.open || !name) return;
+    editor(panel, async root => {
+      const [mod] = await Promise.all([import("./broker-queues.js"), style("broker-queues")]);
+      if (root.isConnected) mod.brokerQueues(root, {fixedQueue:name, onQueueSaved:saved});
+    });
+  }}, h("summary", {class:"ag-node-head", role:"button"}, icon("broker", 18),
+    h("span", {class:"ag-node-copy"}, h("strong", {}, dispatcher ? "Брокер" : "Настроить цепочку"),
+      sub(name || "Цепочка не подтверждена")), icon("next", 14)),
+    name === "agent.office" && sub("Общая цепочка диспетчера и Финансиста. Изменения применятся к обоим агентам."),
+    panel);
+}
+
+export function dispatcherRules() {
+  return h("div", {class:"ag-rules", "data-local":"dispatcher-rules"}, inboxRulesEditor());
+}
+
+function hubActions(hub, reload) {
+  return h("div", {class:"toolbar", "data-key":JSON.stringify([hub.id, hub.enabled, hub.allow, hub.token_prefix])},
+    button("Права и подключение", () => agentForm(hub, reload), "plain"),
+    button("Новый токен", () => rotateHubToken(hub, reload), "plain"));
+}
+
+function agentCard(id, title, detail, children, mount) {
+  return h("details", {class:"ag-node ag-managed", "data-key":id, ontoggle(event) {
+    if (mount && event.currentTarget.open) editor(event.currentTarget.querySelector(".sniffer-inline"), mount);
+  }}, h("summary", {class:"ag-node-head", role:"button"}, h("span", {class:"ag-route-icon"}, icon("team", 18)),
+    h("span", {class:"ag-node-copy"}, h("strong", {}, title), sub(detail)), icon("next", 14)),
+    h("div", {class:"ag-node-body"}, ...children));
+}
+
+export function connectedAgents(data, ctx, reload, saved, mounted, finance) {
+  const hubs = new Map((data.hubs || []).map(a => [a.name, a]));
+  const system = [...(data.managed || [])];
+  if (!system.some(a => a.id === "sniffer")) {
+    system.push({id:"sniffer", name:"SnifferBot", queue_name:"agent.sniffer"});
+  }
+  const cards = system.map(a => {
+    const hub = hubs.get(a.hub_name);
+    if (hub) hubs.delete(a.hub_name);
+    const sniffer = a.id === "sniffer";
+    const chain = data.sniffer;
+    const detail = [sniffer ? snifferChainState(chain) : a.description,
+      a.enabled === true ? "Включён" : a.enabled === false ? "Выключен" : null, a.queue_name];
+    if (sniffer && chain.last_served_model) detail.push("Модель ответа · " + chain.last_served_model);
+    if (sniffer && chain.jobs_24h != null) detail.push("Заданий за сутки · " + chain.jobs_24h);
+    return agentCard("managed:" + a.id, a.name, detail.filter(Boolean).join(" · "), [
+      sniffer && h("div", {class:"sniffer-inline", "data-local":"sniffer"}),
+      a.id === "finance" && finance,
+      hub && hubActions(hub, reload),
+      a.queue_name && queueEditor(a.queue_name, saved),
+    ], sniffer && (async root => {
+      const [mod] = await Promise.all([import("./sniffer.js"), style("sniffer")]);
+      if (!root.isConnected) return;
+      const view = mod.snifferSettings(root, ctx);
+      mounted.set(root, view);
+    }));
+  });
+  for (const a of data.profiles || []) {
+    cards.push(agentCard("profile:" + a.agent_def_id, a.name,
+      [a.active ? "Включён" : "Черновик", a.zone, a.model].filter(Boolean).join(" · "), [
+        h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
+          button("Изменить агента", () => edit(a), "plain"),
+          button("Права и связи", () => ctx.studio.profile(a, "settings"), "plain"),
+          button("Профиль и инструменты", () => ctx.studio.profile(a), "plain")),
+      ]));
+  }
+  for (const a of hubs.values()) {
+    const scope = a.allow?.includes("*") ? "Все подключения" : a.allow?.join(", ") || "Нет подключений";
+    cards.push(agentCard("hub:" + a.id, a.name, [a.enabled ? "Включён" : "Выключен", "Хаб", scope].join(" · "),
+      [hubActions(a, reload)]));
+  }
+  async function edit(a) {
+    try {
+      const [mod] = await Promise.all([import("./agents.js"), style("agents")]);
+      mod.editAgent(ctx.studio, a);
+    } catch (error) { toast(error.message); }
+  }
+  return h("section", {class:"ag-people ag-connected", "aria-label":"Подключённые агенты"},
+    h("div", {class:"row between wrap"}, h("h2", {}, "Подключённые агенты"),
+      ctx.studio && button("Создать агента", () => edit(), "plain"),
+      data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
+    !data.hubs && sub("Не удалось обновить подключения Хаба"),
+    !data.profiles && sub("Не удалось обновить список сотрудников"),
+    ...cards);
+}

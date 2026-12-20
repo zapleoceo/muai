@@ -114,8 +114,7 @@ source=`monitor` or `vera_memory`.
   `/api/approvals/decide` - `decide`, тело `Decision`): `approve` атомарно
   переводит `proposed → applying` (двойной клик не применит правку дважды),
   применяет её тем же путём, что раньше, и пишет обычную запись журнала от
-  имени предложившего клиента - её откатывают `undo`/`entity_unmerge` и
-  `/journal`. Сбой применения возвращает предложение в `proposed`; `reject`
+  имени предложившего клиента - её откатывают `undo`/`entity_unmerge`. Сбой применения возвращает предложение в `proposed`; `reject`
   закрывает его (`rejected`), повтор решения - `ProposalNotPending` (409).
   `undo` строку-предложение не трогает: для вида `proposal` нет обработчика.
   Неразрушительные и обратимые правки (`remember`, `update_event`,

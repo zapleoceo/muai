@@ -5,7 +5,7 @@ import asyncio
 import logging
 from typing import Annotated, Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.db.engine import get_session
 from vera_shared.graph.clusters import recompute_clusters
@@ -26,6 +26,7 @@ from vera_shared.journal.undo import UndoRefused, undo_entry
 from vera_shared.redact_view import redact_tree
 
 from dashboard.console.vera.gate import CLIENT, WRITE, section_router
+from dashboard.people_undo import CONSOLE_UNDO, forget_edit, matches_edit, remember_edit
 
 log = logging.getLogger(__name__)
 router = section_router()
@@ -97,11 +98,12 @@ async def vera_merge_preview(body: MergePair) -> dict[str, Any]:
 
 
 @router.post("/people/merge/apply", dependencies=WRITE)
-async def vera_merge_apply(body: MergeApply) -> dict[str, Any]:
+async def vera_merge_apply(body: MergeApply, response: Response) -> dict[str, Any]:
     try:
         result = await apply_merge(body.keep_id, [body.drop_id], REASON, CLIENT)
     except (MergeBlocked, MergeError) as error:
         raise _refused(error) from error
+    remember_edit(response, [result["audit_id"]], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [result["audit_id"]], "counts": result["counts"]}
 
 
@@ -118,39 +120,43 @@ async def vera_move_preview(body: MovePair) -> dict[str, Any]:
 
 
 @router.post("/people/move/apply", dependencies=WRITE)
-async def vera_move_apply(body: MoveApply) -> dict[str, Any]:
+async def vera_move_apply(body: MoveApply, response: Response) -> dict[str, Any]:
     try:
         audit_ids = await move_relationships(body.from_id, body.to_id, body.rel_ids, CLIENT)
     except GraphEditError as error:
         raise _refused(error) from error
+    remember_edit(response, audit_ids, CONSOLE_UNDO)
     return {"ok": True, "audit_ids": audit_ids}
 
 
 @router.post("/people/connection/break", dependencies=WRITE)
-async def vera_connection_break(body: BreakRole) -> dict[str, Any]:
+async def vera_connection_break(body: BreakRole, response: Response) -> dict[str, Any]:
     try:
         ids = await break_role(body.entity_a, body.entity_b, body.predicate, body.rel_ids, CLIENT)
     except GraphEditError as error:
         raise _refused(error) from error
+    remember_edit(response, ids, CONSOLE_UNDO)
     return {"ok": True, "audit_ids": ids}
 
 
 @router.post("/people/connection/reject", dependencies=WRITE)
-async def vera_connection_reject(body: RolePair) -> dict[str, Any]:
+async def vera_connection_reject(body: RolePair, response: Response) -> dict[str, Any]:
     try:
         audit_id = await (reject_inferred(body.entity_a, body.entity_b, CLIENT, body.predicate)
                           if body.predicate else reject_inferred(body.entity_a, body.entity_b, CLIENT))
     except GraphEditError as error:
         raise _refused(error) from error
+    remember_edit(response, [audit_id] if audit_id else [], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [audit_id] if audit_id else []}
 
 
 @router.post("/people/connection/set", dependencies=WRITE)
-async def vera_connection_set(body: SetRole) -> dict[str, Any]:
+async def vera_connection_set(body: SetRole, response: Response) -> dict[str, Any]:
     try:
         audit_id = await set_manual_role(body.entity_a, body.entity_b, body.role, CLIENT)
     except GraphEditError as error:
         raise _refused(error) from error
+    remember_edit(response, [audit_id], CONSOLE_UNDO)
     return {"ok": True, "audit_ids": [audit_id]}
 
 
@@ -159,8 +165,10 @@ class UndoBody(_Form):
 
 
 @router.post("/people/undo", dependencies=WRITE)
-async def vera_people_undo(body: UndoBody) -> dict[str, Any]:
+async def vera_people_undo(body: UndoBody, request: Request, response: Response) -> dict[str, Any]:
     """«Вернуть» сразу после слияния или правки роли; журнал правок сюда не входит."""
+    if not matches_edit(request, body.audit_ids, CONSOLE_UNDO):
+        raise HTTPException(409, "Можно вернуть только последнюю правку людей в течение пяти минут")
     undone: list[int] = []
     try:
         for audit_id in body.audit_ids:
@@ -169,6 +177,7 @@ async def vera_people_undo(body: UndoBody) -> dict[str, Any]:
             undone.append(audit_id)
     except (UndoRefused, AuditNotFound, GraphEditError) as error:
         raise HTTPException(409, f"{error}. Возвращено: {len(undone)}") from error
+    forget_edit(response, CONSOLE_UNDO)
     return {"ok": True, "undone": undone}
 
 

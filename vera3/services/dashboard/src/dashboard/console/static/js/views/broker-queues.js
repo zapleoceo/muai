@@ -42,6 +42,7 @@ function setModelTier(step, model) {
 }
 
 export function brokerQueues(root, ctx) {
+  const fixed = ctx?.fixedQueue;
   let queues = [], current = null, stats, busy = false;
   let showArchive = false, requested = ctx?.params?.name || null;
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
@@ -50,8 +51,8 @@ export function brokerQueues(root, ctx) {
     box("bq-bar", icon("links", 19), h("h2", {}, "Цепочки"),
       h("button", { type: "button", class: "bq-reload", "aria-label": "Обновить цепочки",
         title: "Обновить цепочки", onclick: () => load() }, icon("refresh", 17)),
-      button("Новая цепочка", () => newQueue(), "bq-new", "plus")),
-    status, box("bq-body", list, detail)));
+      !fixed && button("Новая цепочка", () => newQueue(), "bq-new", "plus")),
+    status, fixed ? detail : box("bq-body", list, detail)));
 
   function say(text, error = false) {
     status.textContent = text;
@@ -64,6 +65,7 @@ export function brokerQueues(root, ctx) {
     try { await fn(); } catch (err) { say(err.message, true); } finally { busy = false; }
   }
   function renderList() {
+    if (fixed) return;
     const archivedCount = queues.filter(archived).length;
     const visible = showArchive ? queues : queues.filter(q => !archived(q));
     list.replaceChildren(...visible.map(q => {
@@ -82,6 +84,15 @@ export function brokerQueues(root, ctx) {
   async function load(keep = current?.name) {
     await run("Загружаем цепочки…", async () => {
       queues = await api(base);
+      if (fixed) {
+        queues = queues.filter(q => q.name === fixed);
+        if (!queues.length) {
+          current = null;
+          detail.replaceChildren(box("bq-empty", "Цепочка " + fixed + " недоступна"));
+          return;
+        }
+        return select(fixed);
+      }
       say("");
       const selected = queues.find(q => q.name === (requested || keep)) ||
         queues.find(q => q.name === "agent.office" && q.active_version != null) ||
@@ -316,6 +327,7 @@ export function brokerQueues(root, ctx) {
         await run("Проверяем и сохраняем цепочку…", async () => {
           const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
           apply(saved, "Цепочка сохранена и включена");
+          ctx?.onQueueSaved?.(saved);
         });
       } finally {
         saveButton.disabled = false;
@@ -346,6 +358,7 @@ export function brokerQueues(root, ctx) {
   return {
     refresh: ({ keepInput } = {}) => { if (!keepInput && !busy) return load(); },
     aim: ({ name } = {}) => {
+      if (fixed) return;
       const chain = queues.find(q => q.name === name);
       if (chain) {
         if (archived(chain)) showArchive = true;

@@ -3,7 +3,7 @@
 Карточка рисуется сразу (скелетон до первого ответа), а «Последние события» грузятся
 отдельным запросом: поиск по алиасам медленнее остального. Правки — через диалоги
 `VeraUI.choose` (они же подтверждение), POST в дашборд и тост «Вернуть» с откатом через
-`/api/journal/undo`. Тексты вопросов идут через `textContent`, экранировать их не нужно.
+`/api/graph/undo`. Тексты вопросов идут через `textContent`, экранировать их не нужно.
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ function refreshAfterEdit(){
 
 function afterEdit(message, auditIds){
   const action = auditIds.length ? {label: 'Вернуть', run: () =>
-    VeraUI.post('/api/journal/undo', {audit_ids: auditIds})
+    VeraUI.post('/api/graph/undo', {audit_ids: auditIds})
       .then(() => { VeraUI.toast('Связь возвращена', {kind: 'ok'}); refreshAfterEdit(); })
       .catch(err => VeraUI.toast('Не получилось вернуть: ' + err.message, {kind: 'err'}))} : null;
   VeraUI.toast(message, {kind: 'ok', action: action, ttl: 12000});
@@ -135,8 +135,8 @@ function manageConnection(btn){
   const pairOf = ri => c.other_name + ' — ' + (connRoles(c)[ri].label || predLabel(connRoles(c)[ri].predicate)) + ' — ' + current.name;
   const describe = v => {
     const [act, ri] = v.what.split(':');
-    return act === 'break' ? 'Связь ' + pairOf(Number(ri)) + ' будет погашена; вернуть можно в журнале.'
-      : 'Вера перестанет считать эту связь верной (улика — общение или переписка): ' + pairOf(Number(ri)) + '; вернуть можно в журнале.';
+    return act === 'break' ? 'Связь ' + pairOf(Number(ri)) + ' будет погашена. Сразу после правки её можно отменить.'
+      : 'Вера перестанет считать эту связь верной (улика — общение или переписка): ' + pairOf(Number(ri)) + '. Сразу после правки её можно отменить.';
   };
   const viewed = current;
   VeraUI.choose({title: 'Изменить связь с ' + c.other_name, confirmLabel: 'Подтвердить', danger: true,
