@@ -80,7 +80,7 @@ def _holds(events, start: datetime, end: datetime) -> float:
 
 
 def measure(tasks, by_task, dependencies, briefs, now: datetime) -> StageSla:
-    within = total = overdue = 0
+    within = total = overdue = closed_unconfirmed = 0
     for task in tasks:
         events = by_task.get(task.task_id, [])
         brief = briefs.get(task.task_id)
@@ -91,6 +91,11 @@ def measure(tasks, by_task, dependencies, briefs, now: datetime) -> StageSla:
             continue
         ready = max([task.created_at, *resolved])
         accepted = next((e.at for e in events if e.at >= ready and _developer(e, brief)), None)
+        if accepted is None and task.status == "done":
+            # Closing a task does not certify when a developer took it.
+            closed_unconfirmed += 1
+            total += 1
+            continue
         end = accepted or now
         if end < ready:
             continue
@@ -102,17 +107,18 @@ def measure(tasks, by_task, dependencies, briefs, now: datetime) -> StageSla:
         elif elapsed <= TARGET_S:
             within += 1
         total += 1
-    return stage(TARGET_S, total, within, overdue)
+    return stage(TARGET_S, total, within, overdue, closed_unconfirmed)
 
 
-def stage(target: int, total: int, within: int, pending: int) -> StageSla:
+def stage(target: int, total: int, within: int, pending: int, closed_unconfirmed: int = 0) -> StageSla:
     return StageSla(target_s=target, total=total, within=within, pending_late=pending,
+                    closed_unconfirmed=closed_unconfirmed,
                     share_pct=round(100 * within / total, 1) if total else None)
 
 
 async def report(db, since: datetime, now: datetime) -> StageSla:
     room = office_room()
-    tasks = (await db.execute(select(Task.task_id, Task.created_at, Task.paths, Task.refs, Task.depends_on)
+    tasks = (await db.execute(select(Task.task_id, Task.status, Task.created_at, Task.paths, Task.refs, Task.depends_on)
              .where(Task.room == room, Task.created_at.between(since, now), Task.status != "cancelled",
                     func.lower(func.coalesce(Task.project, "")) != "sandbox"))).all()
     if not tasks:

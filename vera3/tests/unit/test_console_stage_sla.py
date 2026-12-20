@@ -35,6 +35,8 @@ async def test_development_from_readiness_until_confirmed_acceptance(sqlite_db):
             event("owner", 270, "waiting", decision_owner="owner"),
             event("owner", 150, "resumed", by="owner"), event("owner", 50, "wait_resolved"),
             event("owner", 10, "handoff_accept"),
+            task("pm_done", status="done"), event("pm_done", 285, session="PM_Astra_Acer"),
+            event("pm_done", 20, "done", session="PM_Astra_Acer"),
             task("miss"), event("miss", 299, session="Acer_PM"), event("miss", 239),
             task("new", 59), task("plain", paths=[], title="developer"),
             task("pr", paths=[], refs=[{"kind": "url", "ref": "https://github.com/org/repo/pull/123"}]),
@@ -42,7 +44,8 @@ async def test_development_from_readiness_until_confirmed_acceptance(sqlite_db):
         ])
         await db.flush()
         report = await development_sla.report(db, ago(86400), now)
-        assert report.model_dump() == {"target_s": 60, "total": 4, "within": 2, "pending_late": 1, "share_pct": 50}
+        assert report.model_dump() == {"target_s": 60, "total": 5, "within": 2, "pending_late": 1,
+                                       "closed_unconfirmed": 1, "share_pct": 40}
 
 
 @pytest.mark.asyncio
