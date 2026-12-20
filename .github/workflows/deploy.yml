@@ -4,7 +4,7 @@ name: Deploy vera3 to Hetzner
 # Раньше то же самое делали три файла (deploy.yml, vera3-tests.yml,
 # docs-check.yml): docs-гейт, pytest с покрытием и сборка одиннадцати образов
 # гонялись по два раза на каждый пуш. Теперь каждая работа выполняется один
-# раз; на PR идёт всё, кроме deploy.
+# раз. На PR идут проверки, а build и deploy выполняются вне PR.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
@@ -54,12 +54,13 @@ jobs:
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
-  # Strict static analysis on the diff (no tests here — coverage is in `test`):
+  # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
   #   (a) Secret scan on added lines.
   #   (b) Ruff with extended ruleset (E,F,W,I,B,UP,SIM,C4,RET) — no warnings.
   #   (c) Vulture — flags dead/unused code in files touched by this push.
   #   (d) Docs-name sync — every newly-added public symbol (def foo / class Bar)
   #       must appear in vera3/docs/*; every removed symbol must NOT remain there.
+  #   (e) OOM, debounce уведомлений и другие короткие проверки монитора.
   # Opt-out per commit: `docs-not-needed` (skips d only).
   quality:
     needs: docs
@@ -69,14 +70,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
-      - name: Install
-        run: bash vera3/scripts/ci_install.sh lint
-
       - name: Compute diff base
         id: base
         shell: bash
@@ -85,6 +78,12 @@ jobs:
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$CI_HEAD" >> "$GITHUB_OUTPUT"
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
+          CHANGED="$(git diff --name-only --no-renames "$BASE" "$CI_HEAD" -- \
+            .github/workflows/deploy.yml vera3/scripts/ci_install.sh \
+            vera3/scripts/vera3-monitor.sh 'vera3/tests/unit/test_monitor*.py')"
+          if [ -n "$CHANGED" ]; then
+            echo "monitor=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Secret scan (no credentials in the diff)
         # 2026-07-15 incident: the Telegram bot token was committed twice —
@@ -100,6 +99,19 @@ jobs:
         run: |
           bash vera3/scripts/ci_gate_secrets.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
+      - name: Docs name-sync
+        shell: bash
+        run: |
+          bash vera3/scripts/ci_gate_docs_namesync.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera3/scripts/ci_install.sh
+      - name: Install linters
+        run: bash vera3/scripts/ci_install.sh lint
+
       - name: Ruff (strict, changed files only)
         # E501 line-too-long excluded — no formatter on the project yet.
         # Legacy code is grandfathered: only files touched by this push
@@ -114,10 +126,15 @@ jobs:
         run: |
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
-      - name: Docs name-sync
-        shell: bash
-        run: |
-          bash vera3/scripts/ci_gate_docs_namesync.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
+      - name: Install monitor test runner
+        if: steps.base.outputs.monitor == 'true'
+        run: bash vera3/scripts/ci_install.sh monitor
+
+      - name: Monitor smoke (OOM and alert flapping)
+        if: steps.base.outputs.monitor == 'true'
+        working-directory: vera3
+        # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
+        run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # Один прогон pytest на весь воркфлоу: из его coverage.xml берутся и пороги

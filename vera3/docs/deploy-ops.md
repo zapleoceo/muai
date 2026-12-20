@@ -3,14 +3,14 @@
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
-is the **only** vera3 workflow. Pull requests run the same pipeline minus
-`deploy`. Jobs run in a chain, so a red gate stops the later (more
-expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
+is the **only** vera3 workflow. Pull requests run checks and browser tests.
+Pushes to `master` also build production images and deploy. The `docs` and
+`quality` jobs must pass before the full test and build jobs can start.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
    Opt-out per commit: literal `docs-not-needed`.
-2. **`quality` job** — strict static analysis on the diff (no tests):
+2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private
      keys, `ghp_…`).
    - **Ruff** with extended ruleset `E,F,W,I,B,UP,SIM,C4,RET` — no
@@ -24,7 +24,13 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      `_private`, `test_*`, dunders). Each **added** name must appear
      somewhere in `vera3/docs/`; each **removed** name must NOT remain
      in `vera3/docs/` (orphaned reference = stale doc). Opt-out:
-     `docs-not-needed`.
+     `docs-not-needed`. The secret scan and docs name-sync run before the
+     Python dependency installation.
+   - **Monitor smoke** — if the monitor, its tests, or the workflow changes,
+     run all `test_monitor*.py` with only pytest installed. The monitor tests
+     cover OOM reports, sustained alerts and recovery. The first failing test
+     blocks the long test job. The full suite, coverage, browser tests and
+     production build gates still run after a passing quality job.
 3. **`test` job** — ONE pytest run (live `pgvector/pgvector:pg16` service,
    `RUN_INTEGRATION_TESTS=1`) whose `coverage.xml` feeds:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
@@ -34,14 +40,14 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      as before the workflows were merged). Caught: "added a function
      without a test";
    - informational (`continue-on-error`): whole-tree `ruff`.
-   - `timeout-minutes: 20` — pytest alone takes ~10.5 min; at 12 the tail
+   - `timeout-minutes: 30` — pytest alone takes ~10.5 min; at 12 the tail
      step was cut off and the job failed with green tests (12.12.2026).
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`, in
    parallel with `test` (`continue-on-error`, not in `deploy`'s `needs`).
-4. **`build` job** — all eleven service images build (`push: false`, GHA
-   layer cache). Runs on PRs too.
+4. **`build` job** — service images build outside PRs (`push: false`, GHA
+   layer cache).
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test, build]`. SSH to the server
+   `needs: [docs, quality, test, console-e2e, build]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"` — anything the client sends
    is ignored.
@@ -50,7 +56,7 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
 Shared CI plumbing lives in two scripts so it exists once:
-`vera3/scripts/ci_install.sh lint|test` (the ONLY dependency list — add a new
+`vera3/scripts/ci_install.sh lint|monitor|test` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
 push vs pull request). Concurrency: PR runs are grouped per branch and
 superseded runs are cancelled; push/dispatch runs share one queue and are
