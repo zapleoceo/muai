@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
-import { agentName } from "../ui.js";
+import { agentName, statusText } from "../ui.js";
 import { icon } from "../kit.js";
 
 export const decisions = {
@@ -33,9 +33,13 @@ function taskView(task) {
   if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
     return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
       ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
+  if (task.waiting_until) return describe(statusText(task),
+    task.wait || task.next || (task.wait_elapsed ? "Нужна сверка" : "Ждём до указанного срока"),
+    task.wait_elapsed ? "stop" : "wait");
   if (["unassigned","open"].includes(state))
     return describe(assigned ? "Не принято" : "Ищем исполнителя",
       assigned ? "Ждём подтверждения от "+assigned : "Диспетчер должен назначить исполнителя", "new");
+  if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
   if (state==="needs_owner") return describe("Нужен ваш ответ",task.wait || task.next || "Откройте вопрос в карточке", "wait");
   if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {
     const reason = {lease_expired:"Исполнитель не продлил работу",stale_progress:"Давно нет отчёта",
@@ -56,7 +60,7 @@ function taskFacts(task) {
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(task.next && view.tone!=="done" ? [annotation("Дальше", note(task.next))] : []),
     ...(view.tone==="stop" ? [annotation("Кто поможет", "Диспетчер Офиса")] : []),
-    ...(task.checkpoint && view.tone!=="done" ? [annotation("Контроль", when(task.checkpoint))] : []),
+    ...(task.checkpoint && task.checkpoint !== task.waiting_until && view.tone!=="done" ? [annotation("Контроль", when(task.checkpoint))] : []),
   ];
 }
 
@@ -102,7 +106,7 @@ export function inboxItem(row, source, actions) {
       secondary && secondary !== next && h("span", {class:"inbox-progress", title:secondary}, secondary)),
     h("span", {class:"inbox-clock"},
       time && h("time", {dateTime:time, title:"Дата входящего или карточки " + when(time)}, when(time)),
-      task?.checkpoint && status.tone !== "done"
+      task?.checkpoint && task.checkpoint !== task.waiting_until && status.tone !== "done"
         && h("time", {dateTime:task.checkpoint, class:"inbox-checkpoint"}, "Контроль " + when(task.checkpoint))),
     icon("next", 14));
   const error = h("span", {role:"alert", class:"error"});

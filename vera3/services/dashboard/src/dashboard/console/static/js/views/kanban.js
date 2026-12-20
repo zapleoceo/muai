@@ -5,7 +5,7 @@ import { h } from "../dom.js";
 import { duration, parseUtc } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { actorName, firstSentence, GROUPS, statusPill, statusText } from "../ui.js";
+import { actorName, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -40,7 +40,7 @@ function card(item, open) {
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
-    class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
+    class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
