@@ -23,7 +23,7 @@ class DisplayScope:
         kind = self.areas.get(key, "work" if work else "personal")
         return (not self.project or group == self.project) and (not self.area or kind == self.area)
 
-    def predicate(self, column):
+    def predicate(self, column, *, include_unknown: bool = False):
         key = func.coalesce(func.nullif(func.lower(func.trim(column)), ""), "-")
         filters = [true()]
         if self.project:
@@ -31,6 +31,8 @@ class DisplayScope:
             filters.append(key.in_(sorted(aliases | {self.project})))
         if self.area:
             work = key.in_([name for name, value in self.areas.items() if value == "work"])
+            if self.area == "work" and include_unknown:
+                work = work | key.not_in(list(self.areas))
             filters.append(work if self.area == "work" else ~work)
         return and_(*filters)
 

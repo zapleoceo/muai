@@ -64,6 +64,15 @@ async def test_history_area_precedes_scan_window_and_paging(sqlite_db, monkeypat
     assert [r["id"] for r in mail["items"]] == ["33"]
 
 
+async def test_work_without_project_uses_the_source_and_preserves_no_project_filter(sqlite_db):
+    await add(sqlite_db, event(1, source="slack", project=None), event(2, project=None),
+              event(3, source="slack", project="misc"))
+    work = await feed.inbox("", "history", "", "", area="work", project="-")
+    assert [row["id"] for row in work["items"]] == ["1"]
+    personal = await feed.inbox("", "history", "", "", area="personal", project="-")
+    assert [row["id"] for row in personal["items"]] == ["2"]
+
+
 async def test_inbox_keeps_protected_tasks_hidden_and_updates_totals(sqlite_db):
     sim = _task("visible-sim", "SIM", "open")
     assert area_of(sim, load_rules()) == "personal"

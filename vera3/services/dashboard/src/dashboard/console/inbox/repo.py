@@ -101,9 +101,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         )
 
         # Keep possible mail overrides and work events until classify() can check the actual row.
-        conditions = [scope.predicate(E.project)]
-        if scope.area == "work" and not scope.project:
-            conditions.append(or_(E.project.is_(None), E.project == "other", E.source == "slack"))
+        conditions = [scope.predicate(E.project, include_unknown=True)]
         pattern = veranda_mail_pattern()
         if scope.matches("veranda") and pattern != "a^":
             fields = (E.account, *(E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS))
