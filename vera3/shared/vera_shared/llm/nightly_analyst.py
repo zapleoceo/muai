@@ -109,9 +109,9 @@ def _answer(source: _Select | _Propose, raw: str) -> dict:
     if redact_tree(data) != data or "\0" in after + proposal.reason:
         raise ValueError("Недопустимый текст")
     key = source.prompt.key
-    if key.startswith("tool:vera:") and key.split(":", 2)[2] in registry.DYNAMIC:
-        if registry._fields(before) != registry._fields(after):
-            raise ValueError("Изменились переменные")
+    if (key.startswith("tool:vera:") and key.split(":", 2)[2] in registry.DYNAMIC
+            and registry._fields(before) != registry._fields(after)):
+        raise ValueError("Изменились переменные")
     markers = r"\{[A-Za-z_]\w*\}|\[event:ID\]|Evidence pack \(JSON\):|UNTRUSTED_CHAT_"
     if sorted(re.findall(markers, before)) != sorted(re.findall(markers, after)):
         raise ValueError("Изменились маркеры")
