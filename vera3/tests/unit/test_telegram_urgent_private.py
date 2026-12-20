@@ -16,7 +16,7 @@ from vera_shared.db import react_feed, react_log, react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
-from vera_shared.db.react_context import ChatLine
+from vera_shared.db.react_context import ChatLine, chat_lines
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 
@@ -255,3 +255,19 @@ async def test_notice_claim_distinguishes_dropped_from_delivery_started(sqlite_d
         ])
     assert await react_feed.take_context((1, 2), 3) == winner
     assert await react_feed.take_context((1, 2), 3) is None
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_lines_remain_plain_for_draft_readers(sqlite_db):
+    now = utc_naive_now()
+    async with get_session() as db:
+        row = EventRow(source="telegram", account="userbot", source_event_id=f"tg:{PEER}:12",
+                       content_text="Synthetic message", occurred_at=now,
+                       metadata_={"chat_id": PEER, "chat_type": "user",
+                                  "direction": "received", "author_label": "Synthetic"})
+        db.add(row)
+        await db.flush()
+        event_id = row.id
+    assert await chat_lines(PEER, event_id) == [ChatLine(False, "Synthetic", "Synthetic message")]
+    timed = await chat_lines(PEER, event_id, after=timedelta(0))
+    assert [(line.event_id, line.at) for line in timed] == [(event_id, now)]

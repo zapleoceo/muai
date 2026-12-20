@@ -32,6 +32,7 @@ def _body(content: str) -> str:
 async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10,
                      *, after: timedelta | None = None) -> list[ChatLine]:
     """Oldest first, with an optional short look-ahead for a private message burst."""
+    contextual = after is not None
     async with get_session() as db:
         anchor = await db.get(EventRow, up_to_event_id)
         if anchor is None:
@@ -44,7 +45,7 @@ async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10,
             EventRow.occurred_at >= anchor.occurred_at - WINDOW,
             cast(EventRow.metadata_["chat_id"].as_string(), Text).in_(stored_chat_ids(chat_id)),
         )
-        if after is not None:
+        if contextual:
             query = query.where(EventRow.account == anchor.account, EventRow.triage_status != HIDDEN_STATUS)
         found = (await db.scalars(query.where(EventRow.id <= up_to_event_id)
             .order_by(EventRow.occurred_at.desc(), EventRow.id.desc()).limit(limit * 3))).all()
@@ -58,7 +59,8 @@ async def chat_lines(chat_id: int, up_to_event_id: int, limit: int = 10,
     past = [r for r in found if marked_chat_id(r.metadata_ or {}) == chat_id][:limit - len(future)]
     return [ChatLine((r.metadata_ or {}).get("direction") == "sent",
                      str((r.metadata_ or {}).get("author_label") or ""),
-                     _body(r.content_text or ""), r.id, r.occurred_at)
+                     _body(r.content_text or ""),
+                     r.id if contextual else None, r.occurred_at if contextual else None)
             for r in (*reversed(past), *future)]
 
 
