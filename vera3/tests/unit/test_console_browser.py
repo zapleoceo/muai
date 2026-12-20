@@ -679,7 +679,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
             assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), section
         await shot(page, f"{width}-{app}")
     await go(page, "broker", "pool")
-    await page.get_by_text("23 из 24 ключей работают").wait_for()
+    await page.get_by_text("23 из 24 работают", exact=True).wait_for()
     await go(page, "team", "people")
     await window(page, "team").locator("[data-profile=atlas]").click()
     await window(page, "team").locator(".inspector").get_by_text("Права и связи", exact=True).wait_for()
@@ -1391,40 +1391,48 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     await shot(page, f"{width}-broker-usage")
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await content.get_by_text("Сценарии").click()
-    await content.get_by_text("daily-report").wait_for()
+    await content.get_by_text("daily-report").click()
+    async with page.expect_request(lambda req: "/broker/requests?" in req.url
+                                   and "workflow=daily-report" in req.url and "tz=UTC" in req.url):
+        await panel.get_by_role("button", name="Запросы по этой строке").click()
+    assert await content.get_by_label("Сценарий", exact=True).input_value() == "daily-report"
+    assert await content.get_by_label("По дату", exact=True).input_value() == "2026-12-07"
+    await go(page, "broker", "usage")
+    rendered = content.locator(".rendered")
     async with page.expect_request("**/studio/usage?start=*&end=*"):
-        await content.get_by_text("7 дней", exact=True).click()
-    await content.get_by_text("Даты", exact=True).click()
+        await rendered.get_by_role("button", name="7 дней", exact=True).click()
+    await rendered.get_by_text("Даты", exact=True).click()
     await panel.locator("input").first.fill("2026-12-03")
     async with page.expect_request("**/usage?start=2026-12-03&end=2026-12-08"):
         await panel.get_by_text("Применить").click()
     async with page.expect_download() as download:
-        await content.get_by_text("Дни в CSV").click()
+        await rendered.get_by_text("Дни в CSV").click()
     path = await (await download.value).path()
     assert len(path.read_text().splitlines()) == 8 and "provider_attempts" in path.read_text()
     assert "daily-report" not in path.read_text()
-    await content.get_by_text("Операции", exact=True).click()
-    await content.get_by_text("chat:fast", exact=True).click()
+    await rendered.get_by_text("Операции", exact=True).click()
+    await rendered.get_by_text("chat:fast", exact=True).click()
     await panel.get_by_text("Попытки у провайдеров", exact=True).wait_for()
     await panel.get_by_text("Модели для chat:fast").click()
-    await content.get_by_text("Atlas", exact=True).wait_for()
-    assert await content.get_by_label("Возможность").input_value() == "chat:fast"
-    assert await content.locator(".record").count() == 1
-    await content.get_by_text("Сбросить").click()
-    await content.get_by_text("Orion", exact=True).wait_for()
+    await rendered.get_by_text("Atlas", exact=True).wait_for()
+    assert await rendered.get_by_label("Возможность").input_value() == "chat:fast"
+    assert await rendered.locator(".record").count() == 1
+    await rendered.get_by_text("Сбросить").click()
+    await rendered.get_by_text("Orion", exact=True).wait_for()
     await shot(page, f"{width}-broker-models")
-    await app.locator("[data-tab=pool][aria-pressed=false]").wait_for()
-    await app.locator("[data-tab=models][aria-pressed=true]").wait_for()
-    await content.get_by_label("Провайдер", exact=True).select_option("cloud")
-    assert await content.locator(".record").count() == 1
-    await content.get_by_text("Сбросить").click()
-    await content.get_by_label("Возможность").select_option("vision")
-    assert await content.locator(".record").count() == 1
-    await content.get_by_text("Orion", exact=True).click()
+    await app.locator("[data-tab=pool][aria-pressed=false]").wait_for(state="attached")
+    await app.locator("[data-tab=models][aria-pressed=true]").wait_for(state="attached")
+    await rendered.get_by_label("Провайдер", exact=True).select_option("cloud")
+    assert await rendered.locator(".record").count() == 1
+    await rendered.get_by_text("Сбросить").click()
+    await rendered.get_by_label("Возможность").select_option("vision")
+    assert await rendered.locator(".record").count() == 1
+    await rendered.get_by_text("Orion", exact=True).click()
     await panel.get_by_text("Копировать ID").wait_for()
     await panel.get_by_label("Закрыть карточку").click()
     await app.locator("[data-section=pool]").click()
     await content.get_by_text("23 из 24 работают", exact=True).wait_for()
+    await content.locator("[data-pool-provider=gemini]").click()
     await content.get_by_role("button", name="Gemini fixture", exact=False).wait_for()
     await shot(page, f"{width}-broker-pool")
     assert not await content.locator("iframe, a[href*='/dashboard']").count()
@@ -1815,7 +1823,7 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     daily = admin.locator("[name=daily_cost_cap_usd]")
     await daily.fill("3.25")
     await app.locator("[data-section=pool]").click()
-    await app.get_by_text("23 из 24 ключей работают").wait_for()
+    await app.get_by_text("23 из 24 работают", exact=True).wait_for()
     await app.locator("[data-section=broker-admin]").click()
     await daily.wait_for()
     assert await daily.input_value() == "3.25"

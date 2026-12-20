@@ -70,12 +70,14 @@ function detailsView(data) {
     ...(data.attempts.length ? data.attempts.map(attempt => box("breq-attempt",
       h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),
       sub([states(attempt.status), stamp(attempt.created_at), attempt.error_kind, attempt.http_status].filter(Boolean).join(" · ")),
+      attempt.key_label && sub("Ключ · " + attempt.key_label),
       sub(cost(attempt.cost_usd) + " · " + duration(attempt.latency_ms)))) : [empty("Попыток ещё нет.")]),
   ];
 }
 
-export function brokerRequests(root) {
+export function brokerRequests(root, ctx = {}) {
   let sort = "time", dir = "desc", page = 0, selected, selectedButton, selectedData = "";
+  let filterZone = zone;
   let query = new URLSearchParams({ range: "all" });
   let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0;
   let items = [];
@@ -83,6 +85,7 @@ export function brokerRequests(root) {
   const paging = box("breq-paging");
   const notice = h("p", { class: "breq-notice", role: "status", hidden: true });
   const queue = box("row wrap breq-status");
+  const utc = h("small", { hidden: true }, "Даты по UTC");
   const out = h("a", { class: "bo-export", download: "aibroker-requests.csv" }, "CSV");
   const details = box("breq-details");
   const title = h("h2", { id: "broker-request-title", tabIndex: -1 });
@@ -92,7 +95,7 @@ export function brokerRequests(root) {
   const form = h("form", { class: "breq-form", onsubmit: event => { event.preventDefault(); apply(); } },
     ...filterFields(), box("row wrap breq-actions",
       h("button", { class: "primary", type: "submit" }, "Применить"),
-      button("Сбросить", () => { form.reset(); sort = "time"; dir = "desc"; apply(); }, "plain")));
+      button("Сбросить", () => reset(), "plain"), utc));
   const headers = columns.map(([key, name]) => h("th", { scope: "col" },
     button(name, () => changeSort(key), "breq-sort"), h("span", { "aria-hidden": true })));
   const emptyRow = h("tr", { hidden: true }, h("td", { colSpan: columns.length }, "Нет запросов по этим фильтрам."));
@@ -110,7 +113,7 @@ export function brokerRequests(root) {
     const result = new URLSearchParams(query);
     result.set("sort", sort);
     result.set("dir", dir);
-    if (zone) result.set("tz", zone);
+    if (filterZone) result.set("tz", filterZone);
     out.href = "api/" + path + ".csv?" + result;
     if (page) result.set("page", page);
     return result;
@@ -122,6 +125,31 @@ export function brokerRequests(root) {
       if (value.trim()) query.set(key, value.trim());
     }
     turn(0);
+  }
+
+  function reset() {
+    form.reset();
+    filterZone = zone;
+    utc.hidden = true;
+    sort = "time";
+    dir = "desc";
+    apply();
+  }
+
+  function aim(parameters) {
+    if (!parameters?.requestFilters) return;
+    form.reset();
+    for (const [key, value] of Object.entries(parameters.requestFilters)) {
+      const control = form.elements.namedItem(key);
+      if (control && value) control.value = value;
+    }
+    filterZone = "UTC";
+    utc.hidden = false;
+    form.querySelector("details").open = true;
+    sort = "time";
+    dir = "desc";
+    closeDetails(false);
+    apply();
   }
 
   function changeSort(key) {
@@ -214,6 +242,8 @@ export function brokerRequests(root) {
         if (!control) {
           control = button("", () => {
             form.reset();
+            filterZone = zone;
+            utc.hidden = true;
             form.elements.namedItem("status").value = status;
             sort = "time";
             dir = "desc";
@@ -268,6 +298,7 @@ export function brokerRequests(root) {
     if (!root.isConnected) clearInterval(timer);
     else if (!document.hidden && root.getClientRects().length) void refresh();
   }, interval);
-  turn(0);
-  return { refresh: ({ keepInput } = {}) => refresh(!keepInput) };
+  if (ctx.params?.requestFilters) aim(ctx.params);
+  else turn(0);
+  return { aim, refresh: ({ keepInput } = {}) => refresh(!keepInput) };
 }
