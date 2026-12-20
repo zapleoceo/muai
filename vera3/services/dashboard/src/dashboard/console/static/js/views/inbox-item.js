@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
-import { agentName, statusText } from "../ui.js";
+import { agentName, checkpointText, statusText } from "../ui.js";
 import { icon } from "../kit.js";
 
 export const decisions = {
@@ -25,11 +25,13 @@ function decision(row) {
 function taskView(task) {
   const assigned = person(task.responsible);
   const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
-  const owner = held || assigned;
+  const owner = assigned || held;
   const state = task.state;
   const describe = (label, next, tone) => ({label, next, owner, held, tone});
   if (["done","cancelled"].includes(state))
     return describe(state === "done" ? "Готово" : "Отменено", task.progress, "done");
+  if (task.owner_signal) return describe(statusText(task), task.owner_signal === "question"
+    ? "Откройте вопрос в карточке" : task.next || "Отложено владельцем", "wait");
   if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
     return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
       ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
@@ -40,7 +42,7 @@ function taskView(task) {
     return describe(assigned ? "Не принято" : "Ищем исполнителя",
       assigned ? "Ждём подтверждения от "+assigned : "Диспетчер должен назначить исполнителя", "new");
   if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
-  if (state==="needs_owner") return describe("Нужен ваш ответ",task.wait || task.next || "Откройте вопрос в карточке", "wait");
+  if (state==="needs_owner") return describe(statusText(task), task.next, "wait");
   if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {
     const reason = {lease_expired:"Исполнитель не продлил работу",stale_progress:"Давно нет отчёта",
       recovery_hold:"Нужно возобновить работу",blocked:"Заблокировано"}[state];
@@ -60,6 +62,7 @@ function taskFacts(task) {
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(task.next && view.tone!=="done" ? [annotation("Дальше", note(task.next))] : []),
     ...(view.tone==="stop" ? [annotation("Кто поможет", "Диспетчер Офиса")] : []),
+    ...(checkpointText(task) && !task.checkpoint ? [annotation("Контроль", "Не назначен")] : []),
     ...(task.checkpoint && task.checkpoint !== task.waiting_until && view.tone!=="done" ? [annotation("Контроль", when(task.checkpoint))] : []),
   ];
 }
@@ -106,6 +109,7 @@ export function inboxItem(row, source, actions) {
       secondary && secondary !== next && h("span", {class:"inbox-progress", title:secondary}, secondary)),
     h("span", {class:"inbox-clock"},
       time && h("time", {dateTime:time, title:"Дата входящего или карточки " + when(time)}, when(time)),
+      task && checkpointText(task) && !task.checkpoint && h("span", {class:"inbox-checkpoint"}, checkpointText(task)),
       task?.checkpoint && task.checkpoint !== task.waiting_until && status.tone !== "done"
         && h("time", {dateTime:task.checkpoint, class:"inbox-checkpoint"}, "Контроль " + when(task.checkpoint))),
     icon("next", 14));

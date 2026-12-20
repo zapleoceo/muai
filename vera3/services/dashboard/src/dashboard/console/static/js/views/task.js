@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
-import { actorName, agentName, firstSentence, plain, statusPill } from "../ui.js";
+import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 const ACTIONS = {
@@ -73,7 +73,8 @@ function facts(card) {
     ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Причина ожидания", item.waiting_until && card.waiting_reason],
-    ["Отвечает", card.responsible],
+    ["Отвечает", card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен"))],
+    ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
     ["Оценка работы агента", effort(card.estimate_hours)],
   ];
   return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));

@@ -298,3 +298,27 @@ async def test_entry_points_fail_loudly_when_flag_is_on(sqlite_db, monkeypatch):
             await claim()
     finally:
         se.single_executor_mode.cache_clear()
+
+async def test_owner_snooze_survives_watchdog_and_question_wins(sqlite_db):
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import load_detail
+    from vera_shared.room.owner_task_actions import snooze_by_owner
+    from vera_shared.room.task_events import record_event
+
+    tok = (await claim())["fencing_token"]
+    await snooze_by_owner(room=R, task_id=T, reason="позже", span=timedelta(hours=2))
+    async with get_session() as db:
+        await record_event(db, room=R, task_id=T, kind="watchdog_action", data={"action": "notice"})
+    now = utc_naive_now()
+    item, *_ = await load_detail(R, T, now)
+    assert item.attention.owner_paused
+    assert queue_item(item, now).owner_signal == "deferred"
+    expired, *_ = await load_detail(R, T, now + timedelta(hours=3))
+    assert not expired.attention.owner_paused
+    assert queue_item(expired, now).owner_signal is None
+    await ask(tok)
+    item, *_ = await load_detail(R, T, now)
+    assert item.attention.owner_paused
+    assert queue_item(item, now).owner_signal == "question"
+    await expire()
+    assert await gate() == "paused"

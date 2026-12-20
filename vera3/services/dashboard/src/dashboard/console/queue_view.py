@@ -70,6 +70,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     # У задачи без аренды тоже может быть действующий срок ожидания.
     until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
         UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
+    asks = item.attention.state == NEEDS_OWNER and item.voice_delivery is None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
@@ -77,7 +78,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         state_label=item.attention.label_ru, state_since=item.attention.since,
         waiting_until=until, wait_elapsed=until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
-        asks_owner=item.attention.state == NEEDS_OWNER and item.voice_delivery is None, age_s=_age(row.created_at, now),
+        asks_owner=asks, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,
+        snoozed_until=item.attention.snoozed_until, next_checkpoint_at=row.next_checkpoint_at,
+        age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
         holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),

@@ -5,7 +5,7 @@ import { h } from "../dom.js";
 import { duration, parseUtc } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { actorName, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -28,7 +28,7 @@ function janitorLine(item) {
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
-  item.holder, item.responsible, item.age_s == null ? null : duration(item.age_s), item.janitor]);
+  item.holder, item.responsible, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor]);
 
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -37,6 +37,8 @@ function card(item, open) {
     statusPill(item),
     item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
     item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
+    checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
+    checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {

@@ -12,7 +12,6 @@ from vera_shared.room.attention import (
     CANCELLED,
     DONE,
     NEEDS_OWNER,
-    RECOVERY_HOLD,
     WAITING,
     Attention,
     attention,
@@ -33,10 +32,10 @@ from dashboard.tasks_gantt import GanttRow
 from dashboard.tasks_questions_view import Questions
 
 TABS = ("work", "me", "done")
-#: «Нужен я» — только то, что двигает сам владелец: открытый вопрос к нему и решение
-#: о старте после recover. Истёкшая аренда и застой — забота исполнителя и сторожа,
+#: «Нужен я» — только то, что двигает сам владелец: открытый вопрос к нему.
+#: Восстановление без вопроса, истёкшая аренда и застой — забота исполнителя и сторожа,
 #: они остаются в «В работе» со своей подписью.
-ME_STATES = (NEEDS_OWNER, RECOVERY_HOLD)
+ME_STATES = (NEEDS_OWNER,)
 DELIVERY_CHECK_WINDOW = timedelta(hours=24)
 _FAR_PAST = datetime(1970, 1, 1)
 # Личный блок /tasks; всё остальное — «Рабочие проекты». Сравнение без учёта регистра.
