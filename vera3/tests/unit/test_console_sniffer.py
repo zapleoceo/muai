@@ -6,9 +6,9 @@ import json
 import httpx
 import pytest
 from console_kit import client, console_app
-from vera_shared.hub.names import allowed, normalize_allow
-
 from dashboard.console import sniffer
+from fastapi import HTTPException
+from vera_shared.hub.names import allowed, normalize_allow
 
 BASE = "/console/api/sniffer"
 SAME = {"sec-fetch-site": "same-origin"}
@@ -76,3 +76,27 @@ async def test_sniffer_only_sends_private_arguments_and_checks_upstream_result(s
         {"name": "sniffer__owner__session_verify", "arguments": {"flow_id": "a" * 22, "code": "01234", "password": ""}},
         {"name": "sniffer__owner__request_detail", "arguments": {"request_id": 41}},
     ]
+
+
+async def test_sniffer_chain_reports_only_observed_queue_model(sqlite_db, monkeypatch):
+    async def queue_detail(name):
+        assert name == "agent.sniffer"
+        return {"name": name, "active_version": 2, "versions": [{"model": "configured-alias"}]}
+
+    async def queue_stats(name, *, hours):
+        assert (name, hours) == ("agent.sniffer", 24)
+        return {"name": name, "jobs": 4, "last_served_model": "confirmed-provider-model"}
+
+    monkeypatch.setattr(sniffer.broker_queues, "queue_detail", queue_detail)
+    monkeypatch.setattr(sniffer.broker_queues, "queue_stats", queue_stats)
+    async with client(console_app()) as owner:
+        result = await owner.get(BASE + "/chain")
+        assert result.json() == {"name": "agent.sniffer", "status": "configured", "active": True,
+                                 "jobs_24h": 4, "last_served_model": "confirmed-provider-model"}
+
+        async def missing_stats(name, *, hours):
+            raise HTTPException(503)
+
+        monkeypatch.setattr(sniffer.broker_queues, "queue_stats", missing_stats)
+        result = await owner.get(BASE + "/chain")
+        assert result.json() == {"name": "agent.sniffer", "status": "configured", "active": True}

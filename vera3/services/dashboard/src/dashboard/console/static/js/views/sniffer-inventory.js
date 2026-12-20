@@ -3,7 +3,7 @@ import { button } from "../kit.js";
 import { at, count, disclosure, heading, link, list, note, table, tiles, yes } from "./sniffer-kit.js";
 
 const CANDIDATE = { queued: "В очереди", joined: "Вступили", rejected: "Отказ", failed: "Ошибка" };
-const JOIN = { joined: "Вступили", flood_wait: "Пауза Telegram", failed: "Ошибка" };
+const JOIN = { claimed: "Слот занят", joined: "Вступили", flood: "Пауза Telegram", flood_wait: "Пауза Telegram", failed: "Ошибка" };
 const DELIVERY = { sent: "Доставлен", failed: "Ошибка", pending: "В очереди", queued: "В очереди" };
 const candidateStatus = row => CANDIDATE[row.status] ?? row.status;
 const reasonTable = (title, records, filters) => table(title, ["Кандидат", "Причина", "Когда"], records,

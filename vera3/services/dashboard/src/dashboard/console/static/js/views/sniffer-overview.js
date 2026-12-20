@@ -13,8 +13,14 @@ export function chainCard(chain, open) {
     unavailable: "Связь с Брокером недоступна",
     configured: chain.active === false ? "Цепочка выключена" : chain.active === true ? "Цепочка активна" : "Цепочка настроена",
   }[chain.status];
-  return box("sn-chain", h("strong", {}, state ?? "Проверяем цепочку Брокера…"),
-    chain.status === "configured" ? button("Открыть в Брокере", () => open("queues", { name: chain.name }), "plain") : null);
+  const configured = chain.status === "configured";
+  return box("sn-chain",
+    box("sn-chain-state", h("strong", {}, state ?? "Проверяем цепочку Брокера…"),
+      chain.name ? note(chain.name) : null,
+      chain.jobs_24h == null ? null : note("Заданий за 24 ч · " + count(chain.jobs_24h)),
+      configured ? note(chain.last_served_model ? "Подтверждённая модель · " + chain.last_served_model :
+        "Брокер пока не подтвердил модель") : null),
+    configured ? button("Открыть в Брокере", () => open("queues", { name: chain.name }), "plain") : null);
 }
 
 export function overview(data, filters) {

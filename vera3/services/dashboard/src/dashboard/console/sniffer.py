@@ -111,7 +111,19 @@ async def chain() -> dict[str, Any]:
     if not isinstance(row, dict) or row.get("name") != _QUEUE:
         return {"name": _QUEUE, "status": "unavailable"}
     active = row.get("active_version") is not None if "active_version" in row else None
-    return {"name": _QUEUE, "status": "configured", "active": active}
+    result: dict[str, Any] = {"name": _QUEUE, "status": "configured", "active": active}
+    try:
+        stats = await broker_queues.queue_stats(_QUEUE, hours=24)
+    except HTTPException:
+        return result
+    if isinstance(stats, dict) and stats.get("name") == _QUEUE:
+        jobs = stats.get("jobs")
+        if type(jobs) is int and jobs >= 0:
+            result["jobs_24h"] = jobs
+        model = stats.get("last_served_model")
+        if isinstance(model, str) and model.strip():
+            result["last_served_model"] = model.strip()
+    return result
 
 
 @router.post("/reject-retry", dependencies=[Depends(require_same_origin)])

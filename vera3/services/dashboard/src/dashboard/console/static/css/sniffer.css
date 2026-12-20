@@ -7,6 +7,7 @@
 .sniffer .sn-section{padding:11px 0;border-top:1px solid var(--line)}
 .sniffer .sn-section>summary{font-weight:600;cursor:pointer}
 .sniffer .sn-strip,.sniffer .sn-chain{justify-content:space-between;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.sniffer .sn-chain-state{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 .sniffer .sn-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,124px),1fr));gap:7px}
 .sniffer .sn-tile{display:grid;align-content:start;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
 .sniffer .sn-tile span,.sniffer .sn-note{color:var(--muted);font-size:.88em}

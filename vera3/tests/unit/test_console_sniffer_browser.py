@@ -6,7 +6,6 @@ import re
 import pytest
 import test_console_browser as browser
 from console_kit import console_token
-
 from dashboard.console import session
 
 served = browser.served
@@ -31,7 +30,8 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
             writes.append((path, route.request.post_data_json))
         responses = {
             "overview": {"stats": {"users": 1}, "requests": [ROW], "users": [USER], "session": {"is_active": True}},
-            "chain": {"status": "configured", "name": "agent.sniffer", "active": False},
+            "chain": {"status": "configured", "name": "agent.sniffer", "active": True,
+                      "jobs_24h": 4, "last_served_model": "confirmed-provider-model"},
             "requests/41": {"item": {"row": ROW, "user": USER, "calls": [], "dialog": []}},
             "users/3": {"item": {"user": USER, "dialog": []}},
             "inventory": {"temporary_rejects": [{"key": "bike_chat", "reason": "temporary"}],
@@ -51,6 +51,7 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     await page.goto(f"{served}/console/#sniffer:request:41")
     panel = page.locator("[data-view=sniffer]")
     await panel.get_by_role("heading", name="Запрос №41").wait_for()
+    await panel.get_by_text("Подтверждённая модель · confirmed-provider-model").wait_for()
     assert page.url.endswith("#sniffer:request:41")
     assert await panel.get_by_text("Синий велосипед <img src=x>").is_visible()
     assert await panel.locator("img[src=x]").count() == 0
