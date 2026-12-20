@@ -1,17 +1,15 @@
 name: Deploy vera3 to Hetzner
 
-# Единственный воркфлоу vera3: docs → quality → test → build → deploy.
-# Раньше то же самое делали три файла (deploy.yml, vera3-tests.yml,
-# docs-check.yml): docs-гейт, pytest с покрытием и сборка одиннадцати образов
-# гонялись по два раза на каждый пуш. Теперь каждая работа выполняется один
-# раз; на PR идёт всё, кроме deploy.
+# Единый воркфлоу Vera 3: документы, качество, тесты и выпуск.
+# PR проверяет сборку затронутых образов. Production образы собирает VPS
+# после успешных CI-гейтов и до проверки реально работающих сервисов.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
 #
 # Скорость (20.12.2026): прогон шёл 21–30 мин, из них 15–23 мин — pytest
-# одним процессом (7,5 тыс. тестов). Теперь гейты стартуют одновременно,
-# pytest делится на шесть job'ов test-shard (файл целиком в одном шарде,
+# одним процессом (7,5 тыс. тестов). Сначала проходят docs и quality,
+# затем pytest делится на шесть job'ов test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
 # держит прежние пороги. Деплой по-прежнему ждёт ВСЕ зелёные гейты.
 
@@ -20,10 +18,12 @@ on:
     branches: [master]
     paths:
       - 'vera3/**'
+      - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   pull_request:
     paths:
       - 'vera3/**'
+      - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
@@ -60,12 +60,13 @@ jobs:
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
-  # Strict static analysis on the diff (no tests here — coverage is in `test`):
+  # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
   #   (a) Secret scan on added lines.
   #   (b) Ruff with extended ruleset (E,F,W,I,B,UP,SIM,C4,RET) — no warnings.
   #   (c) Vulture — flags dead/unused code in files touched by this push.
   #   (d) Docs-name sync — every newly-added public symbol (def foo / class Bar)
   #       must appear in vera3/docs/*; every removed symbol must NOT remain there.
+  #   (e) OOM, debounce уведомлений и другие короткие проверки монитора.
   # Opt-out per commit: `docs-not-needed` (skips d only).
   quality:
     runs-on: ubuntu-latest
@@ -74,14 +75,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: vera3/scripts/ci_install.sh
-      - name: Install
-        run: bash vera3/scripts/ci_install.sh lint
-
       - name: Compute diff base
         id: base
         shell: bash
@@ -90,6 +83,12 @@ jobs:
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$CI_HEAD" >> "$GITHUB_OUTPUT"
           echo "Diff base: $BASE → $CI_HEAD (event: $CI_EVENT)"
+          CHANGED="$(git diff --name-only --no-renames "$BASE" "$CI_HEAD" -- \
+            .github/workflows/deploy.yml vera3/scripts/ci_install.sh \
+            vera3/scripts/vera3-monitor.sh 'vera3/tests/unit/test_monitor*.py')"
+          if [ -n "$CHANGED" ]; then
+            echo "monitor=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Secret scan (no credentials in the diff)
         # 2026-07-15 incident: the Telegram bot token was committed twice —
@@ -105,6 +104,19 @@ jobs:
         run: |
           bash vera3/scripts/ci_gate_secrets.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
+      - name: Docs name-sync
+        shell: bash
+        run: |
+          bash vera3/scripts/ci_gate_docs_namesync.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera3/scripts/ci_install.sh
+      - name: Install linters
+        run: bash vera3/scripts/ci_install.sh lint
+
       - name: Ruff (strict, changed files only)
         # E501 line-too-long excluded — no formatter on the project yet.
         # Legacy code is grandfathered: only files touched by this push
@@ -119,10 +131,15 @@ jobs:
         run: |
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
-      - name: Docs name-sync
-        shell: bash
-        run: |
-          bash vera3/scripts/ci_gate_docs_namesync.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
+      - name: Install monitor test runner
+        if: steps.base.outputs.monitor == 'true'
+        run: bash vera3/scripts/ci_install.sh monitor
+
+      - name: Monitor smoke (OOM and alert flapping)
+        if: steps.base.outputs.monitor == 'true'
+        working-directory: vera3
+        # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
+        run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
   # pytest в шесть параллельных job'ов: шард берёт свою часть файлов
@@ -130,6 +147,7 @@ jobs:
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
+    needs: [docs, quality]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -277,6 +295,7 @@ jobs:
   # Отдельно от `test`: здесь нужен Chromium. Три шарда по файлам, как у
   # test-shard: одним job'ом браузерные тесты шли 6–9 мин.
   console-e2e:
+    needs: [docs, quality]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -300,38 +319,33 @@ jobs:
         # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
         run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
 
-  # ─── 4. Build gate ───────────────────────────────────────────────────────
-  # Каждый образ должен собираться ДО того, как деплой начнёт их пересобирать
-  # на боевом хосте. Пуша нет — только сборка. Образы всё равно собираются на
-  # хосте: цель гейта — отделить «код не собирается» от «код не работает».
+  # ─── 4. Early Docker validation on PRs ──────────────────────────────────
+  image-plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      services: ${{ steps.changed.outputs.services }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: changed
+        shell: bash
+        run: |
+          services=$(python3 vera3/scripts/ci_docker_services.py "$CI_PR_BASE" "$CI_HEAD")
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Early Docker builds: $services"
+
   build:
-    # Образы собираются только на master (перед deploy): на PR это две трети занятых раннеров.
-    if: github.event_name != 'pull_request'
-    # После шардов pytest, а не после сводки покрытия: сборка идёт одновременно
-    # с job test и не удлиняет прогон, но пятнадцать раннеров не тратятся на
-    # код с красными тестами.
-    needs: test-shard
+    needs: [image-plan, test-shard]
+    if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
-      fail-fast: false          # хотим видеть ВСЕ сломанные образы за один прогон
+      fail-fast: false
       matrix:
-        service:
-          - bot-telegram
-          - brain-search
-          - brain-triage
-          - dashboard
-          - dispatcher
-          - gateway
-          - mcp
-          - mcp-hub
-          - ingestor-gmail
-          - ingestor-instagram
-          - ingestor-slack
-          - ingestor-telegram
-          - ingestor-trello
-          - ingestor-whatsapp
-          - media-worker
+        service: ${{ fromJSON(needs.image-plan.outputs.services) }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -356,7 +370,7 @@ jobs:
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    needs: [docs, quality, test-shard, test, console-e2e, build]
+    needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
@@ -383,9 +397,8 @@ jobs:
 
       - name: Trigger restricted deploy
         # The SSH key is wired to `command="/usr/local/bin/vera3-deploy"` on
-        # the server — connecting at all runs git-pull + rsync vera3/ + compose
-        # up. Any other command the client passes is ignored. Worst-case key
-        # leak = attacker can re-run our own deploy, nothing else.
+        # the server. Pass the SHA checked by this run and require the exact
+        # acknowledgement after the existing service checks.
         #
         # Код 15 — «другой деплой уже идёт» (замок на сервере). Это не поломка:
         # ручной прогон или второй раннер держит замок. Ждём и пробуем ещё раз,
@@ -394,10 +407,17 @@ jobs:
         # падаем громко. Код 17 (замок сломан) повтору не подлежит: это уже
         # инфраструктура, и глотать его вместе с 15 нельзя.
         run: |
+          set -o pipefail
+          deploy_log=$(mktemp)
+          trap 'rm -f "$deploy_log"' EXIT
           deploy() {
             ssh -p "$PORT" -o ServerAliveInterval=30 \
                 -o BatchMode=yes -o ConnectTimeout=15 \
-                root@"$HOST"
+                root@"$HOST" "$GITHUB_SHA" | tee "$deploy_log" || return $?
+            if ! grep -Fxq "deployed-sha: $GITHUB_SHA" "$deploy_log"; then
+              echo "::error::Vera did not confirm the tested SHA $GITHUB_SHA"
+              return 18
+            fi
           }
           deploy && exit 0
           rc=$?
@@ -436,7 +456,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, test-shard, test, console-e2e, build, deploy]
+    needs: [docs, quality, test-shard, test, console-e2e, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и

@@ -1,8 +1,7 @@
 """Цикл модели Финансиста: модель выбирает инструмент по описанию, служба его выполняет.
 
 Только при FINANCIER=on. Модели доступны чтение и предложения, записи денежных фактов нет.
-Модель — через Брокер (`chat_async_via_broker`) с queue=None; когда появится единая очередь Офиса
-(решение владельца #13630), она подставится сюда. Ответ модели — JSON:
+Модель — через штатную очередь `agent.office` Брокера (решение владельца #13630). Ответ модели — JSON:
 `{"tool": имя, "args": {…}}` или `{"done": {"summary": …, "sources": […]}}`.
 """
 from __future__ import annotations
@@ -60,7 +59,7 @@ def broker_ask(capability: str, workflow: str) -> Ask:
     async def ask(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         return await chat_async_via_broker(
             messages=messages, capability=capability, response_format={"type": "json_object"},
-            max_tokens=800, temperature=0, workflow=workflow, queue=None)
+            max_tokens=800, temperature=0, workflow=workflow, queue="agent.office", require_queue=True)
     return ask
 
 

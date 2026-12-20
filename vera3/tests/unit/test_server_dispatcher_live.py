@@ -27,6 +27,11 @@ from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER
 from vera_shared.office.task_intake import route_for
 
 
+@pytest.fixture
+def owner_control(monkeypatch):
+    monkeypatch.setattr(live_dispatcher, "read_control", AsyncMock(return_value={}))
+
+
 @pytest.mark.parametrize("mode,status,age,active", [
     ("off", "ok", 0, False), ("shadow", "ok", 0, False), ("live", "error", 0, False),
     ("live", "ok", -1, False), ("live", "ok", 60, True), ("live", "ok", 61, False),
@@ -74,7 +79,9 @@ async def test_live_pulse_keeps_the_specialist_and_expiry_restores_primary(sqlit
 
 
 @pytest.mark.asyncio
-async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch, tmp_path):
+async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
+    owner_control, monkeypatch, tmp_path,
+):
     stop = asyncio.Event()
     ticket = {"id": "501", "fence": "test"}
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
@@ -100,7 +107,8 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch
     monkeypatch.setattr(live.studio, "put", writes)
     monkeypatch.setattr(live.rapid, "process_event", process)
     pulse_file = tmp_path / "pulse"
-    await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
+    async with asyncio.timeout(5):
+        await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
     reserve.assert_awaited_with(jobs.INPUT)
     assert queue.calls[0][2] == "d1-live-7"
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
@@ -112,7 +120,9 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(monkeypatch, tmp_path):
+async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(
+    owner_control, monkeypatch, tmp_path,
+):
     stop = asyncio.Event()
     retry = AsyncMock()
     ticket = {"id": "501", "fence": "test"}
@@ -132,7 +142,8 @@ async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(monkeypat
     monkeypatch.setattr(live.studio, "put", writes)
     monkeypatch.setattr(live.rapid, "process_event", broken)
     pulse_file = tmp_path / "pulse"
-    await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, pulse_file)
+    async with asyncio.timeout(5):
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, pulse_file)
     assert retry.await_args.args[:2] == (jobs.INPUT, ticket)
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2]["error"] == "OSError")
     assert payload["status"] == "error" and payload["error"] == "OSError"
@@ -140,7 +151,7 @@ async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_route_preflight_refusal_never_reserves_a_live_job(monkeypatch, tmp_path):
+async def test_route_preflight_refusal_never_reserves_a_live_job(owner_control, monkeypatch, tmp_path):
     stop = asyncio.Event()
     reserve = AsyncMock()
     queue = FakeQueue(ok_result())
@@ -155,7 +166,8 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(monkeypatch, tm
         stop.set()
 
     monkeypatch.setattr(live.studio, "put", put)
-    await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse")
+    async with asyncio.timeout(5):
+        await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse")
     reserve.assert_not_awaited()
     assert not queue.calls
 
@@ -268,7 +280,9 @@ async def test_a_lost_lease_interrupts_an_inflight_decision(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_pulse(monkeypatch, tmp_path):
+async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_pulse(
+    owner_control, monkeypatch, tmp_path,
+):
     stop, second_done = asyncio.Event(), asyncio.Event()
     pending = [{"id": "501", "fence": "first"}, {"id": "502", "fence": "second"}]
     order = []

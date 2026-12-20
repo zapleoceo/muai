@@ -99,12 +99,14 @@ async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
     monkeypatch.setattr(deps_io, "get_session", session)
     try:
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
+        assert await deps_io.inbox_count() == 2
         await _apply(conn, schema)
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [1, 3]
         await conn.execute(
             "INSERT INTO financier_seen VALUES ('inbox:1', 'fixture', $1, 'error', now())",
             suggestions.MAX_ATTEMPTS)
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
+        assert await deps_io.inbox_count() == 1
     finally:
         await engine.dispose()
 

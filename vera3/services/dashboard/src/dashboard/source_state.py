@@ -184,6 +184,13 @@ async def disconnect(key: str, *, expected: int | None = None) -> int:
         return 0
     model, active_col = entry
     async with get_session() as s:
+        if key == "telegram":
+            # A generic legacy confirmation must never shut down multiple sessions.
+            ids = list(await s.scalars(select(model.id).with_for_update()))
+            if len(ids) != 1:
+                return 0
+            result = await s.execute(update(model).where(model.id == ids[0], active_col.is_(True)).values(is_active=False))
+            return result.rowcount or 0
         result = await s.execute(
             update(model).where(active_col.is_(True)).values(is_active=False)
         )

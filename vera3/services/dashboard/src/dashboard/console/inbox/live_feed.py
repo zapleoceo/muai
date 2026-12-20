@@ -1,10 +1,4 @@
-"""Лента входящих на дашборде (T1 §13.3, часть K4): каждое входящее и его шаги.
-
-Шаги читаются из того, что уже есть: колонки `inbox_items` (получено, состояние разбора,
-решение, `decision_ms`), попытки очереди `inbox_attempts` и записи `steps`. Шага диспетчера
-(D1) нет, пока диспетчер не пишет попыток: он показывается как необязательный, без выдумок.
-Текст сообщений не читается — только `summary`.
-"""
+"""Лента рабочего стола: краткий результат и раскрываемые шаги разбора."""
 from __future__ import annotations
 
 import hashlib
@@ -12,9 +6,32 @@ import json
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.inbox import finance_source
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.office.intake_common import office_room
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.areas import area_of, load_rules
+from dashboard.console.finance import scope
+from dashboard.console.inbox import repo
+from dashboard.console.inbox.live_outcome import outcome, task_view
+from dashboard.console.inbox.media_source import display
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    NAMES,
+    SYSTEM,
+    Row,
+    channel,
+    describe_preview,
+    visible,
+    work,
+)
+from dashboard.event_text import one_line
 
 LIMIT = 30
 LABELS = {"received": "Получено", "triage": "Разбор", "dispatch": "Диспетчер", "decided": "Решение"}
@@ -42,7 +59,7 @@ def _dispatch(item: InboxItem, tries: list[dict[str, Any]]) -> dict[str, Any]:
         if logged:
             return _step("dispatch", "done" if logged.get("state") == "done" else "active",
                          at=logged.get("at"), ms=logged.get("ms"), optional=True)
-        return _step("dispatch", "skipped", optional=True, detail="диспетчер не участвовал")
+        return _step("dispatch", "skipped", optional=True, detail="Участие диспетчера не записано")
     last = tries[-1]
     done = last["outcome"] == "ok"
     who = "/".join(str(p) for p in (last.get("model"), last.get("provider")) if p)
@@ -57,32 +74,84 @@ def _dispatch(item: InboxItem, tries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def timeline(item: InboxItem, tries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    decided = item.status in ("decided", "closed") or bool(item.decided_at)
+    decided = bool(item.decided_at or item.reaction == "expected"
+                   or (item.decision != "pending" and (item.decision or item.reaction)))
     started = item.status == "deciding" or item.job_state in DECIDING_JOBS or bool(tries) or decided
     received = _step("received", "done", at=_iso(item.received_at or item.occurred_at))
     triage = _step("triage", "done" if decided or tries else "active" if started else "pending",
-                   detail=item.decided_by if decided and item.decided_by else None)
+                   detail=display(item.decided_by) if decided and item.decided_by else None)
     dispatch = _dispatch(item, tries)
     if decided and dispatch["state"] == "active":
         dispatch["state"] = "done"
-    outcome = " · ".join(str(p) for p in (item.decision or item.reaction, item.task_id) if p)
+    recorded = item.decision or item.reaction
     result = _step("decided", "done" if decided else "pending", at=_iso(item.decided_at),
-                   ms=item.decision_ms, detail=outcome or None)
+                   ms=item.decision_ms, detail=recorded or None)
     return [received, triage, dispatch, result]
 
 
-def _row(item: InboxItem, tries: list[dict[str, Any]]) -> dict[str, Any]:
-    title = (item.summary or "").strip()[:140] or " · ".join(p for p in (item.source, item.account) if p)
-    return {"id": item.id, "source": item.source, "account": item.account, "kind": item.kind,
-            "title": title or "Без описания", "status": item.status, "decision": item.decision,
-            "reaction": item.reaction, "sla_state": item.sla_state, "task_id": item.task_id,
+async def _tasks(items: list[InboxItem]) -> dict[str, RoomTaskRow]:
+    keys = {item.task_id for item in items if item.task_id}
+    if not keys:
+        return {}
+    rules = load_rules()
+    async with get_session() as session:
+        rows = await session.scalars(select(RoomTaskRow).where(
+            RoomTaskRow.room == office_room(), RoomTaskRow.task_id.in_(keys)))
+        return {r.task_id: r for r in rows if area_of(r, rules) == "personal"}
+
+
+async def _origins(items: list[InboxItem]) -> tuple[dict[str, tuple[str, str, Row]], dict[int, dict]]:
+    ids = [int(i.source_ref) for i in items if i.source_kind == "event" and i.source_ref.isdecimal()]
+    events = {}
+    if ids:
+        chats = await repo.work_chats()
+        for row in await repo.events(ids=ids, sources=CHANNELS + SYSTEM):
+            if visible(row) and not work(row, chats):
+                source = channel(row["source"])
+                preview, _, party = describe_preview(row)
+                title = "" if preview in (NAMES[source], party) else preview
+                events[str(row["id"])] = (NAMES[source], title, row["receipt"] or {})
+    tx_ids = [i.tx_id for i in items if i.source_kind == "transaction" and i.tx_id]
+    transactions = await finance_source.visible(tx_ids, await scope.confirmed_refs()) if (
+        tx_ids and finance_source.shown()
+    ) else {}
+    return events, transactions
+
+
+def _title(item: InboxItem, origin_title: str = "") -> str:
+    title = (item.summary or "").strip() or origin_title
+    return one_line(display(title), 140) or "Содержание недоступно"
+
+
+def _row(item: InboxItem, tries: list[dict[str, Any]], now: datetime,
+         title: str, source: str, task: RoomTaskRow | None, receipt: Row) -> dict[str, Any]:
+    return {"id": item.id, "source": source, "title": title, "status": item.status,
+            "sla_state": item.sla_state, "outcome": outcome(item, task, receipt),
+            "task": task_view(task, now) if task else None,
             "received_at": _iso(item.received_at or item.occurred_at),
             "steps": timeline(item, tries)}
 
 
 async def feed(limit: int = LIMIT) -> dict[str, Any]:
-    items = await inbox_repo.recent(limit=limit)
-    tries = await inbox_attempts.attempts_for([i.id for i in items])
-    rows = [_row(i, tries.get(i.id, [])) for i in items]
+    # Берём запас для скрытых источников. Шаги читаем только для видимых строк.
+    items = await inbox_repo.recent(limit=limit * 2)
+    tasks = await _tasks(items)
+    events, transactions = await _origins(items)
+    shown: list[tuple[InboxItem, str, str, RoomTaskRow | None, Row]] = []
+    for item in items:
+        task = tasks.get(item.task_id or "")
+        if item.source_kind == "event" and item.source_ref in events:
+            source, preview, receipt = events[item.source_ref]
+            shown.append((item, _title(item, preview), source, task, receipt))
+        elif item.source_kind == "transaction" and item.tx_id in transactions:
+            shown.append((item, _title(item, transactions[item.tx_id]["text"]), "Финансы", task, {}))
+        elif item.source_kind == "system" and task:
+            shown.append((item, _title(item, task.title or ""), "Офис", task, {}))
+        if len(shown) == limit:
+            break
+    tries = await inbox_attempts.attempts_for([i.id for i, *_ in shown])
+    now = utc_naive_now()
+    rows = [_row(i, tries.get(i.id, []), now, title, source, task, receipt)
+            for i, title, source, task, receipt in shown]
     etag = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"items": rows, "etag": etag}

@@ -62,8 +62,23 @@ async def owner_rules() -> str:
 
 
 async def set_owner_rules(text: str) -> Row:
+    """Последняя запись побеждает; прежнее значение хранится одно, повтор того же текста ничего не меняет."""
     async with st.atomic():
-        return await st.put("inbox", "rules", {"text": text.strip()})
+        row, fresh = await st.find("inbox", "rules"), text.strip()
+        current = await owner_rules()
+        if row and fresh == current:
+            return row
+        return await st.put("inbox", "rules", {"text": fresh, "previous": current})
+
+
+async def revert_owner_rules() -> Row:
+    """Меняет местами действующие и прежние правила; второй вызов возвращает всё обратно."""
+    async with st.atomic():
+        row = await st.find("inbox", "rules")
+        previous = row.get("previous") if row else None
+        if not isinstance(previous, str):
+            raise HTTPException(409, "Прежних правил нет")
+        return await st.put("inbox", "rules", {"text": previous, "previous": await owner_rules()})
 
 
 async def decide(rows: list[Row], job: int | str | None = None, *,
@@ -151,8 +166,10 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
+        now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
-                                                      "task_id": task_id, "at": st.clock(), **facts, **timing})
+                                                      "task_id": task_id, "at": now, **facts, **timing,
+                                                      **({"outcome_at": now} if "at" in timing else {})})
 
 
 async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, automatic: bool = False, executor: str = "acer", summary: str = "",

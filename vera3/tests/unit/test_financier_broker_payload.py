@@ -66,7 +66,7 @@ async def test_only_linked_receipts_reach_broker(sqlite_db, monkeypatch):
     monkeypatch.setattr(agent, "chat_async_via_broker", fake_broker)
     await passes.daily_pass(Ctx(REFS, TODAY), agent.broker_ask("chat:fast", "financier"))
     assert len(sent) == 12, "модель зовётся для обеих операций"
-    assert all(call["queue"] is None for call in sent)
+    assert all(call["queue"] == "agent.office" and call["require_queue"] for call in sent)
     # то, что служба кладёт в запрос (без эха собственных запросов модели)
     payload = json.dumps([m for call in sent for m in call["messages"] if m["role"] != "assistant"],
                          ensure_ascii=False)

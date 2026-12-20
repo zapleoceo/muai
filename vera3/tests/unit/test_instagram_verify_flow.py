@@ -22,6 +22,7 @@ from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
 from dashboard.instagram_login import _flows  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from instagrapi.exceptions import FeedbackRequired, TwoFactorRequired  # noqa: E402
 
 client = TestClient(app)
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
@@ -46,13 +47,14 @@ def test_failed_verify_keeps_flow_alive_for_retry():
                           "ts": time.monotonic()}
 
     with patch("dashboard.instagram_login._run_in_thread",
-               AsyncMock(side_effect=Exception("feedback_required"))):
+               AsyncMock(side_effect=FeedbackRequired("private provider response"))):
         r = client.post("/api/instagram/verify",
                         data={"flow_id": "testflow", "code": "123456"},
                         cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
 
     assert r.status_code == 200
-    assert "feedback_required" in r.text
+    assert "Попробуйте позже" in r.text
+    assert "private provider response" not in r.text
     assert "testflow" in _flows            # flow must still be alive
     assert "testflow" in r.text            # retry form still points at it
     _flows.pop("testflow", None)
@@ -60,6 +62,7 @@ def test_failed_verify_keeps_flow_alive_for_retry():
 
 def test_successful_verify_removes_flow():
     fake_client = MagicMock()
+    fake_client.user_id = 42
     _flows["testflow2"] = {"client": fake_client, "kind": "2fa",
                            "username": "u", "password": "p",
                            "ts": time.monotonic()}
@@ -79,3 +82,52 @@ def test_verify_unknown_flow_returns_400():
                     data={"flow_id": "does-not-exist", "code": "1"},
                     cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
     assert r.status_code == 400
+
+
+def test_login_with_incomplete_provider_response_keeps_a_helpful_form(caplog):
+    provider_error = "int() argument must be a string, not NoneType (private response)"
+    with patch("instagrapi.Client", return_value=MagicMock()), \
+         patch("dashboard.instagram_login._run_in_thread",
+               AsyncMock(side_effect=TypeError(provider_error))), \
+         patch("dashboard.instagram_login._save_session", AsyncMock()) as save:
+        response = client.post("/api/instagram/start",
+                               data={"username": "1234567890", "password": "fixture-password"},
+                               cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
+    assert response.status_code == 200
+    assert "Попробуйте войти по имени пользователя" in response.text
+    assert "код страны" in response.text
+    assert provider_error not in response.text and provider_error not in caplog.text
+    assert "1234567890" not in caplog.text
+    save.assert_not_awaited()
+
+
+def test_two_factor_login_keeps_the_existing_confirmation_step():
+    before = set(_flows)
+    with patch("instagrapi.Client", return_value=MagicMock()), \
+         patch("dashboard.instagram_login._run_in_thread",
+               AsyncMock(side_effect=TwoFactorRequired("requires verification"))) as run, \
+         patch("dashboard.instagram_login._save_session", AsyncMock()) as save:
+        response = client.post("/api/instagram/start",
+                               data={"username": " @fixture ", "password": " fixture-password "},
+                               cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
+    assert response.status_code == 200
+    assert 'action="/api/instagram/verify"' in response.text
+    assert 'autocomplete="one-time-code"' in response.text
+    assert "requires verification" not in response.text
+    assert run.await_args.args[1:] == ("fixture", " fixture-password ")
+    save.assert_not_awaited()
+    for flow_id in set(_flows) - before:
+        _flows.pop(flow_id)
+
+
+def test_login_does_not_save_without_confirmed_account():
+    fake_client = MagicMock()
+    fake_client.user_id = None
+    with patch("instagrapi.Client", return_value=fake_client), \
+         patch("dashboard.instagram_login._run_in_thread", AsyncMock(return_value=True)), \
+         patch("dashboard.instagram_login._save_session", AsyncMock()) as save:
+        response = client.post("/api/instagram/start",
+                               data={"username": "fixture", "password": "fixture-password"},
+                               cookies={COOKIE_NAME: _owner_cookie()}, headers=SAME_ORIGIN)
+    assert "Instagram не подтвердил подключение" in response.text
+    save.assert_not_awaited()

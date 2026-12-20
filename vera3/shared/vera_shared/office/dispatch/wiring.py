@@ -13,9 +13,9 @@ from vera_shared.office.registry.directory import PgExecutorDirectory, PgExecuto
 from vera_shared.office.routing.pg_policy import GrantPolicy, PgRulesSource
 
 
-def shadow_router(*, executors: ExecutorIndex | None = None,
+def shadow_router(*, room: str = ROOM, executors: ExecutorIndex | None = None,
                   directory: ExecutorDirectory | None = None) -> SolRouter:
-    return SolRouter(room=ROOM, projects=None,
+    return SolRouter(room=room, projects=None,
                      policy=GrantPolicy(executors or PgExecutorIndex()), rules=PgRulesSource(),
                      directory=directory or PgExecutorDirectory())
 

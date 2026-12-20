@@ -8,7 +8,7 @@ chromium = browser.chromium
 
 DOCK = {"office": "Офис", "team": "Агенты", "broker": "Брокер", "finance": "Финансы", "vera": "Вера"}
 pytestmark = pytest.mark.asyncio
-FIRST = {"office": "inbox", "team": "department", "broker": "usage", "finance": "finance", "vera": "sources"}
+FIRST = {"office": "inbox", "team": "agents-live", "broker": "usage", "finance": "finance", "vera": "sources"}
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -21,8 +21,9 @@ async def test_five_apps_open_from_the_merged_static_tree(served, chromium, widt
     await page.locator("#dock [data-id='office']").wait_for()
     assert await page.locator("#dock [data-id]").evaluate_all("els => els.map(e => e.dataset.id)") == list(DOCK)
     for app, section in FIRST.items():
-        if app == "finance":  # у «Финансов» один раздел, боковой панели нет
-            await page.locator("#dock [data-id='finance']").click()
+        if app in ("finance", "team"):
+            await page.locator(f"#dock [data-id='{app}']").click()
+            await page.wait_for_url(f"**/#{section}")
         else:
             await go(page, app, section)
         await window(page, app).locator(".content h1, .content h2").first.wait_for()

@@ -110,3 +110,38 @@ def test_last_known_skips_estimated_points():
              {"day": "2026-01-02", "account": "Мono", "balance": "8", "estimated": True}]
     out = balances_usd.combine(estimated_report(snaps), {"USD": rate("USD", "1")})
     assert next(m for m in out["missing"] if m["account"] == "Мono")["last_known"] is None
+
+
+def card_entry(day, amount, **overrides):
+    return {"id": "bybit-fixture", "source": "Bybit Card", "kind": "expense", "day": day, "amount": amount,
+            "currency": "USD", "account": "Bybit Card", **overrides}
+
+
+def test_card_channel_is_the_bybit_account_not_a_phantom_one():
+    rows = [card_entry("2026-01-02", "10")]
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Bybit", "balance": "100"}]}]
+    out = balances_usd.combine(balances.timeline(rows, cfg, "2026-01", confirmed=True), {"USD": rate("USD", "1")})
+    accounts = balances.timeline(rows, cfg, "2026-01")["currencies"]["USD"]["accounts"]
+    assert [a["account"] for a in accounts] == ["Bybit"]
+    assert out["missing"] == []  # «Bybit Card» не создаёт отдельный счёт без остатка
+
+
+def test_card_movements_after_snapshot_move_balance_without_double_count():
+    rows = [card_entry("2026-01-01", "10"), card_entry("2026-01-02", "15")]
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Bybit", "balance": "100"}]}]
+    usd = balances.timeline(rows, cfg, "2026-01")["currencies"]["USD"]
+    # 1 января снимок уже учитывает расход того же дня (остаётся 100), 2 января расход уменьшает остаток.
+    assert usd["totals"] == ["100", "85"]
+
+
+def test_card_alias_does_not_move_same_named_manual_account_or_convert_currencies():
+    rows = [card_entry("2026-01-02", "15"),
+            card_entry("2026-01-02", "10", id="manual", source="Вручную"),
+            card_entry("2026-01-02", "20", currency="VND")]
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Bybit", "balance": "100"},
+                                        {"day": "2026-01-01", "account": "Bybit Card", "balance": "50"}]},
+           {"id": "VND", "snapshots": [{"day": "2026-01-01", "account": "Bybit Card", "balance": "70"}]}]
+    groups = balances.timeline(rows, cfg, "2026-01")["currencies"]
+    usd = {account["account"]: account["values"][-1] for account in groups["USD"]["accounts"]}
+    assert usd == {"Bybit": "85", "Bybit Card": "40"}
+    assert groups["VND"]["totals"] == ["70", "50"]

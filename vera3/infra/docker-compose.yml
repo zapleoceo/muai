@@ -135,6 +135,7 @@ services:
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
       OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -324,6 +325,7 @@ services:
       # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
@@ -346,6 +348,8 @@ services:
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
+      # hub Gmail (docs/mcp-hub.md): the mcp service calls /hub/{op} here with this secret
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       # Текст вложений при приёме: выключен; on — только личные ящики из VERA_FINANCE_SOURCES (event-money.md).
       GMAIL_ATTACHMENT_TEXT: "${GMAIL_ATTACHMENT_TEXT:-off}"
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
@@ -567,6 +571,8 @@ services:
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
+      FINANCE_INBOX: "${FINANCE_INBOX:-off}"
+      FINANCIER: "${FINANCIER:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -582,6 +588,8 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       DASHBOARD_BASE_URL: https://dima.veranda.my
@@ -659,6 +667,10 @@ services:
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
+      BROKER_URL: ${BROKER_URL:-}
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       DB_POOL_SIZE: "2"
       DB_MAX_OVERFLOW: "2"
     healthcheck:

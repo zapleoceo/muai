@@ -8,7 +8,8 @@ import { busy, reconcile, whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { store } from "../store.js";
 import { icon } from "../kit.js";
-import { decisions, inboxItem } from "./inbox-item.js";
+import { decisions, inboxItem, reactions } from "./inbox-item.js";
+import { inboxRoute } from "./inbox-route.js";
 
 const ROW = Symbol("row");
 const TASK_GROUPS = ["open","unclaimed","working","waiting","stuck"];
@@ -26,18 +27,28 @@ store.define("inbox", {
 });
 
 /** Строка видна под мгновенным фильтром: тот же смысл, что у запроса к серверу. */
-function matches(row, decision, q) {
-  if (q && !`${row.title ?? ""} ${row.text ?? ""} ${row.task?.title ?? ""}`.toLocaleLowerCase().includes(q)) return false;
+function matches(row, decision, q, reaction = "", waiting = false) {
+  if (reaction && row.mark?.reaction !== reaction) return false;
+  if (waiting && !row.waits) return false;
+  if (q && !`${row.event_number ? "№" + row.event_number + " vera-inbox-" + row.event_number : ""} ${row.title ?? ""} ${row.text ?? ""} ${row.task?.title ?? ""}`.toLocaleLowerCase().includes(q)) return false;
   if (!decision || decision === "history") return true;
   if (TASK_GROUPS.includes(decision)) return Boolean(row.task) && (decision === "open" || row.task.group === decision);
   return row.decision === decision;
+}
+
+/** Шапка: решения за сутки уложились в цель; `decision_ms` один источник для экрана и карточки агента. */
+function slaText(sla) {
+  if (!sla || !sla.decided) return "SLA решения: за сутки решений нет";
+  const share = Math.round(sla.in_time_share * 100);
+  return `SLA решения: ${share}% за ${sla.target_ms / 1000} с · медиана ${(sla.median_ms / 1000).toFixed(1)} с` +
+    (sla.late ? ` · опозданий ${sla.late}` : "") + (sla.waiting ? ` · ждут вас ${sla.waiting}` : "");
 }
 
 const div = (name, ...items) => h("div", {class:"inbox-" + name}, ...items);
 const button = (title, onclick, attrs = {}) => h("button", {type:"button", onclick, ...attrs}, title);
 
 export function inboxView(root, ctx) {
-  let source = "", decision = "open", timer, data, waiting = false, rendered = null;
+  let source = "", reaction = "", mineOnly = false, decision = "open", timer, data, waiting = false, rendered = null;
   const fresh = new Set();
   const cursors = [""];
   const groups = TASK_GROUPS;
@@ -45,25 +56,57 @@ export function inboxView(root, ctx) {
   const modes = div("modes");
   const owners = h("select", {"aria-label":"Исполнитель", onchange:() => reset()});
   const sourceSelect = h("select", {"aria-label":"Источник входящих", onchange:() => selectSource(sourceSelect.value)});
-  const whatsapp = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
+  const accountFilter = h("select", {"aria-label":"Аккаунт WhatsApp", hidden:true, onchange:() => reset()});
+  const project = h("select", {"aria-label":"Проект", onchange:() => reset()});
+  const oldest = h("select", {"aria-label":"Сортировка по дате", onchange:() => reset()},
+    h("option", {value:""}, "Сначала новые"), h("option", {value:"1"}, "Сначала старые"));
   const search = h("input", {type:"search", maxLength:300, placeholder:"Поиск по входящим", "aria-label":"Поиск по входящим",
     oninput:() => reset(280)});
+  const reactionSelect = h("select", {"aria-label":"Реакция диспетчера", onchange:() => { reaction = reactionSelect.value; reset(); },
+    },h("option", {value:""}, "Все реакции"), ...Object.entries(reactions).map(([id, label]) => h("option", {value:id}, label)));
+  const mine = button("Ждёт меня", () => { mineOnly = !mineOnly; reset(); }, {class:"inbox-mine", "aria-pressed":"false"});
+  const sla = h("p", {class:"inbox-sla", role:"status"}, "SLA решения: считаем…");
+  const rulesText = h("textarea", {rows:5, maxLength:2000, "aria-label":"Правила диспетчера"});
+  const rulesNote = h("span", {class:"muted", role:"status"});
+  const rulesSave = button("Сохранить правила", async () => {
+    rulesSave.disabled = true;
+    try { await api.saveInboxRules(rulesText.value); rulesNote.textContent = "Сохранено"; }
+    catch (err) { rulesNote.textContent = err.message; }
+    finally { rulesSave.disabled = false; }
+  }, {class:"primary"});
+  const rulesRevert = button("Вернуть прежние", async () => {
+    rulesRevert.disabled = true;
+    try { rulesText.value = (await api.revertInboxRules()).text; rulesNote.textContent = "Возвращено"; }
+    catch (err) { rulesNote.textContent = err.message; }
+    finally { rulesRevert.disabled = false; }
+  });
+  const rules = h("details", {class:"inbox-rules", ontoggle:async () => {
+    if (!rules.open || rulesText.dataset.loaded) return;
+    try { rulesText.value = (await api.inboxRules()).text; rulesText.dataset.loaded = "1"; }
+    catch (err) { rulesNote.textContent = err.message; }
+  }}, h("summary", {}, "Правила диспетчера"),
+    h("p", {class:"muted"}, "Что вы хотите видеть и что считать шумом: диспетчер читает это при каждом решении."),
+    rulesText, h("div", {class:"inbox-rules-actions"}, rulesSave, rulesRevert, rulesNote));
   const totals = div("totals"), filters = div("filters"), list = div("list"), pager = div("pager");
   const newer = button("", () => release(), {class:"inbox-newer", hidden:true});
   const notice = h("div", {class:"error", role:"alert"});
   const resetAll = button("Сбросить", () => {
     decision = "open";
-    source = sourceSelect.value = search.value = owners.value = "";
+    source = reaction = sourceSelect.value = reactionSelect.value = search.value = owners.value = "";
+    mineOnly = false;
+    oldest.value = project.value = "";
     filters.scrollLeft = 0;
     reset();
   }, {class:"ghost", hidden:true});
-  const header = div("header", h("h1", {}, "Входящие"),
+  const header = div("header", h("h1", {}, "Входящие"), sla,
     h("button", {type:"button", class:"primary", onclick:() => ctx.open("new-task")}, icon("plus", 16), "Новая задача"));
-  const columns = div("columns", ...["Задача или сообщение", "Статус и исполнитель", "Что дальше", "Обновление"]
+  const columns = div("columns", ...["Номер", "Задача или сообщение", "Статус и исполнитель", "Что дальше", "Дата"]
     .map(label => h("span", {}, label)));
   columns.setAttribute("aria-hidden", "true");
-  root.replaceChildren(div("screen", header, notice, totals, modes,
-    div("search", icon("search", 17), search, owners, sourceSelect, whatsapp, resetAll), filters, columns, div("newer-slot", newer), list, pager));
+  const route = inboxRoute(root, name => ctx.open("queues", name ? {key:name, name} : {}));
+  root.replaceChildren(div("screen", header, route.node, notice, totals, modes,
+    div("search", icon("search", 17), search, owners, sourceSelect, accountFilter, reactionSelect, mine, resetAll),
+    div("view-options", project, oldest), rules, filters, columns, div("newer-slot", newer), list, pager));
   list.append(h("p", {class:"muted"}, "Загрузка…"));
 
   const creating = new Set();
@@ -84,8 +127,9 @@ export function inboxView(root, ctx) {
     } finally { creating.delete(id); }
   }
 
-  const params = () => ({source, decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
-    before:cursors.at(-1), ...(source === "whatsapp" && whatsapp.value ? {wa:whatsapp.value} : {})});
+  const params = () => ({source, reaction:isTasks() ? "" : reaction, waiting:!isTasks() && mineOnly ? "1" : "", decision, owner:isTasks() ? owners.value : "", q:search.value.trim(),
+    before:cursors.at(-1), oldest:oldest.value, project:project.value, ...(accountFilter.value && source === accountFilter.dataset.source ?
+      {[source === "telegram" ? "tg" : "wa"]:accountFilter.value} : {})});
 
   function load() {
     clearTimeout(timer);
@@ -94,10 +138,10 @@ export function inboxView(root, ctx) {
   }
 
   function reset(delay = 0) {
-    if (source !== "whatsapp") whatsapp.value = "";
+    if (source !== accountFilter.dataset.source) accountFilter.value = "";
     cursors.length = 1;
     clearTimeout(timer);
-    resetAll.hidden = !(source || owners.value || search.value || (decision && !["history","open"].includes(decision)));
+    resetAll.hidden = !(source || reaction || mineOnly || owners.value || search.value || project.value || oldest.value || (decision && !["history","open"].includes(decision)));
     quick();
     if (delay) timer = setTimeout(load, delay);
     else load();
@@ -105,16 +149,22 @@ export function inboxView(root, ctx) {
 
   /** Мгновенно: кнопки фильтра и видимость уже загруженных строк, без ожидания сервера. */
   function quick() {
-    sourceSelect.hidden = isTasks();
+    sourceSelect.hidden = reactionSelect.hidden = mine.hidden = isTasks();
+    mine.setAttribute("aria-pressed", String(mineOnly));
     owners.hidden = !isTasks();
     filters.hidden = isTasks() || decision === "history";
-    if (source !== "whatsapp") whatsapp.hidden = true;
+    if (source !== accountFilter.dataset.source) accountFilter.hidden = true;
     for (const node of [...totals.children, ...filters.children])
       node.setAttribute("aria-pressed", String(node.dataset.filter === decision));
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
-    const settled = rendered === JSON.stringify(params());
-    const q = search.value.trim().toLocaleLowerCase();
-    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q);
+    const active = params();
+    const settled = rendered === JSON.stringify(active);
+    const q = active.q.toLocaleLowerCase();
+    for (const node of list.children) {
+      if (node[ROW]) {
+        node.hidden = !settled && !matches(node[ROW], active.decision, q, active.reaction, Boolean(active.waiting));
+      }
+    }
   }
 
   function selectSource(id) {
@@ -139,17 +189,25 @@ export function inboxView(root, ctx) {
 
   function draw() {
     const {counts} = data;
+    sla.textContent = slaText(data.sla);
+    sla.dataset.state = data.sla?.in_time_share == null || data.sla.in_time_share >= 0.95 ? "ok" : "late";
     const titles = new Map((data.sources || []).map(s => [s.id, s.title]));
     titles.set("office", "Офис");
     const total = (title, key) => button(h("span", {}, h("strong", {}, String(counts[key] ?? 0)), title),
       () => selectDecision(key), {"aria-pressed":String(decision === key), "data-filter":key});
-    patchChildren(totals, [total("Новые", "unclaimed"), total("В работе", "working"),
+    patchChildren(totals, [total("Без исполнителя", "unclaimed"), total("В работе", "working"),
       total("Ждут", "waiting"), total("Проблемы", "stuck")]);
     const mode = isTasks() ? "open" : decision === "history" ? "history" : "";
     patchChildren(modes, [["open","Очередь · "+counts.open], ["","Лента"], ["history","История"]].map(([id,label]) =>
       button(label, () => {
         decision=id; source=sourceSelect.value=owners.value=""; reset();
       }, {"data-key":id||"stream", "aria-pressed":String(mode===id)})));
+    const chosenProject = project.value;
+    const projects = new Set(data.projects || []);
+    if (chosenProject) projects.add(chosenProject);
+    patchChildren(project, [h("option", {value:""}, "Все проекты"), ...[...projects].map(name =>
+      h("option", {value:name}, name === "-" ? "Без проекта" : name))]);
+    project.value = chosenProject;
     const selected = owners.value;
     const entries = Object.entries(data.owners || {}).sort((a,b)=>b[1]-a[1]);
     const options = [h("option",{value:""},"Все исполнители"), ...entries.map(([name,n]) =>
@@ -166,20 +224,23 @@ export function inboxView(root, ctx) {
       if (sourceSelect.value !== source) sourceSelect.value = source;
     }
     owners.hidden = !isTasks();
-    const accounts = data.sources.find(s => s.id === "whatsapp")?.accounts || [];
-    const active = whatsapp.value;
+    const provider = source === "telegram" ? "Telegram" : "WhatsApp";
+    const accounts = data.sources.find(s => s.id === source)?.accounts || [];
+    accountFilter.dataset.source = source;
+    accountFilter.setAttribute("aria-label", "Аккаунт " + provider);
+    const active = accountFilter.value;
     const accountOptions = active && !accounts.some(a => a.id === active)
-      ? [...accounts, {id:active, name:whatsapp.selectedOptions[0].textContent}] : accounts;
-    const key = JSON.stringify(accountOptions);
-    if (whatsapp.dataset.options !== key) {
-      whatsapp.replaceChildren(h("option", {value:""}, "Все аккаунты WhatsApp"),
+      ? [...accounts, {id:active, name:accountFilter.selectedOptions[0].textContent}] : accounts;
+    const key = JSON.stringify([provider, accountOptions]);
+    if (accountFilter.dataset.options !== key) {
+      accountFilter.replaceChildren(h("option", {value:""}, "Все аккаунты " + provider),
         ...accountOptions.map(a => h("option", {value:a.id}, a.name)));
-      whatsapp.value = active;
-      whatsapp.dataset.options = key;
+      accountFilter.value = active;
+      accountFilter.dataset.options = key;
     }
-    whatsapp.hidden = source !== "whatsapp" || !accountOptions.length;
+    accountFilter.hidden = !["whatsapp","telegram"].includes(source) || !accountOptions.length;
     filters.hidden = mode !== "";
-    search.placeholder = isTasks() ? "Найти задачу" : "Поиск по входящим";
+    search.placeholder = "Текст или номер входящего";
     patchChildren(filters, Object.entries(decisions).map(([id, label]) =>
       button(label + " · " + (counts[id] ?? 0), () => selectDecision(id),
         {"aria-pressed":String(decision === id), title:"Входящих за 24 часа", "data-filter":id})));
@@ -207,14 +268,14 @@ export function inboxView(root, ctx) {
     const known = new Set([...list.children].map(el => el.dataset.key).filter(Boolean));
     const top = data.items.findIndex(row => known.has(row.id));
     data.items.forEach((row, i) => {
-      if (!first && !known.has(row.id) && (top === -1 || i < top) && scrolled()) fresh.add(row.id);
+      if (!oldest.value && !first && !known.has(row.id) && (top === -1 || i < top) && scrolled()) fresh.add(row.id);
     });
     for (const id of fresh) if (!data.items.some(row => row.id === id)) fresh.delete(id);
     newer.hidden = !fresh.size;
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected});
+      const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected, sourceTitle:id => titles.get(id) || id});
       item[ROW] = row;
       return item;
     };
@@ -281,9 +342,13 @@ export function inboxView(root, ctx) {
   }
 
   load();
+  void route.refresh();
   store.subscribe("inbox", show);
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
-    refresh: ({keepInput = false} = {}) => (keepInput ? Promise.resolve(true) : store.refresh("inbox")),
+    refresh: ({keepInput = false} = {}) => {
+      void route.refresh(!keepInput);
+      return keepInput ? Promise.resolve(true) : store.refresh("inbox");
+    },
   };
 }

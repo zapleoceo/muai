@@ -205,6 +205,7 @@ async def chat_async_via_broker(
     free_only: bool = False,
     interactive: bool = False,
     queue: str | None = None,
+    require_queue: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -215,7 +216,10 @@ async def chat_async_via_broker(
     занятый free-пул дольше интерактивных.
     `resume_job_id` — джоба, оставшаяся у брокера после прошлого
     BrokerJobPending: опросить её, а не отправлять payload заново.
+    `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
+    if require_queue and (not queue or model):
+        raise ValueError("A required broker queue needs its name and cannot pin a model")
     payload = _chat_payload(messages, max_tokens, temperature, workflow, model,
                             response_format)
     if interactive:
@@ -242,7 +246,10 @@ async def chat_async_via_broker(
         except (BrokerJobGone, BrokerJobErrored) as e:
             log.info("job %s not resumable (%s) — resubmitting", resume_job_id, e)
 
-    job = await _submit_job(c, capability, queue if not model else None, payload)
+    if require_queue and queue:
+        job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
+    else:
+        job = await _submit_job(c, capability, queue if not model else None, payload)
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            workflow=workflow, event_id=event_id, capability=capability)

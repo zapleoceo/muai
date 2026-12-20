@@ -16,6 +16,7 @@ from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
+BYBIT_CARD_CHANNEL = "Bybit Card"
 Account = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -137,7 +138,14 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
             if not actual or (day := date.fromisoformat(actual)) >= end:
                 continue
-            source = account(entry["currency"], entry["account"])
+            name = entry["account"]
+            if (name.casefold() == BYBIT_CARD_CHANNEL.casefold()
+                    and entry.get("source") == BYBIT_CARD_CHANNEL
+                    and entry.get("id", "").startswith("bybit-")
+                    and entry["currency"] == "USD"
+                    and kind in ("expense", "refund")):
+                name = "Bybit"
+            source = account(entry["currency"], name)
             amount = Decimal(entry["amount"])
             if kind == "opening":
                 source.opening[day] = amount

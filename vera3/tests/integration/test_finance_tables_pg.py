@@ -1,6 +1,7 @@
 """PostgreSQL: миграции 094-095 — перенос Финансов из KV, зеркало записи и удаления, сверка, репозиторий."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from datetime import UTC, date, datetime
@@ -15,6 +16,10 @@ from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.finance import repo
 from vera_shared.finance.repo import Operation, SyncResult
+from vera_shared.inbox import finance_intake
+from vera_shared.inbox import repo as inbox_repo
+from vera_shared.inbox.contracts import InboxCandidate
+from vera_shared.inbox.finance_source import FinanceSource
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 
@@ -85,6 +90,33 @@ async def _migrated(pg_schema_reset) -> asyncpg.Connection:
         await conn.execute(_sql("095_finance_mirror.sql"))
     await _parity_ok()
     return conn
+
+
+@pytest.mark.asyncio
+async def test_f4_finance_route_recovers_and_admits_once_under_concurrent_ticks(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        statement_rows = await conn.fetch("UPDATE fin_transactions SET at=now() WHERE op_type='statement' RETURNING id")
+        legacy, fresh = sorted(r["id"] for r in statement_rows)
+        inbox_id = await inbox_repo.admit(InboxCandidate(
+            source_kind="transaction", source_ref=str(legacy), cursor=legacy, tx_id=legacy))
+
+        async def confirmed_refs():
+            return {"mono:k1"}
+
+        source = FinanceSource(confirmed_refs)
+        await asyncio.gather(finance_intake.run_once(source), finance_intake.run_once(source))
+        receipts = await conn.fetch(
+            "SELECT id, tx_id, reaction, status, decided_by, summary, task_id, jsonb_array_length(steps) "
+            "FROM inbox_items WHERE source_kind='transaction' ORDER BY tx_id")
+        assert [r["tx_id"] for r in receipts] == [legacy, fresh]
+        assert receipts[0]["id"] == inbox_id
+        assert [tuple(r)[2:] for r in receipts] == [("to_finance", "decided", "rule:transaction", None, None, 1)] * 2
+        assert await conn.fetchval("SELECT count(*) FROM inbox_attempts") == 0
+        assert await finance_intake.run_once(source) == 0
+    finally:
+        await conn.close()
+        await close_engine()
 
 
 @pytest.mark.asyncio

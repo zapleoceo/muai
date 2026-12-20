@@ -17,6 +17,7 @@ from dashboard.console.finance import (
     history,
     ledger,
     mono_api,
+    obligations_api,
     overview,
     sources,
 )
@@ -29,6 +30,7 @@ router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
 router.include_router(fx_api.router)
 router.include_router(feed_api.router)
+router.include_router(obligations_api.router)
 router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
 Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]

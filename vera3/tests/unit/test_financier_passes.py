@@ -8,6 +8,7 @@ from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.tools import Ctx
 from financier_support import (
     F5_DDL,
+    NOW,
     PLAN_DDL,
     PLAN_ITEM,
     REFS,
@@ -25,6 +26,11 @@ from financier_support import (
 
 pytestmark = pytest.mark.asyncio
 CTX = Ctx(REFS, TODAY)
+
+
+@pytest.fixture(autouse=True)
+def pass_clock(monkeypatch):
+    monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
 
 
 async def _sim(db, monkeypatch, rules=None):
