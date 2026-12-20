@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
 from dashboard.console.activity import ActivityView, activity_view
+from dashboard.console.agent_activity import AgentActivityView, agent_activity
 from dashboard.console.agent_usage import agent_usage
 from dashboard.console.agents_contracts import AgentsScreen
 from dashboard.console.agents_screen import agents_screen
@@ -26,6 +27,7 @@ from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
+from dashboard.console.pending_cancel import PendingCancellations, pending_view
 from dashboard.console.ports import ExecutorRegistry, GuardStore
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import (
@@ -132,9 +134,19 @@ async def get_agents() -> AgentsScreen:
     return await agents_screen()
 
 
+@api.get("/agents/activity", response_model=AgentActivityView)
+async def get_agent_activity() -> AgentActivityView:
+    return await agent_activity()
+
+
 @api.get("/overview", response_model=Overview)
 async def get_overview() -> Overview:
     return await overview()
+
+
+@api.get("/pending-cancellations", response_model=PendingCancellations)
+async def get_pending_cancellations() -> PendingCancellations:
+    return await pending_view()
 
 
 @api.get("/stuck", response_model=StuckView)

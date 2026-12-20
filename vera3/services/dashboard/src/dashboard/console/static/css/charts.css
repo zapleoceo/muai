@@ -12,11 +12,10 @@
 .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); font-size: 13px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-/* подсказка всегда тёмная: читается и на светлом окне, и в тёмной теме */
-.tip { position: fixed; z-index: 7000; pointer-events: none; background: #151631ed; color: #f4f5ff;
-  border: 1px solid #ffffff22; border-radius: var(--radius-s); padding: 8px 10px; font-size: 13px;
+.tip { position: fixed; z-index: 7000; pointer-events: none; background: var(--elevated); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius-control); padding: 8px 10px; font-size: 13px;
   box-shadow: var(--shadow); min-width: 120px; }
-.tip .head, .tip .muted { color: #acb1c9; }
+.tip .head, .tip .muted { color: var(--muted); }
 .tip .head { margin-bottom: 4px; }
 .tip .row { display: flex; align-items: center; gap: 8px; }
 .tip .row b { font-variant-numeric: tabular-nums; }

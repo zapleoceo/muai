@@ -69,7 +69,11 @@ function chart(code, days, group, ctx = {}) {
     return null;
   };
   const figure = h("figure", {class:"fin-lines-chart", "aria-label":"Остатки счетов в "+code});
-  const head = h("div", {class:"fin-lines-head"});
+  const balance = h("span", {class:"fin-lines-total"});
+  const displayedDay = h("time", {class:"fin-lines-day"});
+  const head = h("div", {class:"fin-lines-head"},
+    h("div", {class:"fin-lines-balance"}, balance, h("span", {class:"fin-lines-unit"}, code === USD ? "USD" : code)),
+    displayedDay);
   const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":"Остатки в "+code+" по дням",
     "aria-valuemin":"1", "aria-valuemax":String(n)});
   const scale = h("div", {class:"fin-lines-scale", "aria-hidden":"true"});
@@ -145,8 +149,9 @@ function chart(code, days, group, ctx = {}) {
       tip.classList.toggle("left", x(current) > W/2);
       const total = series.find(s => s.slot < 0);
       const sum = total && valueAt(total, current);
-      head.replaceChildren(h("strong", {}, code), h("span", {class:"fin-lines-total"}, sum ? money.format(sum[0]) : "—"),
-        h("small", {}, day(days[current])));
+      balance.textContent = sum ? money.format(sum[0]) : "—";
+      displayedDay.dateTime = days[current];
+      displayedDay.textContent = day(days[current]);
       plot.setAttribute("aria-valuenow", String(current+1));
       plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? money.format(sum[0])+" "+code : "неизвестен"));
       for (const item of legend.querySelectorAll(".fin-lines-key")) {
@@ -171,6 +176,7 @@ function chart(code, days, group, ctx = {}) {
     try { await ctx.reload(); } catch (err) { error.textContent = err.message; }
     return true;
   };
+  const palette = getComputedStyle(document.body);
   legend.append(...series.map((s, i) => {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
       "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
@@ -192,8 +198,8 @@ function chart(code, days, group, ctx = {}) {
       sync();
     };
     if (s.slot < 0 || !ctx.finance) return button;
-    const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name,
-      value:s.color || getComputedStyle(document.documentElement).getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim().replace(/^(#[0-9a-f]{3})$/i, (m, c) => "#"+[...c.slice(1)].map(x => x+x).join("")) || "#209d8b"});
+    const color = s.color || palette.getPropertyValue("--fin-s"+(s.slot % SLOTS)).trim();
+    const pick = h("input", {type:"color", class:"fin-centres-color", "aria-label":"Цвет счёта "+s.name, value:color});
     const was = pick.value;
     pick.onchange = async () => { if (!await saving("color", {account:s.name, color:pick.value})) pick.value = was; };
     return h("span", {class:"fin-lines-keywrap"}, button, pick);
@@ -267,8 +273,9 @@ export function balanceLines(report, ctx = {}) {
   const codes = Object.keys(currencies).filter(code => currencies[code].lines &&
     [...currencies[code].lines.accounts.flatMap(a => a.runs), ...currencies[code].lines.total].length);
   const root = h("section", {class:"fin-card fin-lines", "aria-label":"Остатки счетов"});
+  const title = h("h2", {}, "Баланс по счетам");
   if (!codes.length) {
-    root.append(h("p", {class:"fin-note"}, "Остатков пока нет."));
+    root.append(title, h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
   const names = usd ? [...codes, USD] : codes;  // вкладка есть всегда; без общего дня она объясняет причину
@@ -276,10 +283,10 @@ export function balanceLines(report, ctx = {}) {
   if (!names.includes(chosen)) chosen = codes[0];
   // Per-currency charts are never mixed; the combined USD view is a separate, labelled switch.
   const switcher = h("div", {class:"fin-lines-codes", role:"group", "aria-label":"Валюта графика"});
+  const toolbar = h("header", {class:"fin-balance-header"}, title, names.length > 1 ? switcher : null);
   const show = () => {
     for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.textContent === chosen));
-    root.replaceChildren(...(names.length > 1 ? [switcher] : []),
-      chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen], context));
+    root.replaceChildren(toolbar, chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen], context));
   };
   switcher.append(...names.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
   show();

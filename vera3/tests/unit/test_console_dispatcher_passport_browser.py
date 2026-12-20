@@ -66,23 +66,32 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     context = await chromium.new_context(viewport={"width": width, "height": 830}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                "url": served}])
-    state = dict(BASE)
+    state = {**BASE, "model_served": "model-that-replied"}
 
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
                                  "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0}, "accounts": [{
-                                     "label": "Исполнительский аккаунт", "provider": "codex", "windows": [],
+                                     "label": "Исполнительский аккаунт", "provider": "codex",
+                                     "windows": [{"window": "5h", "percent_used": 27,
+                                                  "resets_at": "2026-12-20T04:00:00"}],
                                      "sessions": [{"reference": "acer", "label": "Acer Office", "status": "busy",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
-                                                   "model": "codex-fixture", "cards_in_work": 1}],
+                                                   "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
+                                                   "stale": False, "reported_at": "2026-12-20T03:15:00"},
+                                                  {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
+                                                   "alive": True, "machine": "Acer", "runtime": "Windows",
+                                                   "model": "backup-fixture", "cards_in_work": 0,
+                                                   "stale": True, "reported_at": "2026-12-20T02:35:00"}],
                                  }]})
 
     async def overview(route):
-        shared = {"online": True, "state": "busy", "assigned": [], "tasks": [], "done_7d": 0, "agent": "dot"}
+        shared = {"online": True, "state": "busy", "last_seen_at": "2026-12-20T03:19:55",
+                   "assigned": [], "tasks": [], "done_7d": 0, "agent": "dot"}
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "flow": [], "registrations": [],
                                   "sla_days": [], "executors": [
             {**shared, "session": "Acer_Office", "registration_reference": "acer",
              "tasks": [{"room": "main", "task_id": "synthetic", "title": "Синтетическая проверка"}]},
+            {**shared, "session": "Acer_Backup", "registration_reference": "acer_alt", "state": "online"},
             {**shared, "session": "Separate_Cloud", "state": "online"},
         ]})
 
@@ -93,15 +102,46 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                      {"provider": "gemini", "model": "configured-fallback", "tier": "free"}]},
         ]}])
 
+    dispatcher = {"agent": "dispatcher", "session": None}
+    acer = {"agent": "dot", "session": "Acer_Office"}
+    backup = {"agent": "dot", "session": None, "reference": "acer_alt"}
+    sender = {"agent": "outside", "session": "External_Cloud"}
+    items = [
+            {"id": "4", "at": "2026-12-20T03:19:59", "kind": "assign", "label": "Отдельная сессия Acer",
+             "room": "main", "task_id": "T-held", "title": "Карточка резервного исполнителя",
+             "source": dispatcher, "target": backup},
+            {"id": "3", "at": "2026-12-20T03:19:58", "kind": "assign", "label": "Задача назначена",
+             "room": "main", "task_id": "T-held", "title": "Реальная передача в тесте",
+             "source": dispatcher, "target": acer},
+            {"id": "2", "at": "2026-12-20T03:19:57", "kind": "report", "label": "Ответ диспетчеру",
+             "room": "main", "task_id": "T-held", "title": "Обратная связь",
+             "source": acer, "target": dispatcher},
+            {"id": "1", "at": "2026-12-20T03:19:53", "kind": "progress", "label": "Сообщён прогресс",
+             "room": "main", "task_id": "T-held", "title": "Без получателя",
+             "source": sender, "target": None},
+            *[{"id": f"seen-{i}", "at": "2026-12-20T03:18:53", "kind": "progress", "label": f"Событие {i}",
+               "room": "main", "task_id": "T-held", "title": "Активность",
+               "source": {"agent": "others", "session": f"Seen_{i}"}, "target": None} for i in range(7)],
+            {"id": "rare", "at": "2026-12-20T03:10:53", "kind": "offer", "label": "Редкая связь",
+             "room": "main", "task_id": "T-held", "title": "Передача на удалённой сессии",
+             "source": {"agent": "other", "session": "Rare_Cloud"},
+             "target": {"agent": "outside", "session": "Rare_Partner"}},
+        ]
+
+    async def activity(route):
+        await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "items": items})
+
     async def sniffer_chain(route):
         await route.fulfill(json={"name": "agent.sniffer", "status": "configured", "active": True,
                                   "last_served_model": "observed-sniffer-model", "jobs_24h": 3})
 
     await context.route(re.compile(r"/console/api/agents$"), agents)
+    await context.route(re.compile(r"/console/api/agents/activity$"), activity)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
     await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
     page = await context.new_page()
+    await page.clock.install()
     page.set_default_timeout(8000)
     try:
         entry = "team" if width == 1280 else "agents-live"
@@ -109,7 +149,50 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         view = page.locator(".win[data-win='team'] [data-view='agents-live']")
         card = view.locator(".ag-dispatcher")
         route_map = view.get_by_role("region", name="Маршрут входящих")
-        await expect(view.locator(".ag-counters")).to_contain_text("2 на связи")
+        graph = view.get_by_role("region", name="Карта связей")
+        await expect(graph.locator(".am-lines > path")).to_have_count(3)
+        await expect(graph.locator(".am-history li")).to_have_count(len(items))
+        clipped_nodes = await graph.locator(".am-stage").evaluate("""stage => {
+            const rect = stage.getBoundingClientRect();
+            return [...stage.querySelectorAll('.am-node')].filter(node => {
+                const b = node.getBoundingClientRect();
+                return b.left < rect.left - 1 || b.right > rect.right + 1
+                    || b.top < rect.top - 1 || b.bottom > rect.bottom + 1;
+            }).map(node => ({ name: node.title, position: node.getBoundingClientRect().toJSON(), stage: rect.toJSON() }));
+        }""")
+        assert not clipped_nodes
+        await graph.locator('[data-dispatcher="true"]').press("Enter")
+        selected = graph.get_by_role("region", name="Выбранный участник")
+        await expect(selected).to_contain_text("model-that-replied")
+        await expect(selected).not_to_contain_text("model-from-result")
+        mapped_acer = graph.get_by_role("button", name="Acer Office", exact=True)
+        await mapped_acer.press("Enter")
+        await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
+        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(2)
+        await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("codex-fixture")
+        await expect(graph.locator(".am-history li")).to_have_count(2)
+        await expect(graph.get_by_text("Без получателя")).not_to_be_visible()
+        await graph.get_by_label("Участник карты").select_option(value='["outside","External_Cloud"]')
+        await expect(graph.locator(".am-history li")).to_have_count(1)
+        await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("Паспорт не подтверждён")
+        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(0)
+        await graph.get_by_label("Участник карты").select_option(value='["other","Rare_Cloud"]')
+        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(1)
+        await expect(graph.locator(".am-history li")).to_have_count(1)
+        await expect(graph.get_by_role("button", name="Rare_Partner (outside)", exact=True)).to_be_visible()
+        await graph.get_by_label("Участник карты").select_option(value='["registration","acer_alt",null]')
+        await expect(graph.locator(".am-history li")).to_have_count(1)
+        await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("backup-fixture")
+        await browser.shot(page, f"agents-selected-{width}")
+        items.insert(0, {"id": "new", "at": "2026-12-20T03:20:00", "kind": "progress", "label": "Новое событие",
+                         "room": "main", "task_id": "T-held", "title": "Живое обновление",
+                         "source": backup, "target": None})
+        await page.clock.fast_forward(16000)
+        await expect(graph.get_by_label("Участник карты")).to_have_value('["registration","acer_alt",null]')
+        await expect(graph.locator(".am-history li")).to_have_count(2)
+        await expect(graph.get_by_text("Живое обновление")).to_be_visible()
+        await graph.get_by_label("Участник карты").select_option(value="")
+        await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
         await expect(route_map.get_by_role("button", name=re.compile("^Входящие"))).to_be_visible()
         await expect(route_map.locator(".ag-dispatch").get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
         await expect(route_map.locator(":scope > :last-child")).to_have_attribute("aria-label", "Исполнители")
@@ -120,20 +203,29 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await card.locator("summary").click()
         await expect(card.get_by_text("Запись карточки подтверждена")).to_be_visible()
         await expect(card.get_by_text("90% за 60 с (9 из 10)")).to_be_visible()
-        await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
+        await expect(card.get_by_text("Модель ответа", exact=True)).to_be_visible()
+        await expect(card.get_by_text("model-that-replied", exact=False)).to_be_visible()
+        assert await card.get_by_text("model-from-result", exact=False).count() == 0
         await expect(card.get_by_text("codex · configured-primary")).to_be_visible()
         await expect(card.get_by_text("gemini · configured-fallback · free")).to_be_visible()
         assert await card.get_by_text("inactive-provider").count() == 0
         acer = route_map.locator('[data-key="acer"]')
         assert await acer.count() == 1
+        group = route_map.locator('.ag-group:has([data-key="acer"])')
+        await expect(group.locator(".ag-session")).to_have_count(2)
+        await expect(group.locator("progress")).to_have_count(1)
+        await expect(group.locator(".ag-window")).to_contain_text("использовано 27% · сброс")
+        await expect(acer.locator(".ag-report")).to_have_text("Отчёт · 5 мин назад")
+        await expect(group.locator(".ag-report.muted")).to_have_text("Устаревший отчёт · 45 мин назад")
         await expect(route_map.get_by_text("Separate_Cloud", exact=False)).to_be_visible()
         await acer.locator("summary").click()
+        await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")
         await expect(acer.get_by_text("codex-fixture", exact=True)).to_be_visible()
         await expect(acer.get_by_text("Исполнительский аккаунт", exact=False)).to_be_visible()
         await expect(acer.get_by_role("button", name="Синтетическая проверка")).to_be_visible()
         assert await page.locator(".win[data-win='team']").count() == 1
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
-        state.update(alive=False, room_status=None)
+        state.update(alive=False, room_status=None, model_served=None)
         await page.reload()
         await expect(card.get_by_text("Пульс не подтверждён", exact=False)).to_be_visible()
         assert await card.get_by_text("Запись карточки подтверждена").count() == 0
@@ -141,11 +233,32 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await page.reload()
         await card.locator("summary").click()
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
+        await expect(card.get_by_text("Модель выбранной ступени", exact=True)).to_be_visible()
+        await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
         connected = view.get_by_role("region", name="Подключённые агенты")
         sniffer = connected.get_by_role("button", name=re.compile(r"SnifferBot.*agent\.sniffer.*observed-sniffer-model"))
         await expect(sniffer).to_be_visible()
-        await expect(view.locator(".ag-counters")).to_contain_text("2 на связи")
+        await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
         await sniffer.click()
         await expect(page).to_have_url(re.compile(r"#sniffer$"))
+        await page.goto(f"{served}/console/#agents-live")
+        await graph.locator(".am-history").get_by_role("button", name=re.compile("Реальная передача")).click()
+        await page.wait_for_url("**/#task:main:T-held")
     finally:
         await context.close()
+
+
+@pytest.mark.asyncio
+async def test_same_display_name_and_ambiguous_actor_do_not_collapse_edges(served, chromium):
+    page, _ = await browser.open_console(chromium, served, 1280)
+    edges = await page.evaluate("""async () => {
+        const {agentMap} = await import('./static/js/views/agents-map.js');
+        const officeActor = {agent:'codex',session:'Shared'};
+        const first = {reference:'r1',registration:'r1',label:'Одинаковое имя',actor:officeActor,alive:true};
+        const second = {...first,reference:'r2',registration:'r2'};
+        const event = {id:'1',label:'Событие',at:'2026-12-20T03:18:53',
+            source:officeActor,target:{...officeActor,reference:'r2'}};
+        const map = agentMap({dispatcher:{},activity:{items:[event]}}, [first,second], null, () => {}, () => {}, () => {});
+        return [...map.querySelectorAll('.am-lines > path')].map(path => JSON.parse(path.dataset.key).map(key => JSON.parse(key)));
+    }""")
+    assert edges == [[["codex", "Shared"], ["registration", "r2", None]]]

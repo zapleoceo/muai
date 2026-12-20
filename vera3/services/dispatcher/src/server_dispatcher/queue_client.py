@@ -46,8 +46,13 @@ class QueueResult:
     text: str = ""
     error_kind: str | None = None
     route: dict[str, Any] = field(default_factory=dict)
-
     usage: dict[str, Any] = field(default_factory=dict)
+    served_model: str | None = None
+
+    @property
+    def chosen(self) -> dict[str, Any]:
+        value = self.route.get("chosen")
+        return value if isinstance(value, dict) else {}
 
     @property
     def refused(self) -> bool:
@@ -177,11 +182,26 @@ class QueueClient:
     @staticmethod
     def _done(data: dict[str, Any], ms: int, job_id: int | None = None) -> QueueResult:
         meta = data.get("result_meta")
-        route = data.get("route") or (meta.get("route") if isinstance(meta, dict) else None) or {}
+        route = data.get("route")
+        if (not isinstance(route, dict) or not route) and isinstance(meta, dict):
+            route = meta.get("route")
+        route = dict(route) if isinstance(route, dict) else {}
+        chosen = route.get("chosen")
+        chosen = dict(chosen) if isinstance(chosen, dict) else {}
+        for key, limit in (("provider", 64), ("model", 128)):
+            chosen[key] = _reported_label(chosen.get(key), limit) or _reported_label(data.get(key), limit)
+        if chosen:
+            route["chosen"] = chosen
         text = data.get("text") or data.get("result_text") or ""
         return QueueResult("ok", ms, text=text if isinstance(text, str) else "",
-                           route=route if isinstance(route, dict) else {},
+                           route=route, served_model=_reported_label(data.get("model_served"), 128),
                            usage={**usage_fields(data), "job_id": data.get("job_id") or job_id})
+
+
+def _reported_label(value: object, limit: int) -> str | None:
+    if isinstance(value, str) and (value := value.strip()) and value.isprintable():
+        return value[:limit]
+    return None
 
 
 def _json_object(r: httpx.Response) -> dict[str, Any] | None:

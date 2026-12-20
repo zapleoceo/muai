@@ -40,6 +40,9 @@ async def test_feed_filters_and_two_tap_review(served, chromium, sqlite_db, monk
         await feed.get_by_label("Знак", exact=True).select_option("")
         await feed.get_by_role("button", name="Разбор").click()
         await rows(page, 4)
+        assert await feed.evaluate(
+            "e => !Array.from(e.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim() === 'null')"
+        )
         await browser.shot(page, f"fin-feed-review-{width}")
         # нажатие 1 — «Разобрать», нажатие 2 — готовый ответ: меняется только эта запись
         neko = lambda: feed.locator(".fin-feed-row", has_text="Neko").first  # noqa: E731

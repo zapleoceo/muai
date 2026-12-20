@@ -40,7 +40,7 @@ def _flat(routes):
 
 
 def _concrete(path: str) -> str:
-    return path.replace("{event_id}", "1").replace("{entity_id}", "1")
+    return path.replace("{event_id}", "1").replace("{entity_id}", "1").replace("{audit_id}", "1")
 
 
 def _owner_cookie() -> dict[str, str]:
@@ -151,6 +151,37 @@ async def test_no_secrets_in_hub_admin_list_and_token_is_shown_once(hub_key, sql
         assert SECRET in stored.url and stored.secret_enc
         rotated = await owner.post(f"{PREFIX}/hub/agent/rotate", json={"id": agent["id"]})
         assert rotated.json()["token"] != token and rotated.headers["cache-control"] == "no-store"
+
+
+async def test_personal_hub_switch_keeps_credentials_and_hides_retired_rows(hub_key, sqlite_db):
+    from vera_shared.hub.repo_upstreams import list_upstreams, set_health
+
+    bodies = [
+        {"project": "aib", "slug": "video", "title": "Видео",
+         "url": f"https://aib.example/mcp?token={SECRET}", "auth_kind": "bearer", "secret": SECRET},
+        {"project": "stepan", "slug": "stepan", "title": "Степан 2", "url": "https://archive.example/mcp"},
+        {"project": "itstep", "slug": "crm", "title": "IT STEP CRM", "url": "https://crm.example/mcp"},
+        {"project": "itstep", "slug": "sintos", "title": "Sintos Stage", "url": "https://stage.example/mcp"},
+    ]
+    async with client(console_app()) as owner:
+        for body in bodies:
+            assert (await owner.post(f"{PREFIX}/hub/upstream", json=body)).status_code == 200
+        stored = next(u for u in await list_upstreams() if u.slug == "video")
+        await set_health(stored.id, "ok")
+        toggle = f"{PREFIX}/hub/upstream/enabled"
+        target = {"project": "aib", "slug": "video"}
+        assert (await owner.post(toggle, json={**target, "enabled": False})).status_code == 200
+        fresh = next(u for u in await list_upstreams() if u.id == stored.id)
+        assert not fresh.enabled and fresh.health == "unknown" and fresh.health_at is None
+        assert (fresh.secret_enc, fresh.url) == (stored.secret_enc, stored.url)
+        assert (await owner.post(toggle, json={**target, "enabled": True})).status_code == 200
+        assert (await owner.post(toggle, json={"project": "itstep", "slug": "crm", "enabled": False})).status_code == 404
+        listing = await owner.get(f"{PREFIX}/hub/admin")
+        assert SECRET not in listing.text
+        rows = {x["slug"]: x for x in listing.json()["upstreams"]}
+        assert rows["video"]["enabled"] and rows["video"]["state"] == "pending"
+        assert rows["sintos"]["personal_hub"] and rows["video"]["personal_hub"]
+        assert all(rows[key]["enabled"] and not rows[key]["personal_hub"] for key in ("stepan", "crm"))
 
 
 async def test_no_secrets_in_approvals_events_search_and_slack(sqlite_db, caplog, monkeypatch):

@@ -66,7 +66,11 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     view = browser.view(page, "inbox")
     await view.get_by_role("button", name="Лента", exact=True).click()
     await view.locator(".inbox-item").first.wait_for()
+    sla = view.locator(".inbox-sla summary")
+    await expect(sla).to_have_text("SLA 90%")
+    await sla.click()
     await view.get_by_text("SLA решения: 90% за 60 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
+    await sla.click()
 
     async with page.expect_response(lambda r: "waiting=1" in r.url):
         await view.get_by_role("button", name="Ждёт меня").click()
@@ -75,6 +79,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await view.get_by_role("button", name="Сбросить").click()
     await view.get_by_role("button", name="Лента", exact=True).click()
 
+    await view.get_by_role("button", name="Фильтры", exact=True).click()
     async with page.expect_response(lambda r: "reaction=spam" in r.url):
         await view.get_by_label("Реакция диспетчера").select_option("spam")
     assert await view.locator(".inbox-item:not([hidden])").count() == 1
@@ -154,6 +159,7 @@ async def test_project_rule_editor_keeps_the_selected_scope_on_late_responses(se
     try:
         await page.goto(f"{served}/console/#inbox")
         view = browser.view(page, "inbox")
+        await view.get_by_role("button", name="Фильтры", exact=True).click()
         await view.get_by_text("Правила диспетчера", exact=True).click()
         field = view.get_by_label("Правила диспетчера", exact=True)
         project = view.get_by_label("Область правил")
@@ -314,6 +320,7 @@ async def test_i2_find_open_number_source_and_project(served, chromium, width):
     async with page.expect_response(lambda r: parse_qs(urlsplit(r.url).query).get("q") == ["№627542"]):
         await view.get_by_role("searchbox").fill("№627542")
     assert request_seen[-1]["decision"] == ["open"]
+    await view.get_by_role("button", name="Фильтры", exact=True).click()
     async with page.expect_response(lambda r: "oldest=1" in r.url):
         await view.get_by_label("Сортировка по дате").select_option("1")
     async with page.expect_response(lambda r: "project=veranda" in r.url):

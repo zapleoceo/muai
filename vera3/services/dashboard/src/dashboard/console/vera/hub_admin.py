@@ -13,10 +13,18 @@ from vera_shared.hub.repo_agents import (
     rotate_agent,
     update_agent,
 )
-from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
+from vera_shared.hub.repo_categories import list_categories
+from vera_shared.hub.repo_upstreams import (
+    list_upstreams,
+    save_upstream,
+    set_upstream_enabled,
+)
 from vera_shared.hub.secrets import HubKeyMissing
+from vera_shared.hub.status import connector_view
 
 from dashboard.console.vera.gate import WRITE, section_router
+from dashboard.console.vera.hub_catalog import visible_in_personal_hub
+from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.hub_forms import grants_from_form, upstream_from_form
 
 router = section_router()
@@ -33,6 +41,7 @@ class UpstreamBody(BaseModel):
     transport: str = Field(default="http", max_length=8)
     url: str = Field(default="", max_length=2000)
     command: str | None = Field(default=None, max_length=2000)
+    category_id: str | None = Field(default=None, max_length=16)
     auth_kind: str = Field(default="none", max_length=8)
     auth_header: str | None = Field(default=None, max_length=64)
     enabled: bool = True
@@ -50,6 +59,13 @@ class AgentBody(BaseModel):
     allow: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=200)
     enabled: bool = True
     note: str | None = Field(default=None, max_length=500)
+
+
+class UpstreamSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project: str = Field(min_length=1, max_length=16)
+    slug: str = Field(min_length=1, max_length=16)
+    enabled: bool
 
 
 class RotateBody(BaseModel):
@@ -72,7 +88,7 @@ KEEP = ("command", "auth_header", "hint")
 
 def _fields(body: UpstreamBody, stored: Any | None) -> dict[str, Any]:
     """Поля, которых экран не показывает (команда, заголовок, подсказка), при правке остаются прежними."""
-    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled"})
+    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled", "category_id"})
     old = {"command": "\n".join(stored.command or []) if stored else "",
            "auth_header": stored.auth_header if stored else "", "hint": stored.hint if stored else ""}
     for key in KEEP:
@@ -102,12 +118,18 @@ def _keep_stored(spec: Any, stored: Any) -> None:
 async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
     в ответе лишь признак «задано»; у апстрима признак секрета, у агента начало токена."""
-    return {"projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
+    gmail_setup = "/api/gmail/start" if gmail_oauth_configured() else None
+    return {"categories": [{"id": cat.id, "title": cat.title} for cat in await list_categories()],
+            "projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
             "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
+                           "category_id": u.category_id,
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
-                           "enabled": u.enabled, "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
+                           "enabled": u.enabled, "state": connector_view(u)["state"],
+                           "personal_hub": visible_in_personal_hub(u.project, u.slug),
+                           "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
+                           "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
                           for u in await list_upstreams()],
             "agents": [{"id": a.id, "name": a.name, "token_prefix": a.token_prefix, "allow": list(a.allow or []),
                         "enabled": a.enabled, "has_note": bool(a.note)} for a in await list_agents()]}
@@ -122,6 +144,10 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
         spec = upstream_from_form(_fields(body, stored))
         if stored is not None:
             _keep_stored(spec, stored)
+        if "category_id" in body.model_fields_set:
+            if body.category_id and body.category_id not in {cat.id for cat in await list_categories()}:
+                raise HTTPException(422, "Категория не найдена")
+            spec.category_id = body.category_id or None
         await save_upstream(spec, body.id, secret=body.secret.strip() or None,
                             clear_secret=body.clear_secret)
     except HubKeyMissing as error:
@@ -130,6 +156,17 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:
         raise HTTPException(422, BAD_FIELDS) from error
+    return {"ok": True}
+
+
+@router.post("/hub/upstream/enabled", dependencies=WRITE)
+async def vera_hub_upstream_enabled(body: UpstreamSwitch) -> dict[str, bool]:
+    if not visible_in_personal_hub(body.project, body.slug):
+        raise HTTPException(404, NOT_FOUND)
+    try:
+        await set_upstream_enabled(body.project, body.slug, body.enabled)
+    except LookupError as error:
+        raise HTTPException(404, NOT_FOUND) from error
     return {"ok": True}
 
 

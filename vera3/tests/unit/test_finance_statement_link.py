@@ -24,7 +24,7 @@ async def test_overview_deduplicates_only_proven_statement_link(sqlite_db):
 
     day = ledger.today().isoformat()
     account = {"account": "Fixture self", "currency": "USD", "cursor": 0}
-    other = {"account": "Fixture other", "currency": "USD", "cursor": 0}
+    other = {"account": "Fixture self", "currency": "USD", "cursor": 0}
     await st.put(mono_sync.STORE, "self", {"accounts": {"mock-s": account}, "since": 1})
     await st.put(mono_sync.STORE, "mother", {"accounts": {"mock-m": other}, "since": 1})
     tx = {"day": day, "amount": "-10"}
@@ -40,8 +40,13 @@ async def test_overview_deduplicates_only_proven_statement_link(sqlite_db):
     by_id = {r["id"]: r for r in updated["items"]}
     assert by_id["fixture-booked"]["statement_verified"]
     assert "statement:" + key not in by_id
-    assert "statement:" + statement_key("mock-s", "txn-y") in by_id
-    assert by_id["statement:" + statement_key("mock-m", "txn-z")]["outside_owner"]
+    own_statement = by_id["statement:" + statement_key("mock-s", "txn-y")]
+    other_statement = by_id["statement:" + statement_key("mock-m", "txn-z")]
+    assert other_statement["outside_owner"]
+    assert own_statement["account_id"] == by_id["fixture-booked"]["account_id"]
+    assert own_statement["account_id"] != other_statement["account_id"]
+    assert len({a["name"] for a in updated["account_options"]}) == 1
+    assert initial["account_options"] == updated["account_options"]
 
 
 @pytest.mark.asyncio

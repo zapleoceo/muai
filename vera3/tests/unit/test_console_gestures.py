@@ -53,6 +53,8 @@ async def test_gestures(served, chromium, width):
         await ans.wait_for()
         assert await p.locator("#bar").evaluate("el => el.scrollWidth <= el.clientWidth")
         await p.screenshot(path=folder/f"{width}-home.png")
+        assert await p.locator("#dock").evaluate(
+            "d => getComputedStyle(d).flexDirection") == ("row" if touch else "column")
         assert await p.locator("#dock").evaluate("""d => [...d.querySelectorAll('button *:not(svg *)')].every(b =>
           b.getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom+1)""")
         await ans.fill("Мой черновик")
@@ -106,7 +108,8 @@ async def test_gestures(served, chromium, width):
             dragged=await win.bounding_box()
             assert dragged["x"] == pytest.approx(small["x"]+76,abs=1)
             await title.dblclick()
-            assert (await win.bounding_box())["width"]==1280
+            stage = await p.locator("#stage").bounding_box()
+            assert (await win.bounding_box())["width"] == pytest.approx(stage["width"], abs=1)
             await title.dblclick()
             assert (await win.bounding_box())==dragged
             await go(p,"office","events")
@@ -138,8 +141,12 @@ async def test_gestures(served, chromium, width):
         await search.fill("Рабочий стол")
         await search.press("Enter")
         await p.locator("#launcher").wait_for()
-        await p.get_by_role("button",name="Сменить тему").click()
-        assert await p.locator("body.dark").count()==1
+        theme = p.get_by_role("button", name="Тёмная тема")
+        assert await theme.get_attribute("aria-pressed") == "true"
+        await theme.click()
+        assert await p.locator("body.dark").count() == 0
+        await theme.click()
+        assert await p.locator("body.dark").count() == 1
         await p.screenshot(path=folder/f"{width}-dark.png")
         assert await ans.input_value()=="Мой черновик"
         assert not errors

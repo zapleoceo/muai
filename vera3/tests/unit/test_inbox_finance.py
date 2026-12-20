@@ -1,10 +1,12 @@
 """F4: FinanceSource кладёт новые операции Bybit/Mono во Входящие — идемпотентно, только личные счета, с откатом."""
+import hashlib
+import json
 import logging
 from datetime import timedelta
 
 import pytest
 from dashboard.console.finance import bybit, scope
-from dashboard.console.inbox import feed, finance_rows, finance_worker
+from dashboard.console.inbox import feed, finance_rows, finance_worker, live_feed
 from sqlalchemy import text
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
@@ -169,6 +171,46 @@ async def test_feed_row_has_transaction_action_and_flag(sqlite_db, monkeypatch):
     assert await finance_rows.rows("telegram", "", "") == []
     monkeypatch.setenv("FINANCE_INBOX", "both")  # неверное значение — как off на показе, ленту не ломаем
     assert await finance_rows.rows("", "", "") == []
+
+
+async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatch):
+    await _seed(sqlite_db, ROWS[:1])
+    for flag in ("FINANCE_INBOX", "FINANCE_EXPLAIN", "FINANCIER"):
+        monkeypatch.setenv(flag, "on")
+    await finance_worker.tick()
+    item = await inbox_repo.get("transaction", "1")
+    pending = "Передано в очередь Финансиста"
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
+    fingerprint = hashlib.sha256(json.dumps([1, item.summary]).encode()).hexdigest()[:32]
+    async with sqlite_db() as s:
+        await s.execute(text("CREATE TABLE financier_seen(subject TEXT, fingerprint TEXT, outcome TEXT)"))
+        await s.execute(text("INSERT INTO financier_seen VALUES (:subject, :fp, 'done')"),
+                        {"subject": f"inbox:{item.id}", "fp": fingerprint})
+        for column in ("status TEXT", "explanation TEXT", "explained_by TEXT", "confidence REAL", "explained_at TIMESTAMP"):
+            await s.execute(text(f"ALTER TABLE fin_transactions ADD COLUMN {column}"))
+        await s.execute(text("CREATE TABLE fin_explanations(tx_id INTEGER, status TEXT, explanation TEXT, "
+                             "explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, "
+                             "edited_by_owner BOOLEAN, explained_at TIMESTAMP)"))
+        await s.execute(text("INSERT INTO fin_explanations VALUES (1,'explained','Подписка','owner',NULL,1,NULL,true,NULL)"))
+        await s.commit()
+    result = "Финансист завершил разбор · Владелец — Подписка"
+    assert (await finance_rows.rows("", "", "подписка"))[0]["reason"] == result
+    assert (await live_feed.feed())["items"][0]["outcome"]["reason"] == result
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE financier_seen SET outcome='error'"))
+        await s.commit()
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Финансист не завершил разбор"
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE financier_seen SET fingerprint='old'"))
+        await s.commit()
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
+    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_accounts SET provider_ref='mono:other'"))
+        await s.commit()
+    assert await finance_rows.rows("", "", "") == []
+    assert (await live_feed.feed())["items"] == []
 
 
 async def test_flag_validation_and_off_tick(sqlite_db, monkeypatch):

@@ -3,9 +3,12 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
 import { face, icon } from "../kit.js";
+import { patchChildren } from "../patch.js";
+import { linkedExecutors } from "../shell/accounts.js";
 import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { agentMap } from "./agents-map.js";
 import { snifferChainState } from "./sniffer-overview.js";
 
 const POLL_MS = 15000;
@@ -20,7 +23,7 @@ const STATUS = {
 const MISSING = {
   account: "аккаунт", plan: "тариф", model: "модель", hardware: "железо", limits: "лимиты", report: "самоотчёт",
 };
-const SOURCE = { get_usage: "остаток по get_usage", broker_spend: "расход через Брокер", unknown: "источник неизвестен" };
+const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "расход через Брокер", unknown: "источник неизвестен" };
 const ROUTE_PROBLEM = {
   queues_off: "Очереди Брокера выключены",
   queue_inactive: "У очереди нет активной версии",
@@ -63,14 +66,17 @@ export function dispatcherCard(d, now, chain = null) {
   if (!d.available) return h("div", { class: "ag-dispatcher ag-node", "data-key": "dispatcher" }, summary);
   const activity = d.pulse_source === "inbox_attempts" ? "последняя попытка" : "последняя проверка";
   const miss = Object.entries(d.misses).map(([k, n]) => `${k}: ${n}`).join(", ");
-  const time = d.model_at ? ` · ${when(d.model_at)}` : "";
+  const model = d.model_served || d.model;
+  const modelAt = d.model_served ? d.last_result_at : d.model_at;
+  const time = modelAt ? ` · ${when(modelAt)}` : "";
   const evidence = facts([
     ["Настроенный режим", MODE[d.requested_mode] || "Не подтверждён"],
     ["Рабочий режим", MODE[d.mode] || "Не определён"],
     ["Где запущен", d.host || "Не подтверждено"],
     ["Пульс", d.pulse_at ? `${activity} ${ago(d.pulse_at, now)}` : "Нет отметки"],
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
-    ["Модель выбранной ступени", d.model ? d.model + time : "Для последнего решения модель не подтверждена"],
+    [d.model_served ? "Модель ответа" : "Модель выбранной ступени",
+      model ? model + time : "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
     ["Очередь", d.queue_name ? `${d.queue_name} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))
@@ -94,28 +100,29 @@ const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) =>
 function bar(w) {
   const used = w.percent_used;
   return h("div", { class: "ag-window", "data-mismatch": w.mismatch ? "1" : null },
-    h("span", {}, w.window), h("progress", { max: 100, value: used ?? 0, "aria-label": w.window }),
-    h("small", {}, (used == null ? "нет данных" : Math.round(used) + "%")
+    h("span", {}, w.window), h("progress", { max: 100, value: used, "aria-label": w.window }),
+    h("small", {}, (used == null ? "нет данных" : "использовано " + Math.round(used) + "%")
       + (w.resets_at ? " · сброс " + when(w.resets_at) : "")
       + (w.mismatch ? " · сбросы у сессий расходятся" : "")));
 }
 
 function roster(accounts, people) {
-  const linked = new Map(people.filter(p => p.registration_reference).map(p => [p.registration_reference, p]));
+  const byReference = linkedExecutors(people);
+  const matched = new Set();
   const agents = accounts.flatMap(account => account.sessions.map(s => {
-    const person = linked.get(s.reference);
-    linked.delete(s.reference);
+    const person = byReference.get(s.reference);
+    if (person) matched.add(person);
     const cards = person?.tasks?.length ?? s.cards_in_work;
     const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;
-    return { ...s, account, label: person?.name || s.label, work: person?.tasks,
+    return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       cards_in_work: cards, status,
-      reported_at: person?.last_seen_at || s.reported_at };
+      room_at: person?.last_seen_at };
   }));
-  const roomOnly = people.filter(p => !p.registration_reference || linked.has(p.registration_reference));
+  const roomOnly = people.filter(p => !matched.has(p));
   return [...agents, ...roomOnly.map(p => ({
-    reference: p.registration_reference || JSON.stringify([p.agent, p.session]), label: p.name || actorName(p),
+    reference: JSON.stringify([p.agent, p.session]), label: p.name || actorName(p),
     machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
-    work: p.tasks, cards_in_work: p.tasks?.length, reported_at: p.last_seen_at,
+    work: p.tasks, cards_in_work: p.tasks?.length, room_at: p.last_seen_at, actor: p,
   }))].sort((a, b) => Number(b.alive) - Number(a.alive) || a.label.localeCompare(b.label, "ru"));
 }
 
@@ -128,17 +135,19 @@ function sessionCard(s, now, open) {
       h("span", { class: "ag-node-copy" }, h("strong", {}, s.label),
         h("small", {}, environment || "Окружение не указано"),
         h("small", { class: "ag-state", "data-alive": String(s.alive) },
-          s.alive ? (STATUS[s.status] || "На связи") : "Вне сети")), icon("next", 14)),
+          s.alive ? (STATUS[s.status] || "На связи") : "Вне сети"),
+        g && h("small", { class: s.stale ? "ag-report muted" : "ag-report" },
+          !s.reported_at ? "Нет самоотчёта" : (s.stale ? "Устаревший отчёт · " : "Отчёт · ") + ago(s.reported_at, now))),
+      icon("next", 14)),
     h("div", { class: "ag-node-body" }, facts([
       ["Модель", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не сообщена"],
       ["Аккаунт", [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Не подтверждён"],
       ["Карточки в работе", String(s.cards_in_work ?? 0)],
-      ["Последний сигнал", ago(s.reported_at, now)],
+      ...(s.room_at ? [["Активность в Офисе", ago(s.room_at, now)]] : []),
+      ...(g ? [["Субагенты", s.stale || s.subagents == null ? "Нет свежих данных" : String(s.subagents)]] : []),
     ]),
     s.work?.length ? h("ul", { class: "bare ag-work" }, ...s.work.map(t => h("li", { "data-key": `${t.room}:${t.task_id}` },
       h("button", { class: "text", type: "button", onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)))) : null,
-    g?.limits_source ? h("small", { class: "muted" }, SOURCE[g.limits_source] || g.limits_source) : null,
-    ...(g?.windows || []).map(bar),
     incomplete ? h("small", { class: "ag-incomplete" }, "В паспорте не указано: " + incomplete) : null));
 }
 
@@ -161,7 +170,7 @@ function dispatcherSwitch(data, reload) {
   if (!data.available || !data.owner_control_available) return null;
   const enabled = data.requested_mode === "live";
   const feedback = h("small", { class: "error", role: "status" });
-  const toggle = h("button", { type: "button", class: "ag-mode-switch", role: "switch", "aria-checked": String(enabled),
+  const toggle = h("button", { type: "button", class: "plain ag-mode-switch", role: "switch", "aria-checked": String(enabled),
     onclick: async () => {
       toggle.disabled = true;
       feedback.textContent = "";
@@ -178,16 +187,28 @@ function dispatcherSwitch(data, reload) {
 }
 
 function agentFlow(data, active, old, now, open, reload) {
-  const cards = list => h("div", { class: "ag-people-grid" }, ...list.map(p => sessionCard(p, now, open)));
-  const arrow = () => h("span", { class: "ag-flow-arrow", "aria-hidden": "true" });
+  const cards = list => {
+    const groups = new Map();
+    for (const p of list) {
+      const g = p.account?.key === null ? null : p.account || null;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(p);
+    }
+    return h("div", { class: "ag-groups" }, ...Array.from(groups, ([g, members]) =>
+      h("section", { class: "ag-group", "data-key": JSON.stringify([g?.key, g?.provider, g?.label, !!g]) },
+        h("h3", {}, [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Аккаунт не подтверждён"),
+        g?.limits_source && h("small", { class: "muted" }, SOURCE[g.limits_source] || g.limits_source),
+        ...(g?.windows || []).map(bar),
+        h("div", { class: "ag-people-grid" }, ...members.map(p => sessionCard(p, now, open))))));
+  };
   const route = data.dispatcherChain?.length ? data.dispatcher.queue_name : "Цепочка не подтверждена";
   const incoming = data.dispatcher.available ? `В очереди ${data.dispatcher.queue}` : "Очередь недоступна";
   return h("section", { class: "ag-flow", "aria-label": "Маршрут входящих" },
-    routeNode("Входящие", incoming, "links", () => open("inbox")), arrow(),
+    routeNode("Входящие", incoming, "links", () => open("inbox")),
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
-        routeNode("Брокер", route, "broker", () => open("queues")))), arrow(),
+        routeNode("Брокер", route, "broker", () => open("queues")))),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
@@ -197,14 +218,47 @@ function agentFlow(data, active, old, now, open, reload) {
       h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
 }
 
+function selectedPassport(root, actor, d, open) {
+  const person = actor.person;
+  const dispatcher = actor.symbol === "jobs";
+  if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
+  const key = dispatcher ? "dispatcher" : person.reference;
+  const show = () => {
+    const card = [...root.querySelectorAll(".ag-flow .ag-node")].find(node => node.dataset.key === key);
+    if (!card) return;
+    if (card.parentElement.closest(".ag-past")) card.parentElement.closest(".ag-past").open = true;
+    if (card.tagName === "DETAILS") card.open = true;
+    card.scrollIntoView({ block: "nearest" });
+    card.querySelector("summary")?.focus({ preventScroll: true });
+  };
+  const tasks = (person?.work || []).slice(0, 2);
+  return h("div", { class: "am-passport" },
+    tasks.length > 0 && h("small", {}, "В работе сейчас"),
+    ...tasks.map(t => h("button", { class: "text", type: "button", "data-key": JSON.stringify([t.room, t.task_id]),
+      onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)),
+    facts(dispatcher ? [["Режим", MODE[d.mode] || "Режим неизвестен"],
+      [d.model_served ? "Модель ответа" : "Модель выбранной ступени", d.model_served || d.model || "Не подтверждена"]]
+      : [["Статус", person.alive ? STATUS[person.status] || "На связи" : "Вне сети"],
+        ["Модель", person.model || "Не сообщена"], ["В работе", String(person.cards_in_work ?? 0)]]),
+    h("button", { class: "text", type: "button", onclick: show }, "Открыть паспорт"));
+}
+
 export function agentsView(root, { open, teamData }) {
   void teamData().catch(() => null);
   let cached = null;
   let sniffer = null;
+  let selection = null;
+  let latest;
+  const choose = id => {
+    selection = selection === id ? null : id;
+    if (latest) patchChildren(root, draw(latest.data, latest.reload));
+  };
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
+    const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
     if (!sniffer || Date.now() >= sniffer.expires) {
-      sniffer = {data: api.sniffer("chain", AbortSignal.timeout(1500)).catch(() => ({status:"unavailable"})),
+      const unavailable = {status:"unavailable"};
+      sniffer = {data: api.sniffer?.("chain", AbortSignal.timeout(1500)).catch(() => unavailable) ?? unavailable,
         expires: Date.now() + CHAIN_TTL_MS};
     }
     const data = await api.agents();
@@ -214,17 +268,20 @@ export function agentsView(root, { open, teamData }) {
       cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
     }
     const room = await overview;
-    return {...data, people: room?.executors || [], roomAvailable: room !== null,
+    return {...data, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
-  }, (data, reload) => {
+  }, draw);
+  function draw(data, reload) {
+    latest = { data, reload };
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
-    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
+    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
+      agentMap(data, people, selection, choose, open, actor => selectedPassport(root, actor, data.dispatcher, open)),
       agentFlow(data, active, old, now, open, reload), snifferAgent(data.sniffer, open))];
-  });
+  }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {
     if (!root.isConnected) clearInterval(timer);

@@ -77,10 +77,10 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],
                      response_model=TaskCard)
-for path, handler in (("/tasks/{room}/{task_id}/actions/{action}", actions.task_action),
-                      ("/tasks/{room}/{task_id}/answer", actions.answer)):
-    router.add_api_route(path, handler, methods=["POST"],
-                         dependencies=[*WRITE, *actions.TASK_WRITE])
+router.add_api_route("/tasks/{room}/{task_id}/actions/{action}", actions.task_action,
+                     methods=["POST"], dependencies=WRITE)
+router.add_api_route("/tasks/{room}/{task_id}/answer", actions.answer,
+                     methods=["POST"], dependencies=[*WRITE, *actions.TASK_WRITE])
 for path, handler in (("/guards/{key}", actions.set_guard),
                       ("/guards/{key}/rollback", actions.rollback_guard)):
     router.add_api_route(path, handler, methods=["POST"],

@@ -13,14 +13,38 @@ const CLOCK_MS = 15000;
 export function topBar(ctx) {
   const bar = document.getElementById("bar");
   const pop = document.getElementById("popover");
+  let popupAnchor;
+
+  function dismissPopup(restoreFocus = false) {
+    pop.hidden = true;
+    popupAnchor?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) popupAnchor?.focus();
+    popupAnchor = null;
+  }
 
   function popup(e, items) {
-    const rect = e.currentTarget.getBoundingClientRect();
+    const anchor = e.currentTarget;
+    if (popupAnchor === anchor) return dismissPopup(true);
+    dismissPopup();
+    const rect = anchor.getBoundingClientRect();
+    popupAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
     pop.hidden = false;
-    pop.replaceChildren(...items.map(([title, key, fn]) => button(title, () => { pop.hidden = true; fn(); }, "item", key)));
+    pop.replaceChildren(...items.map(([title, key, fn]) => button(title, () => { dismissPopup(true); fn(); }, "item", key)));
     pop.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - pop.offsetWidth - 6))}px`;
-    pop.style.top = "41px";
+    pop.style.top = `${bar.getBoundingClientRect().bottom + 5}px`;
+    if (e.detail === 0) pop.querySelector("button")?.focus();
   }
+
+  pop.addEventListener("keydown", (e) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const items = [...pop.querySelectorAll("button")];
+    const index = items.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (index + items.length + (e.key === "ArrowDown" ? 1 : -1)) % items.length;
+    e.preventDefault();
+    items[next]?.focus();
+  });
 
   const appItems = () => Object.entries(APPS).map(([id, app]) => [app.title, app.symbol, () => ctx.open(id)]);
   const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut]]);
@@ -58,20 +82,28 @@ export function topBar(ctx) {
     });
   }
 
+  function paintTheme(dark) {
+    document.body.classList.toggle("dark", dark);
+    theme.setAttribute("aria-pressed", String(dark));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#111318" : "#edf0f4");
+  }
+
   function toggleTheme() {
-    document.body.classList.toggle("dark");
-    remember("dark", document.body.classList.contains("dark"));
+    const dark = !document.body.classList.contains("dark");
+    paintTheme(dark);
+    remember("dark", dark);
   }
 
   function windows(e) {
-    popup(e, [["Сбросить размеры", "windows", ctx.reset], ["Свернуть окно", "min", ctx.reveal],
+    popup(e, [["Сбросить размеры", "windows", ctx.reset], ["Показать рабочий стол", "min", ctx.reveal],
       ...Array.from(ctx.windows, ([id]) => [APPS[id].title, APPS[id].symbol, () => ctx.open(id)])]);
   }
 
   function help() {
     if (!ctx.focus()) ctx.open("office");
     modal("Vera OS", box("stack",
-      h("p", {}, "Приложения — в доке внизу, разделы — слева в окне (на телефоне — строкой сверху). Окно перемещается за заголовок и растягивается за правый нижний угол; двойной щелчок по заголовку разворачивает его."),
+      h("p", {}, "Док находится справа, на узком экране — снизу. Разделы приложения слева, в узком окне — над содержимым."),
+      h("p", {}, "На компьютере перетаскивайте окно за заголовок и меняйте размер за правый нижний угол. На этих элементах работают и клавиши со стрелками. Двойной щелчок по заголовку разворачивает окно."),
       h("p", {}, "Ctrl + K или ⌘ + K открывает поиск. Esc возвращает на шаг назад. Адрес раздела или задачи — в строке браузера, им можно поделиться."),
       sub("Точка рядом с часами — живые обновления: зелёная — на связи.")));
   }
@@ -87,18 +119,27 @@ export function topBar(ctx) {
   const create = (e) => popup(e, [
     ["Новая задача", "tasks", () => { ctx.open("office", "tasks"); newTask(ctx); }],
     ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
-  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), button("Окна", windows), button("Создать", create, "wide"),
+  const theme = tool("Тёмная тема", "moon", toggleTheme);
+  const windowMenu = button("Окна", windows);
+  const createMenu = button("Создать", create, "wide");
+  for (const trigger of [logo, windowMenu, createMenu]) {
+    trigger.setAttribute("aria-controls", pop.id);
+    trigger.setAttribute("aria-expanded", "false");
+  }
+  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), windowMenu, createMenu,
     span("", "space"), h("span", { "data-live-status": "" }),
-    tool("Поиск · Ctrl + K", "search", search), tool("Сменить тему", "moon", toggleTheme), tool("Справка", "help", help), clock);
+    tool("Поиск · Ctrl + K", "search", search), theme, tool("Справка", "help", help), clock);
   paintStatus(bar);
   tick();
   setInterval(tick, CLOCK_MS);
-  document.body.classList.toggle("dark", getStored("dark", false));
-  document.addEventListener("pointerdown", (e) => { if (!pop.contains(e.target)) pop.hidden = true; });
+  paintTheme(getStored("dark", true));
+  document.addEventListener("pointerdown", (e) => {
+    if (!pop.contains(e.target) && !popupAnchor?.contains(e.target)) dismissPopup();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (pop.hidden) back();
-      else pop.hidden = true;
+      else dismissPopup(true);
     }
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
       e.preventDefault();

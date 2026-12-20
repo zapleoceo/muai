@@ -76,7 +76,7 @@ function hit(entry, guards, open) {
 
 function change(entry, current, reload) {
   const rollback = current && entry.mode !== current.mode && entry.version < current.version
-    ? h("button", { type: "button", "data-rollback": `${entry.guard_key}:${entry.version}` },
+    ? h("button", { type: "button", class: "plain", "data-rollback": `${entry.guard_key}:${entry.version}` },
       `Вернуть «${word(entry.mode)}»`)
     : null;
   const slot = h("div", {});

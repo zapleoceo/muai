@@ -100,9 +100,14 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
 
 @pytest.mark.asyncio
 async def test_desktop_groups_registry_and_opens_passport(served, chromium):
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
-    at = datetime.now(UTC).isoformat()
+    now = datetime.now(UTC)
+    at = now.isoformat()
+    work = [{"registration_reference": "acer", "tasks": [
+        {"room": "main", "task_id": "T1", "title": "Проверка отчёта",
+         "last_progress_at": (now - timedelta(minutes=7)).isoformat()},
+    ]}]
     common = {"principal": "claude", "status": "ready", "status_source": "probe", "last_seen_at": at,
               "claimed_projects": [], "verified_projects": [], "configured_model": "claude-sub/test"}
     records = [
@@ -112,10 +117,14 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
         {**common, "label": "Без паспорта", "account": None, "reference": "legacy", "status": "instance_only",
          "quota_report": "low"},
     ]
+    for label in ("A", "B"):
+        work.append({"registration_reference": "cloud", "tasks": [
+            {"room": "main", "task_id": label, "title": "Неоднозначная связь"},
+        ]})
     page, problems = await open_console(chromium, served, 375)
     page.set_default_timeout(5500)
     await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
-        "executors": [], "registrations": records, "generated_at": at, "flow": [], "sla_days": [],
+        "executors": work, "registrations": records, "generated_at": at, "flow": [], "sla_days": [],
     }))
     await page.reload()
     present = page.get_by_role("region", name="Исполнители по аккаунтам")
@@ -123,6 +132,10 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
     group = present.locator('[data-key="account:claude"]')
     await group.locator('[data-key="acer"][data-state="online"]').wait_for()
     await group.get_by_text("PM_Astra_Cloud").wait_for()
+    assert await group.locator(".desk-work").count() == 1
+    assert "Проверка отчёта · отметка 7 мин назад" in (
+        await group.locator('[data-key="acer"] .desk-work').inner_text()
+    ).replace("\xa0", " ")
     await present.locator('[data-key="unverified"]').get_by_text("На исходе (самоотчёт)", exact=False).wait_for()
     assert await group.get_by_text("Остаток: нет данных", exact=True).count() == 2
     assert not await page.locator('link[href$="/agents.css"]').count()
