@@ -171,8 +171,10 @@ class _RealmDispatch:
         realm = scope.get(REALM_SCOPE_KEY)
         if realm == "office-qa":
             if self.qa is None:
-                return await JSONResponse({}, status_code=403)(scope, receive, send)
-            return await self.qa(scope, receive, send)
+                await JSONResponse({}, status_code=403)(scope, receive, send)
+            else:
+                await self.qa(scope, receive, send)
+            return
         if realm == duet.TELEGRAM:
             await self.telegram(scope, receive, send)
             return

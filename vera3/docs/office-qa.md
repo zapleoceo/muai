@@ -24,3 +24,6 @@ room_task_qa_verdict(task_id, revision, approved, reason), где revision ра�
 совпадение дерева, первого родителя и CI, успешная выкладка master именно для merge SHA, проверка
 HTTP для muai и AIbroker либо журнал штатной проверки sniffer. После qa_deployed исполнитель
 вызывает room_task_release с done. При потере аренды старое решение неприменимо.
+
+В серверном коде policy_for загружает правила до отправки, remember_job сохраняет номер задания Брокера
+для опроса без повторного запуска, require_delivery проверяет приёмку под блокировкой карточки.
