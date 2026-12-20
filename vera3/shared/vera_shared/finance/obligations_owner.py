@@ -23,6 +23,10 @@ PLAN_INPUTS = ("status", "total_amount", "remaining_amount", "schedule")
 STATUSES = ("active", "paused", "closed")
 
 
+class ObligationEditsUnavailable(RuntimeError):
+    """Схема пока не хранит отметки о правках обязательств."""
+
+
 def _check(changes: dict[str, Any], today: date) -> None:
     unknown = set(changes) - set(OBLIGATION_FIELDS)
     if unknown or not changes:
@@ -38,7 +42,8 @@ async def edit_obligation(obligation_id: int, changes: dict[str, Any], refs: set
     _check(changes, today)
     now = utc_naive_now()
     stmt = text(
-        "SELECT o.id, (SELECT coalesce(sum(p.paid_amount), 0) FROM fin_plan_items p WHERE p.obligation_id = o.id"
+        "SELECT o.id, jsonb_exists(to_jsonb(o), 'owner_fields') AS can_edit,"
+        " (SELECT coalesce(sum(p.paid_amount), 0) FROM fin_plan_items p WHERE p.obligation_id = o.id"
         " AND p.status IN ('paid', 'partly_paid')) AS paid FROM fin_obligations o"
         " WHERE o.id = :id AND o.scope_ref IN :allowed FOR UPDATE OF o"
     ).bindparams(bindparam("allowed", expanding=True))
@@ -46,6 +51,8 @@ async def edit_obligation(obligation_id: int, changes: dict[str, Any], refs: set
         row = (await s.execute(stmt, {"id": obligation_id, "allowed": allowed_scope(refs)})).first()
         if row is None:
             return False
+        if not row.can_edit:
+            raise ObligationEditsUnavailable
         marks: dict[str, Any] = {name: {"at": now.isoformat()} for name in changes}
         if "remaining_amount" in changes:
             marks["remaining_amount"].update(value=str(changes["remaining_amount"]), paid=str(row.paid))

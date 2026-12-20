@@ -145,7 +145,8 @@ async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any
     """Действующие обязательства в контуре со следующим платежом и списком полей, поправленных владельцем."""
     stmt = text(
         "SELECT o.id, o.direction, o.kind, o.title, o.currency, o.total_amount, o.remaining_amount, o.terms,"
-        " o.status, o.source, ARRAY(SELECT jsonb_object_keys(o.owner_fields) ORDER BY 1) AS edited,"
+        " o.status, o.source, jsonb_exists(to_jsonb(o), 'owner_fields') AS can_edit,"
+        " ARRAY(SELECT jsonb_object_keys(to_jsonb(o) -> 'owner_fields') ORDER BY 1) AS edited,"
         " n.id AS next_id, n.due_on AS next_due_on, n.due_text AS next_due_text, n.amount AS next_amount,"
         " n.amount_is_estimate AS next_estimate"
         " FROM fin_obligations o LEFT JOIN LATERAL (SELECT p.id, p.due_on, p.due_text, p.amount, p.amount_is_estimate"

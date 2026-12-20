@@ -156,11 +156,25 @@ async def test_obligations_api_from_tables_to_owner_screen(pg_schema_reset, monk
             assert days == sorted(days)
 
             p1 = ids["ledger:p1"]
+            await conn.execute(_sql(DOWN))
+            old = await client.get("/api/finance/obligations", params={"direction": "i_owe"})
+            assert old.status_code == 200
+            assert old.json()["items"] == [{**r, "can_edit": False} for r in mine]
+            denied = await client.post(f"/api/finance/obligations/{p1}/edit", json={"title": "До обновления"})
+            assert denied.status_code == 503
+            assert "после обновления хранилища" in denied.json()["detail"]
+            assert await conn.fetchval("SELECT title FROM fin_obligations WHERE id = $1", p1) == mine[0]["title"]
+            assert (await client.get("/api/finance/obligations/feed")).json()["items"] == feed
+            item = feed[0]["id"]
+            assert (await client.post(f"/api/finance/obligations/plan/{item}/edit",
+                                      json={"due_on": "2027-01-02"})).status_code == 200
+
+            await conn.execute(_sql(OWNER_MIGRATION))
             ok = await client.post(f"/api/finance/obligations/{p1}/edit", json={"title": "Новое"})
             assert ok.status_code == 200
             mine = (await client.get("/api/finance/obligations", params={"direction": "i_owe"})).json()["items"]
             assert (mine[0]["title"], mine[0]["edited"]) == ("Новое", ["title"])
-            item = feed[0]["id"]
+            assert mine[0]["can_edit"] is True
             assert (await client.post(f"/api/finance/obligations/plan/{item}/edit",
                                       json={"due_on": "2027-01-03"})).status_code == 200
             assert await conn.fetchval("SELECT generated_by FROM fin_plan_items WHERE id = $1", item) == "owner"

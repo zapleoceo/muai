@@ -88,6 +88,8 @@ async def edit_obligation(obligation_id: Ident, change: ObligationEdit) -> dict:
     try:
         found = await obligations_owner.edit_obligation(obligation_id, changes, await scope.confirmed_refs(),
                                                         ledger.today())
+    except obligations_owner.ObligationEditsUnavailable as exc:
+        raise HTTPException(503, "Правка обязательств будет доступна после обновления хранилища") from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(422, "Правка не принята: проверьте правило платежей") from exc
     if not found:

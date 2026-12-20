@@ -90,14 +90,15 @@ export function obligationsPanel({finance}) {
       when(row.next_due_on, row.next_due_text) : "Следующего платежа нет";
     const left = row.remaining_amount != null ? "Осталось " + money(row.remaining_amount, row.currency) :
       row.total_amount != null ? "Всего " + money(row.total_amount, row.currency) : "Регулярно";
+    const action = row.can_edit === false ? null :
+      button("Изменить", () => { open = key; draw(); }, "ghost", {"aria-label":"Изменить: " + row.title});
     return div("block",
       pair(h("strong", {}, row.title), h("span", {}, left)),
       note("Следующий платёж: " + next),
       row.terms ? note(row.terms) : null,
       row.edited?.length ? note("Изменено вами: правка сохраняется при пересчёте") : null,
       row.status === "paused" ? note("Приостановлено") : null,
-      open === key ? obligationEditor(row) :
-        button("Изменить", () => { open = key; draw(); }, "ghost", {"aria-label":"Изменить: " + row.title}));
+      open === key ? obligationEditor(row) : action);
   }
 
   function feedLine(item) {
@@ -121,6 +122,9 @@ export function obligationsPanel({finance}) {
       section("Мне должны", state.theirs, obligationLine, "Обязательств нет."),
       section("Лента платежей", state.feed, feedLine, "Платежей в ближайшие 90 дней нет."),
       note("Плавающий срок стоит в ленте по крайней дате. Ваши правки пересчёт не меняет."));
+    if ([...state.mine, ...state.theirs].some(row => row.can_edit === false)) {
+      root.prepend(note("Правка обязательств будет доступна после обновления хранилища."));
+    }
   }
 
   load();

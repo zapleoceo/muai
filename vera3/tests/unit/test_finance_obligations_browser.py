@@ -28,8 +28,8 @@ FEED = {"today": "2026-12-19", "items": [
      "amount_is_estimate": True, "currency": "USD", "status": "planned", "floating": True}]}
 
 
-@pytest.mark.parametrize("width", [375, 1280])
-async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromium, width):
+@pytest.mark.parametrize(("width", "can_edit"), [(375, True), (1280, True), (375, False)])
+async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromium, width, can_edit):
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     posted: list[tuple[str, dict]] = []
     state = {"title": "Долг Пете", "edited": []}
@@ -44,9 +44,10 @@ async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromi
         elif "/feed" in request.url:
             body = FEED
         elif "owed_to_me" in request.url:
-            body = {"items": [THEIRS]}
+            body = {"items": [{**THEIRS, "can_edit": can_edit}]}
         else:
-            body = {"items": [{**THEIRS, "id": 1, "direction": "i_owe", "kind": "debt", "title": state["title"],
+            body = {"items": [{**THEIRS, "can_edit": can_edit, "id": 1, "direction": "i_owe",
+                               "kind": "debt", "title": state["title"],
                                "remaining_amount": "40", "edited": state["edited"], "next_id": 11,
                                "next_due_on": "2026-12-20", "next_due_text": None, "next_amount": "40",
                                "next_estimate": False}]}
@@ -67,7 +68,15 @@ async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromi
         assert "плавающий срок" in await floating.inner_text()
         texts = await feed.locator(".fin-block strong").all_inner_texts()
         assert texts == ["Долг Пете", "Зарплата"]
-        await browser.shot(page, f"finance-obligations-{width}")
+        await browser.shot(page, f"finance-obligations-{width}{'' if can_edit else '-read-only'}")
+
+        if not can_edit:
+            await view.get_by_text("Правка обязательств будет доступна после обновления хранилища.").wait_for()
+            assert await mine.get_by_role("button", name="Изменить: Долг Пете").count() == 0
+            assert await feed.get_by_role("button", name="Изменить платёж: Долг Пете").count() == 1
+            assert await browser.no_sideways_scroll(page)
+            assert not errors
+            return
 
         await mine.get_by_role("button", name="Изменить: Долг Пете").click()
         await mine.get_by_label("Название", exact=True).fill("Долг Пете за ремонт")
