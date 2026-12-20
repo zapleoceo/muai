@@ -192,7 +192,9 @@ matches on it. If the watchdog re-pended an event mid-run (processing
 exceeded `STUCK_AFTER_S`) and another replica re-claimed it, the slow
 worker's stale result matches 0 rows and is discarded (logged as
 "fenced out") instead of overwriting the fresher state; its rel-extract
-is skipped too.
+is skipped too. Only events whose update matched contribute to counters,
+embedding and chunk writes, or project overrides. This check happens at
+the status update. The subsequent writes use separate transactions.
 
 `rel_extract` is **not** batched (fires per-event, fire-and-forget,
 unaffected either way).
