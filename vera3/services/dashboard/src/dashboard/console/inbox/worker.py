@@ -11,8 +11,22 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, markers, repo, security, selection
-from dashboard.console.inbox.policy import VERANDA_REASON, Row, veranda_mail, visible, work
+from dashboard.console.inbox import (
+    ci,
+    context,
+    dispatch,
+    markers,
+    repo,
+    security,
+    selection,
+)
+from dashboard.console.inbox.policy import (
+    VERANDA_REASON,
+    Row,
+    veranda_mail,
+    visible,
+    work,
+)
 from dashboard.console.inbox.project_sources import (
     is_veranda_sepay,
     known_inbox_project,

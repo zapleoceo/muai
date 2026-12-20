@@ -670,3 +670,7 @@ manual finance or Gmail backfills. Keep the plus tag. Matching uses the connecto
 account and address headers, never the subject or body. The mailbox receiving
 forwarded mail keeps its other messages. Project mail stays in Veranda and is
 excluded from personal financial analysis.
+
+The inbox predicate `veranda_mail` uses `is_veranda_mail`. Finance and project
+classification share `veranda_mail_pattern`. For PostgreSQL, `veranda_mail_sql`
+binds this pattern as a query parameter. An empty setting disables alias matching.

@@ -9,7 +9,11 @@ from __future__ import annotations
 from sqlalchemy import select, text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.projects.source_identity import is_sepay_sender, veranda_mail_pattern, veranda_mail_sql
+from vera_shared.projects.source_identity import (
+    is_sepay_sender,
+    veranda_mail_pattern,
+    veranda_mail_sql,
+)
 
 from brain_triage.config import CHAT_CANON
 
