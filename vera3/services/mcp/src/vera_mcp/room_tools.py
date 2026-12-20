@@ -27,6 +27,7 @@ from vera_shared.room.office_room_attestation import (
 )
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
+from vera_shared.room.passport_poll import request_due
 
 from vera_mcp import office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
@@ -153,6 +154,7 @@ async def room_inbox(
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
     policy = await onboarding(me, instance)
+    policy.update(await request_due(me, instance))
     if include_rules or (not instance and not cursor and since_id is None and after_id is None):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,

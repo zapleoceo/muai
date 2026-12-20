@@ -1,0 +1,124 @@
+"""Private passport cadence, verified sessions and provider-independent reporting."""
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from dashboard.console.agents_screen import agents_screen
+from sqlalchemy import func, select
+from vera_mcp import (
+    events_loop,
+    room_inbox_wait,
+    room_instance_tools,
+    room_passport,
+    room_tools,
+)
+from vera_mcp.office_passport_types import Hardware, LimitWindow, ModelClaim
+from vera_shared.db.models_office_registry import (
+    OfficeExecutorReportRow,
+    OfficeExecutorRow,
+)
+from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.office.registry import enrollment, probing
+from vera_shared.office.registry.refusals import HelloRequired
+from vera_shared.room import passport_poll as poll
+from vera_shared.room.lease_instances import StaleInstance
+from vera_shared.room.source_kind import AGENT, HUMAN, SERVICE, writing_as
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+def ctx(name="dot"):
+    return SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(scope={"mcp_client": name})))
+
+
+async def test_private_poll_once_per_instance_and_half_hour(sqlite_db, monkeypatch):
+    monkeypatch.setenv("ROOM_NAMES", "main")
+    now = utc_naive_now()
+    monkeypatch.setattr(poll, "utc_naive_now", lambda: now)
+    with writing_as(AGENT):
+        first = await room_instance_tools.room_instance_hello(ctx(), session="one")
+        second = await room_instance_tools.room_executor_register(ctx(), model="Model 2", session="two")
+        for reply in (first, second):
+            req = reply["passport_request"]
+            assert req["interval_s"] == 1800 and req["tool"] == "room_executor_report"
+            assert all(s in req["text"] for s in ("Acer", "Asus", "percent_used", "необязателен"))
+        handle = first["instance"]
+        assert not await poll.request_due("dot", handle)
+        now += timedelta(seconds=1799)
+        assert not await poll.request_due("dot", handle)
+        assert not await poll.queue_due()
+        now += timedelta(seconds=1)
+        assert await poll.queue_due() == 2
+        assert not await poll.queue_due()
+        result = await room_inbox_wait.room_inbox_wait(ctx(), instance=handle, timeout_s=1)
+        assert not result["timed_out"] and not result["messages"] and result["passport_request"]
+        assert "passport_request" not in await room_tools.room_inbox(ctx(), instance=handle)
+        assert await poll.request_due("dot", second["instance"])
+        resumed = await room_instance_tools.room_instance_hello(ctx(), resume=handle)
+        assert resumed["passport_request"] and resumed["epoch"] == 2
+        with pytest.raises(StaleInstance):
+            await poll.request_due("dot", handle)
+        with pytest.raises(StaleInstance):
+            await poll.request_due("other", resumed["instance"])
+    for role, actor in [(HUMAN, "personal"), (SERVICE, "watcher"), (AGENT, "owner")]:
+        with writing_as(role):
+            assert not await poll.request_due(actor, handle)
+            with pytest.raises(ValueError, match="executor token"):
+                await room_passport.room_executor_report(ctx(actor), handle)
+    async with sqlite_db() as db:
+        assert await db.scalar(select(func.count()).select_from(RoomMessageRow)) == 0
+
+
+async def test_room_report_is_not_admission(sqlite_db):
+    with writing_as(AGENT):
+        issued = await room_instance_tools.room_instance_hello(ctx(), label="Acer 1")
+        handle = issued["instance"]
+        with pytest.raises(ValueError, match="percent_used"):
+            await room_passport.room_executor_report(ctx(), handle,
+                limits=[LimitWindow(window="day", percent_used=120)])
+        with pytest.raises(StaleInstance):
+            await room_passport.room_executor_report(ctx("other"), handle)
+        await room_passport.room_executor_report(
+            ctx(), handle, hardware=Hardware(name="Acer"), model=ModelClaim(declared="Test 2"),
+            limits=[LimitWindow(window="5h", percent_used=42)], limits_source="get_usage")
+        async with sqlite_db() as db:
+            reg = await db.get(OfficeExecutorRow, issued["instance_id"])
+            assert reg.account_label is None and reg.hardware["name"] == reg.machine == "Acer"
+            assert reg.limits[0]["percent_used"] == 42 and reg.model["declared"] == "Test 2"
+            assert reg.status == "enrolling" and not reg.ready_until and not reg.projects_available
+            assert await db.scalar(select(func.count()).select_from(OfficeExecutorReportRow)) == 1
+        with pytest.raises(HelloRequired):
+            await probing.office_wait("dot", handle)
+        with pytest.raises(HelloRequired):
+            await enrollment.office_state("dot", handle, "busy", None, None)
+        screen = await agents_screen()
+        row = screen.accounts[0].sessions[0]
+        assert row.reported_at and row.model == "Test 2" and "account" not in row.passport_missing
+        resumed = await room_instance_tools.room_instance_hello(ctx(), resume=handle)
+        await room_passport.room_executor_report(ctx(), resumed["instance"], hardware=Hardware(name="Asus"))
+        async with sqlite_db() as db:
+            reg = await db.get(OfficeExecutorRow, issued["instance_id"])
+            assert reg.model is None and reg.limits is None and reg.machine == "Asus"
+        await enrollment.office_hello("dot", resumed["instance"],
+            enrollment.HelloClaim("shell", "Asus", "dot", (), registration_version=3))
+        assert (await probing.office_wait("dot", resumed["instance"]))["passport_incomplete"]
+
+
+async def test_background_wakes_active_polls_once(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    wake = AsyncMock()
+    monkeypatch.setattr(events_loop, "deliver_due", AsyncMock())
+    monkeypatch.setattr(events_loop, "_prune", AsyncMock())
+    monkeypatch.setattr(events_loop, "queue_due", AsyncMock(return_value=1))
+    monkeypatch.setattr(events_loop.room_wake, "bump", wake)
+    task = asyncio.create_task(events_loop.run_delivery_loop(poll_s=0.01))
+    try:
+        await asyncio.sleep(0.04)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    wake.assert_awaited_once()

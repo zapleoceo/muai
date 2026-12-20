@@ -62,6 +62,10 @@ async def _verified(s: Any, principal: str, handle: str, *,
     return row
 
 
+async def verified_for_update(s: AsyncSession, principal: str, handle: str) -> RoomLeaseInstanceRow:
+    return await _verified(s, principal, handle, for_update=True)
+
+
 async def resolve_instance(s: Any, principal: str,
                            handle: str | None) -> LeaseIdentity | None:
     """None — старый клиент без instance (режим legacy)."""
@@ -91,7 +95,7 @@ async def instance_profile(principal: str, handle: str, *, acknowledgement: tupl
 
 def _clean_info(client_info: dict[str, Any] | None) -> dict[str, Any]:
     items = ((str(key)[:64], value) for key, value in (client_info or {}).items()
-             if str(key) != SESSION_KEY)
+             if str(key) not in (SESSION_KEY, "_passport_poll"))
     return {key: str(value)[:200] for key, value in islice(items, MAX_CLIENT_INFO_KEYS)}
 
 

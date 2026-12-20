@@ -13,7 +13,7 @@ from pydantic import Field
 from vera_shared.room import messages
 
 from vera_mcp import room_wake
-from vera_mcp.room_common import MAX_BODY_CHARS, Agent, Consumer, Ident, Room
+from vera_mcp.room_common import MAX_BODY_CHARS, Agent, Consumer, Ident, Instance, Room
 from vera_mcp.room_tools import room_inbox
 
 #: Cloudflare рвёт ответ без данных на 100 с — держим запрос заметно меньше.
@@ -26,7 +26,7 @@ async def room_inbox_wait(
     ctx: Context, room: Room = "main", consumer: Consumer = messages.DEFAULT_CONSUMER,
     timeout_s: Annotated[int, Field(ge=1, le=MAX_WAIT_S)] = 80,
     after_id: Annotated[int | None, Field(ge=0)] = None,
-    session: Ident | None = None, to: Agent | None = None,
+    instance: Instance = None, session: Ident | None = None, to: Agent | None = None,
     exclude_system: bool = True, limit: Annotated[int, Field(ge=1, le=200)] = 50,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
 ) -> dict[str, Any]:
@@ -36,11 +36,12 @@ async def room_inbox_wait(
     while True:
         seen = room_wake.version()
         result = await room_inbox(ctx, room=room, consumer=consumer, limit=limit,
-                                  after_id=after_id, session=session, to=to,
+                                  after_id=after_id, session=session, to=to, instance=instance,
                                   exclude_system=exclude_system, max_body_chars=max_body_chars)
         remaining = deadline - loop.time()
-        if result["messages"] or remaining <= 0:
-            return {**result, "timed_out": not result["messages"]}
+        ready = bool(result["messages"] or result.get("passport_request"))
+        if ready or remaining <= 0:
+            return {**result, "timed_out": not ready}
         await room_wake.wait_since(seen, min(remaining, RECHECK_S))
 
 

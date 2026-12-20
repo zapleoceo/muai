@@ -77,7 +77,7 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         elif ident.epoch != row.epoch:
             store_readiness(row, reconnect(readiness_of(row), ident.epoch))
             kind = "reconnect"
-        elif checked and row.account != claim.account:
+        elif checked and row.account != claim.account and not await repo.report_only(s, row):
             raise ValueError("account change requires a new instance epoch")
         row.runtime, row.machine, row.account = claim.runtime, claim.machine, claim.account
         row.projects_available, row.max_parallel = projects, claim.max_parallel
@@ -114,7 +114,7 @@ async def office_state(principal: str, instance: str, status: SelfStatus,
         if ident is None:
             raise ValueError("office_state needs the instance handle from room_instance_hello")
         row = await repo.executor_for_update(s, ident.instance_id)
-        if row is None:
+        if row is None or await repo.report_only(s, row):
             raise HelloRequired
         store_readiness(row, self_report(readiness_of(row), ident.epoch, status))
         # Совместимость со схемой 075 и маршрутизацией старых клиентов.

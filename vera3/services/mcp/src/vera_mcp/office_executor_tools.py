@@ -16,6 +16,7 @@ from pydantic import Field
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, passport, probing
+from vera_shared.room.passport_poll import after_write
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
@@ -65,7 +66,7 @@ async def office_hello(
     provider_account: AccountClaim | None = None, hardware: Hardware | None = None,
     name: DisplayName = None, session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Регистрация исполнителя. При каждом входе передавай name — своё имя, заданное владельцем (например «Acer Broker»), и session — метку сессии из room_post: пульт показывает это имя в «Агенты → Команда». Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Без model и provider_account v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
+    """Регистрация исполнителя. При каждом входе передавай name — своё имя, заданное владельцем (например «Acer Broker»), и session — метку сессии из room_post: пульт показывает это имя в «Агенты → Команда». Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Аккаунт провайдера необязателен. Без model v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
     profile = (profile_of(model, plan, provider_account, hardware)
                if registration_version >= 3 else None)
     principal = _principal(ctx)
@@ -73,12 +74,13 @@ async def office_hello(
                                   max_parallel, registration_version, profile,
                                   name=name or None, session=check_session(principal, session))
     result = await enrollment.office_hello(principal, instance, claim)
-    return {"ok": True, **result, "rules": office_rules.snapshot()}
+    return {"ok": True, **result, "rules": office_rules.snapshot(), **await after_write(principal, instance)}
 
 
 async def office_wait(ctx: Context, instance: Handle) -> dict[str, Any]:
     """Опрос Офиса: продлевает живую готовность и выдаёт пробу (probe_id, challenge), если нужна. Ответь на неё office_probe_result. Poll for probes."""
-    return {"ok": True, **await probing.office_wait(_principal(ctx), instance)}
+    principal = _principal(ctx)
+    return {"ok": True, **await probing.office_wait(principal, instance), **await after_write(principal, instance)}
 
 
 async def office_probe_result(

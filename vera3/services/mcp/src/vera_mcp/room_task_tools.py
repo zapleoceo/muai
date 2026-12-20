@@ -19,6 +19,7 @@ from vera_shared.room import (
     task_wait,
     tasks,
 )
+from vera_shared.room.passport_poll import after_write
 from vera_shared.room.task_fields import IncompleteTask
 from vera_shared.voice_help.status_read import voice_status_for_task
 
@@ -129,7 +130,7 @@ async def room_task_progress(
     task = await task_progress.progress(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         result=result, next_checkpoint_seconds=next_checkpoint_seconds)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_view(task), **await after_write(client_of(ctx), instance)}
 
 
 async def room_task_state(

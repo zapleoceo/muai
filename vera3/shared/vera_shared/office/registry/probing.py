@@ -49,7 +49,7 @@ async def _locked(s: Any, principal: str, instance: str) -> tuple[LeaseIdentity,
     if ident is None:
         raise ValueError("pass the instance handle from room_instance_hello")
     row = await repo.executor_for_update(s, ident.instance_id)
-    if row is None:
+    if row is None or await repo.report_only(s, row):
         raise HelloRequired
     return ident, row
 
@@ -91,7 +91,7 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         store_readiness(row, current)
         if before == "ready" and current.status != "ready":
             repo.add_event(s, row.executor_id, "ready_expired", naive_at(now))
-        # Решение владельца #13143: v3 без модели и аккаунта не ready и без проб/оферов.
+        # v3 без модели не ready и без проб/оферов.
         incomplete = await passport_missing(s, row)
         if incomplete:
             hold_not_ready(row)
@@ -151,7 +151,7 @@ async def office_probe_result(principal: str, instance: str, probe_id: str,
         if probe is None or probe.executor_id != row.executor_id:
             raise ValueError("unknown probe")
         if await passport_missing(s, row):
-            raise ValueError("passport incomplete: send model and provider_account (office_report)")
+            raise ValueError("passport incomplete: send model (office_report)")
         replay = await _replayed(s, row, probe, ident.epoch, answer, now)
         if replay is not None:
             return replay

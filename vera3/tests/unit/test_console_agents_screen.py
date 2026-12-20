@@ -130,7 +130,7 @@ async def test_empty_passport_is_shown_as_incomplete(sqlite_db):
     assert group["key"] is None and group["windows"] == []
     row, = group["sessions"]
     assert row["passport_complete"] is False and row["stale"] is True and row["reported_at"] is None
-    assert row["passport_missing"] == ["account", "plan", "model", "hardware", "limits", "report"]
+    assert row["passport_missing"] == ["plan", "model", "hardware", "limits", "report"]
     assert row["model"] is None and row["cards_in_work"] == 0
 
 

@@ -1,0 +1,85 @@
+# ruff: noqa: RUF001
+"""Private passport prompts. A locked instance owns one delivery deadline per epoch."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
+from vera_shared.room.lease_instances import StaleInstance, verified_for_update
+from vera_shared.room.source_kind import AGENT, current_source_kind
+from vera_shared.timeutil import utc_naive_now
+
+INTERVAL = timedelta(minutes=30)
+KEY = "_passport_poll"
+QUESTION = (
+    "Пожалуйста, обновите свой паспорт через room_executor_report с вашим instance. "
+    "Укажите фактическую модель (model.declared), компьютер (hardware.name — Acer, Asus "
+    "или другое название), остаток лимитов по каждому окну и время сброса "
+    "(limits: window, percent_used = 100 минус оставшийся процент, resets_at, measured_at). "
+    "Если данных нет, оставьте поле пустым, для лимитов передайте null и limits_source=unknown. "
+    "Аккаунт провайдера необязателен. Не отправляйте ответы в чат или владельцу."
+)
+
+
+def is_executor(principal: str) -> bool:
+    return current_source_kind() == AGENT and principal.casefold() not in {
+        "owner", "human", "dima", "dmitry", "unknown", "default",
+    }
+
+
+def schedule(row: Client, now: datetime) -> None:
+    row.client_info = {**row.client_info, KEY: {
+        "epoch": row.epoch, "due": (now + INTERVAL).isoformat(), "pending": False}}
+
+
+async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
+    if not instance or not is_executor(principal):
+        return {}
+    async with get_session() as db:
+        row = await verified_for_update(db, principal, instance)
+        now = utc_naive_now()
+        info = (row.client_info or {}).get(KEY)
+        due = (not isinstance(info, dict) or info.get("epoch") != row.epoch
+               or info.get("pending") or info["due"] <= now.isoformat())
+        if due:
+            schedule(row, now)
+        if due or row.last_seen_at <= now - timedelta(seconds=30):
+            row.last_seen_at = now
+            await db.commit()
+        if not due:
+            return {}
+        return {"passport_request": {"tool": "room_executor_report", "interval_s": 1800,
+                                     "text": QUESTION}}
+
+
+async def after_write(principal: str, instance: str | None) -> dict[str, Any]:
+    """A reminder must not turn a committed lease operation into a failed call."""
+    try:
+        return await request_due(principal, instance)
+    except (StaleInstance, SQLAlchemyError, TimeoutError):
+        return {}
+
+
+async def queue_due() -> int:
+    """One pending bit per live authenticated instance. No messages, no offline backlog."""
+    now = utc_naive_now()
+    async with get_session() as db:
+        query = select(Client).where(
+            Client.last_seen_at >= now - INTERVAL,
+            Client.client_info[KEY]["due"].as_string() <= now.isoformat(),
+            Client.client_info[KEY]["pending"].as_boolean().is_(False),
+        ).limit(100).with_for_update(skip_locked=True)
+        count = 0
+        for row in await db.scalars(query):
+            state = row.client_info[KEY]
+            if state["epoch"] == row.epoch:
+                row.client_info = {**row.client_info, KEY: {**state, "pending": True}}
+                count += 1
+        if count:
+            await db.commit()
+        return count

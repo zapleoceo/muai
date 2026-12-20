@@ -86,6 +86,11 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         two = await tool(b, "room_executor_register", model="fixture-2")
         assert one["instance_id"] != two["instance_id"]
         handle = one["instance"]
+        assert one["passport_request"]["tool"] == "room_executor_report"
+        response = await tool(b, "room_executor_report", instance=handle,
+                              model={"declared": "fixture-1"}, hardware={"name": "Acer"})
+        assert response["ok"] and response["executor_id"] == one["instance_id"]
+        assert "passport_request" not in await tool(b, "room_inbox", instance=handle)
         rule = snapshot()
         ack = {"version": rule["version"], "sha256": rule["sha256"], "instance": handle}
         assert not (await tool(b, "room_rules_ack", **{**ack, "version": -1}))["ok"]

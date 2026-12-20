@@ -55,9 +55,9 @@ def _count(raw: Any) -> tuple[int, int]:
 
 
 def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
-    """Чего не хватает в паспорте v3; пустой паспорт — все шесть пунктов."""
+    """Чего не хватает в паспорте v3; пустой паспорт — все пять пунктов."""
     p = r.passport
-    checks = {"account": p.account_label, "plan": p.plan, "model": p.declared_model,
+    checks = {"plan": p.plan, "model": p.declared_model,
               "hardware": p.hardware, "limits": p.limits, "report": reported or None}
     return [name for name, value in checks.items() if not value]
 
@@ -153,7 +153,7 @@ async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
     starts: dict[str, datetime] = {}
     for executor_id, at, data in (await s.execute(
             select(Event.executor_id, Event.at, Event.data)
-            .where(Event.kind.in_(("hello", "reconnect"))).order_by(Event.id))).all():
+            .where(Event.kind.in_(("hello", "reconnect", "room_report"))).order_by(Event.id))).all():
         if epochs.get(executor_id) is not None and (data or {}).get("epoch") == epochs[executor_id]:
             starts.setdefault(executor_id, at)
     return starts
