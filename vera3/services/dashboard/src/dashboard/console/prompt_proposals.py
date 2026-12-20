@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 
 from dashboard.console import actions, prompt_catalog
+from dashboard.console.prompt_feedback import AUTOMATIC
 from dashboard.console.studio_team import state
 
 router = APIRouter(prefix="/prompt-proposals")
@@ -65,6 +66,14 @@ async def _finish(row: dict, status: str, text: str | None = None) -> dict:
     return {"status": status}
 
 
+async def _apply(key: str, version: str, new: str) -> None:
+    token = AUTOMATIC.set(True)
+    try:
+        await prompt_catalog.save_prompt(key, version, new)
+    finally:
+        AUTOMATIC.reset(token)
+
+
 @router.post("/{ident}", dependencies=[Depends(actions.require_same_origin)])
 async def decide(ident: str, body: Decision) -> dict:
     async with state.atomic():
@@ -78,7 +87,7 @@ async def decide(ident: str, body: Decision) -> dict:
             raise HTTPException(422, "Введите изменённый текст инструкции.")
         key = row["key"]
         if not key.startswith(("tool:sniffer:", "persona:")):
-            await prompt_catalog.save_prompt(key, row["rev"], new)
+            await _apply(key, row["rev"], new)
             return await _finish(row, "accepted", new)
         # Never keep the Studio transaction open during an external service call.
         attempt = uuid4().hex
@@ -88,7 +97,7 @@ async def decide(ident: str, body: Decision) -> dict:
         current = await prompt_catalog.get_prompt(key)
         # An earlier external write might have succeeded before the acknowledgement was saved.
         if current["text"] != new or row.get("requested") != new:
-            await prompt_catalog.save_prompt(key, row["rev"], new)
+            await _apply(key, row["rev"], new)
     except Exception:
         async with state.atomic():
             saved = await state.require(KIND, ident)
