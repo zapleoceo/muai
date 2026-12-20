@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_engine
 from vera_shared.inbox import live_dispatcher
 from vera_shared.inbox.sla import DECISION_SLA_MS
 
-from dashboard.console.inbox import delivery, jobs, rapid
+from dashboard.console.inbox import catchup, delivery, jobs, rapid
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,7 @@ async def serve() -> None:
     wake = asyncio.Event()
     async with asyncio.TaskGroup() as group:
         group.create_task(_listen(wake))
+        group.create_task(catchup.loop())
         group.create_task(_worker(jobs.DELIVERY, wake))
         for _ in range(2):
             group.create_task(_worker(jobs.INPUT, wake))

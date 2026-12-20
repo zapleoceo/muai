@@ -25,6 +25,7 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox.policy import CHANNELS, Row
 from dashboard.console.inbox.selection import presence
 from dashboard.console.inbox.store import (
+    JOB,
     direct_receipts,
     job_delegated_event,
     job_holds_event,
@@ -52,7 +53,8 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
                  unified_since: datetime | None = None, specialists_only: bool = False,
-                 detail: bool = False, wa: str | None = None) -> list[Row]:
+                 detail: bool = False, wa: str | None = None,
+                 missing_job_since: datetime | None = None) -> list[Row]:
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
@@ -76,6 +78,12 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
     if ident is not None:
         stmt = stmt.where(E.id == ident)
+    if missing_job_since is not None:
+        # The writer still owns KV even when the dashboard reads the mirror.
+        recorded = select(Item.id).where(
+            Item.kind.in_((JOB, RECEIPT)), Item.id == cast(E.id, String)
+        ).exists()
+        stmt = stmt.where(E.received_at >= missing_job_since, receipt.body.is_(None), ~recorded)
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
                               receipt.body["decision"].as_string() == "pending"))
