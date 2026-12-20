@@ -37,7 +37,7 @@ def test_connector_states_follow_the_contract():
         == ("no_secret", "")
     assert connector_state(row(4, "stepan", "stepan", "", transport="stdio"))[0] == "off"
     assert connector_state(row(5, "sniffer", "catalog", "https://c", health="unknown")) \
-        == ("pending", NOT_CHECKED)
+        == ("down", NOT_CHECKED)
     assert connector_state(row(6, "sniffer", "personal", "https://p", health="down",
                                health_at=CHECKED, health_error="timeout: slow")) \
         == ("down", "не ответил вовремя")

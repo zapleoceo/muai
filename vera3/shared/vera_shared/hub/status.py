@@ -32,7 +32,7 @@ def public_error(health_error: str) -> str:
 
 
 def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
-    """Отличить сбой проверки от выключенного, ненастроенного или ещё не проверенного подключения."""
+    """Операционное состояние, которое также использует каталог инструментов хаба."""
     if not row.enabled:
         return "off", ""
     if needs_secret(row.auth_kind) and not row.secret_enc:
@@ -40,10 +40,10 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
     if (row.transport == "stdio" and not row.command) or (
             row.transport == "http" and not row.url and row.auth_kind != "url"):
         return "off", "нет адреса или команды"
-    if row.health_at is None or row.health in {"unknown", "disabled", "needs_config", "needs_secret"}:
-        return "pending", NOT_CHECKED
     if row.health == "ok":
         return "ok", ""
+    if row.health == "unknown" or row.health_at is None:
+        return "down", NOT_CHECKED
     return "down", public_error(row.health_error or row.health)
 
 
@@ -53,6 +53,10 @@ def _iso(value: datetime | None) -> str | None:
 
 def connector_view(row: HubUpstreamRow) -> dict[str, Any]:
     state, error = connector_state(row)
+    if state in {"ok", "down"} and (row.health_at is None or row.health in {
+        "unknown", "disabled", "needs_config", "needs_secret",
+    }):
+        state, error = "pending", NOT_CHECKED
     return {"id": f"{row.project}/{row.slug}", "title": row.title or row.slug,
             "project": PROJECTS.get(row.project, row.project), "summary": row.summary,
             "direct_for": list(row.direct_for or []), "enabled": row.enabled, "state": state,

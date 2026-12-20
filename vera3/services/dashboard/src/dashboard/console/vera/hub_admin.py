@@ -19,7 +19,7 @@ from vera_shared.hub.repo_upstreams import (
     set_upstream_enabled,
 )
 from vera_shared.hub.secrets import HubKeyMissing
-from vera_shared.hub.status import connector_state
+from vera_shared.hub.status import connector_view
 
 from dashboard.console.vera.gate import WRITE, section_router
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
@@ -122,7 +122,7 @@ async def vera_hub_admin() -> dict[str, Any]:
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
-                           "enabled": u.enabled, "state": connector_state(u)[0],
+                           "enabled": u.enabled, "state": connector_view(u)["state"],
                            "personal_hub": visible_in_personal_hub(u.project, u.slug),
                            "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
                            "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
