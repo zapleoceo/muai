@@ -54,6 +54,7 @@ async def test_single_question_answer_and_replay(sqlite_db):
     assert not await office.send_next(send, 123, 456)
     original = send.await_args.args[1]
     assert "Какой проект?" in original
+    assert f"https://my.zapleo.com/#inbox:{ident}" in original
     reply = _reply(original, "Запомни: проект SIM")
     assert await office.handle_reply(reply, 123, 456)
     assert await office.handle_reply(reply, 123, 456)

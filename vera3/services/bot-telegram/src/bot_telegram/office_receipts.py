@@ -49,7 +49,8 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
         item.body = {**item.body, "delivery": "manual"}
         item.body.pop("retry_at", None)
         return None
-    return reserve(item, f"{INCOMING}{item.id} · {event.source}\n\n{item.body['question']}\n\n"
+    return reserve(item, f"{INCOMING}{item.id} · {event.source} · {event.occurred_at:%d.%m.%Y %H:%M} UTC\n"
+                   f"https://my.zapleo.com/#inbox:{item.id}\n\n{item.body['question']}\n\n"
                    "Ответьте текстом на это сообщение. Я продолжу разбор исходного обращения.")
 
 
