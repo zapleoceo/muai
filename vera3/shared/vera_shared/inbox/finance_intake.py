@@ -14,9 +14,10 @@ KIND = "transaction"
 
 async def run_once(source: FinanceSource, limit: int = 100) -> int:
     """Одним атомарным приёмом передать операцию Финансисту."""
-    pending = await source.pending(limit)
-    fresh = await source.pull(await repo.last_cursor(KIND), limit)
-    found = pending + fresh
+    found = await source.pending(limit)
+    remaining = limit - len(found)
+    if remaining > 0:
+        found += await source.pull(0, remaining)
     for candidate in found:
         await repo.admit(candidate, initial_rule=TRANSACTION_RULE)
     if found:

@@ -2,8 +2,7 @@
 
 Только чтение финансовых таблиц и только личные счета: счета матери (owner=mother) не попадают.
 Берутся проводки (fin_postings) — деньги, ушедшие со счёта или пришедшие на него; журналы биржи
-повторяют те же деньги и во Входящие не идут. Курсор — id операции, окно — последние сутки-двое:
-«новая» операция, а не дозаполнение истории.
+повторяют те же деньги и во Входящие не идут. Принимаются ещё не записанные операции за последние двое суток.
 """
 
 from __future__ import annotations
@@ -66,7 +65,9 @@ class FinanceSource:
         stmt = text(
             "SELECT t.id, t.at, a.source FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
             f" WHERE t.id > :after AND t.op_type IN ({KINDS}) AND {PERSONAL}"
-            " AND t.at >= :since ORDER BY t.id LIMIT :limit"
+            " AND t.at >= :since AND NOT EXISTS ("
+            "SELECT 1 FROM inbox_items i WHERE i.source_kind = 'transaction' AND i.source_ref = CAST(t.id AS TEXT))"
+            " ORDER BY t.id LIMIT :limit"
         ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
         async with get_session() as s:
             # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.

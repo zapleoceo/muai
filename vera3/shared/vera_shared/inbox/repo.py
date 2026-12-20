@@ -187,13 +187,6 @@ async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -
         await s.commit()
 
 
-async def last_cursor(source_kind: str) -> int:
-    """Наибольший source_ref числового вида у источника: с него продолжается pull."""
-    async with get_session() as s:
-        refs = await s.scalars(select(Item.source_ref).where(Item.source_kind == source_kind))
-        return max((int(r) for r in refs if r.isdecimal()), default=0)
-
-
 async def forget_kind(source_kind: str) -> int:
     """Откат источника: убирает только его строки; остальные входящие не затрагиваются."""
     async with get_session() as s:

@@ -13,11 +13,11 @@ LIMIT = 100
 
 
 def row(item: InboxItem, live: dict) -> dict:
-    at = item.received_at.isoformat(timespec="microseconds") + "Z"
+    at = (item.received_at or item.occurred_at or item.updated_at).isoformat(timespec="microseconds") + "Z"
     label = SOURCE_LABELS.get(item.source or "", item.source or "")
     return {"id": f"tx:{item.id}", "at": at, "source": "finance", "title": f"{label} · {live["account"]}",
             "text": live["text"], "decision": "action", "importance": None, "project": None, "topics": [],
-            "context": [], "reason": "В очереди Финансиста" if item.reaction == TRANSACTION_RULE.reaction
+            "context": [], "reason": "Передано в очередь Финансиста" if item.reaction == TRANSACTION_RULE.reaction
             else "Операция по счёту", "memory": "Операция сохранена в Финансах",
             "task": None, "can_create": False,
             "mark": {"item_id": item.id, "system": item.source, "account": live["account"], "reaction": item.reaction,

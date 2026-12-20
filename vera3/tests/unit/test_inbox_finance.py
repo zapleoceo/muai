@@ -77,10 +77,23 @@ async def test_idempotent_never_twice_and_finance_untouched(sqlite_db):
     assert item.decided_by == "rule:transaction" and item.sla_state == "in_time"
     assert item.decided_at and item.task_id is None and item.summary is None
     assert [(step["step"], step["state"]) for step in item.steps] == [("dispatch", "done")]
-    assert await finance_intake.run_once(SOURCE) == 0  # курсор ушёл вперёд
+    assert await finance_intake.run_once(SOURCE) == 0
     await inbox_repo.admit(InboxCandidate(source_kind="transaction", source_ref="1", cursor=1, tx_id=1))  # прямой повтор
     assert await inbox_repo.get("transaction", "1") == item
     assert await _counts(sqlite_db) == [before, 3]
+
+
+async def test_finance_intake_accepts_a_late_committing_operation_below_existing_ids(sqlite_db):
+    await _seed(sqlite_db, [(3, 3, "card", HOUR, "-5")])
+    assert await finance_intake.run_once(SOURCE) == 1
+    async with sqlite_db() as s:
+        await s.execute(text(
+            "INSERT INTO fin_transactions VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
+            {"at": utc_naive_now() - HOUR})
+        await s.commit()
+    assert await finance_intake.run_once(SOURCE, limit=1) == 1
+    assert (await inbox_repo.get("transaction", "1")).reaction == "to_finance"
+    assert await finance_intake.run_once(SOURCE) == 0
 
 
 async def test_repeat_keeps_dispatcher_decision(sqlite_db):
@@ -120,7 +133,7 @@ async def test_flagged_intake_recovers_older_pending_in_place_but_only_for_curre
     assert (revoked.id, revoked.status, revoked.reaction) == (revoked_id, "new", None)
     page = await finance_rows.rows("finance", "", "")
     assert {i["mark"]["tx_id"] for i in page} == {1, 3, 7}
-    assert all(i["reason"] == "В очереди Финансиста" and i["task"] is None and not i["can_create"] for i in page)
+    assert all(i["reason"] == "Передано в очередь Финансиста" and i["task"] is None and not i["can_create"] for i in page)
     assert await finance_worker.tick() == 0
     assert await inbox_repo.get("transaction", "1") == item
 
