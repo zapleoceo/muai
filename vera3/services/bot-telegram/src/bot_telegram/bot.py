@@ -170,7 +170,7 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int
     try:
         sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
-        log.warning("HTML message rejected by Telegram (%s) — plain fallback", e)
+        log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
         sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
 

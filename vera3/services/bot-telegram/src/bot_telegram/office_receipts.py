@@ -12,6 +12,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND as INBOX
 from vera_shared.inbox.clarification import telegram_allowed
+from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
@@ -47,14 +48,22 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     item = await db.scalar(query)
     if not item:
         return None
-    event = await db.get(EventRow, item.body["event_id"])
-    if not event or not await telegram_allowed(
-            db, event, item.body["question"], item.body.get("project"), utc_naive_now()):
+    ident = item.body.get("event_id")
+    event = (await db.get(EventRow, ident) if type(ident) is int and 0 < ident < 2**63
+             and str(ident) == item.id else None)
+    prompt = item.body["question"]
+    if (not event or not visible_source(event) or not await telegram_allowed(
+            db, event, prompt, item.body.get("project"), utc_naive_now())):
         item.body = {**item.body, "delivery": "manual"}
         item.body.pop("retry_at", None)
         return None
-    return reserve(item, f"{INCOMING}{item.id} · {event.source}\n"
-                   f"{item.body['question']}\nhttps://my.zapleo.com/#inbox:{item.id}\n"
+    channel = {"gmail": "Gmail", "telegram": "Telegram", "whatsapp": "WhatsApp"}[event.source]
+    link = source_link(event)
+    origin = f"Сообщение в Пульте — https://my.zapleo.com/#event:{ident}"
+    if link:
+        origin = f"Письмо в Gmail — {link}" if channel == "Gmail" else f"Сообщение в Telegram — {link}"
+    return reserve(item, f"{INCOMING}{ident} · {channel}\n{prompt}\n{origin}\n"
+                   f"Вопрос в Пульте — https://my.zapleo.com/#inbox:{ident}\n"
                    "Ответьте на это сообщение.")
 
 

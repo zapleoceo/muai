@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -34,6 +35,11 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
     """Check both at enqueue and immediately before claiming a delivery, including retries."""
     meta = event.metadata_ or {}
     flags = ("bulk", "notification", "summary", "from_me", "is_bot", "sender_is_bot")
+    # Telegram auto-links domains and usernames even in escaped plain text.
+    normalized = unicodedata.normalize("NFKC", question)
+    if (re.search(r"@|://|[^\W_][.。｡][^\W\d_]|[<>\r\n]", normalized)
+            or any(unicodedata.category(c) == "Cf" for c in normalized)):
+        return False
     if (not project or project in {"other", "unknown", "news"}
             or event.source not in {"telegram", "whatsapp", "gmail"}
             or event.triage_status != "done" or (event.importance or 0) < 70

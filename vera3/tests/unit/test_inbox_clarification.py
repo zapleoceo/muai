@@ -17,6 +17,7 @@ from vera_shared.inbox.clarification import (
     owner_answer,
     request_clarification,
 )
+from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -57,6 +58,7 @@ async def test_single_question_answer_and_replay(sqlite_db):
     original = send.await_args.args[1]
     assert "Одобрить перенос встречи?" in original
     assert f"https://my.zapleo.com/#inbox:{ident}" in original
+    assert f"https://my.zapleo.com/#event:{ident}" in original
     reply = _reply(original, "Запомни: проект SIM")
     assert await office.handle_reply(reply, 123, 456)
     assert await office.handle_reply(reply, 123, 456)
@@ -161,3 +163,47 @@ async def test_recheck_before_retry(sqlite_db, case):
     async with get_session() as db:
         item = await db.get(Item, (KIND, str(ident)))
         assert item.body["status"] == ("answered" if case == "closed" else "open")
+
+
+@pytest.mark.parametrize("channel", ["gmail", "telegram"])
+async def test_only_provider_ids_in_private_question(sqlite_db, channel):
+    ident = await _request()
+    async with get_session() as db:
+        row = await db.get(EventRow, ident)
+        row.source = channel
+        if channel == "gmail":
+            row.account = "owner+sales@example.invalid"
+            row.source_event_id = event_key(row.account, "18ada64008e549f2")
+            expected = "https://mail.google.com/mail/?authuser=owner%2Bsales%40example.invalid#all/18ada64008e549f2"
+            row.metadata_ = {"message_id": "https://spoof.invalid"}
+        else:
+            row.account = "userbot"
+            row.source_event_id = "tg:-1000000000123:17"
+            expected = "https://t.me/c/123/17"
+            row.metadata_ = {"chat_id": -1000000000123, "chat_kind": "group", "chat_type": "channel",
+                             "msg_id": 17, "url": "https://spoof.invalid"}
+    sender = AsyncMock(return_value=42)
+    assert await office.send_next(sender, 123, 456)
+    original = sender.await_args.args[1]
+    assert expected in original and "spoof" not in original
+    assert f"https://my.zapleo.com/#inbox:{ident}" in original
+    assert "#task:" not in original and original.count("https://") == 2
+    async with get_session() as db:
+        assert "example.invalid" not in str((await db.get(Item, (KIND, str(ident)))).body)
+    assert await office.handle_reply(_reply(original, "Да"), 123, 456)
+    assert await owner_answer(ident) == "Да"
+
+
+@pytest.mark.parametrize("case", ["id", "bare", "mention", "override"])
+async def test_no_spoofed_reference_in_claim(sqlite_db, case):
+    ident = await _request()
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(ident)))
+        if case == "id":
+            item.body = {**item.body, "event_id": ident + 1}
+        else:
+            forged = {"bare": "t.me/fake", "mention": "@fakeuser", "override": "\u202e"}
+            item.body = {**item.body, "question": f"Подтвердить {forged[case]}?"}
+    sender = AsyncMock()
+    assert not await office.send_next(sender, 123, 456)
+    sender.assert_not_awaited()
