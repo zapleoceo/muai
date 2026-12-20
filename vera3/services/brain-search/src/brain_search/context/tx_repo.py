@@ -18,6 +18,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
 from vera_shared.money.finance_scope import PERSONAL_PROJECT, finance_scope
+from vera_shared.projects.source_identity import veranda_mail_pattern, veranda_mail_sql
 
 #: Разделители разрядов: «1,500», «1.500», «1 500», неразрывные пробелы.
 GROUP_SEP = "[.,   ]"
@@ -64,7 +65,9 @@ async def rows_with_amount(s: AsyncSession, amount: Decimal, start: datetime,
     scope_sql, params = _pairs_sql(pairs)
     base = ("SELECT id, source, occurred_at, content_text, metadata->>'author_label' AS author "
             "FROM events WHERE occurred_at >= :start AND occurred_at < :end "
-            f"AND project = :project AND {scope_sql} AND {NOT_HIDDEN_SQL} ")
+            f"AND project = :project AND {scope_sql} AND {NOT_HIDDEN_SQL} "
+            f"AND NOT ({veranda_mail_sql('events')}) ")
+    params["veranda_mail_pattern"] = veranda_mail_pattern()
     params.update(start=start, end=end, project=PERSONAL_PROJECT, lim=ROW_LIMIT,
                   rx=f"(^|[^0-9]){integer_pattern(amount)}([^0-9]|$)", amount=amount)
     by_text = text(base + "AND content_text ~ :rx ORDER BY occurred_at LIMIT :lim")

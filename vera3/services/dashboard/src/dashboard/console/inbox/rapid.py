@@ -36,10 +36,12 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.inbox.policy import (
     NAMES,
+    VERANDA_REASON,
     Row,
     channel,
     linked_history,
     signals,
+    veranda_mail,
     visible,
     work,
 )
@@ -102,6 +104,8 @@ async def _routing() -> Row:
 
 
 async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
+    if veranda_mail(row):
+        return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_mail"}
     if markers.own_service_notice(row):
         return {"route": "memory", "reaction": "notice"}
     if project_sources.is_veranda_sepay(row):
@@ -279,6 +283,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         if result.get("project_rule") == "veranda_sepay":
             fresh.project = "veranda"
             reason = "Гостевая оплата Veranda сохранена"
+        elif result.get("project_rule") == "veranda_mail":
+            fresh.project = "veranda"
+            reason = VERANDA_REASON
         if result.get("review"):
             reason = "Диспетчеру нужно решение владельца"
         now = utc_naive_now()
@@ -360,7 +367,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         result["_failure"] = type(exc).__name__
     # Пометка тратит только остаток общего срока после разбора.
     left = target_s - (utc_naive_now() - row["received_at"]).total_seconds()
-    if not result.get("project_rule"):
+    if result.get("project_rule") != "veranda_sepay":
         await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
     return await _commit(ticket, row, result, target_ms=int(target_s * 1000))

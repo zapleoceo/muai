@@ -1,7 +1,6 @@
 """Лента транзакций и список разбора «неизвестных» (T1 §8.3, часть F6).
 
-Читает и правит только fin_transactions (колонки status/explanation/explained_by/confidence из 094) и
-fin_tx_links; новых таблиц нет. Объясняет операции F5 (правила, очередь), здесь владелец разбирает остаток:
+Читает fin_transactions, fin_tx_links и, когда доступны, объяснения F5. Ответ владельца остаётся в fin_transactions:
 status unknown | needs_owner -> explained, explained_by=owner. Личный контур — как у обзора и Входящих
 (`vera_shared.finance.scope.confirmed_refs`), проводки — как у FinanceSource.
 """
@@ -15,11 +14,11 @@ from typing import Any
 from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
+from vera_shared.finance import explain_repo
+from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.timeutil import utc_naive_now
 
-POSTINGS = ("statement", "card", "deposit", "withdrawal")
-KINDS = ", ".join(f"'{k}'" for k in POSTINGS)
-REVIEW = ("unknown", "needs_owner")
+KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
 STATUSES = ("explained", "unknown", "pending")  # unknown — вся очередь разбора; pending — ещё не разбиралась
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
@@ -42,6 +41,22 @@ def shown() -> bool:
         return enabled()
     except ValueError:
         return False
+
+
+async def _f5_available(s) -> bool:
+    try:
+        enabled = explain_repo.enabled()
+    except ValueError:
+        return False
+    return enabled and await explain_repo.storage_available(s)
+
+
+_POSTINGS = " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+_CONTOUR = f"a.provider_ref IN :refs AND t.op_type IN ({KINDS})"
+
+
+def _open(status: str) -> str:
+    return f"({status}) IN ('unknown', 'needs_owner')"
 
 
 def _aware(s, moment: datetime) -> datetime:
@@ -88,10 +103,11 @@ async def accounts(refs: set[str]) -> list[dict[str, Any]]:
 async def review_count(refs: set[str]) -> int:
     if not refs:
         return 0
-    stmt = text("SELECT count(*) FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-                f" WHERE a.provider_ref IN :refs AND t.op_type IN ({KINDS}) AND t.status IN ('unknown', 'needs_owner')"
-                ).bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        stmt = text(f"SELECT count(*){_POSTINGS}{explain_repo.explanation_join(f5)}"
+                    f" WHERE {_CONTOUR} AND {_open(effective_status)}").bindparams(bindparam("refs", expanding=True))
         return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
 
 
@@ -101,30 +117,33 @@ async def page(refs: set[str], *, account_id: int | None = None, sign: str = "",
     if not refs:
         return {"items": [], "next": None}
     limit = max(1, min(limit, MAX_LIMIT))
-    where = [f"a.provider_ref IN :refs AND t.op_type IN ({KINDS})"]
+    where = [_CONTOUR]
     args: dict[str, Any] = {"refs": sorted(refs), "limit": limit + 1}
     if account_id:
         where.append("t.account_id = :account")
         args["account"] = account_id
     if sign in SIGNS:
         where.append(SIGNS[sign])
-    if status == "unknown":
-        where.append("t.status IN ('unknown', 'needs_owner')")
-    elif status == "explained":
-        where.append("t.status = 'explained'")
-    elif status == "pending":
-        where.append("t.status IS NULL")
     cur = parse_cursor(before)
     if cur:
         where.append("(t.at < :before_at OR (t.at = :before_at AND t.id < :before_id))")
         args["before_id"] = cur[1]
-    stmt = text(
-        "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
-        " t.status, t.explanation, t.explained_by, t.confidence, a.name AS account_name, a.source"
-        " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-        f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC LIMIT :limit"
-    ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
     async with get_session() as s:
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        if status == "unknown":
+            where.append(_open(effective_status))
+        elif status == "explained":
+            where.append(f"({effective_status}) = 'explained'")
+        elif status == "pending":
+            where.append(f"({effective_status}) IS NULL")
+        fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
+                           for k in ("status", "explanation", "explained_by", "confidence"))
+        stmt = text(
+            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
+            f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
+            f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC LIMIT :limit"
+        ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
         if cur:
             args["before_at"] = _aware(s, cur[0])
         rows = (await s.execute(stmt, args)).all()
@@ -154,10 +173,6 @@ class AlreadyDecided(LookupError):
     """Операция уже разобрана (например, в другой вкладке): чужой ответ не затираем."""
 
 
-_SCOPE = ("op_type IN (" + KINDS + ") AND account_id IN (SELECT id FROM fin_accounts WHERE provider_ref IN :refs)")
-_OPEN = "status IN ('unknown', 'needs_owner')"
-
-
 async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
     """Владелец разобрал одну операцию: explained/owner/1.0. Проверка состояния и UPDATE — в одной транзакции:
     границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
@@ -168,17 +183,20 @@ async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
         raise ValueError("Пустое объяснение")
     if not refs:
         raise NotFound(tx_id)
-    now = utc_naive_now()
+    args = {"text": explanation, "now": utc_naive_now(), "id": tx_id, "refs": sorted(refs)}
     async with get_session() as s:
-        done = (await s.execute(text(
-            "UPDATE fin_transactions SET status = 'explained', explanation = :text, explained_by = 'owner',"
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        scoped = f"SELECT t.id{_POSTINGS}{explain_repo.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
+        # Outer condition is rechecked under the transaction row lock when two requests race.
+        done = await s.scalar(text(
+            "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
-            f" WHERE id = :id AND {_SCOPE} AND {_OPEN} RETURNING id"
-        ).bindparams(bindparam("refs", expanding=True)),
-            {"text": explanation, "now": now, "id": tx_id, "refs": sorted(refs)})).scalars().all()
+            f" WHERE t.id IN ({scoped} AND {_open(effective_status)})"
+            f" AND NOT COALESCE(({explain_repo.OWNER_ANSWER}), false) RETURNING id"
+        ).bindparams(bindparam("refs", expanding=True)), args)
         if done:
             return
-        known = await s.scalar(text(f"SELECT count(*) FROM fin_transactions WHERE id = :id AND {_SCOPE}"
-                                    ).bindparams(bindparam("refs", expanding=True)),
-                               {"id": tx_id, "refs": sorted(refs)})
+        known = await s.scalar(text(f"SELECT t.id{_POSTINGS} WHERE t.id = :id AND {_CONTOUR}"
+                                    ).bindparams(bindparam("refs", expanding=True)), args)
     raise AlreadyDecided(tx_id) if known else NotFound(tx_id)

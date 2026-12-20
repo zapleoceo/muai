@@ -102,6 +102,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                      {"provider": "gemini", "model": "configured-fallback", "tier": "free"}]},
         ]}])
 
+    async def financier(route):
+        await route.fulfill(json={"enabled": True, "available": True, "alive": True, "model": "finance-fixture",
+                                  "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57"})
+
     dispatcher = {"agent": "dispatcher", "session": None}
     acer = {"agent": "dot", "session": "Acer_Office"}
     backup = {"agent": "dot", "session": None, "reference": "acer_alt"}
@@ -139,6 +143,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     await context.route(re.compile(r"/console/api/agents/activity$"), activity)
     await context.route(re.compile(r"/console/api/overview$"), overview)
     await context.route(re.compile(r"/console/api/studio/broker/queues$"), queue)
+    await context.route(re.compile(r"/console/api/finance/financier$"), financier)
     await context.route(re.compile(r"/console/api/sniffer/chain$"), sniffer_chain)
     page = await context.new_page()
     await page.clock.install()
@@ -196,6 +201,12 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(route_map.get_by_role("button", name=re.compile("^Входящие"))).to_be_visible()
         await expect(route_map.locator(".ag-dispatch").get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
         await expect(route_map.locator(":scope > :last-child")).to_have_attribute("aria-label", "Исполнители")
+        finance_card = route_map.locator('[data-key="financier"]')
+        await expect(finance_card.get_by_text("Финансист", exact=True)).to_be_visible()
+        await finance_card.locator("summary").click()
+        await expect(finance_card.get_by_text("finance-fixture", exact=True)).to_be_visible()
+        await expect(finance_card.get_by_role("button", name="Открыть Финансы")).to_be_visible()
+        await finance_card.locator("summary").click()
         assert not await page.locator("[data-section=department], [data-section=duties]").count()
         await expect(card.get_by_text("Server_Dispatcher")).to_be_visible()
         await expect(card.get_by_text("Запись карточки подтверждена")).not_to_be_visible()

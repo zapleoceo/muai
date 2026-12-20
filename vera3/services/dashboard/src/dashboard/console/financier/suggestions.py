@@ -1,0 +1,102 @@
+"""Предложения Финансиста владельцу и память о разобранном (миграция 108).
+
+Финансист денежных фактов не пишет: ни оплату платежа плана, ни связь с чеком, ни объяснение.
+Он предлагает; применяет владелец. Отклонённое (`reject`) помнится по (kind, key) и не создаётся снова.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from sqlalchemy import insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from vera_shared.db.engine import get_session
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.financier.deps import Unavailable, has_table
+from dashboard.console.financier.tables import seen_table, suggestions_table
+
+KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
+MAX_ATTEMPTS = 3
+NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
+
+
+def fingerprint(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, default=str, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _insert(s: Any) -> Any:
+    return (pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert)(suggestions_table)
+
+
+async def suggest(kind: str, key: str, payload: dict[str, Any], *, tx_id: int | None = None,
+                  target_id: int | None = None, confidence: float | None = None) -> bool | Unavailable:
+    """True — новое предложение. Повтор, отклонённое владельцем и занятые операция/платёж/чек — False."""
+    if kind not in KINDS:
+        raise ValueError(f"неизвестный вид предложения {kind!r}")
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
+    async with get_session() as s:
+        stmt = _insert(s).values(kind=kind, key=key[:200], tx_id=tx_id, target_id=target_id,
+                                 payload=json.loads(json.dumps(payload, default=str)),
+                                 confidence=confidence, status="open", created_at=utc_naive_now())
+        result = await s.execute(stmt.on_conflict_do_nothing())
+        await s.commit()
+    return bool(result.rowcount)
+
+
+async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
+    """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова."""
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
+    async with get_session() as s:
+        result = await s.execute(update(suggestions_table).where(
+            suggestions_table.c.id == suggestion_id, suggestions_table.c.status == "open").values(
+            status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
+        await s.commit()
+    return result.rowcount == 1
+
+
+async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
+    async with get_session() as s:
+        rows = await s.execute(select(suggestions_table).where(suggestions_table.c.status == "open")
+                               .order_by(suggestions_table.c.id.desc()).limit(limit))
+        return [dict(r) for r in rows.mappings()]
+
+
+async def count(kind: str | None = None) -> int:
+    found = await open_list(1000)
+    return 0 if isinstance(found, Unavailable) else sum(1 for r in found if kind in (None, r["kind"]))
+
+
+async def seen(subject: str) -> dict[str, Any] | None:
+    if not await has_table("financier_seen"):
+        return None
+    async with get_session() as s:
+        row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
+    return dict(row) if row else None
+
+
+def settled(memory: dict[str, Any] | None, print_: str) -> bool:
+    """Разбирать снова не нужно: тот же вход уже разобран, или сбоев с ним больше предела."""
+    if memory is None or memory["fingerprint"] != print_:
+        return False
+    return memory["outcome"] == "done" or memory["attempts"] >= MAX_ATTEMPTS
+
+
+async def remember(subject: str, print_: str, outcome: str) -> None:
+    if not await has_table("financier_seen"):
+        return
+    before = await seen(subject)
+    attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
+    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome, "updated_at": utc_naive_now()}
+    async with get_session() as s:
+        if before is None:
+            await s.execute(insert(seen_table).values(subject=subject, **values))
+        else:
+            await s.execute(update(seen_table).where(seen_table.c.subject == subject).values(**values))
+        await s.commit()

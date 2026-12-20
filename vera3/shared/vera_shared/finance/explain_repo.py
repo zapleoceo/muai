@@ -17,6 +17,7 @@ from vera_shared.timeutil import utc_naive_now
 
 LOOKBACK_LIMIT = 500
 RefsProvider = Callable[[], Awaitable[set[str]]]
+OWNER_ANSWER = "t.status = 'explained' AND t.explained_by = 'owner'"
 
 
 def enabled() -> bool:
@@ -24,6 +25,27 @@ def enabled() -> bool:
     if value not in ("off", "on"):
         raise ValueError(f"FINANCE_EXPLAIN={value!r}: ожидается off или on")
     return value == "on"
+
+
+async def storage_available(s) -> bool:
+    if s.bind.dialect.name == "postgresql":
+        return bool(await s.scalar(text("SELECT to_regclass('fin_explanations') IS NOT NULL")))
+    return bool(await s.scalar(text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fin_explanations'")))
+
+
+def explanation_join(available: bool) -> str:
+    if not available:
+        return ""
+    # Правило владельца может записать explained_by='owner', но только ручная правка имеет edited_by_owner.
+    return (" LEFT JOIN fin_explanations e ON e.tx_id = t.id AND ("
+            f" NOT COALESCE(({OWNER_ANSWER}), false) OR "
+            "(e.edited_by_owner AND (t.explained_at IS NULL OR e.explained_at > t.explained_at)))")
+
+
+def explanation_field(column: str, available: bool) -> str:
+    if available:
+        return f"CASE WHEN e.tx_id IS NOT NULL THEN e.{column} ELSE t.{column} END"
+    return f"t.{column}"
 
 
 def _aware(at: datetime) -> datetime:
@@ -67,12 +89,17 @@ async def visible_explanations(tx_ids: list[int], refs: set[str]) -> dict[int, d
     """
     if not tx_ids or not refs:
         return {}
-    stmt = text(
-        "SELECT e.tx_id, e.status, e.explanation, e.explained_by, e.rule, e.confidence, e.linked_tx_id"
-        " FROM fin_explanations e JOIN fin_transactions t ON t.id = e.tx_id JOIN fin_accounts a ON a.id = t.account_id"
-        " WHERE e.tx_id IN :ids AND a.provider_ref IN :refs"
-    ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True))
     async with get_session() as s:
+        available = await storage_available(s)
+        fields = ", ".join(f"{explanation_field(k, available)} AS {k}"
+                           for k in ("status", "explanation", "explained_by", "confidence"))
+        details = "e.rule, e.linked_tx_id" if available else "NULL AS rule, NULL AS linked_tx_id"
+        present = "e.tx_id IS NOT NULL OR " if available else ""
+        stmt = text(
+            f"SELECT t.id AS tx_id, {fields}, {details} FROM fin_transactions t"
+            f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(available)}"
+            f" WHERE t.id IN :ids AND a.provider_ref IN :refs AND ({present}({OWNER_ANSWER}))"
+        ).bindparams(bindparam("ids", expanding=True), bindparam("refs", expanding=True))
         rows = (await s.execute(stmt, {"ids": tx_ids, "refs": sorted(refs)})).all()
         linked = {r.linked_tx_id for r in rows if r.linked_tx_id}
         inside = set()
@@ -159,6 +186,9 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     start = await refs()
     if not start:
         return 0
+    owner_rules = await rules()
+    if not owner_rules and not confirmed:
+        return 0
     kinds = ", ".join(f"'{k}'" for k in POSTING_KINDS)
     cols = "t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description"
     base = (f"FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
@@ -173,7 +203,6 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
             text(f"SELECT {cols} {base} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
             .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(start), "cap": LOOKBACK_LIMIT})).all()
     others = [_tx(r) for r in pool]
-    owner_rules = await rules()
     created = 0
     for row in todo:
         found = explain(_tx(row), others, owner_rules, confirmed)
@@ -189,7 +218,7 @@ async def owner_edit(tx_id: int, explanation: str) -> None:
             "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, confidence, edited_by_owner)"
             " VALUES (:t, 'explained', :e, 'owner', 1, true)"
             " ON CONFLICT (tx_id) DO UPDATE SET status = 'explained', explanation = EXCLUDED.explanation,"
-            " explained_by = 'owner', rule = NULL, confidence = 1, run_id = NULL, edited_by_owner = true,"
+            " explained_by = 'owner', rule = NULL, linked_tx_id = NULL, confidence = 1, run_id = NULL, edited_by_owner = true,"
             " explained_at = :at"), {"t": tx_id, "e": explanation, "at": utc_naive_now()})
         await s.commit()
 
