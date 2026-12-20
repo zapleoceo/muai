@@ -7,10 +7,12 @@ import os
 import re
 import secrets
 import time
+from contextvars import ContextVar
 from typing import Any
 
 from vera_shared.redact_view import redact_tree
 
+VIA_MCP: ContextVar[bool] = ContextVar("via_pult_mcp", default=False)
 PATH = "/internal/pult-mcp"
 MAX_BYTES = 384 * 1024
 WINDOW = 30

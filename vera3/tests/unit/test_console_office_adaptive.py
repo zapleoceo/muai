@@ -25,7 +25,7 @@ TITLES = [
 ]
 
 
-async def fixtures(context):
+async def fixtures(context, clarifications=None):
     projects = [
         {
             "key": key,
@@ -154,7 +154,9 @@ async def fixtures(context):
                     "target_ms": 15000,
                     "median_ms": 1200,
                 },
-                "clarifications": [
+                "clarifications": clarifications
+                if clarifications is not None
+                else [
                     {"event_id": str(n), "question": "Какой срок согласовать?"}
                     for n in range(3, 6)
                 ],

@@ -24,6 +24,7 @@ ROLE_KIND = "broker_employee_prompt"
 TEMPLATES = {**CORE, **DASHBOARD, **GRAPH, **SEARCH}
 # Stable agent id -> display name, accounting workflow, explicitly selected queue.
 CATALOG = {
+    "nightly-analyst": ("Ночной анализ замечаний", "office.nightly", "agent.office.nightly"),
     "draft": ("Составление и редактирование текста", "office.draft", None),
     "choose-tool": ("Выбор инструмента", "office.tool-choice", None),
     "translate": ("Перевод текста", "office.translate", None),
@@ -99,11 +100,52 @@ async def list_roles() -> list[dict]:
     ]
 
 
+def _compose(role: str, tool: str) -> str:
+    return role + "\n\n" + tool if role else tool
+
+
+async def save_combined(role: str, agent: str, text: str, role_version: int, tool_version: int,
+                        *, shared_prefix: str | None = None) -> None:
+    """Commit the editor's exact text. A changed shared prefix must be explicitly acknowledged."""
+    if ROLE_BY_TOOL.get(agent) != role:
+        raise KeyError(agent)
+    async with get_session() as db:
+        rows = await db.execute(select(Document.kind, Document.body).where(
+            ((Document.kind == KIND) & (Document.id == agent))
+            | ((Document.kind == ROLE_KIND) & (Document.id == role))).with_for_update())
+        current = dict(rows.all())
+        common = _role(role, current.get(ROLE_KIND))
+        tool = _entry(agent, current.get(KIND))
+        if role_version != common["version"] or tool_version != tool["version"]:
+            raise RuntimeError("Prompt changed")
+        prefix = common["prompt"]
+        shared = list(ROLE_BY_TOOL.values()).count(role) > 1
+        if shared_prefix is not None:
+            if not shared or not shared_prefix.strip():
+                raise ValueError("Invalid shared instruction")
+            prefix = shared_prefix
+        elif prefix and not text.startswith(prefix + "\n\n"):
+            if shared:
+                raise ValueError("Confirm the change to the shared instruction")
+            # Keep an unambiguous role-only edit, otherwise allow a free-form replacement.
+            suffix = "\n\n" + tool["prompt"]
+            candidate = text.removesuffix(suffix)
+            prefix = candidate if candidate.strip() and candidate != text else ""
+        start = _compose(prefix, "")
+        if not text.startswith(start):
+            raise ValueError("Shared instruction must match the beginning of the prompt")
+        template = text[len(start):]
+        if prefix != common["prompt"]:
+            await _save(ROLE_KIND, role, prefix, role_version, db, allow_empty=not shared)
+        if template != tool["prompt"]:
+            await save_prompt(agent, template, tool_version, session=db)
+
+
 def _runtime(tool: dict, role: dict) -> dict:
     # Broker accepts at most 20 decimal digits. Reserve the high 32 bits for the role.
     version = (role["version"] << 32) | tool["version"]
     return {**tool, "employee": role["id"], "employee_version": role["version"], "tool_version": tool["version"],
-            "version": version, "prompt": role["prompt"] + "\n\n" + tool["prompt"],
+            "version": version, "prompt": _compose(role["prompt"], tool["prompt"]),
             "role_prompt": role["prompt"], "tool_prompt": tool["prompt"]}
 
 
@@ -123,10 +165,10 @@ async def get_agent(agent: str, *, runtime: bool = False) -> dict:
         return _runtime(_entry(agent, by_kind.get(KIND)), _role(role, by_kind.get(ROLE_KIND)))
 
 
-async def save_role(role: str, prompt: str, expected_version: int) -> dict:
+async def save_role(role: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
     if role not in ROLES:
         raise KeyError(role)
-    return _role(role, await _save(ROLE_KIND, role, prompt, expected_version))
+    return _role(role, await _save(ROLE_KIND, role, prompt, expected_version, session))
 
 
 async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None) -> dict:
@@ -137,10 +179,10 @@ async def save_prompt(agent: str, prompt: str, expected_version: int, *, session
 
 
 async def _save(kind: str, agent: str, prompt: str, expected_version: int,
-                session: AsyncSession | None = None) -> dict:
+                session: AsyncSession | None = None, *, allow_empty: bool = False) -> dict:
     if type(expected_version) is not int or not 0 <= expected_version < 2**32 - 1:
         raise ValueError("Invalid version")
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 20000 or "\0" in prompt:
+    if not isinstance(prompt, str) or (not allow_empty and not prompt.strip()) or len(prompt) > 20000 or "\0" in prompt:
         raise ValueError("Invalid prompt")
     body = {"version": expected_version + 1, "prompt": prompt}
     async with (nullcontext(session) if session is not None else get_session()) as db:
@@ -195,7 +237,7 @@ async def prepare_payload(agent: str, payload: dict, *,
             if not all(k in values for k in fields):
                 raise ValueError("Missing agent context")
             old, new = old.format_map(values), new.format_map(values)
-        new = entry["role_prompt"] + "\n\n" + new
+        new = _compose(entry["role_prompt"], new)
         if redact_input:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)

@@ -33,6 +33,7 @@ from dashboard.console.inbox import (
     payments,
     project_sources,
     repo,
+    revisits,
     security,
     selection,
 )
@@ -143,7 +144,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     return {
         key: item[key]
         for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision", "owner_context")
+                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence")
         if key in item
     }
 
@@ -408,9 +409,24 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         or not visible(rows[0])
         or work(rows[0], await repo.work_chats())
     ):
-        await _commit(ticket, {"id": ident}, {})
+        if ticket.get("revisit"):
+            await revisits.finish(ticket, {})
+        else:
+            await _commit(ticket, {"id": ident}, {})
         return None
     row = rows[0]
+    if ticket.get("revisit"):
+        result = {}
+        if await revisits.prepare(ticket, row):
+            try:
+                async with asyncio.timeout(target_s - 2):
+                    result = await _reaction(row, target_s - 3, agent)
+            except (TimeoutError, ValueError, LookupError):
+                result = {}
+        await revisits.finish(ticket, result)
+        return None
+    if ticket.get("clarification"):
+        await revisits.resume_answer(ticket)
     if await jobs.already_done(ticket, row):
         return None
     retrying = ticket.get("manual_retry") or ticket.get("tail") or ticket.get("clarification")

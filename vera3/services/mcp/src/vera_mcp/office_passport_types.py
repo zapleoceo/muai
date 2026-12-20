@@ -4,8 +4,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from vera_shared.office.registry.passport import Profile
+from vera_shared.office.registry.subscription import quota_windows, subscription_email
 
 Text = Annotated[str, Field(max_length=128)]
 
@@ -26,8 +27,16 @@ class ModelClaim(BaseModel):
 
 class AccountClaim(BaseModel):
     """label — email аккаунта провайдера, как его видит сама сессия."""
-    provider: Annotated[str, Field(max_length=32)] | None = None
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    provider: Annotated[str, Field(max_length=32, pattern=r"^[\w.-]+$")] | None = None
     label: Text
+
+    @field_validator("label")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        if not (address := subscription_email(value)):
+            raise ValueError("Нужен email подписки или provider_account=null")
+        return address
 
 
 class LimitWindow(BaseModel):
@@ -59,4 +68,4 @@ def profile_of(model: ModelClaim | None, plan: str | None, account: AccountClaim
 
 
 def limits_of(windows: list[LimitWindow] | None) -> list[dict[str, Any]] | None:
-    return [w.model_dump(mode="json") for w in windows] if windows is not None else None
+    return quota_windows([w.model_dump(mode="json") for w in windows]) if windows is not None else None

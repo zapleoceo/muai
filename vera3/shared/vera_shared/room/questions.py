@@ -19,6 +19,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
@@ -154,7 +155,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     q.status = "answered"
     await s.flush()
     await record_event(s, room=room, task_id=task_id, kind="answered", agent=by,
-                       text=text, data={"qid": qid})
+                       text=text, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
                       to_agent=q.asked_by, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid),

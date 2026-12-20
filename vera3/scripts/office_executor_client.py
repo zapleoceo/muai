@@ -77,8 +77,9 @@ class Client:
         if passport is not None:
             if not account:
                 raise ToolError("invalid_executor_passport")
-            self._claim.update(model=passport["model"], provider_account=passport["provider_account"],
-                               registration_version=3)
+            self._claim.update(model=passport["model"], registration_version=3)
+            if passport.get("provider_account"):
+                self._claim["provider_account"] = passport["provider_account"]
         if session:
             self._claim["session"] = session
         if workspace_id and (passport is None or len(projects) != 1):
@@ -185,7 +186,7 @@ def _client(args: argparse.Namespace, state: StateFile) -> Client:
     passport = None
     if args.model:
         label = os.environ.get("OFFICE_PROVIDER_ACCOUNT", "").strip()
-        if not label:
+        if label and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", label):
             raise ToolError("invalid_executor_passport")
         model = {"declared": args.model}
         if args.effort:
@@ -193,7 +194,7 @@ def _client(args: argparse.Namespace, state: StateFile) -> Client:
         provider_account = {"label": label}
         if args.provider:
             provider_account["provider"] = args.provider
-        passport = {"model": model, "provider_account": provider_account}
+        passport = {"model": model, **({"provider_account": provider_account} if label else {})}
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return call_tool(url, token, name, arguments, opener=opener)
 

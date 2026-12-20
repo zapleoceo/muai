@@ -7,12 +7,19 @@ from dashboard.console.agents_screen import agents_screen
 from sqlalchemy import func, select
 from vera_mcp import (
     events_loop,
+    office_rules,
     room_inbox_wait,
     room_instance_tools,
     room_passport,
     room_tools,
 )
-from vera_mcp.office_passport_types import Hardware, LimitWindow, ModelClaim
+from vera_mcp.office_passport_types import (
+    AccountClaim,
+    Hardware,
+    LimitWindow,
+    ModelClaim,
+    WorkItem,
+)
 from vera_shared.db.models_office_registry import (
     OfficeExecutorReportRow,
     OfficeExecutorRow,
@@ -21,6 +28,7 @@ from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import passport_poll as poll
+from vera_shared.room import tasks
 from vera_shared.room.lease_instances import StaleInstance
 from vera_shared.room.source_kind import AGENT, HUMAN, SERVICE, writing_as
 from vera_shared.timeutil import utc_naive_now
@@ -42,7 +50,9 @@ async def test_private_poll_once_per_instance_and_half_hour(sqlite_db, monkeypat
         for reply in (first, second):
             req = reply["passport_request"]
             assert req["interval_s"] == 1800 and req["tool"] == "room_executor_report"
-            assert all(s in req["text"] for s in ("Acer", "Asus", "необязателен"))
+            assert all(s in req["text"] for s in ("Acer", "Asus", "email", "подписки", "principal", "не угадывайте"))
+            assert "provider_account=null" in req["fields"]["provider_account.label"]
+            assert "7d" in req["fields"]["limits"] and "week" in req["fields"]["limits"]
             assert "percent_used" in req["fields"]["limits"] and "percent_used" not in req["text"]
         handle = first["instance"]
         assert not await poll.request_due("dot", handle)
@@ -123,3 +133,51 @@ async def test_background_wakes_active_polls_once(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await task
     wake.assert_awaited_once()
+
+async def test_subscription_poll_is_private_and_busy_projection_keeps_enrollment(sqlite_db):
+    assert office_rules.VERSION >= 6
+    for word in ("provider_account.label", "principal", "email", "30 минут", "7d"):
+        assert word in office_rules.TEXT
+    with writing_as(AGENT):
+        issued = await room_instance_tools.room_executor_register(ctx(), model="Test 2", session="dev")
+        handle = issued["instance"]
+        now = utc_naive_now()
+        windows = [LimitWindow(window="week", percent_used=55, measured_at=now - timedelta(minutes=10)),
+                   LimitWindow(window="7d", percent_used=63, measured_at=now),
+                   LimitWindow(window="week_fable", percent_used=5, measured_at=now)]
+        identity = AccountClaim(label="private@example.invalid", provider="openai")
+        result = await room_passport.room_executor_report(ctx(), handle, provider_account=identity,
+            limits=windows, limits_source="get_usage", work=[WorkItem(task_id="first")])
+        assert "private@example.invalid" not in repr(result)
+        row = (await agents_screen()).accounts[0].sessions[0]
+        assert row.status == "busy" and row.cards_in_work == 1
+        for task in ("first", "second"):
+            await tasks.claim(room="main", task_id=task, agent="dot", instance=handle, lease_seconds=600)
+        group, = (await agents_screen()).accounts
+        assert group.label == identity.label and group.provider == "openai"
+        assert [(w.window, w.percent_used) for w in group.windows] == [("week", 63), ("week_fable", 5)]
+        assert group.sessions[0].cards_in_work == 2
+        await room_passport.room_executor_report(ctx(), handle, work=[])
+        row = (await agents_screen()).accounts[0].sessions[0]
+        assert row.status == "busy" and row.cards_in_work == 2
+        async with sqlite_db() as db:
+            reg = await db.get(OfficeExecutorRow, issued["instance_id"])
+            assert reg.status == "enrolling" and not reg.ready_until
+            assert reg.account_label == identity.label and reg.principal == "dot"
+            assert not await db.scalar(select(RoomMessageRow.id))
+
+
+async def test_unknown_subscriptions_never_share_windows(sqlite_db):
+    for invalid in ("dot", "unknown", "Bearer x", "sk-live-foo@example.invalid"):
+        with pytest.raises(ValueError):
+            AccountClaim(label=invalid)
+    with writing_as(AGENT):
+        for i in range(4):
+            issued = await room_instance_tools.room_instance_hello(ctx(), session=f"dev{i}")
+            account = AccountClaim(label="same@example.invalid") if i < 2 else None
+            await room_passport.room_executor_report(ctx(), issued["instance"], provider_account=account,
+                limits=[LimitWindow(window="7d", percent_used=i)], limits_source="get_usage")
+    groups = (await agents_screen()).accounts
+    assert len({group.key for group in groups}) == len(groups) == 4
+    assert all(group.label != "dot" and len(group.sessions) == 1 for group in groups)
+    assert sorted(group.windows[0].percent_used for group in groups) == [0, 1, 2, 3]

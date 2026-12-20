@@ -56,10 +56,13 @@ def has_text(item: InboxItem, context: dict[str, Any] | None) -> bool:
 
 def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | None, *,
                  project: str | None = None, project_rules: str | None = None,
-                 owner_answer: str | None = None) -> Prompt:
+                 owner_answer: str | None = None, related_example: dict | None = None) -> Prompt:
     stable = "\n\n".join((GOAL, HAVE, GOOD, "Правила владельца:\n" + rules.text))
     if project and project_rules:
         stable += f"\n\nПравила проекта {project} для этого входящего:\n{project_rules}"
+    if related_example:
+        from dashboard.console.inbox.revisits import GUIDE
+        stable += "\n\n" + GUIDE
     author = (context or {}).get("author")
     author = author if isinstance(author, dict) else {}
     variable = json.dumps({
@@ -70,6 +73,7 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
         "received_at": item.received_at.isoformat() if item.received_at else None,
         "summary": item.summary,
         "owner_answer": owner_answer[:2000] if owner_answer else None,
+        **({"related_example": related_example} if related_example else {}),
         "author": {"name": author.get("name"), "role": author.get("role")} if author else None,
         "thread": _thread(context),
         "open_tasks": list((context or {}).get("open_tasks") or [])[:10],

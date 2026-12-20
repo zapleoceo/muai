@@ -3,9 +3,11 @@ import { h } from "../dom.js";
 import { when } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { participants, orderedNodes, veraId } from "./agents-participants.js";
+import { accountGeometry, accountMap } from "./agent-accounts.js";
 
 function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
+  if (stage.dataset.development==="true") return accountGeometry(stage,nodes);
   const width = stage.clientWidth;
   const n = nodes.length - 1;
   const focusRadius = nodes[0].dataset.kind === "coordinator" ? 28 : 24;
@@ -201,6 +203,8 @@ export function agentMap(data, people, selected, choose, open, passport, control
   const visible = group ? group.children || [] : [...actors.values()].filter(a => !a.parent);
   const ordered = orderedNodes(new Map(visible.map(a => [a.id, a])), routes);
   const nodes = [center, ...ordered.filter(a => a.id !== center.id)];
+  const development = group?.label === "Разработка" && ordered.some(a=>a.person);
+  const make = a=>nodeButton(a,selected,choose,center.id);
   const match = id => selected === id || actors.get(id)?.parent === selected;
   const items = selected ? events.filter(e => match(e.from) || match(e.to)) : events;
   const known = [...actors.values()].sort((a, b) => a.label.localeCompare(b.label, "ru") || a.id.localeCompare(b.id));
@@ -218,16 +222,17 @@ export function agentMap(data, people, selected, choose, open, passport, control
         : h("h2", {}, "Карта связей"), filter),
       h("div", { class:"am-scroll" },
         h("vera-agent-orbit", { class:"am-stage", "data-staff":String(!!data.roles?.length && !group),
+          "data-development":String(development),
           "data-scope":center.id, "data-update":++update,
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
-          connections(routes, nodes, selected, group), ...nodes.map(a => nodeButton(a, selected, choose, center.id)))),
+          connections(routes, nodes, selected, group), ...(development ? accountMap(nodes,make) : nodes.map(make)))),
       h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
     h("div", { class:"am-panel", "data-focus":current?.kind },
       current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },
         current.kind !== "group" && h("button", { class:"am-return", type:"button", onclick:() => choose(current.parent || null) },
           "К карте"),
-        ...(current.kind === "coordinator" || current.role ? [] : [
+        ...(current.kind === "coordinator" || current.role || current.person ? [] : [
           h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail)]),
         passport(current, actors, items)),
       controls?.(current, actors),

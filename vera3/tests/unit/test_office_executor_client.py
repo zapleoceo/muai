@@ -129,13 +129,16 @@ def test_unverified_workspace_does_not_handle_offers(monkeypatch, state) -> None
     assert server.calls[1][1]["session"] == "Acer_Vera"
 
 
-def test_cli_registers_v3_with_its_private_account_label(monkeypatch, tmp_path, capsys) -> None:
+@pytest.mark.parametrize("label", ["fixture@example.invalid", None])
+def test_cli_registers_v3_with_its_private_account_label(monkeypatch, tmp_path, capsys, label) -> None:
     server = Server()
     server.fail["office_access_probe"] = [ToolError(DISABLED)]
-    label = "fixture@example.invalid"
     monkeypatch.setattr(oec, "load_env", lambda: None)
     monkeypatch.setenv("OFFICE_EXECUTOR_ACCOUNT", "dot")
-    monkeypatch.setenv("OFFICE_PROVIDER_ACCOUNT", label)
+    if label:
+        monkeypatch.setenv("OFFICE_PROVIDER_ACCOUNT", label)
+    else:
+        monkeypatch.delenv("OFFICE_PROVIDER_ACCOUNT", raising=False)
     monkeypatch.delenv("VERA_MCP_URL", raising=False)
     monkeypatch.setattr(oec, "require", lambda *_: "fixture")
     monkeypatch.setattr(oec, "call_tool", lambda u, t, n, a, **kw: server(n, a))
@@ -148,11 +151,11 @@ def test_cli_registers_v3_with_its_private_account_label(monkeypatch, tmp_path, 
     issued, hello = server.calls[:2]
     assert issued[0] == "room_executor_register"
     assert hello[1]["registration_version"] == 3
-    assert hello[1]["provider_account"] == {"provider": "openai", "label": label}
+    assert hello[1].get("provider_account") == ({"provider": "openai", "label": label} if label else None)
     assert hello[1]["model"] == {"declared": "codex-test-3", "effort": "high"}
     assert state_path.is_file()
     out = capsys.readouterr().out
-    assert "workspace_access=tools_disabled" in out and label not in out
+    assert "workspace_access=tools_disabled" in out and (not label or label not in out)
 
 
 def test_saved_handle_is_resumed_and_only_an_explicitly_stale_one_replaced(state) -> None:

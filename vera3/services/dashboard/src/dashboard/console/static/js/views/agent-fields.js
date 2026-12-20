@@ -15,3 +15,7 @@ export function splitAgent(a){
   const m=(a.persona||"").match(/^Зона ответственности: ([^\n]+)\n([\s\S]*)$/);
   return m?{...a,zone:m[1],persona:m[2]}:a;
 }
+
+export function fullPersona(agent) {
+  return (agent.zone ? "Зона ответственности: " + agent.zone + "\n" : "") + (agent.persona || "");
+}

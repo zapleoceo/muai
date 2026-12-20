@@ -102,7 +102,8 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
 
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
                  project: str | None = None, policy: Policy | None = None,
-                 owner_answer: str | None = None, renew_budget: bool = False) -> Decision:
+                 owner_answer: str | None = None, renew_budget: bool = False,
+                 related_example: dict | None = None) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     budget = Trace(received_at=ports.clock(), clock=ports.clock) if renew_budget else trace
@@ -151,7 +152,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
                         rules_version=rules.version, attempts=attempts)
         if project and profile:
             trace.add("project_rules", "ok", project)
-        prompt = build_prompt(rules, item, context, project=project, project_rules=profile, owner_answer=owner_answer)
+        prompt = build_prompt(rules, item, context, project=project, project_rules=profile, owner_answer=owner_answer,
+                              related_example=related_example)
         result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
         if result.usage.get("job_id"):
             usage.append(result.usage)

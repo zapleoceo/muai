@@ -1,6 +1,7 @@
 /** Map and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
+import { developmentGroups, limits } from "./agent-accounts.js";
 
 const responsibilities = {
   secretary:"Разбирает входящие и готовит ответы",
@@ -149,18 +150,18 @@ export function groupPassport(actor, data, choose, open, status) {
   const people = children.filter(a => a.person?.alive);
   const services = children.filter(a => a.profile || a.service || a.hub);
   const button = a => h("button", {type:"button", class:"text", onclick:() => choose(a.id)}, a.label);
-  const members = people.map(a => {
+  const members = developmentGroups(people).flatMap(({family,account,members})=>members.map((a,i) => {
     const p = a.person;
-    return h("li", {"data-key":a.id}, button(a),
+    return h("li", {"data-key":a.id},
+      i===0 && h("div",{class:"am-account-head"},h("strong",{},family),h("span",{},account?.label || "Аккаунт не подтверждён")),
+      i===0 && !!account?.windows?.length && h("div",{class:"am-limits"},...limits(account)),
+      button(a),
       h("small", {}, [status[p.status] || "На связи", p.model || "Модель не сообщена", p.effort].filter(Boolean).join(" · ")),
       h("small", {}, [p.runtime, p.machine].filter(Boolean).join(" · ") || "Окружение не указано"),
-      p.account?.label && h("small", {}, p.account.label),
-      ...(p.account?.windows || []).map(w => h("small", {}, w.window + " · " +
-        (w.percent_used == null ? "остаток неизвестен" : "осталось " + Math.max(0, 100 - Math.round(w.percent_used)) + "%"))),
       h("small", {}, "Задач в работе · " + (p.cards_in_work ?? 0)),
       ...(p.work || []).map(t => h("button", {type:"button", class:"text", "data-key":JSON.stringify([t.room, t.task_id]),
         onclick:() => open("task", {room:t.room, taskId:t.task_id})}, t.title)));
-  });
+  }));
   return h("div", {class:"am-passport ag-team-summary"},
     h("strong", {}, "На связи · " + people.length),
     people.length ? h("ul", {class:"bare am-members", "aria-label":"Исполнители на связи"}, ...members)

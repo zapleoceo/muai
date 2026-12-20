@@ -18,7 +18,7 @@ async function request(path, options, badGatewayDelays = []) {
   });
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
-    throw new Error(detail);
+    throw Object.assign(new Error(detail), {status:response.status});
   }
   return body;
 }
@@ -52,6 +52,8 @@ async function queueRequest(path) {
 }
 
 export const api = {
+  promptProposals: () => request("api/prompt-proposals", {cache:"no-store",signal:AbortSignal.timeout(15000)}),
+  decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision),
   officeProjects: () => request("api/office-projects"),
   createOfficeProject: data => post("api/office-projects/create", data),
   previewOfficeTransfer: data => post("api/office-projects/preview", data),

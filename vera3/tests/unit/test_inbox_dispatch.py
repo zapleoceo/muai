@@ -334,3 +334,22 @@ async def test_inbox_owner_delivery_and_problem_filters(sqlite_db):
     assert not (await feed.inbox("", "stuck", "", "", "Acer_Office"))["items"]
     stuck = await feed.inbox("", "stuck", "", "", "Dot")
     assert [m["task"]["next"] for m in stuck["items"]] == ["Проверить доступ"]
+
+
+async def test_policy_precedes_clock_and_data(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    packet = {"inputs": [{"id": 7, "dialog": 0, "text": "event-only"}]}
+    monkeypatch.setattr(dispatch.context, "packet", AsyncMock(return_value=(packet, {})))
+    broker = AsyncMock(return_value=(json.dumps({"items": [{"id": 7, "action": "noise"}]}), {}))
+    monkeypatch.setattr(dispatch, "chat_async", broker)
+    for policy, clock in (("policy-A", "time-1"), ("policy-A", "time-2"), ("policy-B", "time-3")):
+        row = {"id": 7, "_policy": SimpleNamespace(prompt=policy)}
+        await dispatch._decide_project([row], dispatch.PROMPT, None, 1, None, clock)
+        system, user = broker.await_args.kwargs["messages"]
+        assert system["content"].endswith(policy + "\n" + clock)
+        assert "event-only" not in system["content"] and "event-only" in user["content"]
+    first, second, third = (call.kwargs["messages"][0]["content"] for call in broker.await_args_list)
+    assert first.rsplit("\n", 1)[0] == second.rsplit("\n", 1)[0]
+    assert "policy-A" not in third

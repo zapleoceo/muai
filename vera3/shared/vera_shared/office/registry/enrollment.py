@@ -76,6 +76,9 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
             raise ValueError("executor registration downgrade")
         elif ident.epoch != row.epoch:
             store_readiness(row, reconnect(readiness_of(row), ident.epoch))
+            # A new epoch can use a different subscription. Never inherit its usage or identity.
+            row.account_provider = row.account_label = row.plan = None
+            row.limits = row.limits_source = row.limits_measured_at = row.work = None
             kind = "reconnect"
         elif checked and row.account != claim.account and not await repo.report_only(s, row):
             raise ValueError("account change requires a new instance epoch")

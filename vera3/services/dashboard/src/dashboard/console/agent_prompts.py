@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vera_shared.llm import agent_registry
 
-from dashboard.console import sniffer
+from dashboard.console import prompt_feedback, sniffer
 from dashboard.console.actions import require_same_origin
 
 Project = Literal["vera", "sniffer"]
@@ -69,6 +69,10 @@ async def save(request: Request, response: Response) -> dict[str, Any]:
         body = Update.model_validate(await request.json())
     except (ValidationError, ValueError):
         raise HTTPException(422, "Проверьте проект, агента, текст и версию промпта.") from None
+    return await save_update(body)
+
+
+async def save_update(body: Update) -> dict[str, Any]:
     if not body.prompt.strip():
         raise HTTPException(422, "Введите промпт.")
     try:
@@ -97,11 +101,19 @@ async def save(request: Request, response: Response) -> dict[str, Any]:
         raise HTTPException(503, "Не удалось подтвердить сохранение промпта.") from None
     if result["id"] != body.id:
         raise HTTPException(503, "Вернулся другой агент. Обновите список.")
+    await prompt_feedback.note_edit("prompt", project=body.project, agent=body.id, text=body.prompt)
     return result
 
 
 class RoleUpdate(Update):
     project: Literal["vera"]
+
+
+class FullUpdate(RoleUpdate):
+    tool: AgentId
+    expected_tool_version: Version
+    prompt: str = Field(min_length=1, max_length=40002)
+    shared_prefix: Prompt | None = None
 
 
 def _role(item: dict) -> dict:
@@ -117,14 +129,25 @@ async def roles(response: Response) -> dict[str, Any]:
 async def save_role(request: Request, response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     try:
-        body = RoleUpdate.model_validate(await request.json())
+        data = await request.json()
+        if isinstance(data, dict) and "tool" in data:
+            full = FullUpdate.model_validate(data)
+            await agent_registry.save_combined(
+                full.id, full.tool, full.prompt, full.expected_version,
+                full.expected_tool_version, shared_prefix=full.shared_prefix,
+            )
+            await prompt_feedback.note_edit("role_prompt", project="vera", agent=full.tool, text=full.prompt)
+            row = next(r for r in await agent_registry.list_roles() if r["id"] == full.id)
+            return {"item": _role(row)}
+        body = RoleUpdate.model_validate(data)
         saved = await agent_registry.save_role(body.id, body.prompt, body.expected_version)
     except KeyError:
         raise HTTPException(404, "Должность не найдена.") from None
     except RuntimeError:
         raise HTTPException(409, "Правила сотрудника изменились. Загрузите актуальную версию.") from None
     except ValueError:
-        raise HTTPException(422, "Проверьте должность, инструкцию и версию.") from None
+        raise HTTPException(422, "Проверьте длину, переменные шаблона и общую инструкцию должности.") from None
+    await prompt_feedback.note_edit("role_prompt", project="vera", agent=body.id, text=body.prompt)
     tools = next(item["tools"] for item in await agent_registry.list_roles() if item["id"] == body.id)
     return {"item": _role({**saved, "tools": tools})}
 

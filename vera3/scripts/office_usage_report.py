@@ -73,19 +73,19 @@ def hardware_of(raw: Any) -> dict[str, Any] | None:
     return out or None
 
 
-def build_report(usage: Any, *, instance: str, email: str, model: str,
+def build_report(usage: Any, *, instance: str, email: str | None, model: str,
                  effort: str | None = None, work: list[dict[str, Any]] | None = None,
                  hardware: dict[str, Any] | None = None, now: datetime | None = None
                  ) -> dict[str, Any]:
     """Аргументы office_report. Нет годных данных get_usage — limits=None, source=unknown."""
-    if not EMAIL.fullmatch(email or ""):
+    if email is not None and not EMAIL.fullmatch(email):
         raise ValueError("account label must be an email")
     limits = limits_of(usage, now or datetime.now(UTC))
     return {"instance": instance,
             "limits": limits, "limits_source": "get_usage" if limits else "unknown",
             "model": {"declared": model, "effort": effort},
             "plan": _plan(usage),
-            "provider_account": {"provider": PROVIDER, "label": email},
+            "provider_account": {"provider": PROVIDER, "label": email} if email else None,
             "hardware": hardware_of(hardware if hardware is not None else local_hardware()),
             "work": [{"task_id": str(w["task_id"])[:128], "subagents": int(w.get("subagents", 0))}
                      for w in work or ()][:32]}
@@ -97,7 +97,7 @@ def local_hardware() -> dict[str, Any]:
 
 def main() -> int:
     body = build_report(json.load(sys.stdin), instance=os.environ["OFFICE_INSTANCE"],
-                        email=os.environ["OFFICE_ACCOUNT_EMAIL"], model=os.environ["OFFICE_MODEL"])
+                        email=os.getenv("OFFICE_ACCOUNT_EMAIL") or None, model=os.environ["OFFICE_MODEL"])
     print(json.dumps(body, ensure_ascii=False))
     return 0
 

@@ -7,7 +7,7 @@ import {facts} from "./executors.js";
 import {departmentView,dutyPanel,toolPanel} from "./department.js";
 import {structure} from "./roster.js";
 import {editAgent,run} from "./agents.js";
-import {channels,inputSummary,splitAgent} from "./agent-fields.js";
+import {channels,inputSummary,splitAgent,fullPersona} from "./agent-fields.js";
 import {flowView,editFlow,attemptList,flowLine} from "./flows.js";
 
 // дневной лимит необязателен (по умолчанию выключен): без него показываем только счёт за сегодня
@@ -58,7 +58,7 @@ function identity(ctx,a){
       ["Руководитель",p.lead?name(ctx,p.lead):"Не назначен"]]),
     box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
     button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",()=>profile(ctx,a,"settings"),"plain","settings")),
-    box("dual",box("tile stack",h("h3",{},"Зона ответственности"),h("b",{},a.zone||"Не задана"),box("prose",a.persona||"Нет инструкции")),
+    box("dual",box("tile stack",h("h3",{},"Промпт агента"),box("prose",fullPersona(a)||"Нет инструкции")),
       box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+(p.limit?" из "+p.limit:"")+" запросов"))),
     box("tile stack",box("row wrap between",h("h3",{},"Входные данные"),p.sources.length>0&&button("Посмотреть данные",()=>preview(a),"text","overview")),
       span(inputSummary(a)),h("h3",{},"Принимает от"),incoming.length?chips(ctx,incoming):sub("Только от владельца"),
