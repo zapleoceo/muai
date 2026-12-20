@@ -95,7 +95,7 @@ body.dark {
   .frame .section-strip>aside { background:transparent; }
   .frame .sections-menu { border-color:transparent; background:var(--glass-track); }
 }
-@media (pointer:fine) and (forced-colors:none) {
+@media (pointer:fine) and (min-width:851px) and (forced-colors:none) and (prefers-contrast:no-preference) {
   .titlebar .window-controls button svg { width:14px; height:14px; }
   .front .titlebar .window-controls:not(:hover):not(:focus-within) button svg { color:transparent; }
 }
