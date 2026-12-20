@@ -129,7 +129,11 @@ async def test_no_echo_but_same_chat_request_reaches_office(sqlite_db, monkeypat
 async def test_own_service_notice_requires_sender_and_complete_template(monkeypatch):
     monkeypatch.setenv("OWN_BOT_USERNAMES", "demo_notice_bot")
     meta = {"sender_username": "@Demo_Notice_Bot", "chat_id": 85}
-    for body in (_report(), _draft(), _draft("Ответ на твой вопрос")):
+    plain = ("✅ Тест · Карточка https://my.zapleo.com/#task:main:demo\n\nВсё готово.\n\n"
+             "Исполнитель — Тест\nВремя начала не записано\nНет данных об учтённых затратах по задаче.")
+    linked = ("✅ Тест · №10\n\nВсё готово.\n\nИсполнитель — Тест\nНачало работы — 10:00\n"
+              "До закрытия прошло 00:01:00\nЗатраты по отчёту исполнителя — 1 USD")
+    for body in (_report(), plain, linked, _draft(), _draft("Ответ на твой вопрос")):
         row = {"source": "telegram", "content": body, "meta": meta}
         assert markers.own_service_notice(row)
         assert not markers.own_service_notice({**row, "source": "gmail"})

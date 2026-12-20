@@ -93,6 +93,23 @@ def sender_note(row: Row) -> str | None:
     return "отправитель — наш бот"
 
 
+_TASK_LINK = r"https://my\.zapleo\.com/#task:main:[\w.%~-]+"
+
+
+def _closure(body: str) -> bool:
+    if "\n\nИсполнитель " not in body:
+        return False
+    _, footer, link = body.rpartition("\n\nПодробности в карточке\n")
+    if footer:
+        return re.fullmatch(_TASK_LINK, link) is not None
+    # Telegram delivers the linked heading as plain text, without its URL.
+    heading = body.partition("\n")[0]
+    return (re.search(rf" · (?:№[1-9][0-9]*|Карточка)(?: {_TASK_LINK})?$", heading) is not None
+            and ("\nДо закрытия прошло " in body or "\nВремя начала не записано\n" in body)
+            and (body.endswith("\nНет данных об учтённых затратах по задаче.")
+                 or body.rpartition("\n")[2].startswith("Затраты по отчёту исполнителя — ")))
+
+
 def own_service_notice(row: Row) -> bool:
     """Only complete owner notices from our Telegram bot, never a whole conversation."""
     if not own_bot(row):
@@ -104,9 +121,7 @@ def own_service_notice(row: Row) -> bool:
     # The userbot prefixes a Telegram link preview even for a plain closure_report.
     body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
     if body.startswith("✅ "):
-        report, _, link = body.rpartition("\n\nПодробности в карточке\n")
-        return ("\n\nИсполнитель " in report
-                and re.fullmatch(r"https://my\.zapleo\.com/#task:main:[\w.%~-]+", link) is not None)
+        return _closure(body)
     heading, _, rest = body.partition("\n")
     return (heading in ("Срочное личное сообщение", "Ответ на твой вопрос")
             and rest.startswith("От кого — ") and "\nВариант ответа\n" in rest
