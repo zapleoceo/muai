@@ -154,9 +154,14 @@ export function inboxView(root, ctx) {
     for (const node of [...totals.children, ...filters.children])
       node.setAttribute("aria-pressed", String(node.dataset.filter === decision));
     // Ответ сервера на текущий фильтр уже на экране — он точнее (ищет и по полям, которых здесь нет).
-    const settled = rendered === JSON.stringify(params());
-    const q = search.value.trim().toLocaleLowerCase();
-    for (const node of list.children) if (node[ROW]) node.hidden = !settled && !matches(node[ROW], decision, q, reaction, mineOnly);
+    const active = params();
+    const settled = rendered === JSON.stringify(active);
+    const q = active.q.toLocaleLowerCase();
+    for (const node of list.children) {
+      if (node[ROW]) {
+        node.hidden = !settled && !matches(node[ROW], active.decision, q, active.reaction, Boolean(active.waiting));
+      }
+    }
   }
 
   function selectSource(id) {

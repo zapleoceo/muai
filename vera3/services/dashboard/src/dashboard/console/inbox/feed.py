@@ -191,10 +191,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             bound = (row["at"], row["id"])
             if not visible(row):
                 continue
-            mark = found.get(row["id"])
-            if reaction and (mark or {}).get("reaction") != reaction:
-                continue
-            if waiting and not marks.waits_for_owner(mark):
+            if not marks.matches_filters(found.get(row["id"]), reaction, waiting):
                 continue
             label, reason = classify(row, chats)
             if decision and not history and decision != label:
@@ -296,7 +293,10 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
                 items.append(m)
     money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
     for m in money:  # как строки Офиса: в границах страницы и просмотренного окна, чтобы курсор считался по всем
-        if not ident and _same_project(m, project) and _in_page(m, before, scanned, oldest):
+        mark = m["mark"]
+        if (not ident and _same_project(m, project) and _in_page(m, before, scanned, oldest)
+                and marks.matches_filters(mark, reaction, waiting)):
+            m["waits"] = marks.waits_for_owner(mark)
             items.append(m)
         if m["at"] >= _iso(now - timedelta(days=1)):
             moment = datetime.fromisoformat(m["at"].removesuffix("Z"))

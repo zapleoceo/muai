@@ -18,6 +18,12 @@ def waits_for_owner(mark: dict | None) -> bool:
     return bool(mark) and mark["reaction"] in WAITING and mark["status"] != "closed"
 
 
+def matches_filters(mark: dict | None, reaction: str, waiting: bool) -> bool:
+    if reaction and (mark or {}).get("reaction") != reaction:
+        return False
+    return not waiting or waits_for_owner(mark)
+
+
 async def marks(event_ids: list[int]) -> dict[int, dict]:
     """Отметки по событиям; события без строки в inbox_items в ответ не попадают."""
     if not event_ids:
