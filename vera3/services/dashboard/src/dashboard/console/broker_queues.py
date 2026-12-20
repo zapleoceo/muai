@@ -5,6 +5,7 @@ server, the Broker's own validation is authoritative (its problem list is shown 
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -15,7 +16,8 @@ from dashboard.console import broker_management, session
 from dashboard.console.actions import require_same_origin
 
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
-_NAME = Path(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+_NAME = Path(pattern=_NAME_PATTERN)
 _UNAVAILABLE = "Цепочки пока недоступны. Попробуйте позже."
 _READ_PENDING = "Просмотр и проверка цепочек ещё не подключены."
 _EDIT_PENDING = "Редактирование цепочек включится после выпуска."
@@ -88,6 +90,13 @@ def _problems(reply: httpx.Response) -> list[str]:
         return [str(p) for p in detail["problems"]] if isinstance(detail, dict) else []
     except (ValueError, AttributeError, KeyError, TypeError):
         return []
+
+
+async def queue_detail(name: str) -> Any:
+    """Read one queue through the scoped Broker client."""
+    if not re.fullmatch(_NAME_PATTERN, name):
+        raise HTTPException(404, _ERRORS[404])
+    return await _call("GET", f"/queues/{name}")
 
 
 @router.get("/queues")

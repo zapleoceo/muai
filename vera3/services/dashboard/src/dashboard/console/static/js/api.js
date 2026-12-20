@@ -40,6 +40,7 @@ export const api = {
     return request("api/inbox?" + query);
   },
   inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
+  inboxDispatcherRoute: signal => request("api/inbox/dispatcher-route", {signal}),
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
@@ -73,6 +74,7 @@ export const api = {
   stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
+  agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
   cloudflare: () => request("api/sites/cloudflare"),

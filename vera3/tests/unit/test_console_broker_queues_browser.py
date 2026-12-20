@@ -161,3 +161,90 @@ async def test_office_queue_draft_activation_and_first_rollback(served, chromium
     assert changes[-1][1]["expected_current"] == 1 and changes[-1][1]["to"] == 0
     assert await view.get_by_text("нет активной версии").count() == 1
     await context.close()
+
+
+@pytest.mark.parametrize("touch", [False, True])
+async def test_reorder_steps_and_keep_settings(served, chromium, touch):
+    context = await chromium.new_context(viewport={"width": 375 if touch else 1280, "height": 880},
+                                         has_touch=touch, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    steps = [
+        {"provider": "codex-sub", "model": "codex-sub/gpt-6.1-terra", "timeout_ms": 20000},
+        {"provider": "claude-sub", "model": "claude-sub/claude-haiku-5-5", "timeout_ms": 8000},
+        {"provider": "gemini", "tier": "free", "timeout_ms": 10000},
+    ]
+    history = [
+        {"name": "agent.office", "kind": "agent", "active_version": 2,
+         "versions": [version(2, "active", steps=steps, deadline_ms=38000, budget_usd_day=0.25)]},
+        {"name": "agent.pult-smoke", "kind": "agent", "active_version": None,
+         "versions": [version(1, "retired")]},
+        {**QUEUES[1], "editable": True},
+    ]
+    requests = []
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        if path == "broker/queues":
+            data = history
+        elif path == "models":
+            data = [
+                {"id": "codex-sub/fixture-terra", "name": "Terra fixture", "owned_by": "codex-sub",
+                 "capabilities": ["chat:fast"], "billing_type": "subscription", "available": True},
+                {"id": "test/vision", "name": "Terra vision", "owned_by": "codex-sub", "capabilities": ["vision"]},
+            ]
+        elif path.endswith("/stats"):
+            data = {"jobs": 0, "spend_usd": 0, "answered": []}
+        elif path.endswith("/versions"):
+            requests.append(route.request.post_data_json)
+            data = history[0]
+        else:
+            data = {}
+        await route.fulfill(json=data)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_role("heading", name="agent.office").wait_for()
+    await view.get_by_role("button", name="Архив · 1").wait_for()
+    assert await view.get_by_text("agent.pult-smoke", exact=True).count() == 0
+    await view.get_by_role("button", name="Архив · 1").click()
+    await view.get_by_text("agent.pult-smoke", exact=True).wait_for()
+    await view.get_by_role("button", name="Скрыть архив").click()
+
+    rows = view.locator(".bq-edit-step")
+    grip = rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False)
+    await grip.scroll_into_view_if_needed()
+    source = await grip.bounding_box()
+    target = await rows.nth(1).get_by_label("Модель").bounding_box()
+    assert source and target
+    start, end = ({"x": point["x"] + point["width"] / 2, "y": point["y"] + point["height"] / 2}
+                  for point in (source, target))
+    if touch:
+        devtools = await context.new_cdp_session(page)
+        for kind, points in (("touchStart", [start]), ("touchMove", [end]), ("touchEnd", [])):
+            await devtools.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+    else:
+        await page.mouse.move(**start)
+        await page.mouse.down()
+        await page.mouse.move(**end, steps=8)
+        await page.mouse.up()
+    assert await rows.first.get_by_label("Поставщик").input_value() == "claude-sub"
+    await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
+    assert await rows.first.get_by_label("Поставщик").input_value() == "codex-sub"
+    await rows.first.get_by_role("button", name="Выбрать модель").click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_label("Поиск модели").fill("Terra")
+    await dialog.get_by_role("button", name="Terra fixture", exact=False).click()
+    assert await rows.first.get_by_label("Модель").input_value() == "codex-sub/fixture-terra"
+    await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
+    await view.get_by_role("button", name="Сохранить черновик").click()
+    await view.get_by_text("Черновик сохранён", exact=False).wait_for()
+    assert requests[0]["steps"] == [steps[1], {**steps[0], "model": "codex-sub/fixture-terra"}, steps[2]]
+    assert requests[0]["budget_usd_day"] == 0.25
+
+    await view.get_by_text("chat-fast", exact=True).click()
+    await view.get_by_role("heading", name="Новая версия").wait_for()
+    assert await view.get_by_label("Тип запроса").is_disabled()
+    assert await view.get_by_label("Тип запроса").input_value() == "chat:fast"
+    await context.close()
