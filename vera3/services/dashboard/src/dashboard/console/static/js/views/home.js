@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { columns } from "../charts.js";
 import { h } from "../dom.js";
+import { icon, svg } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
 import { invalidate, overviewData, pendingCancelData, snapshot, stuckData, taskData } from "../store.js";
 import { agentName, actorName, plural } from "../ui.js";
@@ -25,7 +26,7 @@ async function questions(items) {
 function headline(asks, groups) {
   const n = asks.length;
   const title = !n && groups.me.length ? `Ждут решения — ${groups.me.length}` : n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
-  return h("header", { class: "lead" }, h("h2", {}, title));
+  return h("header", { class: "lead" }, h("h2", {}, icon("help", 18), title));
 }
 
 function ask({ card, q }, reload) {
@@ -76,16 +77,20 @@ function board(groups, closed, open, area, stuck) {
   const lanes = [
     ["new", "Новые"], ["work", "В работе"], ["me", "Ждут меня"], ["stuck", "Застряли"], ["done", "За 24 ч"],
   ];
+  const count = group => group === "done" ? closed : group === "stuck" ? stuck?.areas[area].count : groups[group].length;
+  const peak = Math.max(1, ...lanes.map(([group]) => count(group) || 0));
   function lane([group, title]) {
     const cards = groups[group];
     const unknown = group === "stuck" && !stuck;
-    const total = group === "done" ? closed : group === "stuck" && stuck ? stuck.areas[area].count : cards.length;
+    const total = count(group);
     const waiting = group === "stuck" && stuck ? waitingNote(stuck.areas[area]) : null;
     const caption = group === "done" ? "закрыто за 24 ч" : title.toLowerCase();
     const go = () => { saveArea(loadArea()); open("tasks", { group }); };
     return h("section", { class: "lane", "data-key": group, "data-lane": group },
       h("button", { class: "lane-head", type: "button", onclick: go, "data-figure": caption },
         h("span", {}, title), h("b", {}, unknown ? "—" : String(total))),
+      !unknown && svg("svg", { class:"desk-volume", "aria-hidden":"true", height:4 },
+        svg("rect", { width:(100 * total / peak) + "%", height:4, rx:2 })),
       waiting && h("small", { class: "lane-note", title: "Другие задачи по состояниям" }, waiting),
       ...cards.slice(0, 2).map(item => {
         const owner = item.holder ? actorName(item.holder) : item.responsible;
@@ -96,8 +101,7 @@ function board(groups, closed, open, area, stuck) {
           h("span", {}, item.title || item.task_id));
       }),
       total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
-      unknown && h("span", { class: "lane-empty" }, "Нет данных"),
-      !unknown && total === 0 && h("span", { class: "lane-empty" }, "Свободно"));
+      unknown && h("span", { class: "lane-empty" }, "Нет данных"));
   }
   return h("section", { class: "desk-kanban" },
     h("div", { class: "desk-toolbar" },

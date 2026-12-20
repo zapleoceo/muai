@@ -1,6 +1,8 @@
 """Shared window chrome using isolated local console data."""
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 import test_console_browser as shared
 from vera_shared.db.models_room import RoomTaskRow
@@ -50,6 +52,7 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         assert not dark["overflow"] and "blur" in dark["dock"]
         assert dark["motion"] == "0s"
         assert dark["min"] >= 4.5 and dark["focus"] >= 3, dark
+        await check_desktop(page, width)
         await shared.shot(page, f"desktop-{width}")
         await shared.go(page, "office", "tasks")
         await shared.view(page, "tasks").locator(".kcard").first.wait_for()
@@ -71,6 +74,38 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         assert not errors
     finally:
         await page.context.close()
+
+
+async def check_desktop(page, width):
+    now = datetime.now(UTC)
+
+    def ago(minutes):
+        return (now - timedelta(minutes=minutes)).isoformat()
+
+    def sample(label, times):
+        return {
+            "alive": True, "reference": label, "label": label, "status": "busy", "last_seen_at": ago(1),
+            "activity": [{"at": ago(n), "kind": "progress", "label": "Отчёт о работе"} for n in times],
+        }
+
+    await page.route("**/api/overview", lambda route: route.fulfill(json={
+        "generated_at": ago(0), "flow": [], "executors": [],
+        "registrations": [sample("Проверка", [49, 31, 18, 9]), sample("Сборка", [43, 21, 15, 4])],
+    }))
+    await page.route("**/api/sla?days=1", lambda route: route.fulfill(json={
+        "inbox": {"share_pct": 96, "within": 24, "total": 25, "target_s": 30},
+        "development": {"share_pct": 80, "within": 8, "total": 10, "target_s": 60},
+    }))
+    await page.reload()
+    desk = page.locator("#launcher")
+    await desk.locator(".desk-metric.has-share").get_by_text("96%", exact=True).wait_for()
+    await desk.locator(".desk-metric[data-tone=warn]").get_by_text("80%", exact=True).wait_for()
+    await desk.locator(".desk-timeline-panel").get_by_text("Сборка", exact=True).wait_for()
+    await desk.locator(".desk-volume").first.wait_for()
+    assert await desk.locator(".desk-metric").count() == 5
+    assert await desk.locator(".desk-gauge").count() == 5
+    assert await desk.locator("#desk-people").is_hidden()
+    assert await desk.evaluate("el => el.scrollWidth <= el.clientWidth+1"), width
 
 
 async def test_reduced_transparency_and_high_contrast(served, chromium):

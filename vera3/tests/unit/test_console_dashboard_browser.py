@@ -83,6 +83,7 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     for banned in (SECRET, "hub.example", "https://"):
         assert banned not in shown and banned not in await page.content()
     await page.keyboard.press("Escape")
+    await page.locator(".desk-metric[aria-controls='desk-people']").click()
     limits = page.locator("#launcher .desk-limit")
     await limits.filter(has_text="5-hour limit: 74%").wait_for()
     summary = view(page, "summary")
