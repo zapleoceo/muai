@@ -55,6 +55,9 @@ async def test_overview_monitoring(served, chromium, width, monkeypatch):
         rate = monitor.get_by_role("slider", name="Доля ошибок")
         await rate.press("End")
         assert await rate.get_attribute("aria-valuetext") == "01.12 23:00 UTC · —"
+        assert await monitor.locator(".bm-model .bm-legend b").all_text_contents() == ["0", "0"]
+        assert await monitor.locator(".bm-model .bm-mini").count() == 2
+        assert await monitor.locator(".bm-card").first.locator(".bm-x small").count() == 5
         await rate.press("Home")
         assert await rate.get_attribute("aria-valuetext") == "01.12 00:00 UTC · 0 %"
         await monitor.get_by_role("button", name="Расходы", exact=True).click()
