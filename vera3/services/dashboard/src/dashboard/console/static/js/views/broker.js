@@ -26,6 +26,7 @@ function price(m) {
   if (m.billing_type === "subscription") return "Входит в подписку";
   if (m.billing_type === "local") return "Локальный запуск";
   if (p.usd_per_minute != null) return number(p.usd_per_minute)+" $ за минуту";
+  if (p.usd_per_kchar != null) return number(p.usd_per_kchar)+" $ за 1 000 знаков";
   if (p.input_usd_per_mtok == null && p.output_usd_per_mtok == null) return "Цена не указана";
   return number(p.input_usd_per_mtok)+" / "+number(p.output_usd_per_mtok)+" $ за 1 млн · вход / выход";
 }

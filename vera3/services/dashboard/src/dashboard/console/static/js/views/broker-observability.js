@@ -37,7 +37,7 @@ function listView(root, { title, path, buildFilters, renderRow, nextField, curso
   } }, ...controls,
     box("row wrap bo-filter-actions", h("button", { type: "submit" }, "Применить"),
       button("Сбросить", () => { form.reset(); load(); })));
-  const heading = box("row between bo-heading", h("h2", {}, title),
+  const heading = box("row between bo-heading", h("h1", {}, title),
     button("Обновить", () => load(), "plain", "refresh"));
   const strip = box("row bo-queue");
   root.replaceChildren(box("br pad stack", heading, strip, form, notice, body, paging));
@@ -178,11 +178,11 @@ export function brokerHolds(root) {
 
 export function brokerSettings(root) {
   async function load() {
-    root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"), sub("Загрузка…")));
+    root.replaceChildren(box("br pad stack", h("h1", {}, "Настройки Брокера"), sub("Загрузка…")));
     try {
       const params = new URLSearchParams(timeZone ? { tz: timeZone } : {});
       const settings = await api(base + "settings?" + params);
-      root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"),
+      root.replaceChildren(box("br pad stack", h("h1", {}, "Настройки Брокера"),
         box("bo-summary", info(settings.version, "Версия"), info(settings.time_zone, "Часовой пояс"),
           info(settings.public_host, "Адрес"), info(cost(settings.global_daily_cap_usd), "Дневной лимит"),
           info(number(settings.usage_retention_days), "Хранение запросов, дней")),
@@ -192,7 +192,7 @@ export function brokerSettings(root) {
           h("a", { href: "https://aib.zapleo.com/docs", target: "_blank", rel: "noopener noreferrer" }, "Документация API"),
           h("a", { href: "https://aib.zapleo.com/v1/health", target: "_blank", rel: "noopener noreferrer" }, "Статус Брокера"))));
     } catch (err) {
-      root.replaceChildren(box("br pad stack", h("h2", {}, "Настройки Брокера"), errorPanel(err, load)));
+      root.replaceChildren(box("br pad stack", h("h1", {}, "Настройки Брокера"), errorPanel(err, load)));
     }
   }
   load();

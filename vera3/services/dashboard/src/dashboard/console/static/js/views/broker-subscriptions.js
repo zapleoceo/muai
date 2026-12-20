@@ -86,7 +86,7 @@ function accountDetails(account, refresh) {
 export function brokerSubscriptions(root) {
   let revision = 0;
   const list = box("stack");
-  root.replaceChildren(box("br pad stack", box("row between wrap", h("h2", {}, "Подписки"),
+  root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Подписки"),
     button("Обновить", () => load(), "plain", "refresh")), list));
 
   async function load() {

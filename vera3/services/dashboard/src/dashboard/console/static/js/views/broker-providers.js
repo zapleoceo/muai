@@ -6,6 +6,8 @@ const providerName = name => ({ vivix: "VivixAI", elevenlabs: "ElevenLabs" })[na
 const status = {
   alive: "Работает", cooling: "Пауза", dead: "Ошибка", disabled: "Выключен",
   ok: "Работает", inactive: "Выключен", exhausted: "Квота исчерпана",
+  no_models: "У аккаунта нет доступных моделей", denied: "Недостаточно прав",
+  cooldown: "Лимит запросов", neterr: "Нет соединения", unknown: "Ответ не распознан",
 };
 const tiers = [["free", "Бесплатный"], ["trial", "Пробный"], ["paid", "Платный"]];
 const limitFields = [
@@ -110,7 +112,7 @@ export function brokerProviders(root, ctx) {
   const list = box("stack");
   const add = button("Добавить ключ", null, "plain", "plus");
   add.disabled = true;
-  root.replaceChildren(box("br pad stack", box("row between wrap", h("h2", {}, "Провайдеры"),
+  root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Провайдеры"),
     box("row wrap", add, button("Обновить", () => load(), "plain", "refresh"))), list));
 
   function openKeyForm(provider) {

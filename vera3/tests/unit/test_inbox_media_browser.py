@@ -141,6 +141,7 @@ async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
 @pytest.mark.parametrize(("fragment", "expected"), [
     ("#broker-admin", "#broker-admin"), ("#pool", "#pool"),
     ("#usage", "#usage"), ("#models", "#models"), ("#jobs", "#jobs"),
+    ("#queues", "#queues"), ("#broker-requests", "#broker-requests"), ("#broker-subscriptions", "#broker-subscriptions"),
     ("#broker-admin?next=https://invalid.example", ""),
     ("#broker-admin:other", ""),
 ])
@@ -162,11 +163,11 @@ async def test_broker_link_survives_login(served, chromium, fragment, expected):
         code = session.issue_code(session.state_of("test-link"))
         await page.goto(f"{served}/console/auth/callback#code={code}")
         app = browser.window(page, "broker")
-        titles = {"#usage": "Расходы API", "#models": "Каталог моделей", "#jobs": "Запуски агентов"}
+        titles = {"#usage": "Расходы API", "#models": "Каталог моделей", "#jobs": "Запуски агентов",
+                  "#pool": "Провайдеры", "#queues": "Цепочки Брокера", "#broker-requests": "Запросы",
+                  "#broker-subscriptions": "Подписки"}
         if expected in titles:
             await app.get_by_role("heading", name=titles[expected], exact=True).wait_for()
-        elif expected == "#pool":
-            await app.get_by_role("button", name="Управление в пульте").wait_for()
         else:
             await app.get_by_role("heading", name="Проекты и лимиты").wait_for()
         assert page.url.endswith("/console/" + expected)

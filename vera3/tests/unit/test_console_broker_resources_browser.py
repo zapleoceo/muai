@@ -88,3 +88,23 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     assert writes[-1] == ("subscription-logins/4/code", {"code": "fixture-code"})
     assert not errors
     await page.context.close()
+
+
+async def test_model_card_opens_selected_provider_key_form(served, chromium, sqlite_db):
+    page, errors = await shared.open_console(chromium, served, 375, "#models")
+    model = {"id": "elevenlabs/eleven_multilingual_v2", "name": "Fixture ElevenLabs",
+             "owned_by": "elevenlabs", "billing_type": "api", "capabilities": ["speech"],
+             "price": {"usd_per_kchar": 0.08}}
+    await page.route("**/console/api/studio/models", lambda route: route.fulfill(json=[model]))
+    await page.route("**/console/api/studio/broker/providers",
+                     lambda route: route.fulfill(json={"providers": [], "catalogue": CATALOGUE}))
+    await page.reload()
+    page.set_default_timeout(8000)
+    await page.get_by_role("button", name="Fixture ElevenLabs", exact=False).click()
+    await page.get_by_role("button", name="Ключи провайдера").click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_role("heading", name="Добавить ключ · ElevenLabs").wait_for()
+    assert await dialog.get_by_label("Провайдер").input_value() == "elevenlabs"
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    assert not errors
+    await page.context.close()
