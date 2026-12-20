@@ -11,7 +11,11 @@ chromium = shared.chromium
 pytestmark = pytest.mark.asyncio
 
 KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "scopes": ["llm:chat"],
-       "is_active": True, "status": "alive"}
+       "is_active": True, "status": "alive", "daily_used": 7, "daily_cost_used_usd": 0.048,
+       "daily_cost_cap_usd": 2, "calls": 24, "errs": 3, "last_used_at": "2026-12-20T10:00:00Z",
+       "axes": [{"name": "RPD", "used": 7, "cap": 80, "pct": 9}]}
+MODEL = {"id": "gemini/fixture-chat-model", "caps": ["chat"], "routed": True, "rotation": True,
+         "price_in": 0.2, "price_out": 1.7, "calls": 312, "success": 97, "p50": 444}
 CATALOGUE = [
     {"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
     {"provider": "cerebras", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
@@ -40,7 +44,8 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
             writes.append((path, route.request.post_data_json))
         result = {
             "providers": {"providers": [
-                {"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]},
+                {"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY],
+                 "models": [MODEL], "calls_1h": 17, "errs_1h": 2},
                 {"provider": "cerebras", "alive": 0, "total": 1, "keys": [
                     {"id": 12, "provider": "cerebras", "label": "Retired fixture", "is_active": False},
                 ]},
@@ -59,8 +64,29 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     assert not await page.get_by_text("cerebras", exact=True).is_visible()
     await page.get_by_text("Архив провайдеров · 1").click()
     await page.get_by_text("cerebras", exact=True).wait_for()
+    await page.get_by_role("button", name="cerebras", exact=True).click()
+    retired = page.get_by_role("table", name="Ключи cerebras", exact=True)
+    await retired.get_by_role("button", name="Retired fixture").wait_for()
+    await retired.get_by_text("Выключен", exact=True).wait_for()
     await page.get_by_text("Архив провайдеров · 1").click()
-    await page.get_by_text("gemini", exact=True).click()
+    providers = page.get_by_role("table", name="Провайдеры", exact=True)
+    await providers.get_by_role("cell", name="17 / 2").wait_for()
+    await page.get_by_role("checkbox", name="Только с живыми ключами").check()
+    assert await providers.get_by_role("row").count() == 2
+    await page.get_by_role("checkbox", name="Только с живыми ключами").uncheck()
+    await page.get_by_label("Поиск", exact=True).fill("fixture-chat-model")
+    assert await providers.get_by_role("row").count() == 2
+    await page.get_by_role("button", name="gemini", exact=True).click()
+    keys = page.get_by_role("table", name="Ключи gemini", exact=True)
+    await keys.get_by_text("24 / 3", exact=True).wait_for()
+    await keys.get_by_text("RPD · 7 / 80", exact=True).wait_for()
+    await keys.get_by_text("0,048 $ / 2,00 $", exact=True).wait_for()
+    await providers.get_by_role("button", name="Модели", exact=True).click()
+    models = page.get_by_role("table", name="Модели gemini", exact=True)
+    await models.get_by_text("444 мс", exact=True).wait_for()
+    await models.get_by_text("97 %", exact=True).wait_for()
+    await models.get_by_text("0,20 $ / 1,70 $", exact=True).wait_for()
+    await providers.get_by_role("button", name="Ключи", exact=True).click()
     await page.get_by_role("button", name="Fixture key", exact=False).click()
     await page.get_by_role("button", name="Проверить ключ").click()
     await page.get_by_text("Работает · HTTP 200").wait_for()
