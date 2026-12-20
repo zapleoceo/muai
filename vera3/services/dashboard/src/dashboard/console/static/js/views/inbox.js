@@ -42,7 +42,8 @@ function matches(row, decision, q, reaction = "", waiting = false) {
 
 /** Шапка: решения за сутки уложились в цель; `decision_ms` один источник для экрана и карточки агента. */
 function slaText(sla) {
-  if (!sla || !sla.decided) return "SLA решения: за сутки решений нет";
+  if (!sla || !(sla.total ?? sla.decided)) return "SLA решения: за сутки решений нет";
+  if (!sla.decided) return "Решения просрочены · " + sla.pending_late;
   const share = Math.round(sla.in_time_share * 100);
   return `SLA решения: ${share}% за ${sla.target_ms / 1000} с · медиана ${(sla.median_ms / 1000).toFixed(1)} с` +
     (sla.late ? ` · опозданий ${sla.late}` : "") + (sla.waiting ? ` · ждут вас ${sla.waiting}` : "");
@@ -195,7 +196,7 @@ export function inboxView(root, ctx) {
   function draw() {
     const {counts} = data;
     slaNote.textContent = slaText(data.sla);
-    slaValue.textContent = data.sla?.decided ? Math.round(data.sla.in_time_share * 100) + "%" : "—";
+    slaValue.textContent = (data.sla?.total ?? data.sla?.decided) ? Math.round(data.sla.in_time_share * 100) + "%" : "—";
     sla.dataset.state = data.sla?.in_time_share == null || data.sla.in_time_share >= 0.95 ? "ok" : "late";
     const titles = new Map((data.sources || []).map(s => [s.id, s.title]));
     titles.set("office", "Офис");

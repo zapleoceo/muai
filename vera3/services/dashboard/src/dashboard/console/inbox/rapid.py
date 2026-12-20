@@ -15,6 +15,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
@@ -269,7 +270,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     return key
 
 
-async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000) -> DispatcherReceipt | None:
+async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISION_SLA_MS) -> DispatcherReceipt | None:
     ident = row["id"]
     async with st.atomic(), st._use() as db:
         job = await jobs.held(db, jobs.INPUT, ticket)
@@ -390,7 +391,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
 
 
 async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
-                        target_s: float = 15) -> DispatcherReceipt | None:
+                        target_s: float = DECISION_SLA_MS / 1000) -> DispatcherReceipt | None:
     ident = int(ticket["id"])
     if ticket.get("tail"):
         async with st.atomic(), st._use() as db:

@@ -30,11 +30,11 @@ async def test_summary_uses_dispatcher_deadline(sqlite_db):
                 decision_ms=elapsed, sla_state=sla_state(elapsed, breach),
             )
             for index, (elapsed, breach) in enumerate(
-                [(59_000, None), (60_000, None), (60_001, None), (4_000, "breach_queue")],
+                [(29_000, None), (30_000, None), (30_001, None), (4_000, "breach_queue")],
             )
         ])
     summary = await marks.sla_summary()
-    assert (summary["target_ms"], summary["decided"], summary["late"]) == (60_000, 4, 2)
+    assert (summary["target_ms"], summary["decided"], summary["late"]) == (30_000, 4, 2)
 
 
 @pytest.mark.asyncio

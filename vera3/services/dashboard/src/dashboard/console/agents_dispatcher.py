@@ -14,6 +14,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
 from vera_shared.timeutil import utc_naive_now
 
@@ -22,8 +23,9 @@ from dashboard.console.agents_contracts import (
     DispatcherCard,
     DispatcherMode,
 )
+from dashboard.console.inbox.marks import decision_samples
 from dashboard.console.ports import NotAvailable
-from dashboard.console.sla import TARGET_S, percentile
+from dashboard.console.sla import percentile
 from dashboard.console.studio_team import state as studio
 
 WINDOW_H = 24
@@ -101,7 +103,6 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     result: dict[str, Any] = {"requested_mode": requested, "shadow_at": shadow_at,
                              "owner_control_available": state.get("owner_control_available") is True}
     if active or (requested == "live" and not legacy_alive):
-        target = state.get("target_s")
         result.update({
             "name": SERVER_DISPATCHER, "host": _label(state.get("host"), 120), "mode": "live",
             "alive": active if checked else None, "pulse_at": checked,
@@ -110,7 +111,6 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
             "room_status": "ready" if active and state.get("room_status") == "ready" else None,
             "runtime_error": _fault(state.get("error")),
             "item_id": state.get("last_item_id"),
-            "target_s": int(target) if type(target) in (int, float) and 1 <= target <= 3600 else TARGET_S,
         })
     elif legacy_enabled:
         fallback_reason = _fault(state.get("error")) if requested == "live" else None
@@ -130,37 +130,23 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
 
 async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
     runtime = await dispatcher_runtime(s, now)
-    target = runtime.pop("target_s", TARGET_S)
+    target = DECISION_SLA_MS // 1000
     latest_item = runtime.pop("item_id", None)
     latest_item = latest_item if type(latest_item) is int and latest_item > 0 else None
     since = now - timedelta(hours=WINDOW_H)
     queue = await s.scalar(select(func.count()).select_from(Item)
                            .where(Item.status.in_(("new", "deciding")))) or 0
-    items = (await s.execute(select(Item.id, Item.received_at, Item.decided_at)
-                             .where(Item.received_at >= since))).all()
+    items = await decision_samples(s, since, now)
     failed: dict[int, str | None] = {}
     for item_id, kind in (await s.execute(
             select(Attempt.item_id, Attempt.error_kind)
             .where(Attempt.at >= since, Attempt.outcome.notin_(OK_OUTCOMES))
             .order_by(Attempt.item_id, Attempt.n))).all():
         failed.setdefault(item_id, kind)  # первая неудачная попытка по номеру n
-    waits: list[float] = []
-    misses: Counter[str] = Counter()
-    due = 0
-    for item_id, received, decided in items:
-        if received is None:
-            continue
-        late = (now - received).total_seconds() > target
-        if decided is None and not late:
-            continue
-        due += 1
-        wait = max((decided - received).total_seconds(), 0.0) if decided else None
-        if wait is not None:
-            waits.append(wait)
-        if wait is None or wait > target:
-            misses[_reason(failed, item_id, decided is not None)] += 1
-    waits.sort()
-    within = sum(1 for w in waits if w <= target)
+    waits = sorted(ms / 1000 for _, ms, _ in items if ms is not None)
+    misses = Counter(_reason(failed, ident, ms is not None) for ident, ms, ok in items if not ok)
+    due = len(items)
+    within = sum(ok for _, _, ok in items)
     attempts = select(Attempt.model, Attempt.at, Attempt.queue).where(Attempt.outcome.in_(OK_OUTCOMES))
     model_served = None
     if latest_item is not None:

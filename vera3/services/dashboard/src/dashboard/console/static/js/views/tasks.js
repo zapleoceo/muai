@@ -108,7 +108,8 @@ export function tasksView(root, ctx) {
   }
 
   async function sla() {
-    board.setSla(await daySla().catch(() => null));
+    const day = await daySla().catch(() => null);
+    board.setSla(day?.development ? {...day.development, target_pct:day.target_pct} : null);
     return true;
   }
 

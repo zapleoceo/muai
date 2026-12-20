@@ -589,7 +589,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
-    assert await page.locator("#launcher .desk-metric").count() == 4
+    assert await page.locator("#launcher .desk-metric").count() == 5
+    await page.locator("#launcher .desk-metric").get_by_text("Получение → решение ≤30 с · 24 ч").wait_for()
+    await page.locator("#launcher .desk-metric").get_by_text("Готовность → приём ≤60 с · 24 ч").wait_for()
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
     assert await summary.get_by_text("Какой порт?").count() == 0
@@ -633,8 +635,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
 
     await go(page, "office", "tasks")
     await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).click()
-    await view(page, "sla").get_by_role("heading", name="Цель выполнена", exact=False).or_(
-        view(page, "sla").get_by_role("heading", name="Пока нечего считать")).first.wait_for()
+    await view(page, "sla").get_by_role("heading", name="Все задачи Офиса по дням").wait_for()
 
     await go(page, "office", "sites")
     sites = view(page, "sites")
@@ -1855,7 +1856,7 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     await page.keyboard.press("Escape")
     await go(page, "office", "summary")
     assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
-    await desk.get_by_role("button").filter(has_text="SLA за 24 ч").click()
+    await desk.get_by_role("button").filter(has_text="SLA · Разработка").click()
     await view(page, "sla").wait_for()
     assert await window(page, "office").locator("[data-section=summary]").count() == 0
     assert problems == []

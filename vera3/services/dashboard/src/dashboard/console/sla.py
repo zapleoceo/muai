@@ -6,8 +6,9 @@ from datetime import datetime, timedelta
 from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import repo
+from dashboard.console import development_sla, repo
 from dashboard.console.contracts import SlaView
+from dashboard.console.inbox.marks import DECISION_SLA_MS, decision_samples
 
 TARGET_S = 15
 TARGET_PCT = 90
@@ -38,4 +39,12 @@ async def sla_view(window_days: int) -> SlaView:
     now = utc_naive_now()
     async with get_session() as s:
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=window_days))
-    return summarize(pairs, now, window_days)
+        result = summarize(pairs, now, window_days)
+        if window_days == 1:
+            since = now - timedelta(days=1)
+            samples = await decision_samples(s, since, now)
+            result.inbox = development_sla.stage(DECISION_SLA_MS // 1000, len(samples),
+                                                 sum(ok for _, _, ok in samples),
+                                                 sum(ms is None for _, ms, _ in samples))
+            result.development = await development_sla.report(s, since, now)
+        return result

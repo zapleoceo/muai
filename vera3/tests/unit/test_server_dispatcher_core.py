@@ -135,22 +135,22 @@ def test_prompt_stable_part_first_with_owner_rules():
 
 
 def test_sla_measured_from_receipt():
-    clock = Clock(T0 + timedelta(seconds=59))
+    clock = Clock(T0 + timedelta(seconds=29))
     trace = Trace(received_at=T0, clock=clock)
-    assert SLA_MS == 60_000
-    assert trace.elapsed_ms() == 59_000 and trace.left_s(SLA_MS) == 1.0
-    assert sla_state(60_000, None) == "in_time" and sla_state(60_001, None) == "late"
+    assert SLA_MS == 30_000
+    assert trace.elapsed_ms() == 29_000 and trace.left_s(SLA_MS) == 1.0
+    assert sla_state(30_000, None) == "in_time" and sla_state(30_001, None) == "late"
     assert sla_state(20_000, None) == "in_time"  # прежние 15 с больше не срыв
     assert sla_state(100, "breach_queue") == "breach_queue"
 
 
 @pytest.mark.asyncio
 async def test_sla_counts_delay_before_pickup():
-    clock = Clock(T0 + timedelta(seconds=54))
+    clock = Clock(T0 + timedelta(seconds=24))
     queue = FakeQueue(ok_result())
     d = await decide(item(), ports(queue, clock), idem_prefix="shadow")
-    assert d.decision_ms == 54_000 and d.received_at == T0 and d.sla_state == "in_time"
-    assert queue.calls[0][1] == pytest.approx(3.0)  # до отметки 57 с от получения осталось 3 с
+    assert d.decision_ms == 24_000 and d.received_at == T0 and d.sla_state == "in_time"
+    assert queue.calls[0][1] == pytest.approx(3.0)  # до отметки 27 с от получения осталось 3 с
     late = await decide(item(), ports(FakeQueue(ok_result()), Clock(T0 + timedelta(seconds=61))),
                         idem_prefix="shadow")
     assert late.sla_state == "breach_model" and late.decided_by == "rule:model_unavailable"

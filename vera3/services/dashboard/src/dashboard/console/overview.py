@@ -47,7 +47,7 @@ def flow(created: list[datetime], done: list[datetime], now: datetime) -> list[H
 def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> list[SlaDay]:
     first = (now - timedelta(days=SLA_DAYS - 1)).replace(hour=0, minute=0, second=0,
                                                          microsecond=0)
-    days = {first + timedelta(days=i): [0, 0] for i in range(SLA_DAYS)}
+    days = {first + timedelta(days=i): [0, 0, 0] for i in range(SLA_DAYS)}
     for created, claimed in pairs:
         if claimed is None and (now - created).total_seconds() <= TARGET_S:
             continue
@@ -55,9 +55,10 @@ def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> li
         if bucket is None:
             continue
         bucket[0] += 1
+        bucket[2] += int(claimed is not None)
         if claimed is not None and (claimed - created).total_seconds() <= TARGET_S:
             bucket[1] += 1
-    return [SlaDay(day=d, total=t, within=w) for d, (t, w) in days.items()]
+    return [SlaDay(day=d, total=t, within=w, claimed=a) for d, (t, w, a) in days.items()]
 
 
 def _names(key: Actor) -> tuple[str, str | None]:

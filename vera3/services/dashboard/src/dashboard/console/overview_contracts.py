@@ -85,6 +85,7 @@ class RegisteredExecutor(BaseModel):
 
 class SlaDay(BaseModel):
     day: datetime
+    claimed: int = 0
     total: int
     within: int
 
