@@ -54,12 +54,15 @@ class Upstream:
     timeout_s: int
     max_concurrency: int
     updated_at: datetime | None
+    # Срок кеша ответов — не часть клиента: его правка не пересобирает соединение.
+    cache_ttl_s: int = field(default=0, compare=False)
 
     @classmethod
     def of(cls, row: HubUpstreamRow) -> Upstream:
         return cls(row.id, row.project, row.slug, row.transport, row.url,
                    tuple(row.command or ()), row.auth_kind, row.auth_header, row.secret_enc,
-                   row.enabled, row.timeout_s, row.max_concurrency, row.updated_at)
+                   row.enabled, row.timeout_s, row.max_concurrency, row.updated_at,
+                   int(getattr(row, "cache_ttl_s", None) or 0))
 
     def blocker(self) -> str | None:
         """Почему апстрим сейчас не вызывается: disabled | needs_secret | needs_config."""

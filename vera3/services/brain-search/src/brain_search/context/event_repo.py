@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.events.neighbours import chat_scope, side_query, visible
@@ -65,3 +65,25 @@ async def open_tasks(s: AsyncSession, event_id: int) -> list[str]:
 
 def iso(at: datetime | None) -> str | None:
     return at.isoformat() if at else None
+
+
+async def chat_marker(s: AsyncSession, hit: EventRow) -> int:
+    """Отметка последнего видимого события чата: новое сообщение в чате — новый ключ кеша."""
+    scope = chat_scope(hit.source, hit.metadata_ or {})
+    if scope is None:
+        return hit.id
+    latest = await s.scalar(select(func.max(EventRow.id)).where(*scope, *visible(hit)))
+    return int(latest or hit.id)
+
+
+async def latest_event_id(s: AsyncSession) -> int:
+    return int(await s.scalar(select(func.max(EventRow.id))) or 0)
+
+
+async def any_hidden(s: AsyncSession, ids: list[int]) -> bool:
+    """Владелец скрыл событие после записи в кеш — такой ответ из кеша не отдаётся."""
+    if not ids:
+        return False
+    found = await s.scalar(select(func.count()).select_from(EventRow).where(
+        EventRow.id.in_(ids), EventRow.triage_status == HIDDEN_STATUS))
+    return bool(found)

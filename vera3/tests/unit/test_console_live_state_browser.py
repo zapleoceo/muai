@@ -53,7 +53,7 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
                                      "open": 0, "unclaimed": 0, "stuck": 0},
             "items": rows, "automation": {"enabled": True, "detail": "Приём включён"}})
 
-    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/inbox(\?|$)"), inbox)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
     await page.goto(f"{served}/console/#inbox")
     inbox_view = browser.view(page, "inbox")

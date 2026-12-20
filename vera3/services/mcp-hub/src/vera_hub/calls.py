@@ -10,6 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from vera_shared.agent_runtime.sources import note_call
 from vera_shared.hub.repo_agents import insert_call
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,15 @@ def record_call(agent: str, method: str, status: str, duration_ms: int, *, tool:
               "project": project[:16], "upstream": upstream[:16], "status": status[:16],
               "duration_ms": duration_ms, "error": error[:120]}
     task = asyncio.create_task(_write(fields, writer or insert_call))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+def record_source(agent: str, connector: str, purpose: str, duration_ms: int) -> None:
+    """Счёт hub_call с целью для подсказки helps_with (H2); без цели и без флага — ничего."""
+    if not purpose:
+        return
+    task = asyncio.create_task(note_call(agent, connector, purpose, duration_ms))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 

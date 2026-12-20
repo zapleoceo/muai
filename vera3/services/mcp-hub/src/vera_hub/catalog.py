@@ -24,7 +24,7 @@ LIST_TIMEOUT_S = 10.0
 MAX_PAGES = 10
 
 
-def _prefixed(up: Upstream, tool: dict[str, Any]) -> dict[str, Any] | None:
+def prefixed(up: Upstream, tool: dict[str, Any]) -> dict[str, Any] | None:
     name = tool.get("name")
     if not isinstance(name, str) or not name:
         return None
@@ -67,7 +67,14 @@ class Catalog:
             return None
         return entry[2]
 
-    async def _ensure(self, up: Upstream) -> list[dict[str, Any]]:
+    def tool_spec(self, up: Upstream, tool: str) -> dict[str, Any] | None:
+        """Описание инструмента из последнего списка, даже устаревшего: по нему видно чтение."""
+        entry = self._tools.get(up.id)
+        if entry is None or entry[0] != up:
+            return None
+        return next((t for t in entry[2] if t.get("name") == tool), None)
+
+    async def ensure(self, up: Upstream) -> list[dict[str, Any]]:
         if (tools := self.cached(up)) is not None:
             return tools
         try:
@@ -81,8 +88,8 @@ class Catalog:
         grants = list(allow)
         ups = [u for u in await self._registry.upstreams()
                if u.blocker() is None and allowed(grants, u.project, u.slug)]
-        lists = await asyncio.gather(*(self._ensure(u) for u in ups))
+        lists = await asyncio.gather(*(self.ensure(u) for u in ups))
         out: list[dict[str, Any]] = []
         for up, tools in zip(ups, lists, strict=True):
-            out.extend(p for t in tools if (p := _prefixed(up, t)) is not None)
+            out.extend(p for t in tools if (p := prefixed(up, t)) is not None)
         return out

@@ -80,18 +80,24 @@ async def test_balance_lines_per_account(served, chromium, width):
             await plot.press("ArrowRight")
         assert await tip.locator(".fin-lines-row", has_text="Кредитка").locator("strong").inner_text() == "—"
         assert await usd.locator(".fin-lines-total").inner_text() == "—"
-        await usd.get_by_role("button", name="Сбережения").click()
-        assert await usd.get_by_role("button", name="Сбережения").get_attribute("aria-pressed") == "false"
-        assert await usd.locator('.fin-lines-path[data-slot="2"]').count() == 0
-        await usd.get_by_role("button", name="Сбережения").click()
+        # Сохранение сначала меняет линии на месте, затем заменяет весь график.
+        savings = usd.get_by_role("button", name="Сбережения")
+        savings_line = usd.locator('.fin-lines-path[data-slot="2"]')
+        selected_day = int(await plot.get_attribute("aria-valuenow"))
+        await redrawn(view, savings.click)
+        assert await savings.get_attribute("aria-pressed") == "false"
+        assert await savings_line.count() == 0
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day
+        await redrawn(view, savings.click)
+        assert await savings.get_attribute("aria-pressed") == "true"
+        assert await savings_line.count() == 1
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day
         assert await browser.no_sideways_scroll(page)
-        await page.wait_for_load_state("networkidle")  # переключение счёта сохраняется и перерисовывает график
-        for _ in range(5):  # перерисовка после сохранения может прийти позже: повторяем, пока подсказка не останется
-            await usd.locator(".fin-lines-plot").press("ArrowLeft")
-            if await tip.is_visible():
-                break
-            await page.wait_for_timeout(500)
+        await plot.press("ArrowLeft")
         await tip.wait_for()
+        assert await plot.evaluate("el => el === document.activeElement")
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day - 1
+        assert "Сбережения" in await tip.inner_text()
         await browser.shot(page, f"fin-lines-{width}")
         assert not errors
     finally:
