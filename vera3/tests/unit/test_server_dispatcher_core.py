@@ -9,6 +9,7 @@ import pytest
 from server_dispatcher import mode
 from server_dispatcher.context_client import ContextClient, ContextResult
 from server_dispatcher.decide import Ports, decide
+from server_dispatcher.live import _route
 from server_dispatcher.owner_rules import (
     DEFAULT_RULES,
     PREFS_KEY,
@@ -190,9 +191,10 @@ async def test_known_project_loads_one_profile_and_one_model_pass():
 
 
 @pytest.mark.asyncio
-async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work():
+@pytest.mark.parametrize(("review_project", "expected"), [("veranda", "no_action"), ("sim", "needs_owner")])
+async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_work(review_project, expected):
     initial = ok_result(json.dumps({**json.loads(OK_VERDICT), "project": "Veranda"}))
-    reviewed = ok_result(json.dumps({"reaction": "no_action", "project": "sim"}))
+    reviewed = ok_result(json.dumps({"reaction": "no_action", "project": review_project}))
     queue = FakeQueue(initial)
     original = queue.ask
 
@@ -211,11 +213,43 @@ async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_wor
     runtime = replace(ports(queue, Clock(T0)), project_rules=profile)
     result = await decide(item(), runtime, idem_prefix="d1", project="other")
 
-    assert (result.reaction, result.project) == ("no_action", "veranda")
+    assert (result.reaction, result.project) == (expected, "veranda")
+    assert not result.project_confirmed
     assert profiles == ["veranda"]
     assert [call[2] for call in queue.calls] == ["d1-7", "d1-7-project-veranda"]
     assert "Обычные уведомления" not in queue.calls[0][0][0]["content"]
     assert "Обычные уведомления" in queue.calls[1][0][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_itstep_model_guess_after_timeout_never_masquerades_as_work_delivery():
+    clock = Clock(T0)
+    queue = FakeQueue(ok_result(json.dumps({"reaction": "assign", "project": "itstep"})))
+
+    async def profile(project):
+        assert project == "itstep"
+        clock.at += timedelta(seconds=58)
+        return "Рабочие поручения ведутся в Jira"
+
+    runtime = replace(ports(queue, clock), project_rules=profile)
+    result = await decide(item(), runtime, idem_prefix="d1")
+    routed = _route(result)
+    assert result.reaction == "needs_owner"
+    assert not result.project_confirmed
+    assert routed["route"] == "memory" and routed["review"] is True
+    assert len(queue.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_itstep_suggestion_asks_for_review_but_source_metadata_keeps_work_area():
+    queue = FakeQueue(ok_result(json.dumps({"reaction": "assign", "project": "itstep"})))
+    runtime = ports(queue, Clock(T0))
+    guessed = await decide(item(), runtime, idem_prefix="inferred")
+    established = await decide(item(), runtime, idem_prefix="trusted", project="IT STEP")
+
+    assert _route(guessed)["route"] == "memory"
+    assert _route(guessed)["review"] is True
+    assert _route(established)["route"] == "work"
 
 
 @pytest.mark.asyncio

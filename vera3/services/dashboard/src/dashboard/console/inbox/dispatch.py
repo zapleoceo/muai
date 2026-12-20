@@ -222,7 +222,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         key = f"vera-inbox-{ident}"
         source = NAMES[channel(row["source"])]
         goal = context.brief(summary)
-        project = selection.project_for(row["project"], goal)
+        project = selection.project_for(known_inbox_project(row) or row["project"], goal)
         target, recipient, why = await selection.select_executor(project, role, goal, executor)
         title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
         made = await submit(

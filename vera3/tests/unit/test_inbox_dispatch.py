@@ -193,6 +193,28 @@ async def test_worker_saves_routine_veranda_payment_without_asking_the_model(sql
     assert not receipt["task_id"]
 
 
+async def test_legacy_dispatch_keeps_the_veranda_project_for_a_verified_sepay_alert(sqlite_db, monkeypatch):
+    bot = {"sender_id": 5683180860, "sender_username": "autopay_telebot", "direction": "received"}
+    verified = event(1, meta=bot, project="other")
+    unverified = event(2, meta={**bot, "sender_id": 99}, project="other")
+    verified.content_text = unverified.content_text = "New login"
+    await add(sqlite_db, verified, unverified)
+    await st.put(PROJECT_RULES_KIND, "veranda", {"text": "veranda-login-check"})
+
+    async def ask(**kwargs):
+        system, body = kwargs["messages"]
+        rows = json.loads(body["content"])["inputs"]
+        assert ("veranda-login-check" in system["content"]) == (rows[0]["id"] == 1)
+        return json.dumps({"items": [{"id": rows[0]["id"], "action": "new_task", "route": "ops",
+                                      "brief": "Проверить вход"}]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    await dispatch.process(sorted(await repo.events(), key=lambda row: row["id"]))
+    async with sqlite_db() as s:
+        tasks = {task.task_id: task.project for task in await s.scalars(select(RoomTaskRow))}
+    assert tasks == {"vera-inbox-1": "Veranda", "vera-inbox-2": "Office"}
+
+
 async def test_keyset_and_search(sqlite_db):
     at = utc_naive_now()
     await add(sqlite_db, *(event(i, at=at) for i in range(1, 36)))

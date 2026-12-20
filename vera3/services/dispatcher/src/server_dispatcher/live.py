@@ -58,8 +58,10 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
     linked = None
-    if decision.project == "itstep":
+    if decision.project == "itstep" and decision.project_confirmed:
         route = "work"
+    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
+        route, reaction = "memory", "needs_owner"
     elif reaction == "assign":
         if decision.linked_task:
             route, linked = "linked", decision.linked_task

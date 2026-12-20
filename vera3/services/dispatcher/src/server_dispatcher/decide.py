@@ -65,6 +65,7 @@ class Decision:
     steps: list[dict[str, Any]] = field(default_factory=list)
     linked_task: str | None = None
     project: str | None = None
+    project_confirmed: bool = False
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -100,6 +101,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     trace = Trace(received_at=received, clock=ports.clock)
     trace.add("picked", "ok")
     project = inbox_project_key(project)
+    project_confirmed = project is not None
 
     def done(reaction: str, decided_by: str, breach: str | None = None, **extra: Any) -> Decision:
         ms = trace.elapsed_ms()
@@ -107,7 +109,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         trace.add("decided", "ok", f"{reaction} {state}")
         return Decision(item_id=item.id, reaction=reaction, decided_by=decided_by, decision_ms=ms,
                         sla_state=state, received_at=received, decided_at=ports.clock(),
-                        steps=trace.steps, project=project, **extra)
+                        steps=trace.steps, project=project, project_confirmed=project_confirmed, **extra)
 
     if hit := by_rule(item, ports.clock()):
         trace.add("rule", "ok", hit.rule)
@@ -148,7 +150,13 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
                         rules_version=rules.version, attempts=attempts)
         trace.add("model", "ok", (result.route.get("chosen") or {}).get("model"))
-        if project or not verdict.project:
+        if project:
+            if not project_confirmed and verdict.project not in (None, project):
+                trace.add("project_rules", "fail", "project_conflict")
+                return done("needs_owner", "rule:project_conflict",
+                            rules_version=rules.version, attempts=attempts)
+            break
+        if not verdict.project:
             break
         project = verdict.project
         profile = await ports.project_rules(project) if ports.project_rules else None
