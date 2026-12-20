@@ -2,6 +2,8 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
+import { projectAction } from "./office-project-actions.js";
+
 const areas = {work:"Работа", personal:"Личное"};
 const option = (value, label) => h("option", {value}, label);
 const field = (label, input) => h("label", {class:"pr-field"}, label, input);
@@ -15,10 +17,33 @@ export function projectsView(root) {
   const search = h("input", {type:"search", placeholder:"Найти проект", "aria-label":"Найти проект", oninput:renderList});
   const picker = h("select", {"aria-label":"Выберите проект", onchange:() => {
     select(data.projects.find(p => p.key === picker.value));
-    picker.value = current.key;
+    picker.value = current?.key || "";
   }});
-  const panel = h("div", {class:"pr-layout"},
-    h("nav", {class:"pr-index", "aria-label":"Список проектов"}, search, list, picker), editor);
+  const create = h("button", {type:"button", class:"plain", "aria-label":"Новый проект",
+    onclick:() => manage(null)}, "+ Проект");
+  const index = h("nav", {class:"pr-index", "aria-label":"Список проектов"}, create, search, list, picker);
+  const panel = h("div", {class:"pr-layout"}, index, editor);
+
+  function manage(source) {
+    if (busy || dirty) return;
+    ++generation;
+    busy = index.inert = true;
+    projectAction(editor, data.projects, source, areas, (key, notice) => {
+      busy = index.inert = false;
+      if (!notice) {
+        if (current) select(current);
+        else editor.replaceChildren();
+        (source ? editor.querySelector(".pr-remove") : create)?.focus();
+        return;
+      }
+      search.value = "";
+      current = {key};
+      data = null;
+      root.replaceChildren(h("p", {role:"status"}, notice));
+      void refresh(notice);
+      window.dispatchEvent(new Event("office-projects-changed"));
+    });
+  }
 
   function renderList() {
     if (!data) return;
@@ -42,7 +67,7 @@ export function projectsView(root) {
     list.replaceChildren(fragment);
     if (!list.childElementCount) list.append(h("p", {class:"muted"}, "Проект не найден"));
     picker.replaceChildren(...options);
-    picker.value = current.key;
+    picker.value = current?.key || "";
   }
 
   function select(item, requested = item.key) {
@@ -62,6 +87,9 @@ export function projectsView(root) {
       dirty = false;
       select(item, requested);
     }}, "Отменить");
+    const remove = h("button", {type:"button", class:"plain pr-remove",
+      onclick:() => manage(item)}, "Удалить проект…");
+    create.disabled = false;
     const form = h("form", {class:"pr-form"},
       h("div", {class:"pr-head"}, h("h2", {}, item.label), field("Тип проекта", area)),
       field("Описание", description),
@@ -69,9 +97,10 @@ export function projectsView(root) {
       field("Промпт правил проекта", rules),
       h("p", {class:"muted"}, "Диспетчер и Финансист читают эти правила вместе с правилами агента. Описание служит справкой. Смена типа меняет только группировку."),
       ["itstep", "sinos"].includes(requested) ? h("p", {class:"pr-info"}, data.work_rule) : null,
-      h("div", {class:"pr-actions"}, save, reset, feedback));
+      h("div", {class:"pr-actions"}, save, reset, feedback, item.can_transfer ? remove : null));
     function changed() {
       dirty = area.value !== item.area || description.value !== item.description || rules.value !== item.rules[requested];
+      create.disabled = remove.disabled = dirty;
       reset.disabled = save.disabled = busy || !dirty;
       feedback.textContent = dirty ? "Есть изменения" : "";
     }
@@ -106,12 +135,13 @@ export function projectsView(root) {
         busy = false;
         inputs.forEach(input => { input.disabled = false; });
         save.disabled = reset.disabled = !dirty;
+        create.disabled = remove.disabled = dirty;
       }
     };
     editor.replaceChildren(form);
   }
 
-  async function refresh() {
+  async function refresh(notice) {
     if (busy || dirty) return;
     const ticket = ++generation;
     try {
@@ -120,9 +150,18 @@ export function projectsView(root) {
       data = response;
       const item = data.projects.find(p => p.key === current?.key) || data.projects[0];
       root.replaceChildren(panel);
-      select(item);
+      if (item) select(item);
+      else {
+        current = null;
+        renderList();
+        editor.replaceChildren();
+      }
+      if (typeof notice === "string") {
+        if (item) editor.querySelector("[role=status]").textContent = notice;
+        else editor.prepend(h("p", {role:"status"}, notice));
+      }
     } catch (err) {
-      if (!data && ticket === generation) root.replaceChildren(h("p", {role:"alert"}, err.message),
+      if (!data && ticket === generation) root.replaceChildren(h("p", {role:"alert"}, (typeof notice === "string" ? notice + " " : "") + err.message),
         h("button", {onclick:refresh}, "Повторить"));
     }
   }

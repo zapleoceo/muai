@@ -54,3 +54,21 @@
 @container (max-width:390px) {
   .pr-field textarea[rows="7"] { height:9rem; }
 }
+
+.pr-index > button.plain { width:100%; margin-bottom:8px; }
+.pr-manage,.pr-editor > p { overflow-wrap:anywhere; }
+.pr-manage h2 { margin:0; font-size:20px; }
+.pr-manage input:not([type=checkbox]) { width:100%; min-width:0; font-size:16px; }
+.pr-buttons,.pr-confirm { display:flex; gap:10px; align-items:center; }
+.pr-buttons { flex-wrap:wrap; }
+.pr-confirm input { flex:none; width:20px; height:20px; }
+.pr-form .pr-remove { color:var(--danger,#ff9393); }
+.pr-actions .pr-remove { margin-left:auto; }
+.pr-preview { display:grid; gap:14px; justify-items:start; }
+.pr-preview dl { display:grid; grid-template-columns:1fr auto; margin:0; gap:6px 16px; width:100%; }
+.pr-preview dd { text-align:right; font-variant-numeric:tabular-nums; }
+.pr-manage :is([role=status],.pr-preview):empty { display:none; }
+@container (max-width:620px) {
+  .pr-index { display:flex; gap:8px; }
+  .pr-index > button.plain { order:1; width:auto; flex:none; margin:0; }
+}
