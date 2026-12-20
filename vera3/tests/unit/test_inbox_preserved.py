@@ -8,7 +8,9 @@ from datetime import timedelta
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import dispatch, feed, repo, worker
+from dashboard.console import office_pm
+from dashboard.console.inbox import dispatch, feed, repo, selection, worker
+from office_pm_helpers import subscription
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_inbox_agent import agent, card_from, event
@@ -21,6 +23,14 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 
 NEW_TASK = {"action": "new_task", "route": "tech", "brief": "Поправить сборку", "reason": "поручение"}
+
+
+async def complete_pm(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    subscription(monkeypatch)
+    monkeypatch.setattr(selection, "select_executor", AsyncMock(return_value=("Acer_Office", "dot", "free")))
+    assert await office_pm.tick()
 
 
 def recording(seen, answer):
@@ -47,6 +57,7 @@ async def test_work_messages_never_reach_the_agent_and_get_no_card(sqlite_db, mo
     monkeypatch.setattr(dispatch, "chat_async", recording(seen, lambda r: NEW_TASK))
     await worker.tick()
     assert seen == [{5}]
+    await complete_pm(monkeypatch)
     assert await cards(sqlite_db) == {"vera-inbox-5"}
     assert {r["id"] for r in await st.rows(repo.RECEIPT)} == {"5"}
     assert {i["id"]: i["decision"] for i in (await feed.inbox("", "", "", ""))["items"]
@@ -77,6 +88,8 @@ async def test_repeated_decision_is_idempotent(sqlite_db, monkeypatch):
     rows = await repo.events()
     await dispatch.process(rows)
     await dispatch.process(rows)
+    assert len(await st.rows(office_pm.KIND)) == 1
+    await complete_pm(monkeypatch)
     assert await cards(sqlite_db) == {"vera-inbox-1"}
     assert (await dispatch.enqueue(1))["task_id"] == "vera-inbox-1"
 
@@ -111,12 +124,12 @@ async def test_card_outside_the_dialog_is_not_a_target(sqlite_db, monkeypatch):
 async def test_payment_notice_attaches_to_its_invoice_card_and_moves_no_money(sqlite_db, monkeypatch):
     """Сообщение об оплате: агент видит карточку счёта, факт дописывается в неё, статус не меняется, текста и сумм нет."""
     await worker.configure(True)
-    bill = EventRow(id=1, source="telegram", source_event_id="1", content_text="Счёт №14 на 1200 руб", account="userbot",
+    bill = EventRow(id=1, project="personal", source="telegram", source_event_id="1", content_text="Счёт №14 на 1200 руб", account="userbot",
                     occurred_at=(await _ago()), metadata_={"chat_type": "user", "chat_id": 17, "msg_id": 1},
                     triage_status="done", importance=50, triage_metadata={"needs_action": False})
     await add(sqlite_db, bill)
     key = (await dispatch.enqueue(1, "finance"))["task_id"]
-    paid = EventRow(id=2, source="telegram", source_event_id="2", content_text="Оплачено по счёту №14 1 200 ₽",
+    paid = EventRow(id=2, project="personal", source="telegram", source_event_id="2", content_text="Оплачено по счёту №14 1 200 ₽",
                     account="userbot", occurred_at=await _ago(0), metadata_={"chat_type": "user", "chat_id": 17, "msg_id": 2},
                     triage_status="done", importance=50, triage_metadata={"needs_action": False})
     await add(sqlite_db, paid)
@@ -148,11 +161,12 @@ async def test_owner_rule_is_context_not_a_filter(sqlite_db, monkeypatch):
     async def ignoring_the_rule(**kw):
         prompts.append(kw["messages"][0]["content"])
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], **NEW_TASK} for r in inputs]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], **NEW_TASK} for r in inputs]}), {}
 
     monkeypatch.setattr(dispatch, "chat_async", ignoring_the_rule)
     await worker.tick()
     assert dispatch.DEFAULT_RULES in prompts[0]
+    await complete_pm(monkeypatch)
     assert await cards(sqlite_db) == {"vera-inbox-1"}
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "action"
 

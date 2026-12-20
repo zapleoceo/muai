@@ -79,11 +79,13 @@ async def recover_missing_jobs() -> int:
     if since is None:
         return 0
     cutoff = utc_naive_now() - timedelta(days=7)
+    boundary = (await st.find("inbox", "recovery") or {}).get("since")
+    start = max(since, datetime.fromisoformat(boundary)) if boundary else since
     chats = await repo.work_chats()
     before = None
     count = 0
     while True:
-        rows = await repo.events(since=cutoff, missing_job_since=since, before=before, limit=PAGE)
+        rows = await repo.events(since=cutoff, missing_job_since=start, before=before, limit=PAGE)
         personal = [r["id"] for r in rows if not linked_history(r) and visible(r) and not work(r, chats)]
         linked = await repo.existing(personal)
         ids = [ident for ident in personal if ident not in linked]

@@ -8,7 +8,7 @@ import os
 from fastapi import HTTPException
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import live_dispatcher
-from vera_shared.inbox.project_rules import load_project_rules
+from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.llm.client import chat_async
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import office_room
@@ -16,17 +16,18 @@ from vera_shared.office.task_intake import submit
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, repo, selection
+from dashboard.console.inbox import ci, context, repo, routing_gate as gate, selection
 from dashboard.console.inbox.policy import (
     NAMES,
     VERANDA_REASON,
     Row,
     channel,
     classify,
+    linked_history,
     veranda_mail,
     visible,
 )
-from dashboard.console.inbox.project_sources import known_inbox_project
+from dashboard.console.inbox.project_sources import is_veranda_sepay, known_inbox_project
 from dashboard.console.inbox.store import DELEGATED, JOB
 from dashboard.console.studio_team import state as st
 
@@ -34,7 +35,7 @@ ROLES = {"tech": "Разработка", "ops": "Операции", "research": 
          "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
 SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
         "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
-ACTIONS = ("new_task", "fact_to_card", "ask_owner", *SKIP)
+ACTIONS = ("new_task", "fact_to_card", "ask_owner", "to_finance", *SKIP)
 DEFAULT_RULES = "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, задачи в Офисе не создавать."
 PROMPT = """Ты диспетчер входящих Дмитрия, владельца Веры. Ты читаешь каждое входящее и сам решаешь, что с ним
 делать. Цель Дмитрия: не создавать лишних задач, не терять важное, прикреплять продолжение к существующей карточке.
@@ -42,6 +43,7 @@ PROMPT = """Ты диспетчер входящих Дмитрия, владе�
 {"id":123,"action":"new_task","reason":"коротко почему","brief":"Исправить отображение входящих",
 "route":"tech","executor":"acer","card":"","question":""}.
 action — одно из:
+to_finance — банковская операция для разбора Финансистом. Отдельное поручение сверки с отчётом — new_task с route finance.
 new_task — новое дело для Дмитрия или его агентов. brief: действие и ожидаемый результат, без имён, контактов,
 сумм и ссылок. route: tech, ops, research, reply, finance или personal. executor из доступных: acer — ноутбук
 и личный координатор, dot — разработка и координация проектов, pm_astra_cloud — облачные задачи и анализ.
@@ -95,7 +97,11 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
         if veranda_mail(row):
             out[row["id"]] = {"route": "memory", "project": "veranda", "reason": VERANDA_REASON}
             continue
-        groups.setdefault(known_inbox_project(row), []).append(row)
+        review = row.get("_review") if "_project_choice" in row else await gate.prepare(row)
+        if review:
+            out[row["id"]] = review
+            continue
+        groups.setdefault(row["_project_choice"].project, []).append(row)
     if not groups:
         return out
     if out:
@@ -108,18 +114,21 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
     prompt = PROMPT + (" Правила владельца (учитывай как контекст, решаешь сам): " + rules if rules else "")
     prompt += " Сейчас UTC " + utc_naive_now().isoformat() + ". Доступны: " + ", ".join(["acer", *available])
     for project, batch in groups.items():
-        scoped_prompt = prompt
-        if project:
-            scoped_prompt += f"\nПроект входящих: {project}."
-            if profile := await load_project_rules(project):
-                scoped_prompt += "\nПравила этого проекта:\n" + profile
-        out.update(await _decide_project(batch, scoped_prompt, job, budget, routing))
+        scoped_prompt = prompt + "\n" + batch[0]["_policy"].prompt
+        answers = await _decide_project(batch, scoped_prompt, job, budget, routing)
+        for row in batch:
+            out[row["id"]] = await gate.stamped(row, answers[row["id"]])
     return out
 
 
 async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
                           budget: float, routing: Row | None) -> dict[int, Row]:
     payload, links = await context.packet(rows)
+    answers = {row["id"]: row.get("owner_answer") for row in rows}
+    for entry in payload["inputs"]:
+        if answer := answers.get(entry["id"]):
+            entry["owner_answer"] = answer
+    prompt += " Учти ответ владельца owner_answer. Укажи confidence (0..1), при неуверенности ask_owner."
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
@@ -139,6 +148,12 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
     for item in items:
         if item.get("action") not in ACTIONS:
             raise ValueError("Неизвестное действие")
+        if (item["action"] not in ("ask_owner", "noise", "work")
+                and (type(item.get("confidence")) not in (float, int)
+                     or not confidence_threshold() <= item["confidence"] <= 1)):
+            item.update(action="ask_owner", question="Что сделать с этим входящим?")
+        for key in ("policy", "project", "review", "evidence"):
+            item.pop(key, None)
         own = inputs[item["id"]]
         # Цель факта берётся только из контекста этого входящего: его кандидаты или более раннее
         # входящее того же диалога в пакете. Чужой диалог в том же пакете целью не становится.
@@ -176,18 +191,18 @@ def _why(item: Row) -> str:
     return " ".join(reason.split())[:300] if isinstance(reason, str) else ""
 
 
-async def attach(ident: int, card: str, reason: str) -> Row:
+async def attach(ident: int, card: str, reason: str, **facts: object) -> Row:
     """Факт дописывается в карточку комментарием без текста модели. Статус карточки не меняется."""
     if card not in await repo.outstanding({card}):
         return await save_decision(ident, "memory", "Вопрос владельцу · карточка закрыта или недоступна. "
-                                   + reason, review=True)
+                                   + reason, review=True, **facts)
     digest = hashlib.sha256(f"{card}:{ident}".encode()).hexdigest()[:32]
     # В общую карточку не попадает текст модели или письма: только основание и ссылка на входящее,
     # открытое по правам владельца. Постоянное тело делает повтор того же message_id дублем.
     await post_message(room=office_room(), message_id="inbox-fact-" + digest, from_agent="office_dashboard",
                        task_id=card, status="info",
                        body=f"Новый факт из входящих по этой карточке. Источник: https://my.zapleo.com/#event:{ident}")
-    return await save_decision(ident, "action", "Агент: факт к карточке · " + reason, card)
+    return await save_decision(ident, "action", "Агент: факт к карточке · " + reason, card, **facts)
 
 
 async def save_decision(ident: int, decision: str, reason: str, task_id: str | None = None, **facts: object) -> Row:
@@ -198,6 +213,8 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
+        if facts.get("review") or facts.get("reaction") == "finance" or timing.get("reaction") == "payment_notice":
+            timing.pop("reaction", None)
         if facts.get("project_rule") == "veranda_mail":
             timing.pop("reaction", None)
             async with st._use() as db:
@@ -211,11 +228,14 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
 
 
 async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, automatic: bool = False, executor: str = "acer", summary: str = "",
-                  note: str = "") -> Row:
+                  note: str = "", facts: Row | None = None) -> Row:
     rows = await repo.events(ident=ident)
     if not rows or not visible(rows[0]):
         raise HTTPException(404, "Входящее недоступно")
     row = rows[0]
+    facts = facts or {}
+    if linked_history(row) or veranda_mail(row) or is_veranda_sepay(row):
+        raise HTTPException(409, "Источник сохранён без постановки задачи")
     # A specialist may finish a provisional decision once triage is ready.
     label, _ = classify({**row, "receipt": None}, await repo.work_chats())
     if label in ("pending", "work"):
@@ -237,7 +257,23 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         key = f"vera-inbox-{ident}"
         source = NAMES[channel(row["source"])]
         goal = context.brief(summary)
-        project = selection.project_for(known_inbox_project(row) or row["project"], goal)
+        if not facts:
+            if await gate.prepare(row):
+                raise HTTPException(409, "Сначала уточните проект входящего")
+            facts = await gate.stamped(row, {})
+        if facts.get("project") in ("itstep", "sinos"):
+            raise HTTPException(409, "Рабочее обращение без задачи Офиса")
+        project = facts.get("project") or known_inbox_project(row) or row["project"]
+        project = selection.PROJECTS.get(project, project)
+        async with st.atomic(), st._use() as db:
+            if not await gate.current(db, row, facts):
+                raise HTTPException(409, "Изменились проект или правила")
+            if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}", 2):
+                from dashboard.console import office_pm
+                preparing = await office_pm.preparing(prepared)
+                await save_decision(ident, "action", "Готовится ТЗ PM" if preparing else "Уже есть карточка",
+                                    prepared, role=role, pm_preparing=preparing, **facts)
+                return {"room": room, "task_id": prepared}
         target, recipient, why = await selection.select_executor(project, role, goal, executor)
         title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
         made = await submit(
@@ -254,7 +290,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         reason += f" {note}" if note else ""
         if created and recipient:
             await selection.request_pickup(key, target, recipient)
-    receipt = await save_decision(ident, "action", reason, key, role=role)
+    receipt = await save_decision(ident, "action", reason, key, role=role, **facts)
     return {"room": room, "task_id": receipt["task_id"]}
 
 
@@ -283,22 +319,37 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
         async with st.atomic():
             if lock and not await legacy_owns_event(ident, lock):
                 continue
-            item = decisions[ident]
+            item = await gate.stamped(row, row.get("_review") or decisions[ident])
             route, why = item["route"], _why(item)
+            facts = {k: item[k] for k in ("project", "evidence", "policy") if k in item}
+            if item.get("review"):
+                route = "ask"
+            if route in (*ROLES, "linked", "to_finance"):
+                async with st._use() as db:
+                    if not await gate.current(db, row, item):
+                        route = "ask"
+                        item["question"] = "Изменились правила или проект. Как поступить с входящим?"
+            if item.get("project") in {"itstep", "sinos"}:
+                route = "work"
+            if route == "to_finance":
+                await save_decision(ident, "memory", "Передано Финансисту", reaction="finance",
+                                    dispatcher_reaction="to_finance", summary="Передано Финансисту", **facts)
+                continue
             if route in SKIP:
-                await save_decision(ident, route, f"Агент: {why}" if why else SKIP[route])
+                await save_decision(ident, route, f"Агент: {why}" if why else SKIP[route], **facts)
                 continue
             if route == "linked" and (card := item.get("linked") or cards.get(item.get("same"))):
-                cards[ident] = (await attach(ident, card, why or "продолжение переписки")).get("task_id")
+                cards[ident] = (await attach(ident, card, why or "продолжение переписки", **facts)).get("task_id")
                 continue
             if route in ("ask", "linked"):
-                question = item.get("question") if isinstance(item.get("question"), str) else ""
-                await save_decision(ident, "memory", "Вопрос владельцу · " + (question.strip()[:300] or why
-                                    or "агент не смог решить сам"), review=True)
+                if not gate.routine(row):
+                    async with st._use() as db:
+                        facts.update(await gate.question(db, row, item))
+                await save_decision(ident, "memory", facts.pop("reason", "Рассылка без поручения"), **facts)
                 continue
             try:
                 task = await enqueue(ident, route, None, automatic=True, executor=item.get("executor", "acer"),
-                                     summary=item.get("brief", ""), note=why)
+                                     summary=item.get("brief", ""), note=why, facts=facts)
             except HTTPException as exc:
                 if exc.status_code in (404, 409):
                     continue

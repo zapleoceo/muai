@@ -1,0 +1,105 @@
+"""Shared guards for D1, quick processing, batch triage and manual task creation."""
+from __future__ import annotations
+
+from hashlib import sha256
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import policy
+from vera_shared.inbox.clarification import owner_answer, request_clarification
+from vera_shared.office.intake_common import office_room
+from vera_shared.room.messages import add_message
+from vera_shared.voice_help.attest_state import attestation_for
+
+from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
+
+
+def routine(row: Row) -> bool:
+    meta = row.get("meta") or {}
+    triage = row.get("triage") or {}
+    return bool((meta.get("bulk") or meta.get("notification") or meta.get("summary") is True
+                 or meta.get("kind") in ("notification", "digest", "summary")
+                 or row.get("project") == "news" or row.get("nature") == "noise")
+                and not (signals(row) or triage.get("needs_action") or row.get("nature") == "my_intent"))
+
+
+async def prepare(row: Row) -> Row | None:
+    if (row.get("receipt") or {}).get("clarification") and not row.get("owner_answer"):
+        row["owner_answer"] = await owner_answer(row["id"])
+    choice = await policy.resolve_project(row)
+    row["_project_choice"] = choice
+    row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
+    if choice.question or not rules.allowed:
+        quiet = routine(row)
+        return {"route": "memory", "save": True, "review": not quiet, "project": choice.project,
+                "evidence": choice.evidence, "policy": rules.receipt,
+                "question": choice.question or "К какому проекту относится входящее?",
+                "reason": "Рассылка без поручения" if quiet else "Нужно решение владельца"}
+    return None
+
+
+async def stamped(row: Row, result: Row) -> Row:
+    if choice := row.get("_project_choice"):
+        if not result.get("project"):
+            result["project"] = choice.project
+        result.setdefault("evidence", choice.evidence)
+        result.setdefault("policy", row["_policy"].receipt)
+    if not result.get("policy"):
+        project = result.get("project") or row.get("project")
+        rules = await policy.load_policy(project, "dispatcher")
+        result.update(policy=rules.receipt, project=project)
+    return result
+
+
+async def current(db: AsyncSession, row: Row, item: Row) -> bool:
+    event = await db.get(EventRow, row["id"], with_for_update=True)
+    if not event or event.triage_status == "hidden":
+        return False
+    fresh = {**row, "project": event.project, "meta": event.metadata_, "account": event.account,
+             "source": event.source, "triage": event.triage_metadata, "content": (event.content_text or "")[:4000]}
+    if not visible(fresh) or linked_history(fresh) or work(fresh, set()):
+        return False
+    choice = await policy.resolve_project(fresh, session=db)
+    rules = await policy.load_policy(choice.project, "dispatcher", session=db)
+    return bool(not choice.question and rules.allowed and choice.project == item.get("project")
+                and rules.receipt == item.get("policy"))
+
+
+async def question(db: AsyncSession, row: Row, item: Row) -> Row:
+    raw = item.get("question")
+    text = (raw.strip()[:300] if isinstance(raw, str) else "") or "Как поступить с этим входящим?"
+    result: Row = {"review": True, "dispatcher_reaction": "needs_owner",
+                   "question": text, "reason": "Вопрос владельцу · " + text}
+    if not row.get("owner_answer") and await request_clarification(
+            db, row["id"], text, project=item.get("project")):
+        result["clarification"] = True
+    return result
+
+
+async def notify(db: AsyncSession, task: RoomTaskRow, ident: int) -> bool:
+    """Caller holds the task row. The receipt, signal and link commit together."""
+    room, card = office_room(), task.task_id
+    if await attestation_for(db, room, card):
+        return False
+    digest = sha256(f"{card}:{ident}".encode()).hexdigest()[:32]
+    key = "inbox-fact-" + digest
+    prior = await db.scalar(select(RoomMessageRow).where(
+        RoomMessageRow.room == room, RoomMessageRow.message_id == key))
+    if prior:
+        return prior.task_id == card and prior.from_agent == "office_dashboard"
+    await add_message(db, room=room, message_id=key, from_agent="office_dashboard", task_id=card,
+                      status="info", body=f"Новый факт из входящих по этой карточке. "
+                      f"Источник: https://my.zapleo.com/#event:{ident}")
+    return True
+
+
+async def pm_task(ident: int, project: str, role: str, goal: str, priority: int) -> str | None:
+    from dashboard.console import office_pm
+
+    title = f"Проверка входящего №{ident}"
+    if role != "tech" and not await office_pm.required(project, title, goal):
+        return None
+    return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
+                                   goal=goal, event_id=ident, priority=priority, trusted=False)

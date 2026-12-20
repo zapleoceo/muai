@@ -123,7 +123,7 @@ def telegram(n, body, **meta):
 def agent(answer):
     async def ask(**kw):
         inputs = json.loads(kw["messages"][1]["content"])["inputs"]
-        return json.dumps({"items": [{"id": r["id"], **answer(r)} for r in inputs]}), {}
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], **answer(r)} for r in inputs]}), {}
     return ask
 
 
@@ -186,7 +186,7 @@ async def test_free_private_text_without_flag_bot_excluded_and_delayed_triage(sq
 
     async def decide(rows, job):
         observed.extend(r["id"] for r in rows)
-        return {1: {"route": "tech", "brief": "Проверить проект"}}
+        return {1: {"route": "ops", "brief": "Проверить проект"}}
 
     monkeypatch.setattr(dispatch, "decide", decide)
     await worker.tick()

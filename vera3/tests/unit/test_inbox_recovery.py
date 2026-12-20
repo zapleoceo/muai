@@ -1,0 +1,117 @@
+"""End-to-end dispatcher cases on synthetic local events. No external channels."""
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from dashboard.console.inbox import dispatch, jobs, rapid, recovery, repo, worker
+from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
+from sqlalchemy import select
+from test_inbox_dispatch import add, event
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox.clarification import answer_clarification
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+async def configure():
+    cfg = await worker.configure(True)
+    await st.put("inbox", "config", {**cfg, "fast_dispatch": True})
+
+
+async def lease(ident, **fields):
+    return await st.put(jobs.INPUT, str(ident), {"state": "queued", "fence": "synthetic", **fields})
+
+
+async def test_pending_retries_retain_original_sla_and_offer_manual_after_exhaustion(sqlite_db):
+    await configure()
+    old = utc_naive_now() - timedelta(hours=1)
+    await add(sqlite_db, event(1, action=False, status="error", received_at=old))
+    failed = AsyncMock(side_effect=TimeoutError)
+    ticket = await lease(1)
+    for run in range(3):
+        await rapid.process_event(ticket, agent=failed, target_s=60)
+        saved = await st.find(jobs.INPUT, "1")
+        assert saved["state"] == "fallback" and ("due" in saved) == (run < 2)
+        if run < 2:
+            ticket = await lease(1, rechecks=saved["rechecks"])
+    assert all(call.args[1] > 0 for call in failed.await_args_list)
+    assert (await st.find(repo.RECEIPT, "1"))["late"]
+    assert [r["event_id"] for r in (await recovery.backlog())["items"]] == [1]
+    assert await recovery.retry_one(1) == {"queued": True}
+    with pytest.raises(HTTPException):
+        await recovery.retry_one(1)
+    await rapid.process_event(await lease(1, manual_retry=True), agent=AsyncMock(return_value={"route": "memory"}))
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+    assert not (await recovery.backlog())["items"]
+
+
+async def test_cutover_never_replays_old_or_work_messages(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    await add(sqlite_db, event(1, received_at=now - timedelta(seconds=1)),
+              event(2, source="slack", received_at=now - timedelta(seconds=1)))
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    await st.put(repo.RECEIPT, "2", {"decision": "pending"})
+    agent = AsyncMock()
+    await worker.tick()
+    assert [r["event_id"] for r in (await recovery.backlog())["items"]] == [1]
+    with pytest.raises(HTTPException):
+        await recovery.retry_one(2)
+    await rapid.process_event(await lease(2), agent=agent)
+    agent.assert_not_awaited()
+
+
+async def test_follow_up_notice_is_written_once_without_copying_the_message(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1), event(2))
+    key = (await dispatch.enqueue(1))["task_id"]
+    target = AsyncMock(return_value={"route": "linked", "linked": key})
+    await rapid.process_event(await lease(2), agent=target)
+    assert (await st.find(repo.RECEIPT, "2"))["task_id"] == key
+    await rapid.process_event(await lease(2), agent=target)
+    await dispatch.attach(2, key, "same")
+    async with sqlite_db() as db:
+        rows = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))
+        assert len(rows) == 1 and rows[0].task_id == key
+        assert "private" not in rows[0].body and "#event:2" in rows[0].body
+
+
+async def test_project_question_reply_and_spam_guard(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1, project=None), event(2, project=None, action=False, meta={"bulk": True}))
+    agent = AsyncMock(return_value={"route": "ask", "question": "Что предпринять?"})
+    for ident in (1, 2):
+        await rapid.process_event(await lease(ident), agent=agent)
+    agent.assert_not_awaited()
+    assert (await st.find(repo.RECEIPT, "1"))["clarification"]
+    assert not await st.find("inbox_clarification", "2")
+    async with sqlite_db() as db:
+        assert await answer_clarification(db, 1, "personal")
+    await rapid.process_event(await lease(1, clarification=True), agent=agent)
+    assert agent.await_args.args[0]["owner_answer"] == "personal"
+    result = await st.find(repo.RECEIPT, "1")
+    assert result["review"] and not result.get("clarification")
+    assert (await st.find("inbox_clarification", "1"))["status"] == "answered"
+
+
+async def test_policy_change_stops_issue_and_pm_gates_tech(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1), event(2), event(3))
+
+    async def changed(*_):
+        await dispatch.set_owner_rules("Уточнить проект")
+        return {"route": "tech"}
+
+    await rapid.process_event(await lease(1), agent=changed)
+    assert (await st.find(repo.RECEIPT, "1"))["clarification"]
+    await rapid.process_event(await lease(2), agent=AsyncMock(return_value={"route": "tech"}))
+    assert (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
+    assert not (await st.find("office_pm", "vera-inbox-2"))["trusted"]
+    await rapid.process_event(await lease(3), agent=AsyncMock(return_value={"route": "to_finance"}))
+    receipt = await st.find(repo.RECEIPT, "3")
+    assert receipt["reaction"] == "finance" and not receipt["task_id"]
+    async with sqlite_db() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))

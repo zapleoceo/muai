@@ -16,6 +16,7 @@ from dashboard.console.inbox import (
     live_feed,
     marks,
     message,
+    recovery,
     rules_editor,
 )
 from dashboard.console.inbox.dispatcher_route import (
@@ -30,6 +31,16 @@ router.add_api_route("/{event_id}/clarification", clarifications.answer, methods
                      dependencies=[Depends(actions.require_same_origin)])
 router.add_api_route("/{event_id}/message", message.detail, methods=["GET"])
 router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["GET"])
+
+
+@router.get("/recovery")
+async def backlog(before: int = Query(0, ge=0)) -> dict:
+    return await recovery.backlog(before)
+
+
+@router.post("/{event_id}/retry", dependencies=[Depends(actions.require_same_origin)])
+async def retry(event_id: int) -> dict:
+    return await recovery.retry_one(event_id)
 
 
 @router.get("")
