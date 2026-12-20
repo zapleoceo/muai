@@ -6,9 +6,10 @@
 
 ## SnifferBot
 
-Путь `/console/#sniffer` открывает обзор запросов, клиентов и расходов. Вкладки
+Адрес `https://my.zapleo.com/#sniffer` открывает обзор запросов, клиентов и расходов. Вкладки
 `#sniffer:database` и `#sniffer:session` открывают базу и состояние Telegram.
 Ссылки `#sniffer:request:<id>` и `#sniffer:user:<id>` ведут к переписке и деталям записи.
+Пульт возобновляет переход по этим ссылкам после входа владельца через Telegram.
 Сервис Sniffer сохраняет собственную базу, сборщики, Telegram-бота и MCP.
 
 Для `GET /console/api/sniffer/` обработчики `overview`, `inventory`, `request_detail`,
