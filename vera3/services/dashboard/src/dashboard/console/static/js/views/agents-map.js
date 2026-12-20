@@ -2,93 +2,11 @@
 import { h } from "../dom.js";
 import { when } from "../format.js";
 import { icon, svg } from "../kit.js";
-import { actorName } from "../ui.js";
+import { participants, orderedNodes, veraId } from "./agents-participants.js";
 
-const dispatcherId = JSON.stringify(["dispatcher", null]);
-const veraId = JSON.stringify(["vera", null]);
 const maxOuterNodes = 6;
 const center = { x: 500, y: 300 };
 const arrowMarker = "vera-agents-contact-arrow";
-
-const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
-const registeredId = reference => JSON.stringify(["registration", reference, null]);
-const groupId = name => JSON.stringify(["group", name]);
-const serviceId = name => JSON.stringify(["service", name]);
-const departmentKey = name => name.normalize("NFKC").trim().toLocaleLowerCase("ru");
-const departments = [
-  { name: "Разработка", aliases: ["разработка", "группа разработки", "отдел разработки", "development"] },
-  { name: "ОТК", aliases: ["отк", "отдел технического контроля", "контроль качества", "quality assurance", "qa"] },
-];
-
-function coordinationGroups(profiles) {
-  const groups = new Map(departments.map(d => [d.name, []]));
-  const aliases = new Map(departments.flatMap(d => d.aliases.map(alias => [alias, d.name])));
-  const names = new Map();
-  for (const profile of profiles || []) {
-    const configured = profile.policy?.department?.trim();
-    if (!configured) continue;
-    const key = departmentKey(configured);
-    const name = aliases.get(key) || names.get(key) || configured;
-    names.set(key, name);
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(profile);
-  }
-  return [...groups].map(([label, members]) => ({
-    id: groupId(label), label, kind: "group", symbol: "team", detail: "Группа", members,
-    pinned: departments.some(d => d.name === label),
-  }));
-}
-
-function participants(data, people) {
-  const actors = new Map([[veraId, { id: veraId, label: "Вера", kind: "coordinator",
-    detail: "Координация Офиса", symbol: "vera" }]]);
-  const aliases = new Map();
-  const d = data.dispatcher;
-  actors.set(dispatcherId, { id: dispatcherId, label: "Диспетчер", title: d.name, alive: d.alive,
-    kind: "dispatcher", detail: "Разбор и доставка поручений", symbol: "jobs", pinned: true });
-  for (const group of coordinationGroups(data.profiles)) actors.set(group.id, group);
-  for (const service of data.managed || []) {
-    const id = serviceId(service.id);
-    actors.set(id, { id, label: service.name, kind: "service", symbol: "broker",
-      detail: service.description || "Подключённый сервис", service, pinned: service.id === "sniffer" });
-  }
-  for (const person of people) {
-    const address = person.actor ? identity(person.actor) : null;
-    const id = person.registration ? registeredId(person.registration) : address || registeredId(person.reference);
-    if (address && address !== dispatcherId && address !== veraId) {
-      if (!aliases.has(address)) aliases.set(address, id);
-      else if (aliases.get(address) !== id) aliases.set(address, null);
-    }
-    if (id === dispatcherId || id === veraId) continue;
-    actors.set(id, { id, label: person.label, alive: person.alive, kind: "actor",
-      identity: person.actor && actorName(person.actor),
-      detail: [person.runtime, person.machine].filter(Boolean).join(" · ") || "Исполнитель", symbol: "exec", person });
-  }
-  function resolve(actor) {
-    if (!actor) return null;
-    const address = identity(actor);
-    const id = actor.reference ? registeredId(actor.reference) : aliases.get(address) ?? address;
-    if (!actors.has(id)) actors.set(id, { id, label: actorName(actor), kind: "actor",
-      identity: actor.reference && actor.reference.slice(-8),
-      detail: actor.reference ? "Историческая регистрация" : "Участник Room", symbol: "team" });
-    return id;
-  }
-  const events = (data.activity?.items || []).map(e => ({ ...e, from: resolve(e.source), to: resolve(e.target) }));
-  return { actors, events };
-}
-
-function orderedNodes(actors, events) {
-  const latest = new Map();
-  for (const e of events) {
-    for (const id of [e.from, e.to]) {
-      if (id && !latest.has(id)) latest.set(id, latest.size);
-    }
-  }
-  const rank = actor => latest.get(actor.id) ?? Number.MAX_SAFE_INTEGER;
-  return [...actors.values()].filter(a => a.id !== veraId)
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || rank(a) - rank(b)
-      || Number(b.alive === true) - Number(a.alive === true) || a.label.localeCompare(b.label, "ru"));
-}
 
 function layout(vera, ordered, events, selected) {
   const visible = ordered.slice(0, maxOuterNodes);

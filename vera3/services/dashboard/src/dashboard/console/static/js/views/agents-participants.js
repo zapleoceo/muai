@@ -1,0 +1,129 @@
+import { actorName } from "../ui.js";
+
+const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
+const registeredId = reference => JSON.stringify(["registration", reference, null]);
+const groupId = name => JSON.stringify(["group", name]);
+const serviceId = name => JSON.stringify(["service", name]);
+const dispatcherId = identity({agent:"dispatcher"});
+export const veraId = identity({agent:"vera"});
+
+const departments = new Map([
+  ["Разработка", ["разработка", "группа разработки", "отдел разработки", "development", "engineering"]],
+  ["ОТК", ["отк", "отдел технического контроля", "контроль качества", "quality assurance", "qa"]],
+]);
+const names = new Map([...departments].flatMap(([label, keys]) => keys.map(k => [k, label])));
+const routes = new Map(Object.entries({
+  "ОТК":["otk"], "Разработка":["office_executor"],
+  "Входящие":["triage","triage-batch","legacy-dispatcher","telegram-react-draft"],
+  "Медиа":["media-vision","media_transcribe","voice-session","voice-merge"],
+  "Память и поиск":["embedding","graph-clusters","identity","pair-roles","rel-extract","rel-verify","search","search-quick"],
+  "Сессии":["session-parser","claude-session","claude-merge"],
+  "Автоматизация":["studio","agent-loop"],
+}).flatMap(([group, keys]) => keys.map(key => [key,group])));
+const roles = {
+  pm:["Менеджер проекта","Готовит постановку задачи из обращения и собирает контекст."],
+  otk:["Проверка результата","Проверяет работу исполнителя перед приёмкой."],
+  studio:["Студия","Выполняет задания по настроенным профилям агентов."],
+  embedding:["Векторизация · Embedding","Преобразует тексты в векторы для поиска по смыслу."],
+  triage:["Разбор входящих","Определяет содержание и важность новых сообщений."],
+};
+const technical = new Map([
+  ["watchdog", ["Контроль задач", "Watchdog следит за сроками и зависшими назначениями исполнителей."]],
+  ["office_dashboard", ["Пульт", "Действия, выполненные через интерфейс Пульта."]],
+  ["probe", ["Проверка связи", "Probe · служебное подключение. Назначение конкретной проверки уточняется по событию."]],
+]);
+function department(value) {
+  const label = value?.normalize("NFKC").trim();
+  return label && (names.get(label.toLocaleLowerCase("ru")) || label);
+}
+function executorGroup(person) {
+  const declared = department(person.department || person.actor?.department);
+  if (declared) return declared;
+  const agent = person.actor?.agent;
+  if (technical.has(agent)) return "Автоматизация";
+  const role = person.role || person.actor?.role || agent;
+  if (["otk","qa","отк"].includes(role?.toLowerCase())) return "ОТК";
+  return "Разработка";
+}
+
+export function participants(data, people) {
+  const actors = new Map(), aliases = new Map();
+  const add = (actor, label) => {
+    if (actors.has(actor.id)) return actors.get(actor.id);
+    if (label) {
+      const parent = groupId(label);
+      if (!actors.has(parent)) actors.set(parent, { id:parent, label, kind:"group", symbol:"team",
+        detail:"Группа", members:[], children:[], pinned:departments.has(label) });
+      actor.parent = parent;
+      const group = actors.get(parent);
+      group.children.push(actor);
+      if (actor.profile) group.members.push(actor.profile);
+    }
+    actors.set(actor.id, actor);
+    return actor;
+  };
+  add({ id:veraId, label:"Вера", kind:"coordinator", detail:"Координация Офиса", symbol:"vera" });
+  const d = data.dispatcher;
+  add({ id:dispatcherId, label:"Диспетчер", title:d.name, alive:d.alive, kind:"dispatcher",
+    detail:"Разбор и доставка поручений", symbol:"jobs", pinned:true });
+  for (const label of departments.keys()) add({id:groupId(label), label, kind:"group",
+    symbol:"team", detail:"Группа", members:[], children:[], pinned:true});
+  for (const service of data.managed || []) {
+    const local = !service.project || service.project === "vera";
+    const key = service.project ? service.project + ":" + service.id : service.id;
+    const [label, detail] = local && Object.hasOwn(roles,service.id) ? roles[service.id] : [];
+    add({ id:serviceId(key), label:label || service.name, kind:"service", symbol:"broker",
+      detail:detail || service.description || "Подключённый сервис", service,
+      pinned:service.id === "sniffer" || (local && service.id === "pm"),
+      priority:local && service.id === "pm" ? 100 : 0 },
+      local ? routes.get(service.id) : service.id === "sniffer" ? null : service.project);
+  }
+  if (data.financier && !data.managed?.some(s => s.id === "finance" && (!s.project || s.project === "vera"))) {
+    add({id:serviceId("financier"), label:"Финансист", kind:"financier", symbol:"broker", detail:"Разбирает финансовые операции"});
+  }
+  for (const hub of data.hubs || []) {
+    add({id:JSON.stringify(["hub",hub.id]), label:hub.name, kind:"hub", symbol:"team", hub,
+      detail:"Подключение к источникам сообщений"}, "Подключения");
+  }
+  for (const profile of data.profiles || []) {
+    add({id:JSON.stringify(["profile",profile.agent_def_id]), kind:"profile", symbol:"exec",
+      label:profile.name, profile, detail:profile.policy?.role || profile.zone || "Профиль агента"},
+      department(profile.policy?.department) || "Настроенные агенты");
+  }
+  for (const person of people) {
+    const address = person.actor ? identity(person.actor) : null;
+    const id = person.registration ? registeredId(person.registration) : address || registeredId(person.reference);
+    if (address && address !== dispatcherId && address !== veraId) {
+      if (!aliases.has(address)) aliases.set(address, id);
+      else if (aliases.get(address) !== id) aliases.set(address, null);
+    }
+    if (id === dispatcherId || id === veraId) continue;
+    const [label, info] = technical.get(person.actor?.agent) || [];
+    add({ id, label:label || person.label, alive:person.alive, kind:"actor",
+      identity:person.actor && actorName(person.actor),
+      detail:info || [person.runtime, person.machine].filter(Boolean).join(" · ") || "Исполнитель",
+      symbol:"exec", person }, executorGroup(person));
+  }
+  function resolve(actor) {
+    if (!actor) return null;
+    const address = identity(actor);
+    const id = actor.reference ? registeredId(actor.reference) : aliases.get(address) ?? address;
+    if (!actors.has(id)) {
+      const [label, detail] = technical.get(actor.agent) || [];
+      add({id, label:label || actorName(actor), kind:"actor",
+        identity:actor.reference && actor.reference.slice(-8),
+        detail:detail || (actor.reference ? "Историческая регистрация" : "Участник Room"), symbol:"team"},
+        label ? "Автоматизация" : actor.session || actor.reference ? "Разработка" : "Участники событий");
+    }
+    return id;
+  }
+  const events = (data.activity?.items || []).map(e => ({ ...e, from:resolve(e.source), to:resolve(e.target) }));
+  return {actors, events};
+}
+
+export function orderedNodes(actors) {
+  return [...actors.values()].filter(a => a.id !== veraId)
+    .sort((a,b) => (b.priority || 0) - (a.priority || 0)
+      || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+      || a.label.localeCompare(b.label, "ru") || a.id.localeCompare(b.id));
+}
