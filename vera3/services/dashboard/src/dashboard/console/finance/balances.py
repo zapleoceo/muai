@@ -16,8 +16,7 @@ from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
-# Имя канала карточных операций Bybit (bybit_sync.CHANNEL) — не счёт остатков: карта тратит из портфеля «Bybit».
-CHANNEL_ACCOUNTS = {"bybit card": "Bybit"}
+BYBIT_CARD_CHANNEL = "Bybit Card"
 Account = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -127,7 +126,6 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
     def account(currency: str, name: str) -> AccountDays:
         label = name or "Без счёта"
-        label = CHANNEL_ACCOUNTS.get(label.casefold(), label)
         return groups[currency].setdefault(label.casefold(), AccountDays(label))
 
     for row in rows:
@@ -140,7 +138,14 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
             if not actual or (day := date.fromisoformat(actual)) >= end:
                 continue
-            source = account(entry["currency"], entry["account"])
+            name = entry["account"]
+            if (name.casefold() == BYBIT_CARD_CHANNEL.casefold()
+                    and entry.get("source") == BYBIT_CARD_CHANNEL
+                    and entry.get("id", "").startswith("bybit-")
+                    and entry["currency"] == "USD"
+                    and kind in ("expense", "refund")):
+                name = "Bybit"
+            source = account(entry["currency"], name)
             amount = Decimal(entry["amount"])
             if kind == "opening":
                 source.opening[day] = amount
