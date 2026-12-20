@@ -16,7 +16,9 @@ function stage(name, metric, definition, missing) {
     metric.share_pct + "% в срок · " + metric.within + " из " + metric.total;
   return h("section", {class:"tile"}, h("h2", {}, title), h("strong", {}, result),
     h("p", {}, definition), metric?.pending_late > 0 && h("p", {class:"tone-serious"},
-      "Срок истёк, подтверждения нет · " + metric.pending_late));
+      "Срок истёк, подтверждения нет · " + metric.pending_late),
+    metric?.closed_unconfirmed > 0 && h("p", {class:"muted"},
+      "Уже выполнены без отметки о приёме разработчиком · " + metric.closed_unconfirmed));
 }
 
 function lead(day, week) {

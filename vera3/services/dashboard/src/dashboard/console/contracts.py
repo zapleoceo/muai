@@ -181,6 +181,7 @@ class StageSla(BaseModel):
     total: int
     within: int
     pending_late: int
+    closed_unconfirmed: int = 0
     share_pct: float | None
 
 
