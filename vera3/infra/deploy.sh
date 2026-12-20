@@ -94,10 +94,43 @@ sync_tree() {
 }
 
 
+build_plan() {
+    local state_path="$1" deploy_head="$2" base plan
+    if [ -r "$state_path" ] && IFS= read -r base < "$state_path" \
+            && [[ "$base" =~ ^[a-f0-9]{40}$ ]] \
+            && git -C "$CHECKOUT_DIR" merge-base --is-ancestor "$base" "$deploy_head" \
+            && plan=$(cd "$CHECKOUT_DIR" \
+                && python3 vera3/scripts/ci_build_plan.py "$base" "$deploy_head" --format compose); then
+        printf '%s' "$plan"
+    else
+        printf '*'
+    fi
+}
+
+
 build_and_up() {
+    local plan="$1" active service
+    local -a services=()
     cd "$TARGET_DIR/infra"
-    echo "--- compose build ---"
-    docker compose build --quiet
+    if [ "$plan" = '*' ]; then
+        echo "--- compose build: все сервисы ---"
+        docker compose build --quiet
+    else
+        if [ -n "$plan" ]; then
+            active=$(docker compose config --services)
+            while IFS= read -r service; do
+                if grep -Fxq -- "$service" <<< "$active"; then
+                    services+=("$service")
+                fi
+            done <<< "$plan"
+        fi
+        if [ "${#services[@]}" -gt 0 ]; then
+            echo "--- compose build: ${services[*]} ---"
+            docker compose build --quiet "${services[@]}"
+        else
+            echo "--- compose build: изменений образов нет ---"
+        fi
+    fi
     echo "--- compose up ---"
     docker compose up -d --remove-orphans
 }
@@ -224,9 +257,16 @@ collect_garbage() {
 
 main() {
     take_lock
+    local release_state deploy_head plan
     if [ "$VERIFY_ONLY" -eq 0 ]; then
+        release_state=$(git -C "$CHECKOUT_DIR" rev-parse --path-format=absolute --git-path vera3-verified-build)
+        deploy_head=$(git -C "$CHECKOUT_DIR" rev-parse HEAD)
+        plan=$(build_plan "$release_state" "$deploy_head")
+        # Если rsync, сборка или проверка оборвётся, следующий запуск не
+        # опирается на метку от уже частично заменённого набора образов.
+        rm -f -- "$release_state"
         sync_tree
-        build_and_up
+        build_and_up "$plan"
         sleep "$SETTLE_S"
     fi
 
@@ -254,6 +294,7 @@ main() {
     # `|| true` — уборка best-effort: её сбой не имеет права переворачивать
     # вердикт успешного деплоя в FAILURE.
     if [ "$VERIFY_ONLY" -eq 0 ]; then
+        printf '%s\n' "$deploy_head" > "$release_state"
         collect_garbage || true
     fi
 }

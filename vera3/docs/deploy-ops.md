@@ -98,7 +98,12 @@ The wrapper does:
 `deploy.sh` делает:
 
 1. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
-2. `docker compose build && up -d --remove-orphans` в `/var/www/vera3/infra`.
+2. `docker compose build` для изменённых образов и `up -d --remove-orphans`
+   в `/var/www/vera3/infra`. План строится от последнего SHA, прошедшего
+   проверку всех сервисов. Метка хранится в Git-метаданных серверного чекаута
+   и сбрасывается перед синхронизацией. Первый выпуск, расходящаяся история
+   и повтор после сбоя выполняют полную сборку. Профиль `finance` учитывается,
+   когда он включён в Compose.
 3. **Проверку каждого сервиса** (см. ниже), иначе выход 12.
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
