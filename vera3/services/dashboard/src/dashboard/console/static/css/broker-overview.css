@@ -32,7 +32,7 @@
   .bm-traffic,.bm-columns { grid-template-columns:minmax(0,1fr) }
   .bm-attempts { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .bm-queue { grid-template-columns:repeat(4,minmax(0,1fr)) }
-  .bm .bm-card { padding:10px 13px; gap:4px }
+  .bm .bm-card { gap:4px }
   .bm-plot svg { height:45px }
   .bm .bm-track { gap:3px }
   .bm .bm-caption button { min-height:30px; padding-block:2px }
@@ -40,4 +40,33 @@
   .content .pad.bm { gap:7px }
   .bm-body,.bm-traffic { gap:9px }
   .bm-queue small { font-size:11px }
+}
+
+/* Read the three plots as one report, without repeated card frames. */
+.br.bm .bm-body .tile {
+  background:none; box-shadow:none; border:0; border-radius:0; padding:0;
+}
+.bm-traffic { gap:20px }
+.bm .bm-body { gap:16px }
+.bm .bm-columns { gap:24px; border-top:1px solid var(--line); padding-top:16px }
+.br.bm .bm-columns .stack > .tile + .tile { border-top:1px solid var(--line); padding-top:16px }
+.bm .bm-stat { padding-block:4px; align-content:start }
+.bm .bm-stat strong { font-size:clamp(19px,2.6cqw,27px) }
+.bm .bm-model,.bm .bm-group,.bm .bm-columns > * { min-width:0 }
+.bm .bm-queue button { background:var(--control); min-width:0 }
+.bm .bm-queue button:hover { background:var(--hover) }
+.bm .bm-caption button { min-height:40px }
+@container (max-width:650px) {
+  .bm .bm-traffic,.bm .bm-body { gap:12px }
+  .bm .bm-columns { gap:16px }
+  .bm .bm-columns > * + * { border-top:1px solid var(--line); padding-top:16px }
+  .br.bm .bm-traffic .bm-card + .bm-card { border-top:1px solid var(--line); padding-top:10px }
+  .bm .bm-card .bm-track { gap:5px }
+  .bm .bm-plot svg { height:54px }
+  .bm .bm-caption { gap:4px }
+  .bm .bm-caption button { padding-inline:2px }
+}
+@container (max-width:360px) {
+  .bm .bm-queue { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bm .bm-caption h2 { font-size:15px }
 }

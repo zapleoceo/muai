@@ -130,11 +130,19 @@ export function brokerRequests(root, ctx = {}) {
   scroll.addEventListener("scroll", () => {
     if (!topScroll.hidden && topScroll.scrollLeft !== scroll.scrollLeft) topScroll.scrollLeft = scroll.scrollLeft;
   }, { passive: true });
+  const tableArea = box("breq-table-area", topScroll, scroll);
+  const wide = button("Широкая таблица", () => {
+    const enabled = tableArea.classList.toggle("breq-wide");
+    wide.setAttribute("aria-pressed", String(enabled));
+    scroll.scrollLeft = 0;
+  }, "plain breq-toggle");
+  wide.setAttribute("aria-pressed", "false");
+  form.querySelector(".breq-actions").append(wide);
   const grid = box("breq-grid", box("breq-list stack",
     box("row between breq-heading", h("h1", {}, "Запросы"),
       box("row", tool("Обновить запросы", "refresh", () => refresh(true)), out)),
     queue, form, notice,
-    box("breq-table-area", topScroll, scroll),
+    tableArea,
     paging), drawer);
   root.replaceChildren(box("br pad", grid));
   scrollSize.observe(grid);
@@ -205,9 +213,9 @@ export function brokerRequests(root, ctx = {}) {
       key: row => row.ref,
       sig: row => JSON.stringify([row, selected === row.ref]),
       create: row => {
-        const cells = columns.map(([key, , value]) => {
+        const cells = columns.map(([key, label, value]) => {
           const text = String(shown(value(row)));
-          return h("td", { title: key === "type" ? requestMode(row.kind)[1] ?? text : text }, key === "id"
+          return h("td", { "data-label": label, title: key === "type" ? requestMode(row.kind)[1] ?? text : text }, key === "id"
             ? h("button", { type: "button", class: "breq-id", "aria-current": row.ref === selected ? "true" : null,
               onclick: () => openDetails(row) }, text)
             : h("span", { class: key === "status" ? "breq-state" : null,

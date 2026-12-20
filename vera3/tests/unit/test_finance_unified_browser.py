@@ -14,8 +14,9 @@ served = browser.served
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("width", [320, 375, 768, 1280])
 async def test_unified_finance_history_keeps_filters(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(browser.WIDTHS, 320, 700)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     now = ledger.today()
     old = now.replace(day=1) - timedelta(days=2)
@@ -41,6 +42,8 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
             "n => new Set(Array.from(n.children, c => Math.round(c.getBoundingClientRect().top))).size === 1"
         )
         assert await navigation.evaluate("n => n.scrollWidth <= n.clientWidth + 1")
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        await browser.shot(page, f"finance-start-{width}")
         days = await history.locator(".fin-ledger-day time").evaluate_all("nodes => nodes.map(n => n.dateTime)")
         assert old.isoformat() in days and now.isoformat() in days and days == sorted(set(days), reverse=True)
         assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")

@@ -112,6 +112,10 @@ function keyDetails(catalogue, key, refresh) {
 }
 
 function poolTable(title, columns, rows) {
+  for (const row of rows) {
+    if (row.cells.length !== columns.length) continue;
+    columns.forEach((name, i) => { row.cells[i].dataset.label = name; });
+  }
   return h("div", { class: "bp-scroll", tabIndex: 0, role: "region", "aria-label": title },
     h("table", { class: "bp-table", "aria-label": title },
       h("thead", {}, h("tr", {}, ...columns.map((name, i) =>

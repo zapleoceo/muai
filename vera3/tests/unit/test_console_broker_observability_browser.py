@@ -108,6 +108,13 @@ async def test_request_scroll_works_above_and_over_table(served, chromium, sqlit
     await table.get_by_role("columnheader", name="Режим запуска").wait_for()
     for name in ["Фоновое задание", "Запрос без очереди", "Запуск агента", "Другой режим"]:
         await table.get_by_text(name, exact=True).first.wait_for()
+    for viewport in ((320, 375) if width == 375 else (768, 1280)):
+        await page.set_viewport_size({"width": viewport, "height": shared.WIDTHS.get(viewport, 700)})
+        await table.locator("thead").evaluate("el=>el.scrollIntoView({block:'start'})")
+        assert await table.evaluate("el=>el.scrollWidth<=el.parentElement.clientWidth+1")
+        await shared.shot(page, f"broker-list-{viewport}")
+    wide = page.get_by_role("button", name="Широкая таблица")
+    await wide.click()
     top = page.get_by_role("region", name="Горизонтальная прокрутка таблицы")
     scroller = page.get_by_role("region", name="Таблица запросов", exact=True)
     await top.wait_for()
@@ -123,6 +130,9 @@ async def test_request_scroll_works_above_and_over_table(served, chromium, sqlit
     await page.mouse.wheel(0, 300)
     await page.wait_for_function("before => document.querySelector('.breq-scroll').closest('.content').scrollTop > before",
                                  arg=before)
+    await wide.click()
+    await top.wait_for(state="hidden")
+    assert await table.evaluate("el=>el.scrollWidth<=el.parentElement.clientWidth+1")
     assert not errors
     await page.context.close()
 

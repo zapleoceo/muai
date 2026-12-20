@@ -9,8 +9,8 @@
 .bq-body { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); flex: 1; min-height: 0; gap: 12px; padding: 8px 15px 15px; }
 .bq-list, .bq-detail { overflow: auto; min-width: 0; }
 .bq-list > .bq-row { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; width: 100%;
-  text-align: left; gap: 2px; padding: 7px 10px; margin-bottom: 5px; border: 1px solid var(--line);
-  border-radius: var(--radius-control); background: var(--surface); color: inherit; cursor: pointer; overflow-wrap: anywhere; }
+  text-align: left; gap: 2px; padding: 7px 10px; margin-bottom: 2px; border: 1px solid transparent;
+  border-radius: var(--radius-control); background: transparent; color: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .bq-list > .bq-row:hover { background: var(--hover); }
 .bq-list > .bq-row.bq-on { border-color: var(--accent); background: var(--tint); }
 .bq-archive { margin: 4px 0 8px; }
@@ -29,7 +29,7 @@
 .bq-edit-step > .bq-model-picker { appearance: auto; min-height: 40px; padding: 5px 10px; }
 .bq-help { color: var(--muted); }
 .bq-manual-step { padding: 5px 0; }
-.bq-parameters { border: 1px solid var(--line); border-radius: var(--radius-card); padding: 6px 9px; }
+.bq-parameters { border-top: 1px solid var(--line); padding: 6px 0; }
 .bq-parameters > summary, .bq-manual > summary { cursor: pointer; padding-block: 3px; }
 .bq-fields, .bq-timeouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 7px; margin: 6px 0; }

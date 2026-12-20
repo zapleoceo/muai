@@ -78,6 +78,14 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
             return range.getClientRects().length === 1;
         }""")
     assert await providers.evaluate("e => e.parentElement.scrollWidth <= e.parentElement.clientWidth + 1")
+    eleven = providers.get_by_role("button", name="ElevenLabs", exact=True)
+    await eleven.wait_for()
+    assert await eleven.evaluate("""node => {
+        const range = document.createRange();
+        range.selectNodeContents([...node.childNodes].find(n => n.nodeType === Node.TEXT_NODE));
+        return range.getClientRects().length === 1;
+    }""")
+    await shared.shot(page, f"broker-providers-{width}")
     await page.get_by_role("checkbox", name="Только с живыми ключами").check()
     assert await providers.get_by_role("row").count() == 2
     await page.get_by_role("checkbox", name="Только с живыми ключами").uncheck()

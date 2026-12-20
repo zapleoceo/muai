@@ -29,8 +29,9 @@ def _sample(period):
             "queue": {"by_status": {"running": 5, "pending": 7, "done": 518, "error": 3}, "failed_24h": 2}}
 
 
-@pytest.mark.parametrize("width", [375, 1280])
-async def test_overview_monitoring(served, chromium, width):
+@pytest.mark.parametrize("width", [320, 375, 768, 1280])
+async def test_overview_monitoring(served, chromium, width, monkeypatch):
+    monkeypatch.setitem(shared.WIDTHS, 320, 700)
     page, errors = await shared.open_console(chromium, served, width, "#usage")
 
     async def observe(route):
@@ -44,6 +45,8 @@ async def test_overview_monitoring(served, chromium, width):
         await monitor.locator(".bm-traffic").wait_for()
         assert await monitor.locator(".bm-card").count() == 3
         assert await monitor.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        assert await monitor.locator(".bm-card").first.evaluate(
+            "el=>getComputedStyle(el).borderTopWidth === '0px'")
         await shared.shot(page, f"broker-overview-{width}")
         theme = page.get_by_role("button", name="Тёмная тема")
         await theme.click()

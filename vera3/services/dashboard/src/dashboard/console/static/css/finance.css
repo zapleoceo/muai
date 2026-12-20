@@ -219,20 +219,54 @@
 .fin-results .fin-label { min-width: 0; overflow-wrap: anywhere; }
 .fin-results .fin-value { overflow-wrap: anywhere; }
 
-/* Keep the primary chart and the transaction controls in a single reading flow. */
-.fin-page:has(.fin-head-unified) { gap: 9px; }
-.fin-page .fin-head-unified h1 { font-size: clamp(21px,4.2cqw,28px); }
-@container (max-width:420px) {
-  .fin-page .fin-head-unified ~ .fin-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
-  .fin-page .fin-head-unified ~ .fin-tabs button { grid-area: auto; padding: 6px 2px; font-size: 11px; }
-  .fin-head-unified ~ .fin-period select { min-height: 33px; padding-block: 4px; }
-  .fin-head-unified ~ .fin-card > .fin-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+/* One toolbar per window. The shell already names the app. */
+.fin-page:has(> .fin-head-unified) {
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 12px 4px;
+  padding-block-start: 8px;
 }
-.fin-head-unified ~ .fin-card[aria-label="История транзакций"] { padding: 10px 12px; gap: 7px; }
-@container (max-width:420px) {
-  .fin-page:has(.fin-head-unified) { padding-top: 7px; gap: 6px; }
-  .fin-head-unified ~ .fin-card[aria-label="История транзакций"] .fin-filters select { min-height: 34px; padding: 5px 7px; }
+.fin-page:has(> .fin-head-unified) > * { grid-column: 1/-1; min-width: 0; }
+.fin-page:has(> .fin-head-unified) > .fin-head-unified { grid-area: 1/2; }
+.fin-page .fin-head-unified h1 {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
+.fin-page:has(> .fin-head-unified) > .fin-tabs {
+  grid-area: 1/1; gap: 4px; padding: 0; border: none;
+}
+.fin-page .fin-head-unified ~ .fin-tabs button {
+  border-radius: var(--radius-control); min-height: 40px;
+}
+.fin-page .fin-head-unified ~ .fin-tabs button[aria-pressed=true] { background: var(--tint); }
+.fin-page .fin-head-unified ~ .fin-tabs button::after { content: none; }
+.fin-page .fin-refresh { background: transparent; border-color: transparent; box-shadow: none; }
+.fin-page .fin-refresh:hover { background: var(--hover); }
+.fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) { flex-wrap: wrap; }
+@container (max-width: 520px) {
+  .fin-page .fin-head-unified ~ .fin-tabs button {
+    flex: 1 1 auto; padding-inline: 3px; font-size: clamp(11px,3.7cqw,13px);
+  }
+  .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button { flex-basis: 28%; }
+  .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button:nth-last-child(-n+2) { flex-basis: 44%; }
+}
+@container (max-width: 320px) {
+  .fin-page:has(> .fin-head-unified) > .fin-tabs { gap: 1px; }
+  .fin-page .fin-head-unified ~ .fin-tabs button { padding-inline: 1px; }
+  .fin-page .fin-fields { grid-template-columns: minmax(0,1fr); }
+  .fin-source-row { grid-template-columns: minmax(0,1fr); }
+  .fin-source-balance { text-align: start; }
+  .fin-lines-balance { flex-wrap: wrap; }
+}
+.fin-page .fin-card {
+  padding: 8px 0; background: none; border: 0; border-radius: 0; box-shadow: none;
+}
+.fin-page .fin-card + .fin-card {
+  border-top: 1px solid var(--line); padding-top: 16px;
+}
+.fin-page .fin-form { background: var(--glass,var(--pane)); }
+.fin-page .fin-entry { border-radius: 0; }
+.fin-page .fin-panel-header .fin-filters select { min-height: 40px; }
+.fin-page .fin-ledger-day .fin-entry { padding: 10px 0; }
+.fin-page .fin-source-row > * { min-width: 0; overflow-wrap: anywhere; }
 
 /* Ordinal chart colors are independent of the action and status colors. */
 body {
@@ -248,7 +282,7 @@ body.dark {
 .fin-lines [data-slot="4"] { --c: var(--fin-s4); } .fin-lines [data-slot="5"] { --c: var(--fin-s5); }
 .fin-lines [data-slot="6"] { --c: var(--fin-s6); } .fin-lines [data-slot="7"] { --c: var(--fin-s7); }
 .fin-lines [data-slot="total"] { --c: currentColor; }
-.fin-page .fin-lines { gap: 6px; padding: clamp(10px,1.8cqw,20px); }
+.fin-page .fin-lines { gap: 8px; }
 .fin-balance-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 12px; }
 .fin-balance-header h2 { font-size: 14px; color: var(--muted); }
 .fin-lines-codes { display: flex; max-width: 100%; gap: 2px; padding: 2px;
