@@ -15,8 +15,8 @@ from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.repo import event_task_links
-from vera_shared.llm.usage_receipts import billing_evidence
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
+from vera_shared.llm.usage_receipts import billing_evidence
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.intervals import WORK, build_segments
 from vera_shared.timeutil import utc_naive_now
