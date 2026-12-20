@@ -5,11 +5,11 @@
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
+from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_core import TEMPLATES
 
 from server_dispatcher.owner_rules import OwnerRules
@@ -65,7 +65,7 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
         stable += "\n\n" + GUIDE
     author = (context or {}).get("author")
     author = author if isinstance(author, dict) else {}
-    variable = json.dumps({
+    variable = prompt_json({
         "source": item.source,
         "account": item.account,
         "kind": item.kind,
@@ -78,5 +78,5 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
         "thread": _thread(context),
         "open_tasks": list((context or {}).get("open_tasks") or [])[:10],
         "context_degraded": context is None or bool(context.get("degraded")),
-    }, ensure_ascii=False)
+    })
     return Prompt(stable=stable, variable=variable)

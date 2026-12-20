@@ -18,6 +18,7 @@ from vera_shared.llm.broker_client import (
     BrokerJobPending,
     chat_async_via_broker,
 )
+from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import pm_models
 from vera_shared.office.intake_common import office_room
@@ -207,7 +208,7 @@ async def _prepare(row: dict, prompt: str) -> dict:
     answer, _ = await chat_async_via_broker(
         agent="pm",
         messages=[{"role": "system", "content": system},
-                  {"role": "user", "content": redact_view(json.dumps(request, ensure_ascii=False))}],
+                  {"role": "user", "content": redact_view(prompt_json(request))}],
         queue="agent.office.pm", require_queue=True, workflow="office.pm", poll_deadline_s=120,
         resume_job_id=row["broker_job"], resume_only=row["broker_job"] is not None, temperature=0.1,
         on_submitted=submitted, idempotency_key=row["broker_key"], expected_prompt_version=row["prompt_version"])
