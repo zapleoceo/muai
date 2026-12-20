@@ -6,11 +6,13 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.office.routing.project_key import project_key_or_none
 
 PROJECT_RULES_KIND = "inbox_project_rules"
+_ALIASES = {"muai": "vera", "it step": "itstep", "it-step": "itstep", "веранда": "veranda", "вера": "vera"}
 
 
 def inbox_project_key(value: str | None) -> str | None:
-    key = project_key_or_none(value)
-    return {"muai": "vera", "other": None}.get(key, key)
+    label = (value or "").strip()
+    key = _ALIASES.get(label.lower()) or project_key_or_none(label)
+    return None if key == "other" else key
 
 
 async def load_project_rules(project: str) -> str | None:

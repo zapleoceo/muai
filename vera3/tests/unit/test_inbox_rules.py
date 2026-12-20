@@ -68,6 +68,9 @@ async def test_named_rules_are_separate_and_share_the_dispatcher_read_path(sqlit
         assert await load_project_rules("Veranda") == "Новый текст"
         assert await load_project_rules("SIM") == "Правило SIM"
         assert await load_project_rules("ITSTEP") is None
+        work = await owner.put(URL, json={"project": "IT STEP", "text": "Рабочие задачи в Jira"})
+        assert work.json()["project"] == "itstep"
+        assert await load_project_rules("itstep") == "Рабочие задачи в Jira"
         foreign = await owner.put(URL, json={"project": "sim", "text": "чужой"},
                                   headers={"origin": "https://evil.example"})
         assert foreign.status_code == 403

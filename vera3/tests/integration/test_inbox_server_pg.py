@@ -529,6 +529,46 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_veranda_sepay_receipt_is_preserved_without_a_card_or_alert(pg_schema_reset, monkeypatch):
+    url = _test_url()
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Routine SePay receipts need neither a model call nor a security annotation")
+
+    monkeypatch.setattr(dispatch, "decide", unexpected)
+    monkeypatch.setattr(rapid.security, "annotate", unexpected)
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        sql = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
+        await conn.execute(sql.read_text(encoding="utf8"))
+        await worker.configure(True)
+        assert await jobs.activate()
+        event = (await _event(
+            "veranda-sepay-payment",
+            metadata_={"direction": "received", "sender_username": "autopay_telebot",
+                       "sender_id": 5683180860, "chat_kind": "group"},
+            content_text=("- Notification\n- Reference: fixture\n- Time: fixture\n- Account: fixture\n"
+                          "https://my.sepay.vn/transactions/details/123456"),
+        ))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT)
+        receipt = await st.find(repo.RECEIPT, str(event))
+        assert (receipt["decision"], receipt["project"], receipt["project_rule"]) == (
+            "memory", "veranda", "veranda_sepay",
+        )
+        assert receipt["save"] is True and receipt["task_id"] is None and "security" not in receipt
+        assert await conn.fetchval("SELECT project FROM events WHERE id=$1", event) == "veranda"
+        assert not await conn.fetchval("SELECT count(*) FROM room_tasks")
+        assert not await conn.fetchval("SELECT count(*) FROM room_messages")
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("inbox_store", ["kv", "tables"])
 async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
     from server_dispatcher.context_client import ContextResult
