@@ -6,6 +6,8 @@ Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 is the **only** vera3 workflow. Pull requests run the same pipeline minus
 `deploy`. Jobs run in a chain, so a red gate stops the later (more
 expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
+Edits confined to Markdown under `vera3/docs/` do not trigger a release run.
+Code, workflow and machine-readable schema changes still run the release checks.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
