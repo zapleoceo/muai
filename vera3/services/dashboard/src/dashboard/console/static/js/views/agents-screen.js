@@ -10,7 +10,7 @@ import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
-import { groupPassport, mapData, revealSettings, settingsPanel } from "./agents-settings.js";
+import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
@@ -45,7 +45,7 @@ const ago = (iso, now) => (iso ? duration(age(iso, now)) + " назад" : "не
 export function counters(c) {
   const cell = (n, label) => h("span", { class: "ag-count" }, h("strong", {}, String(n)), " ", label);
   return h("p", { class: "ag-counters", "data-key": "counters" },
-    cell(c.alive, "на связи"), cell(c.busy, c.busy === 1 ? "занят" : "заняты"), cell(c.unassigned_cards, "без исполнителя"));
+    cell(c.alive, "на связи"), cell(c.busy, "за работой"), cell(c.unassigned_cards, "без исполнителя"));
 }
 
 function brokerChain(queues, name) {
@@ -128,23 +128,26 @@ function bar(w) {
 }
 
 function roster(accounts, people) {
-  const byReference = linkedExecutors(people);
-  const matched = new Set();
-  const agents = accounts.flatMap(account => account.sessions.map(s => {
+  // Recent Room activity alone does not prove that the session still owns a live instance.
+  const current = people.filter(p => p.online === true && p.confirmed === true && p.registration_reference);
+  const byReference = linkedExecutors(current);
+  const registered = new Set(accounts.flatMap(account => account.sessions.map(s => s.reference)));
+  const agents = accounts.flatMap(account => account.sessions.filter(s=>s.alive === true &&
+    !["disabled","offline","sleeping","expired","reconnect"].includes(s.status)).map(s => {
     const person = byReference.get(s.reference);
-    if (person) matched.add(person);
     const cards = person?.tasks?.length ?? s.cards_in_work;
     const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       cards_in_work: cards, status,
       room_at: person?.last_seen_at };
   }));
-  const roomOnly = people.filter(p => !matched.has(p));
+  const roomOnly = current.filter(p => !registered.has(p.registration_reference) &&
+    byReference.get(p.registration_reference) === p);
   return [...agents, ...roomOnly.map(p => ({
-    reference: JSON.stringify([p.agent, p.session]), label: p.name || actorName(p),
+    reference:p.registration_reference, registration:p.registration_reference, label:p.name || actorName(p),
     machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
     work: p.tasks, cards_in_work: p.tasks?.length, room_at: p.last_seen_at, actor: p,
-  }))].sort((a, b) => Number(b.alive) - Number(a.alive) || a.label.localeCompare(b.label, "ru"));
+  }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
 function sessionCard(s, now, open) {
@@ -201,7 +204,7 @@ function dispatcherSwitch(data, reload) {
   return h("div", { class: "ag-mode-control", "data-key": "dispatcher-control" }, toggle, feedback);
 }
 
-function agentFlow(data, active, old, now, open, reload, saved, registry) {
+function agentFlow(data, active, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
@@ -231,25 +234,21 @@ function agentFlow(data, active, old, now, open, reload, saved, registry) {
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
       active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
-      old.length ? h("details", { class: "ag-past", "data-key": "offline" },
-        h("summary", {}, `Вне сети · ${old.length}`), cards(old)) : null,
       h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
 }
 
-function selectedPassport(actor, data, open, choose) {
+function selectedPassport(actor, data, open, choose, actors, items) {
   const d = data.dispatcher;
   const person = actor.person;
   const dispatcher = actor.kind === "dispatcher";
   if (actor.kind === "broker") return h("button", {class:"text", type:"button",
     onclick:() => open("broker-requests")}, "Посмотреть запросы");
   if (actor.kind === "coordinator") {
-    return h("div", { class: "am-passport" },
-      h("button", { class: "text", type: "button", onclick: () => open("inbox") }, "Входящие Офиса"),
-      h("button", { class: "text", type: "button", onclick: () => open("tasks") }, "Задачи Офиса"),
-      h("button", { class: "text", type: "button", onclick: () => open("sources") }, "Источники Веры"));
+    return systemPassport(actor, data, actors, items, choose, open, MODE);
   }
-  if (actor.kind === "group") return groupPassport(actor, data, choose, open, STATUS);
-  if (actor.role) return null;
+  const group = actor.kind === "group" && groupPassport(actor, data, choose, open, STATUS);
+  if (actor.role) return staffHeading(actor, group);
+  if (group) return group;
   if (actor.profile || actor.hub || actor.kind === "financier") return null;
   if (actor.kind === "service") {
     const service = actor.service;
@@ -327,19 +326,18 @@ export function agentsView(root, ctx) {
     if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
     const now = parseUtc(data.generated_at);
     const people = roster(data.accounts, data.people);
-    const active = people.filter(p => p.alive);
-    const old = people.filter(p => !p.alive);
     const directory = mapData(data, registry);
     directory.roles = staff.items();
-    const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
+    const present = { ...data.counters, alive: people.length, busy: people.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
       agentMap(directory, people, selection, choose, open,
-        actor => selectedPassport(actor, data, open, choose),
+        (actor, all, items) => selectedPassport(actor, data, open, choose, all, items),
         (actor, all) => {
           actors = all;
-          const flow = agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved, registry);
+          if (actor?.kind === "coordinator") return null;
+          const flow = agentFlow(data, people, now, open, () => view.refresh({keepInput:true}), saved, registry);
           const finance = financierCard(data.financier, open, saved, true);
           if (actor?.role) {
             const related = directory.managed.filter(service=>actor.role.tools.some(t=>

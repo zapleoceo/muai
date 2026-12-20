@@ -105,6 +105,7 @@ export function participants(data, people) {
       department(profile.policy?.department) || "Настроенные агенты");
   }
   for (const person of people) {
+    if (person.alive !== true) continue;
     const address = person.actor ? identity(person.actor) : null;
     const id = person.registration ? registeredId(person.registration) : address || registeredId(person.reference);
     if (address && address !== dispatcherId && address !== veraId) {
@@ -122,16 +123,12 @@ export function participants(data, people) {
     if (!actor) return null;
     const address = identity(actor);
     const id = actor.reference ? registeredId(actor.reference) : aliases.get(address) ?? address;
-    if (!actors.has(id)) {
-      const [label, detail] = technical.get(actor.agent) || [];
-      add({id, label:label || actorName(actor), kind:"actor",
-        identity:actor.reference && actor.reference.slice(-8),
-        detail:detail || (actor.reference ? "Историческая регистрация" : "Участник Room"), symbol:"team"},
-        label ? "Автоматизация" : actor.session || actor.reference ? "Разработка" : "Участники событий");
-    }
-    return id;
+    return actors.has(id) ? id : null;
   }
-  const events = (data.activity?.items || []).map(e => ({ ...e, from:resolve(e.source), to:resolve(e.target) }));
+  // A journal entry proves past activity, never current availability.
+  const caption = a => a && (technical.get(a.agent)?.[0] || actorName(a));
+  const events = (data.activity?.items || []).map(e => ({ ...e, from:resolve(e.source), to:resolve(e.target),
+    sourceLabel:caption(e.source), targetLabel:caption(e.target) }));
   const registered = new Map([["dispatcher", dispatcherId]]);
   for (const a of actors.values()) {
     const s = a.service;

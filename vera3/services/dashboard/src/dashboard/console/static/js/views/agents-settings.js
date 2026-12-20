@@ -1,5 +1,60 @@
 /** Map and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
+import { icon } from "../kit.js";
+
+const responsibilities = {
+  secretary:"Разбирает входящие и готовит ответы",
+  translator:"Переводит тексты",
+  transcriber:"Распознаёт речь, изображения и записи сессий",
+  investigator:"Ищет сведения и связи в памяти Веры",
+  pm:"Готовит задания и координирует исполнителей",
+  developer:"Выполняет задачи разработки",
+  otk:"Проверяет результаты перед приёмкой",
+  finance:"Разбирает финансовые операции",
+  analyst:"Выполняет аналитические задачи Студии",
+};
+
+export function staffHeading(actor, group) {
+  return h("div", {class:"am-staff"},
+    h("div", {class:"am-person"},
+      h("span", {class:"am-badge"}, icon(actor.symbol || "team", 19)),
+      h("div", {}, h("h2", {}, actor.label), h("small", {}, responsibilities[actor.role.id] || actor.detail))),
+    group);
+}
+
+export function systemPassport(actor, data, actors = new Map(), items = [], choose, open, mode) {
+  const d = data.dispatcher;
+  const peers = new Map();
+  for (const e of items) {
+    const peer = actors.get(e.from === actor.id ? e.to : e.from);
+    if (peer && peer !== actor) peers.set(peer, (peers.get(peer) || 0) + 1);
+  }
+  const dispatcher = [...actors.values()].find(a=>a.role?.id === "secretary" || a.kind === "dispatcher");
+  const state = !d.available ? "Нет данных" : d.runtime_error ? "Сбой проверки" :
+    ["paused","off"].includes(d.mode) ? mode[d.mode] :
+    d.alive !== true ? "Связь не подтверждена" : mode[d.mode] || "На связи";
+  const link = (symbol, label, action, note, key) => h("button",
+    {type:"button", class:"am-link", "data-key":key, onclick:action},
+    icon(symbol,16), h("span", {}, label), note && h("small", {}, note), icon("next",14));
+  return h("div", {class:"am-system"},
+    h("div", {class:"am-identity"}, h("span", {class:"am-star"}, icon("vera",29)),
+      h("div", {}, h("h2", {}, actor.label), h("small", {}, "Центр управления Офисом"))),
+    h("dl", {class:"am-signals"},
+      h("dt", {}, "Задачи Room"), h("dd", {}, data.roomAvailable ? "Данные получены" : "Нет данных"),
+      h("dt", {}, "Диспетчер"), h("dd", {}, state)),
+    h("nav", {"aria-label":"Разделы Веры"},
+      link("jobs","Входящие Офиса",()=>open("inbox"),
+        d.available && d.queue != null ? "В очереди " + d.queue : null,"inbox"),
+      link("tasks","Задачи Офиса",()=>open("tasks"),
+        data.counters?.unassigned_cards != null ? "Без исполнителя " + data.counters.unassigned_cards : null,"tasks"),
+      link("links","Источники Веры",()=>open("sources"),null,"sources")),
+    h("h3", {}, "Связи по событиям"),
+    !peers.size && h("small", {}, data.activity ? "Нет прямых связей в журнале" : "Журнал недоступен"),
+    ...[...peers].map(([peer,n]) => link(peer.symbol || "team",peer.label,()=>choose(peer.id),
+      "Событий " + n,peer.id)),
+    dispatcher && !peers.has(dispatcher) && link("settings","Настройки диспетчера",()=>choose(dispatcher.id),
+      dispatcher.role?.name,"dispatcher"));
+}
 
 export function mapData(data, registry) {
   const managed = [...(data.managed || [])];
@@ -55,13 +110,13 @@ export function settingsPanel(actor, flow, connected) {
   }
   const people = flow.querySelector(".ag-people");
   for (const child of people.children) {
-    child.hidden = actor.person ? !child.matches(".ag-groups,.ag-past") : child.dataset.key !== "financier";
+    child.hidden = actor.person ? !child.matches(".ag-groups") : child.dataset.key !== "financier";
   }
   for (const card of people.querySelectorAll(".ag-session,[data-key=financier]")) {
     card.hidden = card.dataset.key !== key;
     if (!card.hidden) card.dataset.selectedEditor = "";
   }
-  for (const group of people.querySelectorAll(".ag-group,.ag-past,.ag-groups")) {
+  for (const group of people.querySelectorAll(".ag-group,.ag-groups")) {
     group.hidden = !group.querySelector("[data-selected-editor]");
   }
   return panel;
@@ -72,13 +127,17 @@ export function revealSettings(root) {
   const panel = root.querySelector(".am-panel");
   if (!panel) return;
   const editor = panel.querySelector("[data-selected-editor]");
-  if (editor) {
-    const past = editor.closest(".ag-past");
-    if (past) past.open = true;
-    editor.open = true;
-  }
+  if (editor) editor.open = true;
   panel.scrollTop = 0;
   const selection = panel.querySelector(".am-selection");
+  const content = panel.closest(".content");
+  const graphic = panel.closest(".am-shell")?.querySelector(".am-graphic");
+  if (content && graphic && graphic.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top + 1) {
+    const top = content.getBoundingClientRect().top;
+    const room = Math.min(305, Math.round(content.clientHeight * .56));
+    content.scrollTop += selection ? panel.getBoundingClientRect().top - top - room
+      : graphic.getBoundingClientRect().top - top;
+  }
   if (selection) {
     selection.tabIndex = -1;
     selection.focus({preventScroll:true});

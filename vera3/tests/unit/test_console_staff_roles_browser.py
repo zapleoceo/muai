@@ -42,6 +42,24 @@ async def test_role_map_and_assignment(served, chromium, width):
         await expect(graph.locator(".am-history")).to_contain_text("Пользователь попросил перевод")
         await expect(graph.locator(".am-history")).to_contain_text("Причина выбора не записана")
         await expect(graph.locator(".am-history")).to_contain_text("Передача поручения")
+        await graph.locator('.am-node[data-kind="coordinator"]').click()
+        await expect(panel.locator(".am-system")).to_contain_text("Центр управления Офисом")
+        await expect(panel.locator(".am-signals")).to_contain_text("Диспетчер")
+        await expect(panel.locator(".ag-settings")).to_have_count(0)
+        await expect(panel.get_by_role("navigation", name="Разделы Веры").get_by_role("button")).to_have_count(3)
+        assert await graph.evaluate("""el => {
+            const map = el.querySelector('.am-graphic').getBoundingClientRect();
+            const panel = el.querySelector('.am-panel').getBoundingClientRect();
+            const heading = el.querySelector('.am-identity').getBoundingClientRect();
+            return (map.bottom <= panel.top + 1 || map.right <= panel.left + 1)
+                && heading.top > 0 && heading.bottom < innerHeight;
+        }""")
+        await browser.shot(page, f"vera-{width}")
+        await panel.locator(".am-system").get_by_role("button", name="Секретарь").click()
+        await expect(panel.locator(".am-staff")).to_contain_text("Разбирает входящие")
+        await expect(panel.locator(".am-system")).to_have_count(0)
+        await browser.shot(page, f"secretary-{width}")
+        await graph.get_by_label("Участник карты").select_option(value="")
         await graph.locator('.am-node[data-role="developer"]').click()
         await expect(panel.locator(".role-edit")).to_be_visible()
         await graph.locator(".am-back").click()
@@ -71,6 +89,10 @@ async def test_role_map_and_assignment(served, chromium, width):
         await expect(dialog).to_contain_text("Выбран перевод текста")
         await browser.shot(page, f"role-assignment-{width}")
         assert requests == [{"role": "translator", "task": "Переведи доброе утро"}]
+        await dialog.get_by_role("button", name="Закрыть карточку").click()
+        await graph.get_by_label("Участник карты").select_option(label="Вера")
+        await panel.get_by_role("button", name="Источники Веры").click()
+        await page.wait_for_url("**/#sources")
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:
