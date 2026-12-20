@@ -24,6 +24,7 @@ function routeKey() {
   const w = desk.windows.get(id);
   if (!w) return "";
   if (id === "office" && w.panel.open && card && w.panel.contains(card.root)) return card.key;
+  if (w.section === "vera-journal" && w.journalId) return "vera-journal:" + w.journalId;
   return w.section;
 }
 
@@ -78,7 +79,7 @@ function route(hash) {
   if (target.desktop) desk.reveal();
   else if (target.eventId) openEvent(target.eventId);
   else if (target.task) openTask(target.task.room, target.task.taskId);
-  else desk.open(target.app, target.section ?? undefined);
+  else desk.open(target.app, target.section ?? undefined, target.params);
   return true;
 }
 

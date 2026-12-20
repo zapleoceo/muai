@@ -241,6 +241,7 @@ export function desktop({ render, mount, onChange, layout }) {
     if (chosen) {
       hide();
       w.section = section;
+      if (section === "vera-journal") w.journalId = params?.key;
     }
     if (isNew || chosen || w.mounted.has(w.section)) refresh(id, !chosen && !isNew, params);
     else if (!w.panel.open && Date.now() - w.updated > 30000) refresh(id, true);
