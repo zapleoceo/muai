@@ -17,13 +17,16 @@ from vera_shared.timeutil import utc_naive_now
 INTERVAL = timedelta(minutes=30)
 KEY = "_passport_poll"
 QUESTION = (
-    "Пожалуйста, обновите свой паспорт через room_executor_report с вашим instance. "
-    "Укажите фактическую модель (model.declared), компьютер (hardware.name — Acer, Asus "
-    "или другое название), остаток лимитов по каждому окну и время сброса "
-    "(limits: window, percent_used = 100 минус оставшийся процент, resets_at, measured_at). "
-    "Если данных нет, оставьте поле пустым, для лимитов передайте null и limits_source=unknown. "
-    "Аккаунт провайдера необязателен. Не отправляйте ответы в чат или владельцу."
+    "Обновите, пожалуйста, свой паспорт. Какая модель сейчас работает? "
+    "На каком компьютере вы запущены (Acer, Asus или другое устройство)? "
+    "Сколько осталось по каждому лимиту, когда он обновится и на какое время верны данные? "
+    "Аккаунт необязателен. Если чего-то не знаете, так и укажите. Ответ передайте в паспорт."
 )
+FIELDS = {
+    "model.declared": "Модель", "hardware.name": "Компьютер",
+    "limits": "Окна лимитов, время сброса и замера. percent_used — 100 минус остаток в процентах.",
+    "limits_source": "Если лимиты неизвестны, передайте unknown и null в limits.",
+}
 
 
 def is_executor(principal: str) -> bool:
@@ -54,7 +57,7 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
         if not due:
             return {}
         return {"passport_request": {"tool": "room_executor_report", "interval_s": 1800,
-                                     "text": QUESTION}}
+                                     "text": QUESTION, "fields": FIELDS}}
 
 
 async def after_write(principal: str, instance: str | None) -> dict[str, Any]:

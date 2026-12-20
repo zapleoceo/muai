@@ -42,7 +42,8 @@ async def test_private_poll_once_per_instance_and_half_hour(sqlite_db, monkeypat
         for reply in (first, second):
             req = reply["passport_request"]
             assert req["interval_s"] == 1800 and req["tool"] == "room_executor_report"
-            assert all(s in req["text"] for s in ("Acer", "Asus", "percent_used", "необязателен"))
+            assert all(s in req["text"] for s in ("Acer", "Asus", "необязателен"))
+            assert "percent_used" in req["fields"]["limits"] and "percent_used" not in req["text"]
         handle = first["instance"]
         assert not await poll.request_due("dot", handle)
         now += timedelta(seconds=1799)

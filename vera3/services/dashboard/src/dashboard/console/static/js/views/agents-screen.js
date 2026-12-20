@@ -322,15 +322,16 @@ export function agentsView(root, ctx) {
     const people = roster(data.accounts, data.people);
     const active = people.filter(p => p.alive);
     const old = people.filter(p => !p.alive);
+    const directory = mapData(data, registry);
     const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
     return [h("div", { class: "page ag-screen" }, h("h1", {}, "Работа агентов"), counters(present),
-      agentMap(mapData(data, registry), people, selection, choose, open,
+      agentMap(directory, people, selection, choose, open,
         actor => selectedPassport(actor, data, open, choose),
         (actor, all) => {
           actors = all;
           return settingsPanel(actor,
             agentFlow(data, active, old, now, open, () => view.refresh({keepInput:true}), saved, registry),
-            connectedAgents(data, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true), registry));
+            connectedAgents({...data, managed:directory.managed}, ctx, refreshAgents, saved, mounted, financierCard(data.financier, open, saved, true), registry));
         }))];
   }
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.

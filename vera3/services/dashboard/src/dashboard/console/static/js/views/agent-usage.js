@@ -9,11 +9,13 @@ const measures = { ...tiles, subscription:"Токены по подписке", 
 const tariffs = ["paid","free","subscription","unknown"];
 const operations = { "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "server-dispatcher": "Разбор D1",
   "vera-studio": "Запуск Studio", "inbox-dispatch": "Разбор входящих", triage: "Разбор событий Веры",
-  embed: "Индексация для поиска по смыслу", embedding: "Индексация для поиска по смыслу",
+  embed: "Индексация для поиска по смыслу · Embedding", embedding: "Индексация для поиска по смыслу · Embedding",
   search: "Поиск", agent_loop: "Цикл агента", media_vision: "Распознавание", voice_session: "Голосовая сессия",
   rel_verify: "Проверка связей", rel_extract: "Извлечение связей", identity: "Сопоставление", unknown: "Без операции" };
 const legacyAgents = { "Сортировка":"Разбор событий Веры", "Индексация":"Поисковый индекс Веры",
-  Embedding:"Поисковый индекс Веры", embedding:"Поисковый индекс Веры" };
+  Embedding:"Поисковый индекс Веры · Embedding", embedding:"Поисковый индекс Веры · Embedding",
+  triage:"Разбор событий Веры", "triage-batch":"Групповой разбор событий Веры", pm:"Менеджер проекта",
+  otk:"ОТК", finance:"Финансист", dispatcher:"Диспетчер", "legacy-dispatcher":"Резервный диспетчер" };
 function label(field,key) {
   if (field === "operation" && Object.hasOwn(operations,key)) return operations[key];
   if (field === "agent" && Object.hasOwn(legacyAgents,key)) return legacyAgents[key];
