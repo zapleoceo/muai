@@ -30,11 +30,14 @@ from vera_mcp.events_register import register_events
 from vera_mcp.family_tools import family_save, family_tree, room_family_add
 from vera_mcp.google_hub_tools import register_google_hub_tools
 from vera_mcp.office_access_tools import ACCESS_TOOLS
+from vera_mcp.office_access_tools import allowed_principals as access_principals
 from vera_mcp.office_access_tools import enabled as access_tools_enabled
-from vera_mcp.office_executor_tools import EXECUTOR_TOOLS
+from vera_mcp.office_executor_tools import EXECUTOR_TOOLS, PROBE_HELLO
+from vera_mcp.office_executor_tools import allowed_principals as executor_principals
 from vera_mcp.office_executor_tools import enabled as executor_tools_enabled
 from vera_mcp.office_guard_tool import GUARD_TOOLS
 from vera_mcp.office_notice_tool import room_closure_notice
+from vera_mcp.office_probe_binding import configured as probe_binding
 from vera_mcp.office_routes import office_app
 from vera_mcp.office_rules import INBOX_POLICY
 from vera_mcp.pult_tools import pult_call, pult_catalog
@@ -126,10 +129,15 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
         mcp.tool()(tool)
     mcp.tool()(room_closure_notice)
     mcp.tool()(room_family_add)
+    scope = probe_binding()
+    if scope and scope.principal in (executor_principals() | access_principals()):
+        raise ValueError("A probe-only principal cannot also have general executor or access permissions")
     if executor_tools_enabled():
         for tool in EXECUTOR_TOOLS:
             mcp.tool()(tool)
-    if access_tools_enabled():
+    elif scope:
+        mcp.tool()(PROBE_HELLO)
+    if scope or access_tools_enabled():
         for tool in ACCESS_TOOLS:
             mcp.tool()(tool)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":

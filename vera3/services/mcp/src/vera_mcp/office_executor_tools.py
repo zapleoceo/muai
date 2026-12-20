@@ -18,7 +18,7 @@ from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, passport, probing
 from vera_shared.room.passport_poll import after_write
 
-from vera_mcp import office_rules
+from vera_mcp import office_probe_binding, office_rules
 from vera_mcp.auth import client_of
 from vera_mcp.office_passport_types import (
     AccountClaim,
@@ -69,7 +69,12 @@ async def office_hello(
     """Регистрация исполнителя. При каждом входе передавай name — своё имя, заданное владельцем (например «Acer Broker»), и session — метку сессии из room_post: пульт показывает это имя в «Агенты → Команда». Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Аккаунт провайдера необязателен. Без model v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
     profile = (profile_of(model, plan, provider_account, hardware)
                if registration_version >= 3 else None)
-    principal = _principal(ctx)
+    principal = client_of(ctx)
+    if principal not in allowed_principals():
+        scope = await office_probe_binding.checked(principal, instance, hello=True)
+        if (machine != scope.machine or projects_available != [scope.project] or account != principal
+                or registration_version < 2 or max_parallel != 1 or name or session not in (None, scope.session)):
+            raise ToolsDisabled
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
                                   max_parallel, registration_version, profile,
                                   name=name or None, session=check_session(principal, session))
@@ -147,6 +152,7 @@ async def office_decline(
     return {"ok": True, "state": state}
 
 
+PROBE_HELLO = contract_refusals(office_hello)
 EXECUTOR_TOOLS = tuple(contract_refusals(tool) for tool in (
     office_hello, office_report, office_wait, office_probe_result, office_state, office_accept,
     office_decline))

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -32,6 +33,22 @@ def error_code(exc: BaseException) -> str:
         found = _REFUSAL_RE.search(str(exc))
         return found.group(1) if found else "tool_refused"
     return "transport_error"
+
+
+def probe_registered_workspace(call: Call, instance: str, workspace_id: str, project: str, *,
+                               principal: str, session: str, runtime: str, room: str = "main",
+                               workdir: Path | None = None) -> str:
+    """One access check using a previously registered handle. No resume, readiness or offers."""
+    try:
+        hello = call("office_hello", {
+            "instance": instance, "runtime": runtime, "session": session, "machine": platform.node(),
+            "account": principal, "projects_available": [project], "registration_version": 2,
+        })
+        if hello.get("account_checked") is not True or hello.get("status") not in ("enrolling", "offline"):
+            return "registration_refused"
+        return answer_access_probe(call, instance, workspace_id, project, room=room, workdir=workdir)
+    except ToolError as exc:
+        return error_code(exc)
 
 
 def answer_access_probe(call: Call, instance: str, workspace_id: str, project: str, *,
