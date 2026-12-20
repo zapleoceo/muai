@@ -22,6 +22,7 @@ from vera_shared.hub.repo_upstreams import (
 from vera_shared.hub.secrets import HubKeyMissing
 from vera_shared.hub.status import connector_view
 
+from dashboard.console.session import dashboard_base_url
 from dashboard.console.vera.gate import WRITE, section_router
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 from dashboard.gmail_oauth_service import gmail_oauth_configured
@@ -119,6 +120,7 @@ async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
     в ответе лишь признак «задано»; у апстрима признак секрета, у агента начало токена."""
     gmail_setup = "/api/gmail/start" if gmail_oauth_configured() else None
+    calendar_setup = f"{dashboard_base_url()}/sources/calendar/connect" if gmail_setup else None
     return {"categories": [{"id": cat.id, "title": cat.title} for cat in await list_categories()],
             "projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
             "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
@@ -129,6 +131,8 @@ async def vera_hub_admin() -> dict[str, Any]:
                            "enabled": u.enabled, "state": connector_view(u)["state"],
                            "personal_hub": visible_in_personal_hub(u.project, u.slug),
                            "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
+                           "calendar_setup_url": (calendar_setup if (u.project, u.slug) == ("personal", "google")
+                                                  else None),
                            "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
                           for u in await list_upstreams()],
             "agents": [{"id": a.id, "name": a.name, "token_prefix": a.token_prefix, "allow": list(a.allow or []),

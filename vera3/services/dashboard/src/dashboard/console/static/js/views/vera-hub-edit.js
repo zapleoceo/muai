@@ -5,7 +5,7 @@ import { invalidate } from "../store.js";
 const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"]];
 const GUIDES = {
   "personal/telegram": "Служебный ключ задаёт оператор хаба. Когда ключ сохранён, включите коннектор. Используется серверная сессия Telegram Веры.",
-  "personal/google": "Войдите в Google через браузер и выберите почтовый ящик. Для доступа агентов из хаба нужна настройка OAuth на сервере.",
+  "personal/google": "Выберите личный аккаунт Google. Для чтения событий основного календаря нужно отдельное разрешение. Повторно подключать Gmail не нужно.",
   "itstep/sintos": "Возьмите Bearer-токен у администратора среды Sintos Stage и вставьте его в поле «Секрет».",
   "itstep/atlassian": "Возьмите токен для рабочего аккаунта Atlassian и задайте способ доступа, настроенный для этого сервера.",
 };
@@ -26,7 +26,9 @@ function connectionGuide(item) {
     (item.auth_kind === "none" ? "Проверьте адрес сервера и включите коннектор."
       : "Возьмите ключ в настройках сервиса или у администратора. Введите его в поле «Секрет».");
   return box("stack", sub(guide), item.setup_url &&
-    h("a", {href: item.setup_url, target: "_blank", rel: "noreferrer"}, "Подключить Gmail в браузере"));
+    h("a", {href: item.setup_url, target: "_blank", rel: "noreferrer"}, "Подключить Gmail в браузере"),
+    item.calendar_setup_url && h("a", {href: item.calendar_setup_url, target: "_blank", rel: "noreferrer"},
+      "Подключить Google Календарь для чтения"));
 }
 
 export async function openHubConnector(item, done) {
