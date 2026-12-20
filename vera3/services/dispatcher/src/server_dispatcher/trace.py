@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from vera_shared.inbox.sla import DECISION_SLA_MS as SLA_MS
+from vera_shared.inbox.routing import sla_state as sla_state
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
+SLA_MS = DECISION_SLA_MS
 DETAIL_CHARS = 80
 SLA_STATES = ("in_time", "late", "breach_model", "breach_queue")
 
@@ -42,10 +44,3 @@ class Trace:
             "ms": max(0, int((now - self.received_at).total_seconds() * 1000)),
             "detail": (detail or "")[:DETAIL_CHARS] or None,
         })
-
-
-def sla_state(decision_ms: int, breach: str | None) -> str:
-    """Срыв очереди или модели называется прямо; иначе — уложились ли в SLA_MS (1 мин)."""
-    if breach in ("breach_model", "breach_queue"):
-        return breach
-    return "in_time" if decision_ms <= SLA_MS else "late"
