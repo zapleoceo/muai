@@ -155,3 +155,12 @@ async def test_revisit_does_not_silently_drop_the_tail(sqlite_db):
         await _seed(i)
     result = await clarifications.answer(source, {"answer": "Есть такие же однотипные вопросы и их надо пересмотреть"})
     assert result["revisiting"] == 22
+
+
+async def test_unassigned_questions_stay_in_the_same_verified_thread(sqlite_db):
+    source = await _seed(0, project="unknown")
+    await _seed(1, project="unknown")
+    await _seed(2, project="unknown", thread=301)
+    await _seed(3, project="family")
+    result = await clarifications.answer(source, {"answer": TEXT})
+    assert result["revisiting"] == 1

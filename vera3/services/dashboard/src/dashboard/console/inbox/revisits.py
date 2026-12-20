@@ -23,12 +23,20 @@ GUIDE = ("Сопоставь это обращение с примером из 
          "Оцени текущий контекст самостоятельно. При сомнении оставь вопрос владельцу.")
 
 
+def _same_thread_only(row):
+    meta = row.get("meta") or {}
+    return bool(meta.get("message_thread_id") or meta.get("thread_id"))
+
+
 def preview(row, question, chats):
     project = question.get("project") or row.get("project")
     safe = revisit_match.eligible(row, question, chats) and not _protected(question, row.get("receipt") or {})
+    key = inbox_project_key(project)
+    can_review = _same_thread_only(row) if key in (None, "unknown", "other") else key not in (
+        "sim", "veranda", "itstep", "sinos")
     return {"source": row["source"], "project": project,
             "title": redact_view(describe_preview(row)[0])[:145] if safe else "",
-            "can_revisit": safe and inbox_project_key(project) not in (None, "unknown", "sim", "veranda", "itstep", "sinos"),
+            "can_revisit": safe and can_review,
             "revisiting": (question.get("revisit") or {}).get("state") == "queued"}
 
 
@@ -69,6 +77,8 @@ async def _scope(db, event, question, chats):
     projects = {inbox_project_key(v) for v in (choice.project, question.get("project"), event["project"],
                                                 event["receipt"].get("project"))
                 if v and v not in ("other", "unknown")}
+    if not projects and _same_thread_only(event):
+        return "unknown"
     if len(projects) != 1 or projects & {None, "sim", "veranda", "itstep", "sinos"}:
         return None
     return projects.pop()
