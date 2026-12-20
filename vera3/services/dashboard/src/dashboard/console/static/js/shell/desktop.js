@@ -6,23 +6,28 @@ import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { duration, when } from "../format.js";
+import { timeline } from "./timeline.js";
 import { homeView } from "../views/home.js";
-import { accountHeader, accountOf, linkedExecutors } from "./accounts.js";
+import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
 
 function metric(name, symbol, action) {
   const value = h("strong", {}, "—");
-  const detail = h("small", {}, "Загрузка…");
+  const detail = h("small", {}, "…");
+  const gauge = h("i", { class: "desk-gauge", "aria-hidden": "true" }, icon(symbol, 18));
   const node = h(action ? "button" : "div", { class: "desk-metric", onclick: action },
-    h("span", {}, icon(symbol, 16), name), value, detail);
-  function set(main, note, tone = "", share = null) {
+    gauge, h("span", {}, name), value, detail);
+  function set(main, note, tone = "", share = null, description = note) {
+    node.setAttribute("aria-description", description);
+    node.title = description;
     if (value.textContent !== main) value.textContent = main;
     if (detail.textContent !== note) detail.textContent = note;
     if (node.dataset.tone !== tone) node.dataset.tone = tone;
-    if (share != null) node.style.setProperty("--share", Math.max(0, Math.min(100, share)) + "%");
-    node.classList.toggle("has-share", share != null);
+    if (Number.isFinite(share)) node.style.setProperty("--share", Math.max(0, Math.min(100, share)) + "%");
+    else node.style.removeProperty("--share");
+    node.classList.toggle("has-share", Number.isFinite(share));
   }
   return { node, set, fail: () => set("—", "Нет данных", "warn") };
 }
@@ -32,7 +37,7 @@ function entry(event, ctx) {
   const recent = time.toDateString() === new Date().toDateString();
   const day = time.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
   const name = event.session || agentName(event.agent || "") || "Офис";
-  return h("li", { "data-key": String(event.id) },
+  return h("li", { "data-key": String(event.id), "data-event":event.kind },
     h("button", { type: "button", onclick: () => ctx.task(event.room, event.task_id) },
       h("time", { dateTime: time.toISOString(), title: time.toLocaleString("ru-RU") }, recent ? clock.format(time) : day),
       h("span", { class: "desk-timeline-copy" },
@@ -49,12 +54,8 @@ const STATE = {
 };
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
-const online = (r, now) => ["ready","busy"].includes(r.status)
-  && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
-  && (now - stamp(r.last_seen_at)) >= 0;
-
 function executorGroups(entries, generatedAt, openExecutor, people) {
-  const linked = linkedExecutors(people);
+  const linked = linkedExecutors(confirmedExecutors(people));
   const now = generatedAt ? stamp(generatedAt) : new Date();
   const groups = new Map();
   for (const r of entries) {
@@ -67,14 +68,11 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
     Number(!a.account) - Number(!b.account) || (a.account?.key || "").localeCompare(b.account?.key || "", "ru"));
   return sorted.map(([key, {account, members}]) => h("section", {class:"desk-account", "data-key":key},
     ...accountHeader(account, members),
-    ...members.sort((a,b) => Number(online(b, now)) - Number(online(a, now))
-      || a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
+    ...members.sort((a,b) => a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
-        const active = online(r, now);
         const tasks = linked.get(r.reference)?.tasks || [];
-        const state = !active && ["ready","busy"].includes(r.status) ? "Давно не было сигнала"
-          : STATE[r.status] || "Нет статуса";
-        return h("button", {type:"button", "data-key":r.reference, "data-state":active ? "online" : r.status,
+        const state = STATE[r.status] || "Нет статуса";
+        return h("button", {type:"button", "data-key":r.reference, "data-state":"online",
           class:"desk-executor", onclick:() => openExecutor(r)},
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
@@ -90,25 +88,33 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
 export function widgets(ctx, open) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
-  const cost = metric(scope, "broker", () => openSpending(ctx));
+  const cost = metric(scope, "wallet", () => openSpending(ctx));
   const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
-  const devSla = metric("SLA · Разработка", "gauge", () => ctx.open("sla"));
-  const people = metric("Исполнители", "team", () => ctx.open("team", "people"));
+  const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
+  const history = timeline(ctx);
+  const people = metric("Исполнители", "team", () => {
+    names.hidden = !names.hidden;
+    people.node.setAttribute("aria-expanded", String(!names.hidden));
+    if (!names.hidden) renderAccounts();
+  });
   const health = metric("Коннекторы", "links", () => showConnectorDetails());
   const connectorDetails = h("div", {id: "desk-connector-details", class: "desk-down", hidden: true});
   health.node.setAttribute("aria-controls", connectorDetails.id);
   health.node.setAttribute("aria-expanded", "false");
-  const names = h("section", { class:"present", "aria-label":"Исполнители по аккаунтам" });
+  const names = h("section", { id:"desk-people", class:"present", "aria-label":"Исполнители по аккаунтам", hidden:true });
+  people.node.setAttribute("aria-controls", names.id);
+  people.node.setAttribute("aria-expanded", "false");
   const groups = h("div", {class:"desk-accounts"});
-  names.append(h("h2", {}, "Исполнители по аккаунтам"), groups);
+  names.append(h("button", { type:"button", class:"desk-people-open", onclick:() => ctx.open("team", "people") },
+    "Исполнители по аккаунтам ↗"), groups);
   const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
   const hint = h("small", { role: "status" });
   const queue = h("div", { class: "ov", "data-view": "summary" });
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, names, queue);
+  const side = h("section", { class: "desk-side" }, history, queue);
   root.append(h("div", { class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, connectorDetails), feed, side));
+    h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side));
 
   let version = 0;
   let lastStats = 0;
@@ -133,7 +139,7 @@ export function widgets(ctx, open) {
       if (current !== serviceVersion) return;
       scope.data = "API · " + area;
       if (![today, month].some(Number.isFinite)) return cost.fail();
-      cost.set(usd(today), "Сегодня UTC · " + usd(month) + " за месяц");
+      cost.set(usd(today), usd(month) + " за месяц", "", null, "Сегодня UTC · " + usd(month) + " за месяц");
     }).catch(() => { if (current === serviceVersion) cost.fail(); });
     return refreshHub();
   }
@@ -150,14 +156,14 @@ export function widgets(ctx, open) {
         ["Ждут проверки", connectors.filter(c => c.state === "pending")],
       ].filter(([, items]) => items.length);
       const note = [
-        status.down && "Не работают: " + down.map(c => c.title).join(", "),
+        status.down && "Не работают: " + down.length,
         status.not_connected && "Не подключены: " + status.not_connected,
         status.pending && "Ждут проверки: " + status.pending,
       ].filter(Boolean).join(" · ");
       health.set(status.total ? status.ok + " из " + status.connected : "—",
-        note || (status.total ? "Все подключённые работают" : "Коннекторов нет"),
-        status.down ? "warn" : "", status.connected ? 100 * status.ok / status.connected : null);
-      health.node.title = connectorGroups.length ? "Нажмите, чтобы увидеть состояние" : "";
+        note || (status.total ? "Все работают" : "Нет подключений"),
+        status.down ? "warn" : "", status.connected ? 100 * status.ok / status.connected : null,
+        (note || "Работают из подключённых") + (connectorGroups.length ? ". Показать детали" : ""));
       if (!connectorGroups.length) {
         connectorDetails.hidden = true;
         health.node.setAttribute("aria-expanded", "false");
@@ -170,13 +176,20 @@ export function widgets(ctx, open) {
       health.fail();
     });
   }
+  let rosterData, entries;
   function roster(data) {
-    const entries = data.registrations || [];
-    const now = data.generated_at ? stamp(data.generated_at) : new Date();
-    const ready = entries.filter(r => accountOf(r) && online(r, now)).length;
-    people.set(String(ready), "На связи · из " + entries.length + " регистраций");
-    const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor, data.executors);
-    patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Нет регистраций")], true);
+    rosterData = data;
+    entries = [...new Map((data?.registrations || []).filter(connectedSession)
+      .map(r => [r.reference, r])).values()];
+    if (data) people.set(String(entries.length), "На связи", "", null, "На связи. Показать аккаунты и лимиты");
+    else people.fail();
+    if (!names.hidden) renderAccounts();
+    history.update(data);
+  }
+  function renderAccounts() {
+    if (!rosterData) return patchChildren(groups, [h("p", {}, "Реестр недоступен")]);
+    const nodes = executorGroups(entries, rosterData.generated_at, ctx.openExecutor, rosterData.executors);
+    patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
   async function changed() {
     if (!visible()) return;
@@ -191,7 +204,7 @@ export function widgets(ctx, open) {
   }
   function updateStats(id) {
     overviewData().then(data => { if (lastStats === id) roster(data); })
-      .catch(() => { if (lastStats === id) { people.fail(); patchChildren(groups, [h("p", {}, "Реестр недоступен")]); } });
+      .catch(() => { if (lastStats === id) roster(null); });
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -201,9 +214,9 @@ export function widgets(ctx, open) {
         if (!stage) { tile.fail(); continue; }
         const pct = stage.share_pct;
         const caption = label + " ≤" + stage.target_s + " с";
-        tile.set(pct == null ? "—" : pct + "%", caption + " · 24 ч",
-          pct != null && pct < goal ? "warn" : "", pct);
-        tile.node.title = caption + " за сутки. " + (stage.total ? "В срок " + stage.within + " из " + stage.total : "Нет данных для расчёта");
+        tile.set(pct == null ? "—" : pct + "%", "≤" + stage.target_s + " с · 24 ч",
+          pct != null && pct < goal ? "warn" : "", pct,
+          "SLA · " + caption + " за сутки. " + (stage.total ? "В срок " + stage.within + " из " + stage.total : "Нет данных для расчёта"));
       }
     }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
@@ -230,5 +243,5 @@ export function widgets(ctx, open) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return { show, changed, refreshHub, areaChanged: () => home?.refresh({ keepInput: true }) };
+  return { show, changed, refreshHub, areaChanged: () => { lastStats = 0; changed(); } };
 }

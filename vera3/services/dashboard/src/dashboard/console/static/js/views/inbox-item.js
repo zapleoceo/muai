@@ -178,7 +178,10 @@ export function inboxItem(row, source, actions) {
     row.source!=="office" && message, originInfo,
     row.clarification && h("button", {type:"button", class:"plain", onclick:() => {
       const entry = card.closest(".inbox-screen").querySelector('.inbox-questions [data-event="' + number + '"]');
-      if (entry) { entry.open = true; entry.querySelector("textarea").focus(); }
+      if (entry) {
+        for (let node = entry; node; node = node.parentElement.closest("details")) node.open = true;
+        entry.querySelector("textarea").focus();
+      }
     }}, "Ответить на вопрос диспетчера"), path(row),
     /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
       h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),

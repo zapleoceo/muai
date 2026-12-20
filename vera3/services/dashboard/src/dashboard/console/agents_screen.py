@@ -22,6 +22,7 @@ from vera_shared.llm.queue_route import (
     SESSION_PARSER_QUEUE,
     TRIAGE_QUEUE,
 )
+from vera_shared.office import pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
 from vera_shared.timeutil import utc_naive_now
@@ -39,7 +40,7 @@ from dashboard.console.agents_dispatcher import dispatcher_card
 from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.registrations import registration_reference, registrations
 
-PULSE_TTL_S = 60
+PULSE_TTL_S = pm_presence.PULSE_TTL_S
 STALE_AFTER_S = 30 * 60
 SAME_RESET_S = 60
 BUSY = ("busy",)
@@ -72,7 +73,7 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
     return AgentSession(
         reference=r.reference, label=r.label, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
-        status=r.status, alive=(now - r.last_seen_at).total_seconds() <= PULSE_TTL_S,
+        status=r.status, alive=pm_presence.connected(r.status, r.last_seen_at, now),
         reported_at=reported_at,
         stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
         passport_missing=missing)

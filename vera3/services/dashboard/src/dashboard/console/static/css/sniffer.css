@@ -13,6 +13,7 @@
 .sniffer .sn-tile span,.sniffer .sn-note{color:var(--muted);font-size:.88em}
 .sniffer .sn-error{color:var(--red)}
 .sniffer .sn-form{display:grid;gap:8px;max-width:370px}
+.sniffer .sn-table{min-width:0;max-width:100%}
 .sniffer .sn-overflow{max-width:100%;overflow:auto}
 .sniffer table{width:100%;min-width:max-content;border-collapse:collapse;font-size:.9em}
 .sniffer th,.sniffer td{padding:6px 8px;border-block-end:1px solid var(--line);text-align:start;vertical-align:top}

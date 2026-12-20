@@ -30,6 +30,6 @@ export function searchView(root) {
       send.disabled = false;
     }
   } }, question, send);
-  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Спросить Веру"), form, result));
+  root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Спросить Веру"), form, result));
   return { refresh: () => true };
 }

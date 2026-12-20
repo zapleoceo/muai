@@ -21,19 +21,21 @@ KIND = "office_tg_question"
 REPLY = "office_tg_reply"
 HEADER = "Вопрос Офиса №"
 INCOMING = "Уточнение по входящему №"
-Delivery = tuple[str, str, str]
+Delivery = tuple[str, str, str, str | None]
 
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def reserve(item: Item, message: str) -> Delivery:
+def reserve(item: Item, message: str, *, html: str | None = None, visible: str | None = None) -> Delivery:
     field = "delivery" if item.kind == INBOX else "state"
     item.body = {**item.body, field: "sending", "digest": _digest(message),
                  "attempts": item.body.get("attempts", 0) + 1}
     item.body.pop("retry_at", None)
-    return item.kind, item.id, message
+    if visible:
+        item.body["visible_digest"] = _digest(visible)
+    return item.kind, item.id, message, html
 
 
 async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
@@ -104,7 +106,7 @@ async def recover(key: str, original: str) -> None:
     async with get_session() as db:
         claim = await db.get(Item, (kind, match[2]), with_for_update=True)
         if (not claim or claim.body.get(field) not in {"sending", "unknown"}
-                or claim.body.get("room") != office_room() or claim.body.get("digest") != _digest(original)):
+                or claim.body.get("room") != office_room() or _digest(original) not in (claim.body.get("digest"), claim.body.get("visible_digest"))):
             return
         if not await db.get(Item, (REPLY, key)):
             _link(db, claim, key, int(key.rsplit(":", 1)[1]))

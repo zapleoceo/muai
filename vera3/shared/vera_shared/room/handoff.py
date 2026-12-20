@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
@@ -124,6 +125,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
                                              sender=sender)) is not None:
             raise HandoffError(refusal.message)
+        if reason := await pm_models.refusal(s, row, now, agent, session, identity):
+            raise HandoffError(reason)
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
         row.fencing_token = (row.fencing_token or 0) + 1
         row.holder_session, row.holder_account = session, account

@@ -14,11 +14,12 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
-from vera_shared.room.office_report import task_link
 from vera_shared.room.office_source import task_original_link
+from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.office_followup import record_reply
+from bot_telegram.office_links import numbered_message
 from bot_telegram.office_receipts import (
     HEADER,
     INCOMING,
@@ -44,7 +45,7 @@ def _body(question: Question, title: str | None) -> str:
     prompt = " ".join(redact_view(question.question).split())
     if len(prompt) > 320:
         prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
-    return f"{heading}\n\n{prompt}\n\n{task_link(question.task_id, question.room)}"
+    return f"{heading}\n\n{prompt}"
 
 
 async def _claim() -> Delivery | None:
@@ -68,10 +69,15 @@ async def _claim() -> Delivery | None:
             db.add(claim)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
                       "at": now, "attempts": claim.body.get("attempts", 0)}
-        message = _body(question, title)
-        if original:
-            message += f"\nИсходное сообщение {original}"
-        return reserve(claim, message)
+        number = await task_number(db, question.room, question.task_id)
+        if not number:
+            # Legacy imports without history retain the original deep link.
+            from vera_shared.room.office_report import task_link
+            message = _body(question, title) + "\n\n" + task_link(question.task_id, question.room)
+            return reserve(claim, message + (f"\nИсходное сообщение {original}" if original else ""))
+        html, plain, visible = numbered_message(_body(question, title), question.room, question.task_id,
+                                                number, original)
+        return reserve(claim, plain, html=html, visible=visible)
 
 
 async def send_next(send: Send, owner: int, bot: int) -> bool:
@@ -80,9 +86,9 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
     row = await _claim()
     if row is None:
         return False
-    kind, qid, body = row
+    kind, qid, body, html = row
     try:
-        receipt = await send(escape(body, quote=False), body)
+        receipt = await send(html or escape(body, quote=False), body)
     except Exception as exc:
         log.warning("Office question #%s delivery failed: %s", qid, type(exc).__name__)
         await settle(kind, qid, owner, bot, None, exc)

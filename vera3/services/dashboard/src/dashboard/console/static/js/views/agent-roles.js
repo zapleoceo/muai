@@ -49,7 +49,7 @@ export function staffRegistry(redraw) {
     const id = role.id, draft = drafts.get(id);
     const busy = pending.has(id), version = draft?.version ?? role.version;
     const stale = role.version !== version, locked = busy || stale || !!issue;
-    const field = h("textarea", {rows:5, maxLength:20000, disabled:busy, value:draft?.text ?? role.prompt});
+    const field = h("textarea", {rows:3, maxLength:20000, disabled:busy, value:draft?.text ?? role.prompt});
     const save = button("Сохранить", async () => {
       if (pending.has(id) || save.disabled || !field.reportValidity()) return;
       pending.add(id);

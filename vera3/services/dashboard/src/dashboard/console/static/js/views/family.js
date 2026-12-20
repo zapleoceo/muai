@@ -213,7 +213,7 @@ export function familyView(root) {
   profile.hidden = true;
   root.replaceChildren(box("page ft-page",
     box("ft-toolbar", box("ft-heading", h("h1", {}, "Семейное дерево"), counts), searchBox,
-      library, tool("Обновить дерево", "refresh", refresh), addPerson),
+      tool("Обновить дерево", "refresh", refresh), library, addPerson),
     notice, layout));
   refresh();
   return { refresh };

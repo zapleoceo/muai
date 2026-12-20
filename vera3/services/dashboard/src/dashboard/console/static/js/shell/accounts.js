@@ -70,3 +70,12 @@ export function passportFacts(r) {
     ["Лимиты замерены", p.limits_measured_at ? when(p.limits_measured_at) + " · " + (p.limits_source || "") : ""]]
     .filter(([, value]) => value);
 }
+
+export function confirmedExecutors(people = []) {
+  return people.filter(p => p.online === true && p.confirmed === true && p.registration_reference);
+}
+
+export function connectedSession(s) {
+  return s.alive === true && !!s.reference &&
+    !["disabled", "offline", "sleeping", "expired", "reconnect"].includes(s.status);
+}

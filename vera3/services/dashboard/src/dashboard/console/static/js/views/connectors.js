@@ -215,9 +215,12 @@ export function connectorsView(root, ctx) {
     }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
     ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + states[s.state])));
     jump.value = view.key || "";
+    filters.classList.add("connector-filters");
+    filters.setAttribute("role", "group");
+    filters.setAttribute("aria-label", "Статус подключения");
     const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
     root.replaceChildren(h("div", {class:"connector-page"}, heading,
-      note("Статус по данным Веры. После подтверждения входа обновите статус подключения."),
+      note("После входа обновите статус подключения."),
       message && h("p", {role:failure ? "alert" : "status", class:failure ? "error" : "connector-notice"}, message),
       rows.length > 0 && h("div", {class:"connector-tools"}, filters, jump),
       visible.length ? grid : !failure && note("Нет подключений с таким статусом."),

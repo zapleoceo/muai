@@ -3,3 +3,42 @@
 .figure-big { font-size: 24px; font-weight: 700; }
 @container (max-width: 700px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 850px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
+
+.vera-page { container-type: inline-size; overflow-wrap: anywhere; }
+.vera-page .copy > *, .vera-page .tag, .vera-page .source-grid h3 {
+  white-space: normal; overflow-wrap: anywhere; max-width: 100%;
+}
+.vera-page :is(.source-grid, .toolbar, .row, .record, .control-group) > * { min-width: 0; }
+.vera-page .source-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 278px), 1fr)); }
+.vera-page .control-group { background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine); }
+.vera-page .toolbar { flex-wrap: wrap; gap: 8px; }
+.vera-page .vera-links { margin-top: 4px; }
+.vera-page .vera-endpoint { flex-wrap: wrap; }
+.vera-page .vera-endpoint .copy { flex: 1 1 180px; }
+.vera-page details > summary { cursor: pointer; line-height: 1.45; }
+.vera-page input[type=search] { width: 100%; min-width: 0; }
+@container (max-width: 680px) {
+  .vera-page .vera-endpoint .toolbar { flex: 1 0 100%; margin: 0; }
+  .vera-page .record { flex-wrap: wrap; }
+  .vera-page .vera-call .copy { flex: 1 0 100%; }
+}
+@container (max-width: 430px) {
+  .vera-page .vera-history .copy { flex: 1 1 65%; }
+  .vera-page .vera-history button { width: 100%; }
+  .vera-page .control-row { display: grid; grid-template-columns: 1fr auto; padding: 12px; }
+  .vera-page .control-row .copy { grid-column: 1 / -1; }
+  .vera-page .control-row .tag { justify-self: start; }
+  .vera-page .toolbar > button { flex: 1 1 auto; max-width: 100%; white-space: normal; }
+  .vera-page .vera-endpoint .copy { flex: 1 1 80%; }
+  .vera-page .vera-endpoint > .tag { margin-inline-start: 0; }
+}
+
+.guard-page { container-type: inline-size; overflow-wrap: anywhere; }
+.guard-page > section { background: var(--glass-card, var(--surface)); border-radius: var(--radius-card); padding: 12px 16px; }
+.guard-page .guard-row > div { min-width: 0; }
+.guard-page .guard-row select { max-width: 100%; }
+@container (max-width: 430px) {
+  .guard-page > section { padding: 12px; }
+  .guard-page .guard-row select { min-width: 0; }
+  .vera-page .toolbar select { width: 100%; }
+}

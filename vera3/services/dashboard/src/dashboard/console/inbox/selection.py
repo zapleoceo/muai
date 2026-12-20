@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_models
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import pm_access, pm_models
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pick.rank import limits_exhausted, price_class
+from vera_shared.office.registry import registry_repo
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
@@ -106,8 +111,87 @@ async def declared_models(db, now: datetime) -> dict[str, str]:
     return {s: options.pop() for s, options in by_session.items() if len(options) == 1}
 
 
+@dataclass(frozen=True)
+class _Route:
+    principal: str
+    model: str
+
+
+async def pm_routes(db, now, project, goal, models, *, access_required, skip_task=None, manual=None):
+    """Use live bindings only. Grant-backed routes can extend the fixed watcher directory."""
+    from dashboard.console.inbox.delivery import PRINCIPALS
+
+    room = office_room()
+    configured = access_required and await pm_access.configured(db, project)
+    specialists = [name for name, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
+    fixed = {*specialists, "DOT"}
+    if project in PROJECTS.values():
+        fixed.add("Acer_" + project)
+    profiles = await pm_models.profiles(db, now)
+    if not profiles:
+        return {}
+    declined = set()
+    if skip_task:
+        declined = set(await db.scalars(select(Offer.executor_id).where(
+            Offer.room == room, Offer.task_id == skip_task, Offer.state == "declined")))
+    seen = {(session, principal): at for session, principal, at in await db.execute(
+        select(Message.from_session, Message.from_agent, func.max(Message.created_at)).where(
+            Message.room == room, Message.created_at.between(now - timedelta(minutes=15), now),
+            Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    leases = await registry_repo.live_leases(db, list(profiles), now)
+    open_tasks = Counter()
+    for tid, assigned, holder, ident, until in await db.execute(select(
+            Task.task_id, Task.responsible, Task.holder_session, Task.holder_instance,
+            Task.lease_until).where(Task.room == room, (Task.status == "open") | (Task.lease_until > now))):
+        if tid != skip_task:
+            if until and until > now:
+                if not ident and holder:
+                    open_tasks[holder.casefold()] += 1
+            elif assigned:
+                open_tasks[assigned.casefold()] += 1
+    duplicates = Counter(label.casefold() for _, label, _ in profiles.values())
+    ranked = []
+    for ident, (principal, label, model) in profiles.items():
+        family = pm_models.family(model)
+        at = seen.get((label, principal))
+        if (not at or ident in declined or duplicates[label.casefold()] != 1
+                or not re.fullmatch(r"[\w.-]{1,128}", label)
+                or label in {PM, "PM_Astra_Cloud"} or label in PRINCIPALS and PRINCIPALS[label] != principal
+                or (label != manual if manual else family not in models)):
+            continue
+        if label not in fixed and not manual:
+            if not configured or label in PRINCIPALS:
+                continue
+            inst = await db.get(Instance, ident)
+            if not inst or inst.client_info.get("session") != label:
+                continue
+        reg = registrations.get(ident)
+        if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
+                    or reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+                    or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
+            continue
+        load = leases.get(ident, 0) + open_tasks[label.casefold()]
+        slots = reg.max_parallel if reg else 1
+        if load >= slots or not await pm_access.can_execute(
+                db, project, ident, now, trusted=access_required):
+            continue
+        quality = (label not in specialists, 0 if manual else models.index(family))
+        price = price_class(reg.runtime) if reg else 0
+        ranked.append((quality, price, load / slots, now - at, label, _Route(principal, model)))
+    return {label: route for *_, label, route in sorted(ranked)}
+
+
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
-                          models=None, exclude=(), skip_task=None) -> tuple[str, str | None, str]:
+                          models=None, exclude=(), skip_task=None, access_required=None) -> tuple[str, str | None, str]:
+    if models and access_required is not None:
+        async with get_session() as db:
+            routes = await pm_routes(db, utc_naive_now(), project, goal, models,
+                                     access_required=access_required, skip_task=skip_task)
+        for name, route in routes.items():
+            if name not in exclude:
+                return name, route.principal, "Подходит по профилю, доступу и загрузке"
+        return PM, None, "Нет свободной сессии с нужной моделью и доступом"
     active, load = await presence(utc_naive_now(), skip_task=skip_task)
     candidates = [s for s, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
     if role in ("reply", "finance", "personal"):

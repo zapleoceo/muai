@@ -29,6 +29,7 @@ class Executor(BaseModel):
     session: str | None = None
     name: str | None = None
     online: bool
+    confirmed: bool = False
     assigned: list[ActiveTask]
     state: str
     last_seen_at: datetime | None
@@ -64,9 +65,20 @@ class PassportView(BaseModel):
     limits_measured_at: datetime | None = None
 
 
+class TimelinePoint(BaseModel):
+    at: datetime
+    kind: str
+    label: str
+    room: str | None
+    task_id: str | None
+    title: str
+
+
 class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
+    alive: bool = False
+    activity: list[TimelinePoint] = []
     configured_model: str | None = None
     label: str
     principal: str
@@ -90,7 +102,14 @@ class SlaDay(BaseModel):
     within: int
 
 
+class RoleActivity(BaseModel):
+    role: str
+    label: str
+    activity: list[TimelinePoint] = []
+
+
 class Overview(BaseModel):
+    role_activity: list[RoleActivity] = []
     generated_at: datetime
     flow: list[HourFlow]
     executors: list[Executor]

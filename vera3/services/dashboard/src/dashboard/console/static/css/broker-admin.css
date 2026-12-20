@@ -12,7 +12,7 @@
   gap: 10px;
   padding: 9px 15px;
   border-bottom: 1px solid var(--separator);
-  background: var(--bg);
+  background: transparent;
 }
 .ba-bar > svg { flex: none; color: var(--accent); }
 .ba-bar h2 { margin: 0; font-size: 16px; line-height: 1.5; }
@@ -49,8 +49,8 @@
 .bp-details-body { display:grid; gap:10px; min-width:0; padding:10px; }
 .bp-actions { display:grid; gap:8px; padding:8px 4px; }
 .bp-actions code { overflow-wrap:anywhere; max-width:100%; }
-.bl-sheet { display:grid; gap:12px; padding:12px;
-  background:var(--pane); border:1px solid var(--line); border-radius:var(--radius-card); }
+.bl-sheet { display:grid; gap:12px; padding:12px 0;
+  background:transparent; border-top:1px solid var(--line); }
 .bl-content h3 { font-size:14px; margin:0; }
 .bl-sheet label { display:grid; gap:6px; min-width:0; font-size:13px; color:var(--muted); font-weight:550; }
 .bl-sheet input, .bl-sheet select { width:100%; min-width:0; border-radius:var(--radius-control); padding:8px 10px;

@@ -1,4 +1,5 @@
 import { api, box, button, h, select, sub, toast } from "../kit.js";
+import { plural } from "../ui.js";
 import { drawGraph } from "./vera-graph.js";
 import { showPerson } from "./vera-person.js";
 
@@ -62,7 +63,12 @@ export function peopleView(root) {
         return;
       }
       const topics = new Set(data.nodes.flatMap(node => node.cluster == null ? [] : [node.cluster]));
-      status.textContent = `${data.nodes.length} узлов · ${data.edges.length} связей${topics.size ? " · " + topics.size + " тем" : ""}`;
+      const nodes = data.nodes.length, edges = data.edges.length;
+      status.textContent = [
+        nodes + " " + plural(nodes, "узел", "узла", "узлов"),
+        edges + " " + plural(edges, "связь", "связи", "связей"),
+        topics.size && topics.size + " " + plural(topics.size, "тема", "темы", "тем"),
+      ].filter(Boolean).join(" · ");
       graph = drawGraph(data, id => pick(id), selected, camera);
       drawing.replaceChildren(graph.element);
     } catch (error) {
@@ -158,7 +164,7 @@ export function peopleView(root) {
     h("span", {}, h("i", {}), "Пунктир — участие в группе"));
   root.replaceChildren(h("div", { class: "page vera-net-page" },
     box("vera-net-header", box("vera-net-title", h("h1", {}, "Люди"), status), recluster),
-    box("vera-net-filters", search, degree, predicate, limit, scope),
+    box("vera-net-filters", search, degree, limit, predicate, scope),
     box("vera-net-deck", box("vera-net-map", drawing, legend), panel)));
   load();
   return {

@@ -34,6 +34,25 @@ async def test_catalog_and_compare_and_swap(sqlite_db):
             await ar.save_prompt("triage-batch", invalid, 0)
 
 
+async def test_russian_instructions_preserve_system_markers_and_user_edits(sqlite_db):
+    import re
+
+    roles = await ar.list_roles()
+    tools = {tool["id"]: tool for role in roles for tool in role["tools"]}
+    assert set(tools) == set(ar.CATALOG)
+    for row in [*roles, *tools.values()]:
+        assert re.search("[А-Яа-яЁё]{3,}", row["prompt"]), row["id"]
+        # Source quotes, API keys and short delimiters can remain in English.
+        assert not re.search(r"\b(?:[A-Za-z]+[ .\n]+){6}[A-Za-z]+\b", row["prompt"]), row["id"]
+    assert tools["pair-roles"]["fields"] == ["pack", "predicates"]
+    assert tools["pair-roles"]["prompt"].endswith("Evidence pack (JSON):\n{pack}")
+    assert tools["rel-extract"]["fields"] == ["body", "preds"]
+    assert tools["rel-verify"]["fields"] == ["claim", "text"]
+    custom = tools["search"]["prompt"] + "\nKeep this custom note verbatim."
+    await ar.save_prompt("search", custom, 0)
+    assert (await ar.get_agent("search"))["prompt"] == custom
+
+
 async def test_registry_renders_dynamic_data_once(sqlite_db):
     for agent in ar.DYNAMIC:
         info = await ar.get_agent(agent)

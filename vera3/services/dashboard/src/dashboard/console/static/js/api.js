@@ -53,6 +53,9 @@ async function queueRequest(path) {
 
 export const api = {
   officeProjects: () => request("api/office-projects"),
+  createOfficeProject: data => post("api/office-projects/create", data),
+  previewOfficeTransfer: data => post("api/office-projects/preview", data),
+  transferOfficeProject: data => post("api/office-projects/transfer", data),
   saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data),
   connectors: () => request("api/connectors"),
   telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),

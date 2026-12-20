@@ -13,6 +13,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Even
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
@@ -91,6 +92,9 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
+            pulse = max(seen, reg.last_seen_at) if current else seen
+            if status != "disabled" and pm_presence.detached(info or {}, epoch, pulse):
+                status, source = "offline", "registry"
             checked = (current and (hello or {}).get("account_checked") is True
                        and hello.get("epoch") == epoch and reg.account == principal)
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
@@ -105,7 +109,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 runtime=display_text(reg.runtime) if current else None,
                 machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
-                last_seen_at=max(seen, reg.last_seen_at) if current else seen,
+                last_seen_at=pulse, alive=pm_presence.connected(status, pulse, now),
                 ready_until=reg.ready_until if status == "ready" else None,
                 claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,

@@ -117,5 +117,5 @@ def test_the_explain_payload_is_json_ready_and_shows_the_model_output():
 
 
 def test_the_prompt_asks_for_a_quote_from_the_other_party_for_hierarchy_roles():
-    assert "MUST include at least one line written by the OTHER person" in PROMPT
-    assert "below 0.6" in PROMPT
+    assert "Нужна хотя бы одна цитата второго участника" in PROMPT
+    assert "укажи confidence ниже 0.6" in PROMPT

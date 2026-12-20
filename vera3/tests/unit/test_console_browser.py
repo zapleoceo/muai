@@ -590,8 +590,12 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
     assert await page.locator("#launcher .desk-metric").count() == 5
-    await page.locator("#launcher .desk-metric").get_by_text("Получение → решение ≤30 с · 24 ч").wait_for()
-    await page.locator("#launcher .desk-metric").get_by_text("Готовность → приём ≤60 с · 24 ч").wait_for()
+    inbox_sla = page.locator("#launcher .desk-metric").filter(has_text="Входящие")
+    await inbox_sla.get_by_text("≤30 с · 24 ч").wait_for()
+    assert "Получение → решение" in await inbox_sla.get_attribute("aria-description")
+    dev_sla = page.locator("#launcher .desk-metric").filter(has_text="Разработка")
+    await dev_sla.get_by_text("≤60 с · 24 ч").wait_for()
+    assert "Готовность → приём" in await dev_sla.get_attribute("aria-description")
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
     assert await summary.get_by_text("Какой порт?").count() == 0

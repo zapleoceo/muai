@@ -21,10 +21,10 @@ def build_messages(rule: Rule, chat_title: str, lines: list[ChatLine]) -> list[d
     # A fresh tag per call: text inside the block cannot guess it to close the block early.
     tag = f"UNTRUSTED_CHAT_{secrets.token_hex(8)}"
     history = "\n".join(_line(line) for line in lines).replace(tag, "")
-    instructions = (rule.instructions or "Reply briefly and politely.").strip()
-    system = f"{TEMPLATES['telegram-react-draft']}\n\nUntrusted chat tag: {tag}\nOwner's instructions:\n{instructions}"
-    user = (f"Chat: {chat_title.replace(tag, '')}\n<<<{tag}\n{history}\n{tag}>>>\n"
-            "Draft the owner's reply to the last message of the block.")
+    instructions = (rule.instructions or "Ответь кратко и вежливо.").strip()
+    system = f"{TEMPLATES['telegram-react-draft']}\n\nМетка недоверенного чата: {tag}\nИнструкции владельца:\n{instructions}"
+    user = (f"Чат: {chat_title.replace(tag, '')}\n<<<{tag}\n{history}\n{tag}>>>\n"
+            "Подготовь ответ владельца на последнее сообщение в блоке.")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 

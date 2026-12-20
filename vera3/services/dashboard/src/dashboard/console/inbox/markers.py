@@ -97,7 +97,12 @@ def sender_note(row: Row) -> str | None:
 _TASK_LINK = r"https://my\.zapleo\.com/#task:main:[\w.%~-]+"
 
 
+_NUMBERED = rf"№[1-9]\d{{0,18}}(?: · Исходное сообщение| {_TASK_LINK}(?:\nИсходное сообщение https://\S+)?)?"
+
+
 def _closure(body: str) -> bool:
+    if re.fullmatch(rf"✅ [^\n]{{1,500}}\n\n{_NUMBERED}", body):
+        return True
     if re.fullmatch(
         rf"✅ [^\n]{{1,500}}\n\nКарточка задачи(?: · Исходное сообщение| {_TASK_LINK}"
         r"(?:\nИсходное сообщение https://(?:mail\.google\.com/mail/\?authuser=|t\.me/c/)\S+)?)?", body
@@ -126,6 +131,7 @@ def _office_question(body: str) -> bool:
     header, _, rest = body.partition("\n")
     if re.fullmatch(r"Вопрос Офиса №[1-9]\d* · .+", header):
         return (rest.endswith("\n\nОтветьте на это сообщение, чтобы передать ответ исполнителю.")
+                or bool(re.search(rf"\n\n{_NUMBERED}\Z", rest))
                 or bool(re.search(rf"\n\n{_TASK_LINK}(?:\nИсходное сообщение https://\S+)?\Z", rest)))
     prior = re.fullmatch(r"Уточнение по входящему №([1-9]\d*) · .+", header)
     if prior and rest.endswith("\n\nОтветьте текстом на это сообщение. Я продолжу разбор исходного обращения."):

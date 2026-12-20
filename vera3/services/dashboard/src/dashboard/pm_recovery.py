@@ -33,7 +33,8 @@ async def _dependency_block(db: AsyncSession, row: Task) -> bool:
     return any(reason == f"depends_on={key}" for key in row.depends_on)
 
 
-async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime) -> str | None:
+async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
+                  disconnected: bool = False) -> str | None:
     """Only resolve a proven blocker. Never assign a lease or enable auto-pickup."""
     if (label.owner_paused or label.state not in {"lease_expired", "blocked", "unassigned"}
             or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
@@ -49,6 +50,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime) 
         reason = "Все указанные зависимости выполнены"
     elif row.pending_handoff_to and row.lease_holder:
         reason = "Срок аренды отправителя истёк до подтверждения передачи"
+    elif disconnected and label.state == "lease_expired":
+        reason = "Исполнитель не на связи, срок аренды истёк. Повторный подбор PM"
     elif expired:
         reason = "Истёк срок ожидания исполнителя"
     else:

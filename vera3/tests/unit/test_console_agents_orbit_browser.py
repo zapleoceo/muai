@@ -21,7 +21,7 @@ async def test_agent_orbit_live_events(served, chromium, width):
           host.style.cssText = 'position:fixed;inset:0;overflow:auto;z-index:99999;container-type:inline-size;background:var(--bg)';
           document.body.append(host);
           const people = Array.from({length:14}, (_,i)=>({actor:{agent:'codex',session:'Unit'+i},
-            label:'Агент '+i,alive:true}));
+            label:'Агент '+i,registration:'fixture'+i,alive:true}));
           const event = {source:{agent:'dispatcher'},target:people[0].actor,
             at:new Date().toISOString(),label:'Назначение',title:'Проверка карты'};
           const items = [{...event,id:'event:1'}];
@@ -50,6 +50,15 @@ async def test_agent_orbit_live_events(served, chromium, width):
         }""")
         nodes = page.locator(".am-node")
         assert await nodes.count() == 16
+        assert await page.locator('.am-node[aria-label="Разработка"] .am-size').text_content() == "14"
+        vera = page.locator('.am-node[data-kind="coordinator"]')
+        assert await vera.locator(".am-node-icon").evaluate("""icon => {
+          const style = getComputedStyle(icon);
+          return style.borderRadius === "50%" && style.backgroundImage.includes("radial-gradient");
+        }""")
+        assert await page.locator(".am-node:not([data-kind=coordinator]) .am-node-icon").evaluate_all(
+            "icons => icons.every(icon => getComputedStyle(icon).borderRadius !== '50%')"
+        )
         assert await nodes.evaluate_all("""nodes => {
           const rects = nodes.map(n => n.getBoundingClientRect());
           const box = nodes[0].parentElement.getBoundingClientRect();
@@ -77,6 +86,13 @@ async def test_agent_orbit_live_events(served, chromium, width):
                    (r.top >= box.top && r.bottom <= box.bottom);
           });
         }""")
+        if width == 375:
+            assert await page.locator(".am-scroll").evaluate("""scroller => {
+              scroller.scrollTop = 0;
+              const box = scroller.getBoundingClientRect();
+              const vera = scroller.querySelector('[data-kind=coordinator]').getBoundingClientRect();
+              return vera.top >= box.top && vera.bottom <= box.bottom;
+            }""")
         await browser.shot(page, f"agents-orbit-{width}")
         assert await page.evaluate("updateMap()") == 0
         if width == 1280:
@@ -95,6 +111,10 @@ async def test_agent_orbit_live_events(served, chromium, width):
         assert await page.evaluate("updateMap('event:4',false)") == 0
         assert await page.locator(".am-lines > path").count() == 1
         assert await page.locator(".am-history li").count() == 4
+        await vera.click()
+        assert await page.locator(".am-panel[data-focus=coordinator] .am-selection[data-kind=coordinator]").is_visible()
+        assert await page.locator(".am-scroll").is_visible()
+        await vera.click()
         await page.locator('.am-node[aria-label="Разработка"]').click()
         assert await nodes.count() == 15
         assert await page.locator(".am-history li").count() == 3
@@ -103,8 +123,14 @@ async def test_agent_orbit_live_events(served, chromium, width):
         assert await page.locator(".am-lines > path").count() == 1
         await browser.shot(page, f"agents-orbit-group-{width}")
         await page.locator('.am-node[aria-label="Агент 0"]').click()
+        assert await page.locator('.am-panel[data-focus="actor"]').is_visible()
+        assert await page.locator(".am-scroll").is_visible()
+        assert await page.locator(".am-orbit").evaluate("""map => {
+          const a = map.querySelector(".am-graphic").getBoundingClientRect();
+          const b = map.querySelector(".am-panel").getBoundingClientRect();
+          return a.bottom <= b.top || a.right <= b.left;
+        }""")
         if width == 375:
-            assert not await page.locator(".am-scroll").is_visible()
             await page.locator(".am-return").click()
         await page.locator(".am-back").click()
         await page.locator('.am-node[aria-label="ОТК"]').click()

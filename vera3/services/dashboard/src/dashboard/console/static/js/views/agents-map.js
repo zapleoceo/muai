@@ -7,28 +7,8 @@ import { participants, orderedNodes, veraId } from "./agents-participants.js";
 function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
   const width = stage.clientWidth;
-  if (stage.dataset.staff === "true" && width > 0) {
-    const cols = width >= 475 ? 5 : 3;
-    const rows = Math.ceil(nodes.length / cols);
-    const gap = Math.max(width >= 475 ? 91 : 76,stage.parentElement.clientHeight / rows);
-    const height = rows * gap;
-    const center = Math.floor(nodes.length/2);
-    nodes.splice(center,0,nodes.shift());
-    stage.style.height = height+"px";
-    stage.style.setProperty("--am-ring", Math.min(width*.68, height*.75)+"px");
-    return new Map(nodes.map((node,i)=>{
-      const leading = Math.floor((rows*cols-nodes.length)/2);
-      const row = Math.floor((i+leading)/cols);
-      const start = Math.max(0,row*cols-leading);
-      const count = Math.min(nodes.length,(row+1)*cols-leading)-start;
-      const x = (i-start+.5)*width/count, y = (row+.5)*gap-8;
-      node.style.setProperty("--map-x",x+"px");
-      node.style.setProperty("--map-y",y+"px");
-      node.style.width = Math.min(138,width/cols-4)+"px";
-      return [node.dataset.node,{x,y,r:i===center ? 26 : 21}];
-    }));
-  }
   const n = nodes.length - 1;
+  const focusRadius = nodes[0].dataset.kind === "coordinator" ? 28 : 24;
   // Split overflow evenly above and below the central ring. Keep room for two-line captions.
   const extra = Math.max(0, n - 8);
   const pairs = Math.ceil(extra / (2 * Math.max(2, Math.floor(width / 100))));
@@ -39,10 +19,13 @@ function layout(stage) {
   const visible = Math.max(1, Math.floor((available - 116) / 172)) * 2;
   const step = visible < intervals ? available / (visible + 1) : (available - 116) / intervals;
   const gap = Math.max(86, Math.min(150, Math.floor(step)));
-  const height = intervals * gap + 116;
+  // In a short viewport open on the central ring, with all additional rows reachable below.
+  const stacked = visible < intervals && extra > 0;
+  const origin = stacked ? Math.max(gap + 32, gap * 1.5 - 10) : intervals * gap / 2 + 58;
+  const height = stacked ? origin + (intervals - 1) * gap + 60 : 2 * origin;
+  stage.style.setProperty("--am-origin", origin + "px");
   stage.style.setProperty("--am-ring", 2 * gap + "px");
   stage.style.height = height + "px";
-  const origin = height / 2;
   const points = new Map();
   const outer = Math.min(n, 8);
   nodes.forEach((node, index) => {
@@ -63,12 +46,12 @@ function layout(stage) {
       const band = Math.floor(slot / columns);
       const count = Math.min(columns, n - outer - band * columns);
       x = (slot % columns + .5) / count;
-      y = (band % 2 ? -1 : 1) * (2 + Math.floor(band / 2));
+      y = stacked ? band + 2 : (band % 2 ? -1 : 1) * (2 + Math.floor(band / 2));
     }
     node.style.setProperty("--map-x", 100 * x + "%");
     node.style.setProperty("--map-y", (100 * (origin + y * gap) / height) + "%");
     node.style.width = Math.min(128, width / (index > outer ? columns : 3.6) - 4) + "px";
-    points.set(node.dataset.node, { x:x * width, y:origin + y * gap, r:index ? 21 : 26 });
+    points.set(node.dataset.node, { x:x * width, y:origin + y * gap, r:index ? 20 : focusRadius });
   });
   return points;
 }
@@ -76,7 +59,8 @@ function layout(stage) {
 function curve(a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const length = Math.hypot(dx, dy);
-  const bend = Math.min(88, length * .23);
+  // A stronger bend keeps near-vertical handoffs clear of the sender's caption.
+  const bend = Math.abs(dx) < 48 ? Math.min(108, Math.max(64, length * .62)) : Math.min(88, length * .23);
   const cx = (a.x + b.x) / 2 - dy * bend / length;
   const cy = (a.y + b.y) / 2 + dx * bend / length;
   const end = p => {
@@ -124,7 +108,8 @@ class AgentOrbit extends HTMLElement {
     const points = layout(this);
     const target = points.get(this.focusId) || points.get(this.dataset.scope);
     if (this.scope !== this.dataset.scope || this.offset == null || this.width !== this.clientWidth ||
-        this.viewport !== scroller.clientHeight) {
+        this.viewport !== scroller.clientHeight || this.extent !== this.clientHeight) {
+      this.extent = this.clientHeight;
       this.scope = this.dataset.scope;
       this.width = this.clientWidth;
       this.viewport = scroller.clientHeight;
@@ -170,15 +155,17 @@ function connections(events, nodes, selected, group) {
 
 function nodeButton(actor, selected, choose, centerId) {
   const center = actor.id === centerId;
-  const size = actor.children?.length;
+  const team = actor.kind === "group" && (actor.label === "ОТК" || actor.label === "Разработка");
+  const size = team ? actor.children.filter(a => a.person?.alive === true).length : actor.children?.length;
   return h("button", { class:"am-node", type:"button", "data-key":actor.id, "data-node":actor.id,
     "data-live":String(actor.alive), "data-kind":actor.kind, "data-role":actor.role?.id, "data-center":String(center),
     "data-primary":(actor.pinned || center) ? "true" : null,
     "aria-label":actor.label, "aria-pressed":String(actor.id === selected),
-    title:[actor.title || actor.label, actor.detail, actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
+    title:[actor.title || actor.label, actor.detail, team && `На связи: ${size}`,
+      actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
       .filter(Boolean).join(" · "),
     onclick:() => choose(actor.id) },
-  h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 23 : 18),
+  h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 25 : 19),
     size != null && h("small", { class:"am-size" }, String(size))),
   h("span", { class:"am-node-label" }, actor.label));
 }
@@ -190,11 +177,11 @@ function journal(items, actors, selected, data, open) {
   }
   return h("ol", { class:"am-history bare", "aria-label":"События взаимодействия" },
     ...items.map(e => {
-      const source = actors.get(e.from);
-      const target = actors.get(e.to);
+      const source = actors.get(e.from)?.label || e.sourceLabel;
+      const target = actors.get(e.to)?.label || e.targetLabel;
       const content = [h("span", { class:"am-event-main" },
         h("strong", {}, e.label), h("time", { dateTime:e.at }, when(e.at))),
-      h("small", { class:"am-direction" }, source?.label, target && h("span", {class:"am-to"}, "→"), target?.label),
+      h("small", { class:"am-direction" }, source, target && h("span", {class:"am-to"}, "→"), target),
       e.title && h("small", { class:"am-event-task" }, e.title)];
       return h("li", { "data-key":e.id }, e.room && e.task_id
         ? h("button", { type:"button", class:"am-event", onclick:() => open("task", { room:e.room, taskId:e.task_id }) },
@@ -234,13 +221,15 @@ export function agentMap(data, people, selected, choose, open, passport, control
           "data-scope":center.id, "data-update":++update,
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
           connections(routes, nodes, selected, group), ...nodes.map(a => nodeButton(a, selected, choose, center.id)))),
-      h("div", { class:"am-legend" }, h("small", {}, "Стрелка — связь по событию"),
-        h("small", {}, group ? `${group.label} · ${ordered.length}` : `Узлов: ${nodes.length}`))),
-    h("div", { class:"am-panel" },
-      current && h("section", { class:"am-selection", "aria-label":"Выбранный участник", "data-key":current.id },
+      h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
+        h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
+    h("div", { class:"am-panel", "data-focus":current?.kind },
+      current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },
         current.kind !== "group" && h("button", { class:"am-return", type:"button", onclick:() => choose(current.parent || null) },
           "К карте"),
-        h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail), passport(current)),
+        ...(current.kind === "coordinator" || current.role ? [] : [
+          h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail)]),
+        passport(current, actors, items)),
       controls?.(current, actors),
       h("header", { class:"am-header" }, h("h2", {}, "Активность"),
         data.activity?.generated_at && h("small", {}, when(data.activity.generated_at))),

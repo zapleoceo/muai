@@ -98,7 +98,7 @@ async def test_legacy_panel_answer_rollback_and_no_blast(sqlite_db):
 async def test_recover_uncommitted_receipt_without_resending(sqlite_db, crash):
     ident = await _request()
     if crash:
-        _, _, original = await office._claim()
+        _, _, original, _ = await office._claim()
     else:
         sender = AsyncMock(side_effect=TimeoutError())
         assert await office.send_next(sender, 123, 456)
@@ -117,7 +117,7 @@ async def test_room_retry_and_work_words(sqlite_db):
     args = {"room": "main", "task_id": "itstep", "agent": "dot", "fencing_token": row["fencing_token"], "question": "Когда?"}
     first = await questions.ask(**args)
     assert (await questions.ask(**args))["qid"] == first["qid"]
-    _, _, original = await office._claim()
+    _, _, original, _ = await office._claim()
     assert await office.handle_reply(_reply(original, "IT STEP сегодня"), 123, 456)
     saved = await questions.questions_of("main", "itstep")
     assert len(saved) == 1 and saved[0]["answers"][0]["text"] == "IT STEP сегодня"

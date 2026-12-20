@@ -67,6 +67,14 @@ function handoff(card, reload) {
     h("p", {class: "muted"}, "Укажите, сколько времени потребуется выбранному агенту. Прогноз не меняет срок задачи. До приёма задача остаётся у PM."), form);
 }
 
+function workDuration(seconds) {
+  if (seconds < 60) return seconds + " с";
+  const minutes = Math.floor(seconds / 60) % 60;
+  const hours = Math.floor(seconds / 3600);
+  return [hours && hours + " ч", minutes && minutes + " мин", !hours && seconds % 60 && seconds % 60 + " с"]
+    .filter(Boolean).join(" ");
+}
+
 function facts(card) {
   const item = card.item;
   const pairs = [
@@ -74,7 +82,11 @@ function facts(card) {
     ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Причина ожидания", item.waiting_until && card.waiting_reason],
-    ["Отвечает", card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен"))],
+    ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
+    ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
+    ["Время работы", card.work_seconds != null && workDuration(card.work_seconds)],
+    ["Токены по квитанциям", card.tokens != null && card.tokens.toLocaleString("ru-RU")],
+    ["Отвечает", !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
     ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
     ["Оценка работы агента", effort(card.estimate_hours)],
   ];
@@ -166,13 +178,19 @@ export function taskView(root, { params }) {
   return liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
     const item = card.item.waiting_until === undefined && ["waiting", "stale_progress"].includes(card.item.state)
       ? {...card.item, waiting_until:card.waiting_until} : card.item;
+    const panel = root.closest("dialog");
+    const heading = panel?.querySelector(":scope > header > h2");
+    if (card.task_number && heading && panel.getAttribute("aria-label") !== "Задача №" + card.task_number) {
+      heading.textContent = "Задача №" + card.task_number;
+      panel.setAttribute("aria-label", heading.textContent);
+    }
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     // «никто не взял» уже сказано статусом
     const who = item.holder ? ` · Держит ${actorName(item.holder)}` : "";
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
-        h("p", { class: "meta" }, statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
+        h("p", { class: "meta" }, card.task_number && !heading ? "№" + card.task_number + " · " : "", statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
         item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       taskSource(card),

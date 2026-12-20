@@ -41,12 +41,12 @@ PRINCIPALS = {name: "dot" for name in selection.PROFILES | {selection.PM} | DISP
 PRINCIPALS.update({"DOT": "codex", "dot": "dot", "PM_Astra_Cloud": "pm_astra_cloud"})
 
 
-async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = False) -> None:
+async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = False, recipient: str | None = None) -> None:
     target = DISPATCHER if reserve else task.responsible
-    if not target or target not in PRINCIPALS:
+    if not target or not recipient and target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
     payload = selection.pickup_request(
-        task.room, task.task_id, target, PRINCIPALS[target], attempt=attempt, reserve=reserve
+        task.room, task.task_id, target, recipient or PRINCIPALS[target], attempt=attempt, reserve=reserve
     )
     await add_message(db, **payload)
 
@@ -110,7 +110,9 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
         return None
     target = task.responsible
     if target and (task.holder_session or task.lease_holder) == target:
-        principal = PRINCIPALS.get(target, target)
+        policy = await pm_models.policy_for(db, task)
+        principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
+                     and policy.get("responsible") == target else PRINCIPALS.get(target, target))
         if task.lease_holder == principal or (target == "DOT" and task.lease_holder == "dot"):
             return {"via": "lease"}
     return None
@@ -132,6 +134,56 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         delivery_ms=jobs.elapsed(datetime.fromisoformat(item.body["at"]), now),
         deadline=jobs.stamp(deadline),
     )
+
+
+async def _deliver_pm(db, item, task, now, policy):
+    """Recheck project access and presence under the task lock before every new delivery."""
+    details = item.body
+    routes = await selection.pm_routes(
+        db, now, task.project, policy["title"] + " " + policy["goal"], policy["models"],
+        access_required=policy["access_required"], skip_task=task.task_id, manual=policy.get("manual"))
+    target = task.responsible
+    deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
+    expired = set(details.get("unanswered", ()))
+    current = routes.get(target)
+    unchanged = (current and policy.get("responsible") == target
+                 and current.principal == policy.get("executor_principal")
+                 and current.model == policy.get("executor_model"))
+    if unchanged and deadline and now >= deadline and details["state"] != "waiting_model":
+        expired.add(target)
+    # A fresh arrival after a period offline can be tried again.
+    expired.intersection_update(routes)
+    if unchanged and target not in expired and details["state"] != "waiting_model":
+        if not deadline:
+            attempt = details.get("attempt", 0)
+            if attempt:
+                await issue(db, task, attempt, recipient=current.principal)
+            await _record_sent(db, item, task, now, attempt)
+        else:
+            jobs.finish(item, "sent", due=min(deadline, now + CHECK))
+        return False
+    replacement = next((label for label in routes if label not in expired), None)
+    if not replacement:
+        reason = (pm_models.waiting(policy["models"]) if not policy.get("manual")
+                  else "Назначенный владельцем исполнитель пока недоступен.")
+        if policy["access_required"]:
+            reason += " Нужен действующий доступ к проекту."
+        jobs.finish(item, "waiting_model", reason=reason, unanswered=sorted(expired),
+                    due=now + timedelta(seconds=15))
+        return task.auto_pickup and not policy.get("manual") and is_canary(task.project)
+    route = routes[replacement]
+    await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+    attempt = details.get("attempt", 0) + 3
+    task.responsible = replacement
+    task.updated_at = now
+    task.next_checkpoint_at = now + ACK
+    pm = await db.get(Item, ("office_pm", task.task_id))
+    pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
+               "executor_model": route.model}
+    await issue(db, task, attempt, recipient=route.principal)
+    item.body = {k: v for k, v in details.items() if k != "reason"} | {"unanswered": sorted(expired)}
+    await _record_sent(db, item, task, now, attempt)
+    return False
 
 
 async def _reroute(db, item, task, now, policy) -> bool | None:
@@ -184,6 +236,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
         jobs.finish(item, "protected")
         return False
     policy = await pm_models.policy_for(db, task)
+    if policy and "access_required" in policy:
+        return await _deliver_pm(db, item, task, now, policy)
     if policy and not policy.get("manual"):
         rerouted = await _reroute(db, item, task, now, policy)
         if rerouted is not None:

@@ -162,7 +162,7 @@ export function hubEditView(root) {
       if (request === latest) body.replaceChildren(h("p", { class: "error", role: "alert" }, error.message));
     }
   }
-  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Хаб MCP: настройка"), body));
+  root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Настройка хаба MCP"), body));
   load();
   return { refresh: ({ keepInput = true } = {}) => keepInput ? true : load() };
 }

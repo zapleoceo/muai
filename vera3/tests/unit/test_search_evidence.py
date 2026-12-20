@@ -68,7 +68,7 @@ def test_truncated_excerpts_do_not_license_absence_or_reversed_causality():
                                     history_block="", notes="")
     assert EVIDENCE_RULES in prompt
     assert EVIDENCE_RULES in SYSTEM_PROMPT
-    assert "account identifiers from payment" in EVIDENCE_RULES
+    assert "идентификаторы аккаунта, платежа и транзакции" in EVIDENCE_RULES
 
 
 def test_adjacent_login_alert_is_not_a_payment_cause_in_answer_prompts():
@@ -84,17 +84,17 @@ def test_adjacent_login_alert_is_not_a_payment_cause_in_answer_prompts():
         self_ctx="", context=context, history_block="", notes="",
     )
     assert context in prompt
-    assert "Do not present a login or security alert as the cause" in prompt
-    assert "without unsolicited speculative causes" in prompt
-    assert "If asked for hypotheses, separate them" in prompt
-    assert "label the time zone when dates differ" in prompt
+    assert "причиной ограничения платежей или рекламы только при прямом указании в источнике" in prompt
+    assert "без собственных догадок" in prompt
+    assert "Если попросили гипотезы, отдели их" in prompt
+    assert "При расхождении дат укажи часовые пояса" in prompt
     assert EVIDENCE_RULES in SYSTEM_PROMPT
 
     hypothesis_prompt = synthesis.build_prompt(
         question="What hypotheses could explain these two alerts?",
         self_ctx="", context=context, history_block="", notes="",
     )
-    assert "label them unverified, and name the missing evidence" in hypothesis_prompt
+    assert "отметь как непроверенные и назови недостающие доказательства" in hypothesis_prompt
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,5 @@
 /** Журнал правил Офиса: режимы, история с откатом и срабатывания. */
+import { style } from "../apps.js";
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -41,6 +42,7 @@ function guard(entry, reload) {
       const locked = m === "enforce" && !entry.enforceable;
       return h("option", { value: m, selected: m === entry.mode, disabled: locked }, locked ? `${text} — недоступно` : text);
     }));
+  select.setAttribute("title", entry.title);
   select.addEventListener("change", () => {
     if (select.value === entry.mode) return slot.replaceChildren();
     const form = reasonForm("Применить", "Почему меняем", async (reason) => {
@@ -57,7 +59,7 @@ function guard(entry, reload) {
     h("div", { class: "guard-row" },
       // режим виден в самом переключателе: повторять его текстом не нужно
       h("div", {}, h("p", {}, h("b", {}, entry.title)),
-        h("p", { class: "muted" }, `Ловит: ${entry.why}`), changed),
+        h("p", { class: "muted" }, entry.why), changed),
       select),
     slot);
 }
@@ -104,11 +106,14 @@ function waiting(data) {
 }
 
 export function guardLogView(root, { open }) {
-  return liveView(root, () => api.guards(), (data, reload) => {
+  return liveView(root, async () => {
+    const [guards] = await Promise.all([api.guards(), style("vera")]);
+    return guards;
+  }, (data, reload) => {
     if (!data.available) return waiting(data);
     const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
     const locked = data.items.some((g) => !g.enforceable);
-    return [h("div", { class: "page" },
+    return [h("div", { class: "page guard-page" },
       lead(data.items),
       h("section", {}, h("h2", {}, "Правила"),
         h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),

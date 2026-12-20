@@ -85,18 +85,26 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                                   {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "backup-fixture", "cards_in_work": 0,
-                                                   "stale": True, "reported_at": "2026-12-20T02:35:00"}],
+                                                   "stale": True, "reported_at": "2026-12-20T02:35:00"},
+                                                  {"reference": "old", "label": "Архивная регистрация",
+                                                   "status": "busy", "alive": False, "cards_in_work": 1}],
                                  }]})
 
     async def overview(route):
-        shared = {"online": True, "state": "busy", "last_seen_at": "2026-12-20T03:19:55",
+        shared = {"online": True, "confirmed": True, "state": "busy", "last_seen_at": "2026-12-20T03:19:55",
                    "assigned": [], "tasks": [], "done_7d": 0, "agent": "dot"}
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "flow": [], "registrations": [],
                                   "sla_days": [], "executors": [
             {**shared, "session": "Acer_Office", "registration_reference": "acer",
              "tasks": [{"room": "main", "task_id": "synthetic", "title": "Синтетическая проверка"}]},
             {**shared, "session": "Acer_Backup", "registration_reference": "acer_alt", "state": "online"},
-            {**shared, "session": "Separate_Cloud", "state": "online"},
+            {**shared, "session": "Separate_Cloud", "state": "online", "registration_reference": "cloud"},
+            {**shared, "session": "Old_binding", "state": "online", "registration_reference": "old"},
+            {**shared, "session": "No_instance", "state": "online", "confirmed": False, "registration_reference": "former"},
+            {**shared, "session": "Ambiguous", "state": "online", "registration_reference": "duplicate"},
+            {**shared, "session": "Ambiguous_2", "state": "online", "registration_reference": "duplicate"},
+            *[{**shared, "session": f"Former_{i}", "online": False, "state": "busy",
+               "tasks": [{"room": "main", "task_id": "stale", "title": "Старая задача"}]} for i in range(180)],
         ]})
 
     async def queue(route):
@@ -188,11 +196,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         graph = view.get_by_role("region", name="Карта связей")
         await expect(graph.locator(".am-lines > path").first).to_be_attached()
         await expect(graph.locator(".am-history li")).to_have_count(len(items))
-        center = graph.locator('[data-kind="coordinator"]')
+        center = graph.locator('.am-node[data-kind="coordinator"]')
         await expect(center).to_have_attribute("aria-label", "Вера")
         await expect(center).to_have_css("--map-x", "50%")
         assert await center.evaluate("(node) => node.style.getPropertyValue('--map-y')") == "50%"
-        dispatcher_node = graph.locator('[data-kind="dispatcher"]')
+        dispatcher_node = graph.locator('.am-node[data-kind="dispatcher"]')
         assert await dispatcher_node.evaluate("(node) => node.style.getPropertyValue('--map-y')") != "50%"
         await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
         for group_name in ("Разработка", "ОТК"):
@@ -242,6 +250,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
         await expect(selected.get_by_role("list", name="Профили группы")).to_contain_text("Инженер Веры")
         team = selected.get_by_role("list", name="Исполнители на связи")
+        await expect(team.locator(":scope > li")).to_have_count(3)
+        await expect(graph.locator(".am-node[data-kind=actor]")).to_have_count(3)
+        for obsolete in ("Former_", "Архивная регистрация", "Старая задача", "No_instance", "Old_binding", "Ambiguous"):
+            await expect(graph).not_to_contain_text(obsolete)
         await expect(team).to_contain_text("codex-fixture")
         await expect(team).to_contain_text("Windows · Acer")
         await expect(team).to_contain_text("Синтетическая проверка")
@@ -304,12 +316,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
             assert await graph.evaluate("el => el.scrollWidth <= el.clientWidth")
             await page.set_viewport_size({"width": 1280, "height": 830})
-        await graph.get_by_label("Участник карты").select_option(value='["outside","External_Cloud"]')
-        await expect(graph.locator(".am-history li")).to_have_count(1)
-        await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("Паспорт не подтверждён")
-        await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(0)
-        await graph.get_by_label("Участник карты").select_option(value='["other","Rare_Cloud"]')
-        await expect(graph.locator(".am-history li")).to_have_count(1)
+        await graph.get_by_label("Участник карты").select_option(value="")
+        for historical in ("External_Cloud", "Rare_Cloud", "Rare_Partner", "Seen_"):
+            await expect(graph.locator("option").filter(has_text=historical)).to_have_count(0)
+        await expect(graph.locator(".am-history")).to_contain_text("External_Cloud")
         await expect(graph.locator(".am-history")).to_contain_text("Rare_Partner")
         await graph.get_by_label("Участник карты").select_option(value='["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(1)
@@ -405,7 +415,8 @@ async def test_same_display_name_and_ambiguous_actor_do_not_collapse_edges(serve
             JSON.stringify(["group","Разработка"]), () => {}, () => {}, () => {});
         return [...map.querySelectorAll('.am-lines > path')].map(path => JSON.parse(path.dataset.key).map(key => JSON.parse(key)));
     }""")
-    assert edges == [[["codex", "Shared"], ["registration", "r2", None]]]
+    # A non-unique old address must neither create a third member nor map to one of the two.
+    assert edges == []
 
 
 @pytest.mark.asyncio

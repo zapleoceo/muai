@@ -59,3 +59,23 @@
   .ft-profile { max-height: none; overflow: visible; }
   .ft-search { order: 1; flex-basis: 100%; min-width: 0; }
 }
+
+.ft-page :is(.ft-profile, .ft-graph, .ft-empty) {
+  background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine);
+}
+.ft-page .ft-results { background: var(--glass, var(--surface)); backdrop-filter: var(--glass-blur); }
+.ft-page .ft-graph-viewport { background-color: var(--glass-rail, var(--pane)); }
+.ft-page .ft-notice:empty { display: none; }
+@container (max-width: 520px) {
+  .ft-page .ft-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .ft-page .ft-heading { grid-row: 1; grid-column: 1 / -1; padding-right: 44px; }
+  .ft-page .ft-toolbar > .tool { grid-row: 1; grid-column: 2; justify-self: end; }
+  .ft-page .ft-search { grid-column: 1 / -1; }
+  .ft-page .ft-toolbar > button:not(.tool) { padding-inline: 8px; white-space: normal; }
+  .ft-page .ft-graph-bar { gap: 4px; }
+  .ft-page .ft-split { margin-top: 0; }
+  .ft-page .ft-graph-tools { margin-inline: auto; }
+  .ft-page .ft-graph-viewport { block-size: clamp(248px, 44dvh, 380px); }
+  .ft-page .ft-graph-tools .tool { width: 40px; height: 40px; }
+  .ft-page .ft-graph-legend { justify-content: center; flex: 1 0 100%; }
+}

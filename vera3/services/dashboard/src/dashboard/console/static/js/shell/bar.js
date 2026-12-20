@@ -85,7 +85,7 @@ export function topBar(ctx) {
   function paintTheme(dark) {
     document.body.classList.toggle("dark", dark);
     theme.setAttribute("aria-pressed", String(dark));
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#111318" : "#edf0f4");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#08090c" : "#e4e8f0");
   }
 
   function toggleTheme() {
@@ -132,7 +132,7 @@ export function topBar(ctx) {
   paintStatus(bar);
   tick();
   setInterval(tick, CLOCK_MS);
-  paintTheme(getStored("dark", true));
+  paintTheme(getStored("dark", true) !== false);
   document.addEventListener("pointerdown", (e) => {
     if (!pop.contains(e.target) && !popupAnchor?.contains(e.target)) dismissPopup();
   });

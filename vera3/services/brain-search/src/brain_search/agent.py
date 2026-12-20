@@ -122,7 +122,7 @@ async def run_agent(
 
     base_prompt = (
         f"{SYSTEM_PROMPT}\n\n"
-        f"Reference time: {utc_naive_now().isoformat()}Z; configured local offset UTC{TZ_OFFSET_H:+d}.\n"
+        f"Текущее время: {utc_naive_now().isoformat()}Z, местный часовой пояс UTC{TZ_OFFSET_H:+d}.\n"
         f"### Твоя конфигурация:\n{self_context}\n\n"
         f"{history_block}"
         f"### Доступные инструменты:\n{tools_block}\n\n"
