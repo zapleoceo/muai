@@ -114,8 +114,10 @@ async def test_total_wait_is_bounded(sqlite_db, monkeypatch, broker):
     await passes.daily_pass(CTX, _ask())
     monkeypatch.setattr(resume, "utc_naive_now", lambda: NOW + timedelta(hours=1))
     assert (await passes.daily_pass(CTX, _ask()))["failed"] == 1
-    assert not await _state(sqlite_db)
+    assert (await _state(sqlite_db))["expired"]
+    assert not await resume.pending_transactions()
     assert (await suggestions.seen("tx:1"))["attempts"] == 1
+    assert (await passes.daily_pass(CTX, _ask()))["failed"] == 1
     submit.assert_awaited_once()
 
 
@@ -145,4 +147,22 @@ async def test_pending_outside_fresh_window_without_inbox_entry(sqlite_db, monke
     monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW + timedelta(days=3))
     result = await passes.daily_pass(CTX, _ask())
     assert result["pending"] == 0 and result["reviewed"] == 1
+    submit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("late", [DONE, BrokerJobGone(51)])
+async def test_final_poll_accepts_ready_job_without_resubmitting(sqlite_db, monkeypatch, broker, late):
+    await _ledger(sqlite_db, monkeypatch)
+    submit, poll = broker
+    poll.side_effect = [BrokerJobPending(51, 1), late]
+    monkeypatch.setattr(resume, "utc_naive_now", lambda: NOW)
+    assert (await passes.daily_pass(CTX, _ask()))["pending"] == 1
+    monkeypatch.setattr(resume, "utc_naive_now", lambda: NOW + timedelta(minutes=35))
+    summary = await passes.daily_pass(CTX, _ask())
+    assert summary["pending"] == 0
+    assert summary["failed"] == int(isinstance(late, BrokerJobGone))
+    assert summary["inbox"] == int(late == DONE)
+    assert not await _state(sqlite_db)
+    assert poll.await_args.kwargs["ceiling"] == 1
+    assert [c.args[1] for c in poll.await_args_list] == [51, 51]
     submit.assert_awaited_once()

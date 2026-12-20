@@ -1,6 +1,7 @@
 """Checkpoints for the single F8 worker. Never persist messages, answers or tool arguments."""
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -24,6 +25,10 @@ POLL_SECONDS = 15
 _CLOCK = re.compile(r"^Сейчас \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\.\n(?=Событие \()")
 
 
+class _PollExpired(TimeoutError):
+    """Record a failed attempt but retain the job ID to prevent duplicate charges."""
+
+
 class Deferred(Exception):
     """No terminal result. Do not consume a failure attempt."""
 
@@ -35,8 +40,8 @@ async def _forget(subject: str) -> None:
 
 async def pending_transactions() -> list[int]:
     async with get_session() as db:
-        ids = await db.scalars(select(Doc.id).where(Doc.kind == KIND, Doc.id.like("tx:%")))
-        return [int(key[3:]) for key in ids if key[3:].isdecimal()]
+        rows = await db.execute(select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.like("tx:%")))
+        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")]
 
 
 def _stable(messages: list[dict]) -> list[dict]:
@@ -55,9 +60,9 @@ class Broker:
     steps: list[dict[str, Any]] = field(default_factory=list)
     index: int = 0
 
-    async def _save(self) -> None:
+    async def _save(self, *, expired: bool = False) -> None:
         async with get_session() as db:
-            await repo.upsert(db, KIND, self.subject, {"steps": self.steps, "workflow": self.workflow,
+            await repo.upsert(db, KIND, self.subject, {"steps": self.steps, "workflow": self.workflow, "expired": expired,
                                                        "capability": self.capability})
 
     async def __call__(self, messages: list[dict]) -> tuple[str, dict]:
@@ -77,8 +82,7 @@ class Broker:
         old = self.steps[i] if i < len(self.steps) else {}
         now = utc_naive_now()
         started = datetime.fromisoformat(old["started"]) if old else now
-        if i + 1 == len(self.steps) and now - started >= TIMEOUT:
-            raise TimeoutError("finance broker step expired")
+        final_poll = i + 1 == len(self.steps) and now - started >= TIMEOUT
 
         async def submitted(job_id: int | str, prompt_version: str) -> None:
             if str(version) != prompt_version:
@@ -89,8 +93,18 @@ class Broker:
             await self._save()
 
         try:
-            response = await self.send(**options, poll_deadline_s=POLL_SECONDS,
-                                       resume_job_id=old.get("id"), on_submitted=submitted)
+            if final_poll:
+                # A slow job may have completed while the worker was stopped. Never POST on this path.
+                try:
+                    async with asyncio.timeout(8):
+                        response = await self.send(**options, poll_deadline_s=1,
+                                                   resume_job_id=old["id"], resume_only=True)
+                except (BrokerJobPending, TimeoutError):
+                    await self._save(expired=True)
+                    raise _PollExpired from None
+            else:
+                response = await self.send(**options, poll_deadline_s=POLL_SECONDS,
+                                           resume_job_id=old.get("id"), on_submitted=submitted)
         except BrokerJobPending as pending:
             if i >= len(self.steps) or self.steps[i]["id"] != pending.job_id:
                 await submitted(pending.job_id, str(version))
@@ -128,7 +142,7 @@ async def checkpoint(ask: Any, subject: str, context: str):
                    subject, context, saved.get("steps", []))
     try:
         yield bound
-    except Deferred:
+    except (Deferred, _PollExpired):
         raise
     except Exception:
         if saved or bound.steps:
