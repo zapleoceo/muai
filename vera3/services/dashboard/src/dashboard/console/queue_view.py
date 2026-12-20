@@ -12,7 +12,7 @@ from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import live_repo, pm_handoff
+from dashboard.console import live_repo, pm_handoff, protected
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -144,6 +144,8 @@ def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
     или «ждёт ответа» её заслоняет."""
     if item.row.status in (DONE, CANCELLED):
         return []  # по статусу, а не по этапу: у done с отправкой результата этап «ждёт»
+    if protected.is_protected_task(item.row.project, item.row.task_id):
+        return ["cancel"]
     pause = "resume" if owner_paused else "pause"
     wait = ["wait_resolve"] if item.row.waiting_until is not None else []
     return ["continue", "snooze", pause, *wait, "cancel"]

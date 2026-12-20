@@ -37,7 +37,7 @@ def require_same_origin(request: Request) -> None:
 
 
 async def writable_task(room: str, task_id: str) -> TaskCard:
-    """Every owner write to a task, classic console and Studio alike, passes here first."""
+    """Check project access for operations other than cancelling the Office card."""
     task = await task_card(room, task_id)
     if task is None:
         raise HTTPException(404, "задача не найдена")
@@ -123,8 +123,12 @@ async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> di
         room, task_id, body.qid, body.reason, body.expected_fencing_token))
 
 
-@router.post("/tasks/{room}/{task_id}/actions/{action}", dependencies=TASK_WRITE)
+@router.post("/tasks/{room}/{task_id}/actions/{action}")
 async def task_action(room: str, task_id: str, action: str, body: ReasonBody) -> dict[str, bool]:
+    # Cancellation only retires the Room card. The owner service locks it,
+    # checks final/attested state and records the reason in the same transaction.
+    if action != "cancel":
+        await writable_task(room, task_id)
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "pause": lambda: owner_pause(room, task_id, body.reason, paused=True),
         "resume": lambda: owner_pause(room, task_id, body.reason, paused=False),
