@@ -71,7 +71,6 @@ const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "v
 const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera");
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
-const journalView = lazy(() => import("./views/vera-journal.js"), "journalView", "vera");
 const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
 const hubEditView = lazy(() => import("./views/vera-hub-edit.js"), "hubEditView", "vera");
 const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
@@ -130,7 +129,6 @@ export const APPS = {
       ["vera-progress", "Ход разбора", "gauge", progressView], ["vera-connect", "Подключить источник", "plus", connectView],
       ["vera-search", "Поиск", "search", searchView], ["vera-events", "События", "jobs", eventsView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
-      ["vera-journal", "Журнал правок", "clock", journalView],
       ["vera-approvals", "Согласования", "check", approvalsView],
       ["hub", "Хаб MCP", "zones"], ["hublog", "Вызовы хаба", "clock"], ["connected", "Подключения", "lock"],
       ["vera-hub-edit", "Настройка хаба", "edit", hubEditView], ["sniffer", "SnifferBot", "search", snifferView],
@@ -172,10 +170,6 @@ export function parseRoute(key) {
   if (key === "cloudflare") key = "sites";
   if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
-  const edit = /^vera-journal:([1-9][0-9]{0,18})$/.exec(key);
-  if (edit && BigInt(edit[1]) <= 9223372036854775807n) {
-    return { app: "vera", section: "vera-journal", params: { key: edit[1], routeKey: key } };
-  }
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };
   const sniffer = snifferRoute(key);
