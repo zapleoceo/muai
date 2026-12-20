@@ -8,9 +8,12 @@
 .desktop { padding-block:clamp(8px,1.7vh,20px); }
 .desk-grid { gap:11px; grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr); }
 .desktop .desk-side,.desktop .desk-side>.ov,.desktop .desk-side .home { display:contents; }
-.desktop .desk-metrics { border:0; grid-row:1; gap:var(--space-2); padding:0; background:transparent; box-shadow:none; overflow:visible; }
+.desktop .desk-metrics { grid-row:1; gap:0; padding:5px; }
 .desktop .desk-metric { position:relative; min-width:0; padding:var(--space-3) var(--space-4);
-  background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-widget); }
+  background:transparent; border:0; border-radius:0; }
+@media(min-width:851px) {
+  .desktop .desk-metric+.desk-metric { box-shadow:inset 1px 0 var(--line); }
+}
 .desktop .desk-metric strong { max-width:100%; overflow-wrap:anywhere; }
 .desktop button.desk-metric:hover { background:var(--hover); border-color:var(--line-strong); }
 .desk-metric.has-share:after { content:""; position:absolute; right:14px; top:14px; width:20px;
@@ -48,8 +51,8 @@
 .desktop .desk-timeline button:hover { background:var(--hover); }
 .desktop .desk-timeline-copy { min-width:0; }
 .desktop .desk-toolbar .segmented {
-  display:flex; max-width:100%; gap:2px; padding:3px; background:var(--pane);
-  border-radius:11px; box-shadow:inset 0 0 0 1px var(--line);
+  display:flex; max-width:100%; gap:2px; padding:3px; background:var(--glass-track);
+  border-radius:11px;
 }
 .desktop .desk-toolbar .segmented button {
   flex:1; padding-inline:12px; text-align:center; font-size:13px; font-weight:550;
@@ -57,7 +60,7 @@
 }
 .desktop .segmented button:hover { background:var(--hover); color:var(--ink); }
 .desktop .segmented button[aria-pressed=true] {
-  background:var(--elevated); color:var(--accent); box-shadow:var(--shadow-control); font-weight:650;
+  background:var(--elevated); color:var(--accent); box-shadow:var(--glass-shine),var(--shadow-control); font-weight:650;
 }
 @media(forced-colors:active) { .desktop .segmented button[aria-pressed=true] { border:2px solid Highlight; } }
 .desktop .desk-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px; margin-bottom:10px; }
@@ -65,7 +68,8 @@
 .desktop .desk-toolbar .all-tasks:hover { color:var(--accent); }
 .desktop .ov .desk-toolbar button { min-height:31px; padding-block:3px; }
 .lane-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px; }
-.lane { --lane:var(--s1); padding:5px 6px; min-width:0; background:var(--pane); border-radius:var(--radius-control); }
+.lane { --lane:var(--s1); padding:5px 6px; min-width:0; }
+.lane+.lane { border-inline-start:1px solid var(--line); }
 .lane[data-lane=work] { --lane:var(--accent); }
 .lane[data-lane=me] { --lane:var(--s4); }
 .lane[data-lane=stuck] { --lane:var(--red); }
@@ -74,8 +78,8 @@
   padding:1px 5px; font-size:13px; font-weight:590; }
 .lane-head span:before { content:""; display:inline-block; height:8px; width:8px; border-radius:50%; background:var(--lane); margin-right:6px; }
 .lane-head b { color:var(--lane); }
-.desktop .lane .ticket { background:var(--surface); border-radius:var(--radius-control); display:grid; width:100%; gap:2px; padding:7px 9px;
-  text-align:left; font-size:13px; line-height:1.35; margin:4px 0; border:1px solid var(--line); }
+.desktop .lane .ticket { background:var(--glass-card); border-radius:var(--radius-control); display:grid; width:100%; gap:2px; padding:7px 9px;
+  text-align:left; font-size:13px; line-height:1.35; margin:4px 0; border:1px solid transparent; }
 .desktop .lane .ticket:hover { border-color:var(--lane); }
 .lane .ticket>* { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lane .ticket small { color:var(--muted); font-size:11px; }
@@ -101,7 +105,9 @@
   .desktop .desk-grid { grid-template-columns:minmax(0,1fr); gap:8px; }
   .desktop .desk-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .desktop .desk-metric,.desktop .desk-metric:nth-child(-n+2) { grid-column:auto;
-    padding:var(--space-2) var(--space-3); border:1px solid var(--line); border-radius:var(--radius-widget); }
+    padding:var(--space-2) var(--space-3); border:0; border-radius:0; }
+  .desktop .desk-metric:nth-child(even) { box-shadow:inset 1px 0 var(--line); }
+  .desktop .desk-metric:nth-child(n+3) { border-top:1px solid var(--line); }
   .desktop .now,.desktop .desk-actions { grid-column:1; }
   .desktop .desk-actions { grid-row:5; }
   .desktop .desk-kanban { padding:8px; }
