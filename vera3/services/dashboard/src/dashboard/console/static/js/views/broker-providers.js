@@ -1,5 +1,6 @@
 import { api, box, button, empty, errorPanel, form, h, input, label, modal, number,
   select, span, stamp, sub, tabs, toast, usd } from "../kit.js";
+import { capabilityName as capName } from "./broker-labels.js";
 
 const base = "studio/broker/";
 const providerName = name => ({ vivix: "VivixAI", elevenlabs: "ElevenLabs" })[name] ?? name;
@@ -11,12 +12,6 @@ const status = {
   neterr: "Нет соединения", unknown: "Ответ не распознан",
 };
 const tiers = [["free", "Бесплатный"], ["trial", "Пробный"], ["paid", "Платный"]];
-const capabilities = {
-  chat: "Чат", "chat:fast": "Быстрый чат", "chat:smart": "Умный чат",
-  "chat:deep": "Глубокий анализ", embedding: "Эмбеддинги", vision: "Зрение",
-  image: "Изображения", video: "Видео", speech: "Озвучка", transcription: "Распознавание",
-};
-const capName = name => capabilities[name] ?? name;
 const keyStatus = key => key.is_active === false ? status.disabled : (status[key.status] ?? key.status ?? "—");
 const keyTier = value => tiers.find(([id]) => id === value)?.[1] ?? value ?? "—";
 const normalize = value => String(value ?? "").toLocaleLowerCase();

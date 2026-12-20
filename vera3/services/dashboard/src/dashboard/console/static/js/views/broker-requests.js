@@ -1,11 +1,17 @@
 import { api, box, button, empty, errorPanel, h, icon, input, label, number, select, stamp, sub, tool } from "../kit.js";
 import { reconcile } from "../keyed.js";
+import { capabilityName } from "./broker-labels.js";
 
 const path = "studio/broker/requests";
 const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const interval = 5_000;
 const periods = [["all", "Всё"], ["today", "Сегодня"], ["7d", "7 дней"], ["30d", "30 дней"]];
-const types = { job: "Очередь", direct: "Прямой", agent: "Агент" };
+const modes = {
+  job: ["Фоновое задание", "Задание обрабатывается в очереди Брокера."],
+  direct: ["Запрос без очереди", "Прямой вызов Брокера с ответом в том же запросе."],
+  agent: ["Запуск агента", "Запуск агента обрабатывается в очереди Брокера."],
+};
+const requestMode = kind => Object.hasOwn(modes, kind) ? modes[kind] : [kind ? "Другой режим" : "—"];
 const statuses = { ok: "Успешно", done: "Готово", pending: "В очереди", running: "В работе",
   failed: "Ошибка", error: "Ошибка", cancelled: "Отменён" };
 const states = value => statuses[value] || value || "—";
@@ -18,7 +24,7 @@ const columns = [
   ["time", "Время", row => stamp(row.created_at)],
   ["id", "ID запроса", row => row.request_id || row.ref],
   ["project", "Проект", row => row.project],
-  ["type", "Тип", row => types[row.kind]],
+  ["type", "Режим запуска", row => requestMode(row.kind)[0]],
   ["status", "Статус", row => states(row.state)],
   ["provider", "Провайдер", row => row.provider],
   ["model", "Модель", row => row.model_served || row.model],
@@ -31,6 +37,7 @@ const field = (caption, name, type = "text", extra = {}) =>
 const pick = (caption, name, options) => {
   const control = select(options);
   control.name = name;
+  control.setAttribute("aria-label", caption);
   return label(caption, control);
 };
 const range = (caption, name, step = "1") => box("breq-range",
@@ -41,13 +48,13 @@ function filterFields() {
   const more = h("details", { class: "breq-more" }, h("summary", {}, "Все фильтры"),
     box("breq-fields", field("С даты", "from", "date"), field("По дату", "to", "date"),
       field("Проект", "project_name"), field("Провайдер", "provider_name"), field("Модель", "model_name"),
-      field("Сценарий", "workflow"), field("Возможность", "capability"), field("Метка", "label"),
+      field("Сценарий", "workflow"), field("Назначение", "capability"), field("Метка", "label"),
       range("Время ответа, мс", "latency"), range("Токены", "tokens"), range("Стоимость, USD", "cost", "any")));
   return [
     pick("Период", "range", periods),
     field("ID запроса", "request_id"),
     pick("Статус", "status", [["", "Все"], ...["ok", "failed", "pending", "running", "cancelled"].map(k => [k, states(k)])]),
-    pick("Тип", "request_kind", [["", "Все"], ...Object.entries(types)]),
+    pick("Режим запуска", "request_kind", [["", "Все"], ...Object.entries(modes).map(([kind, [name]]) => [kind, name])]),
     more,
   ];
 }
@@ -57,15 +64,17 @@ function detailsView(data) {
   const job = data.job;
   const rows = [
     ["Статус", states(summary.state)], ["Создан", stamp(summary.created_at)], ["Проект", summary.project],
-    ["Тип", types[summary.kind]], ["Сценарий", summary.workflow], ["Возможность", summary.capability],
+    ["Режим запуска", ...requestMode(summary.kind)], ["Сценарий", summary.workflow],
+    ["Назначение", capabilityName(summary.capability)],
     ["Провайдер", summary.provider], ["Модель", summary.model_served || summary.model], ["Стоимость", cost(summary.cost_usd)],
     ["Время ответа", duration(summary.latency_ms)], ["Время в очереди", duration(summary.wait_ms)],
     ["Токены вход / выход", number(summary.tokens_in) + " / " + number(summary.tokens_out)],
   ];
   if (job) rows.push(["Задание", job.id], ["Повторов", number(job.retry_count)]);
   return [
-    h("dl", { class: "breq-facts" }, ...rows.flatMap(([key, value]) =>
-      [h("dt", {}, key), h("dd", {}, String(shown(value)))])),
+    h("dl", { class: "breq-facts" }, ...rows.flatMap(([key, value, hint]) =>
+      [h("dt", {}, key), h("dd", {}, h("span", {}, String(shown(value))),
+        hint && h("small", { class: "breq-mode-hint" }, hint))])),
     h("h3", {}, "Попытки"),
     ...(data.attempts.length ? data.attempts.map(attempt => box("breq-attempt",
       h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),
@@ -76,7 +85,7 @@ function detailsView(data) {
 }
 
 export function brokerRequests(root, ctx = {}) {
-  let sort = "time", dir = "desc", page = 0, selected, selectedButton, selectedData = "";
+  let sort = "time", dir = "desc", page = 0, selected, selectedData = "", stacked = false;
   let filterZone = zone;
   let query = new URLSearchParams({ range: "all" });
   let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0;
@@ -101,13 +110,36 @@ export function brokerRequests(root, ctx = {}) {
   const emptyRow = h("tr", { hidden: true }, h("td", { colSpan: columns.length }, "Нет запросов по этим фильтрам."));
   const table = h("table", { class: "breq-table", "aria-label": "Запросы Брокера" },
     h("thead", {}, h("tr", {}, ...headers)), body, h("tbody", {}, emptyRow));
+  const scroll = h("div", { class: "breq-scroll", tabIndex: 0, role: "region", "aria-label": "Таблица запросов" }, table);
+  const track = h("div", { "aria-hidden": true });
+  const topScroll = h("div", { class: "breq-top-scroll", hidden: true, tabIndex: 0,
+    role: "region", "aria-label": "Горизонтальная прокрутка таблицы" }, track);
+  const scrollSize = new ResizeObserver(() => {
+    const before = stacked;
+    stacked = getComputedStyle(grid).getPropertyValue("--breq-details-stacked") === "1";
+    if (selected && stacked && !before) title.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const max = scroll.scrollWidth - scroll.clientWidth;
+    topScroll.hidden = max <= 0;
+    if (topScroll.hidden) return;
+    track.style.width = topScroll.clientWidth + max + "px";
+    topScroll.scrollLeft = scroll.scrollLeft;
+  });
+  topScroll.addEventListener("scroll", () => {
+    if (!topScroll.hidden && scroll.scrollLeft !== topScroll.scrollLeft) scroll.scrollLeft = topScroll.scrollLeft;
+  }, { passive: true });
+  scroll.addEventListener("scroll", () => {
+    if (!topScroll.hidden && topScroll.scrollLeft !== scroll.scrollLeft) topScroll.scrollLeft = scroll.scrollLeft;
+  }, { passive: true });
   const grid = box("breq-grid", box("breq-list stack",
     box("row between breq-heading", h("h1", {}, "Запросы"),
       box("row", tool("Обновить запросы", "refresh", () => refresh(true)), out)),
     queue, form, notice,
-    h("div", { class: "breq-scroll", tabIndex: 0, role: "region", "aria-label": "Таблица запросов" }, table),
+    box("breq-table-area", topScroll, scroll),
     paging), drawer);
   root.replaceChildren(box("br pad", grid));
+  scrollSize.observe(grid);
+  scrollSize.observe(scroll);
+  scrollSize.observe(table);
 
   function params() {
     const result = new URLSearchParams(query);
@@ -175,38 +207,43 @@ export function brokerRequests(root, ctx = {}) {
       create: row => {
         const cells = columns.map(([key, , value]) => {
           const text = String(shown(value(row)));
-          return h("td", { title: text }, key === "id"
+          return h("td", { title: key === "type" ? requestMode(row.kind)[1] ?? text : text }, key === "id"
             ? h("button", { type: "button", class: "breq-id", "aria-current": row.ref === selected ? "true" : null,
-              onclick: event => openDetails(row, event.currentTarget) }, text)
+              onclick: () => openDetails(row) }, text)
             : h("span", { class: key === "status" ? "breq-state" : null,
               "data-state": key === "status" ? row.state : null }, text));
         });
         return h("tr", { class: selected === row.ref ? "selected" : "", onclick: event => {
-          if (!event.target.closest("button")) openDetails(row, event.currentTarget.querySelector("button"));
+          if (!event.target.closest("button")) openDetails(row);
         } }, ...cells);
       },
     });
   }
 
-  function openDetails(row, trigger) {
+  function openDetails(row) {
     selected = row.ref;
-    selectedButton = trigger;
     selectedData = "";
     drawer.hidden = false;
     title.textContent = row.request_id || row.ref;
     details.replaceChildren(sub("Загрузка…"));
     rows();
-    title.focus();
+    title.focus({ preventScroll: true });
+    if (stacked) title.scrollIntoView({ block: "nearest", inline: "nearest" });
     void refreshDetails(true);
   }
 
   function closeDetails(restoreFocus) {
     ++detailSeq;
     detailLoading = false;
+    const previous = selected;
     selected = undefined;
     drawer.hidden = true;
     rows();
-    if (restoreFocus && selectedButton?.isConnected) selectedButton.focus({ preventScroll: true });
+    if (restoreFocus && previous) {
+      const button = body.querySelector(`tr[data-key="${CSS.escape(previous)}"] .breq-id`);
+      button?.focus({ preventScroll: true });
+      if (stacked) button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
 
   drawer.addEventListener("keydown", event => {
@@ -295,7 +332,10 @@ export function brokerRequests(root, ctx = {}) {
   }
 
   const timer = setInterval(() => {
-    if (!root.isConnected) clearInterval(timer);
+    if (!root.isConnected) {
+      scrollSize.disconnect();
+      clearInterval(timer);
+    }
     else if (!document.hidden && root.getClientRects().length) void refresh();
   }, interval);
   if (ctx.params?.requestFilters) aim(ctx.params);

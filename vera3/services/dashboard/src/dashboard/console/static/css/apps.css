@@ -9,16 +9,16 @@
 .pad{padding:25px 27px;gap:20px}.compact{padding:19px 22px;gap:16px}
 .pad h1{font-size:27px}.pad h2{font-size:21px}.pad h3{font-size:16px}
 .pad small,.stack small{font-size:13px}.pad b,.stack b,.row b{font-weight:600}
-.workspace{display:flex;height:100%;overflow:hidden}.directory,aside{overflow:auto;scrollbar-width:thin;scrollbar-color:#a5aec259 transparent}
+.workspace{display:flex;height:100%;overflow:hidden}.directory,.section-strip>aside{overflow:auto;scrollbar-width:thin;scrollbar-color:#a5aec259 transparent}
 .directory{flex:1;min-width:0;container-type:inline-size}
-aside{background:var(--pane);width:clamp(174px,23%,214px);border-right:1px solid var(--line);padding:20px 12px 14px;display:flex;flex-direction:column;gap:3px}
-aside .office{font-size:20px;letter-spacing:-.6px;margin:0 9px 17px}
-aside img{width:30px}
-aside .item{padding:9px 11px;font-size:14px;font-weight:500;white-space:nowrap;gap:11px}
-aside .item svg{color:var(--muted)}aside .selected,aside .selected svg{color:var(--accent);font-weight:620}aside .selected{background:var(--tint)}
-aside hr{height:1px;background:var(--line);margin:13px 9px 11px;border:none;flex:none}
-aside small{font-weight:550;padding:0 11px 6px;color:var(--muted)}
-aside .linked{font-size:13px}.linked svg{opacity:.65}
+.section-strip>aside{background:var(--pane);width:clamp(174px,23%,214px);border-right:1px solid var(--line);padding:20px 12px 14px;display:flex;flex-direction:column;gap:3px}
+.section-strip>aside .office{font-size:20px;letter-spacing:-.6px;margin:0 9px 17px}
+.section-strip>aside img{width:30px}
+.section-strip>aside .item{padding:9px 11px;font-size:14px;font-weight:500;white-space:nowrap;gap:11px}
+.section-strip>aside .item svg{color:var(--muted)}.section-strip>aside .selected,.section-strip>aside .selected svg{color:var(--accent);font-weight:620}.section-strip>aside .selected{background:var(--tint)}
+.section-strip>aside hr{height:1px;background:var(--line);margin:13px 9px 11px;border:none;flex:none}
+.section-strip>aside small{font-weight:550;padding:0 11px 6px;color:var(--muted)}
+.section-strip>aside .linked{font-size:13px}.linked svg{opacity:.65}
 .conn{display:grid;place-items:center;width:19px;height:19px;font-size:12px;font-weight:700;background:#2c92d9;color:white;border-radius:6px}
 .c1{background:#608374}.c2{background:#b3734e}
 .primary,.plain,.text{min-height:var(--target);font-size:13px;line-height:1.3;font-weight:620;justify-content:center;
@@ -95,7 +95,7 @@ input[type=range]{accent-color:var(--accent-fill)}
 textarea{resize:vertical;min-height:72px}.check{cursor:pointer}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 dialog .body,dialog h2,.item{overflow-wrap:anywhere}dialog details{padding:10px 0}
-@container(max-width:705px){aside{display:none}}
+@container(max-width:705px){.section-strip>aside{display:none}}
 @container(max-width:530px){
  .pad{padding:18px;gap:16px}.pad h1{font-size:23px}.pad h2{font-size:19px}
  .preset{padding:13px 10px;gap:8px}.presets{gap:8px}.modelname{display:none}
@@ -108,14 +108,14 @@ dialog .body,dialog h2,.item{overflow-wrap:anywhere}dialog details{padding:10px 
 @media(max-width:485px){.presets{grid-template-columns:1fr}.pad{padding:16px}.tabs{width:100%}
   input:not([type=checkbox],[type=radio],[type=color],[type=range],[type=hidden]),select,textarea{font-size:16px}}
 @media(min-width:851px) and (max-height:820px){
-  aside{padding:12px 10px 9px;gap:1px}aside .item{padding:7px 10px}aside .office{margin:0 10px 9px}aside hr{margin:8px}aside small{padding-bottom:3px}
+  .section-strip>aside{padding:12px 10px 9px;gap:1px}.section-strip>aside .item{padding:7px 10px}.section-strip>aside .office{margin:0 10px 9px}.section-strip>aside hr{margin:8px}.section-strip>aside small{padding-bottom:3px}
   .workspace .pad{gap:13px;padding:17px 21px}.preset{padding:11px 12px}.intro{padding:14px 18px}.intro p{margin-top:4px}.presets{gap:9px}
   .compact{padding:10px 16px;gap:9px}.compact .tabs button{padding:4px 8px}.compact .stats{gap:4px;margin-top:0;padding:6px 0 0}
   .usage{gap:3px}.big{font-size:26px}.compact svg.chart{height:clamp(39px,6.5vh,62px)}
   .spark img{width:37px}.summary button{padding:6px 3px}.summary strong{font-size:18px}.compact .text{padding:2px 0}
 }
 @media(min-width:851px) and (max-height:749px){
-  aside .item{padding:6px 9px}.compact .stats small{font-size:12px}
+  .section-strip>aside .item{padding:6px 9px}.compact .stats small{font-size:12px}
   .workspace .face{height:41px;width:41px}
 }
 @media(max-width:360px){#bar .brand{font-size:13px}#bar time{max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tabs button{font-size:12px}}

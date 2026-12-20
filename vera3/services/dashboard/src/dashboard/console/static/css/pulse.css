@@ -101,10 +101,10 @@
 .desktop .lane .ticket>span { white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
 .desktop .ov .lane-head,.desktop .ov .lane-more,.desktop .ov .all-tasks { border:none; background:transparent; }
 .desktop .ov .lane-head:hover,.desktop .ov .lane-more:hover { color:var(--lane); }
-@container app-window (min-width:741px){ .frame aside .nested { display:none; } }
+@container app-window (min-width:741px){ .section-strip>aside .nested { display:none; } }
 @container app-window (max-width:740px){
   .subsections { display:none; }
-  .frame aside .item[data-section=processing] { font-size:12px; white-space:normal; line-height:1.15; }
+  .section-strip>aside .item[data-section=processing] { font-size:12px; white-space:normal; line-height:1.15; }
 }
 .desk-down { grid-column:1/-1; margin:6px 0 0; padding:6px 10px; font-size:12px; line-height:1.4; overflow-wrap:anywhere; }
 .desk-down[hidden] { display:none; }

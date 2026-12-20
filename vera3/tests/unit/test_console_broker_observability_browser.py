@@ -12,7 +12,7 @@ pytestmark = pytest.mark.asyncio
 
 ROW = {"ref": "job-4", "request_id": "job-4", "state": "ok", "project": "vera",
        "provider": "codex-sub", "model": "test-model", "kind": "job",
-       "created_at": "2026-12-10T10:00:00", "cost_usd": 0}
+       "created_at": "2026-12-10T10:00:00", "cost_usd": 0, "capability": "embedding"}
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -40,6 +40,7 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     await page.get_by_role("heading", name="Запросы").wait_for()
     table = page.get_by_role("table", name="Запросы Брокера")
     await page.get_by_label("ID запроса", exact=True).fill("job-4")
+    await page.get_by_label("Режим запуска", exact=True).select_option(label="Фоновое задание")
     await page.get_by_text("Все фильтры").click()
     await page.get_by_label("Проект", exact=True).fill("vera")
     await page.get_by_label("Время ответа, мс от").fill("100")
@@ -51,18 +52,77 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     await page.get_by_role("button", name="Следующая страница").click()
     await page.get_by_role("button", name="С начала").wait_for()
     assert any(q.get("page") == ["1"] and q.get("sort") == ["provider"] and q.get("project_name") == ["vera"]
-               and q.get("latency_min") == ["100"] for path, q in seen if path == "requests")
+               and q.get("latency_min") == ["100"] and q.get("request_kind") == ["job"]
+               for path, q in seen if path == "requests")
     await table.get_by_role("button", name="job-4", exact=True).click()
     drawer = page.get_by_role("complementary", name="job-4")
     await drawer.get_by_text("confirmed-model").wait_for()
+    await drawer.get_by_text("Фоновое задание", exact=True).wait_for()
+    await drawer.get_by_text("Векторизация", exact=True).wait_for()
     assert await table.is_visible()
+    assert await drawer.evaluate("""element => {
+      const cell = Number.parseFloat(getComputedStyle(element.parentElement).gridTemplateColumns.split(' ').at(-1));
+      return Math.abs(element.getBoundingClientRect().width - cell) < 2;
+    }""")
+    await shared.shot(page, f"{width}-broker-request-details")
     if width == 1280:
         left, right = await table.bounding_box(), await drawer.bounding_box()
         assert right["x"] > left["x"]
+        assert right["width"] >= 300
+        await page.set_viewport_size({"width": 700, "height": 840})
+        await page.wait_for_function("""() => {
+          const drawer = document.querySelector('.breq-drawer');
+          const area = drawer.closest('.content').getBoundingClientRect();
+          const heading = drawer.querySelector('h2').getBoundingClientRect();
+          return !drawer.hidden && Math.abs(drawer.getBoundingClientRect().width - drawer.parentElement.clientWidth) < 2
+            && heading.top >= area.top - 2 && heading.bottom < area.bottom;
+        }""")
+        await drawer.get_by_text("confirmed-model").wait_for()
+        await shared.shot(page, "700-broker-request-details-after-resize")
     await page.get_by_role("button", name="Закрыть карточку").click()
     assert await drawer.is_hidden()
+    assert await table.get_by_role("button", name="job-4", exact=True).evaluate(
+        "element => element === document.activeElement"
+    )
     assert await page.locator("[data-section=broker-audit],[data-section=broker-holds],"
                               "[data-section=broker-settings],[data-section=jobs]").count() == 0
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_request_scroll_works_above_and_over_table(served, chromium, sqlite_db, width):
+    page, errors = await shared.open_console(chromium, served, width, "#broker-requests")
+    kinds = ["job", "direct", "agent", "other"]
+    items = [{**ROW, "ref": f"job-{i}", "request_id": f"job-{i}", "kind": kinds[i % len(kinds)]}
+             for i in range(40)]
+
+    async def data(route):
+        path = urlsplit(route.request.url).path
+        result = {"items": items, "next_page": None} if path.endswith("/requests") else {"by_status": {}}
+        await route.fulfill(json=result)
+
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.reload()
+    table = page.get_by_role("table", name="Запросы Брокера")
+    await table.get_by_role("columnheader", name="Режим запуска").wait_for()
+    for name in ["Фоновое задание", "Запрос без очереди", "Запуск агента", "Другой режим"]:
+        await table.get_by_text(name, exact=True).first.wait_for()
+    top = page.get_by_role("region", name="Горизонтальная прокрутка таблицы")
+    scroller = page.get_by_role("region", name="Таблица запросов", exact=True)
+    await top.wait_for()
+    await top.evaluate("element => { element.scrollLeft = 90; }")
+    await page.wait_for_function("() => document.querySelector('.breq-scroll').scrollLeft === 90")
+    await scroller.evaluate("element => { element.scrollLeft = 0; }")
+    await page.wait_for_function("() => document.querySelector('.breq-top-scroll').scrollLeft === 0")
+
+    row = table.get_by_role("button", name="job-4", exact=True)
+    await row.scroll_into_view_if_needed()
+    await row.hover()
+    before = await scroller.evaluate("element => element.closest('.content').scrollTop")
+    await page.mouse.wheel(0, 300)
+    await page.wait_for_function("before => document.querySelector('.breq-scroll').closest('.content').scrollTop > before",
+                                 arg=before)
     assert not errors
     await page.context.close()
 
