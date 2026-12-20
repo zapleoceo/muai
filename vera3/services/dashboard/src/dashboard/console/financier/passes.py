@@ -15,6 +15,7 @@ from dashboard.console.financier import (
     deps_ledger,
     deps_plan,
     event_review,
+    resume,
     runs,
     suggestions,
 )
@@ -35,7 +36,11 @@ Pass = Callable[[Ctx, "agent.Ask | None"], Awaitable[dict[str, Any]]]
 async def _review(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any] | None:
     """None — сбой; попытка записана. Голову очереди сбойная операция держит не дольше MAX_ATTEMPTS."""
     try:
-        return await review_tx(tx, ctx, ask)
+        context = suggestions.fingerprint(sorted(ctx.refs), tx_print(tx))
+        async with resume.checkpoint(ask, f"tx:{tx['id']}", context) as bound:
+            return await review_tx(tx, ctx, bound)
+    except resume.Deferred:
+        return {"pending": True}
     except Exception as exc:  # noqa: BLE001 — одна операция не должна ронять прогон; тип ошибки — в журнал
         log.warning("financier: tx %s: %s", tx["id"], type(exc).__name__)
         subject = f"tx:{tx['id']}"
@@ -66,7 +71,7 @@ def _tally(results: list[dict[str, Any]], missing: set[str], failed: int) -> dic
 async def _finish(kind: str, started: Any, summary: dict[str, Any], missing: set[str]) -> dict[str, Any]:
     summary["missing"] = sorted(missing)
     summary["open_suggestions"] = await suggestions.count()
-    status = "partial" if missing or summary["failed"] else "ok"
+    status = "partial" if missing or summary["failed"] or summary.get("pending") else "ok"
     await runs.record(kind, started, utc_naive_now(), status, summary, model=summary.pop("model", None))
     return {**summary, "status": status}
 
@@ -86,7 +91,9 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
             if isinstance(one, Unavailable) or not one:
                 continue
             done[tx_id] = await _review(one[0], ctx, ask)
-        if tx_id in done and done[tx_id] is None:
+        if done[tx_id] and done[tx_id].get("pending"):
+            continue
+        if done[tx_id] is None:
             await suggestions.remember(subject, print_, "error")
             continue
         await suggestions.remember(subject, print_, "done")
@@ -109,14 +116,25 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
         done[tx["id"]] = await _review(tx, ctx, ask)
         if done[tx["id"]] is None:
             blocked = blocked or not await _gave_up(tx["id"])
+        elif done[tx["id"]].get("pending"):
+            blocked = True
         if not blocked:
             cursor = tx["id"]
-    events, errors = await event_review.review_events(ctx, ask, INBOX_LIMIT) if ask else (0, 0)
+    if isinstance(ask, resume.Broker):
+        # Outstanding submissions survive the 48-hour cutoff and the nightly pass.
+        for tx_id in await resume.pending_transactions():
+            if tx_id not in done:
+                row = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+                if not isinstance(row, Unavailable) and row:
+                    done[tx_id] = await _review(row[0], ctx, ask)
+    waiting = set()
+    events, errors = await event_review.review_events(ctx, ask, INBOX_LIMIT, waiting) if ask else (0, 0)
     handled, inbox_cursor = await _inbox(ctx, ask, done)
-    results = [r for r in done.values() if r is not None]
-    failed = len(done) - len(results) + errors
+    results = [r for r in done.values() if r is not None and not r.get("pending")]
+    failed = sum(r is None for r in done.values()) + errors
+    pending = sum(1 for r in done.values() if r and r.get("pending")) + len(waiting)
     summary = {**_tally(results, missing, failed), "inbox": handled + events, "events": events,
-                "cursor": cursor, "inbox_cursor": inbox_cursor}
+                "pending": pending, "cursor": cursor, "inbox_cursor": inbox_cursor}
     return await _finish("daily", started, summary, missing)
 
 
@@ -139,8 +157,9 @@ async def nightly_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
             created += change.get("inserted", 0)
             rebuilt += 1
     outlook = await forecast(ctx.refs, ctx.today, 30)
-    results = [r for r in reviewed if r is not None]
-    summary = {**_tally(results, missing, len(reviewed) - len(results)), "created": created, "rebuilt": rebuilt,
+    results = [r for r in reviewed if r is not None and not r.get("pending")]
+    failed = sum(r is None for r in reviewed)
+    summary = {**_tally(results, missing, failed), "pending": len(reviewed) - len(results) - failed, "created": created, "rebuilt": rebuilt,
                "net_usd_30d": None if isinstance(outlook, Unavailable) or outlook["net_usd"] is None
                else str(outlook["net_usd"])}
     summary["text"] = (f"Сутки: операций {summary['reviewed']}, предложено {summary['suggested']}, "

@@ -15,7 +15,7 @@ from typing import Any
 
 from vera_shared.inbox.policy import load_policy
 
-from dashboard.console.financier import agent, deps, deps_plan, suggestions
+from dashboard.console.financier import agent, deps, deps_plan, resume, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.matching import plan_item_for
 from dashboard.console.financier.minimal import plan_fields, tx_fields
@@ -85,6 +85,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
         has_receipt = not isinstance(linked, Unavailable) and bool(linked)
         event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=has_receipt),
                  "candidate_plan_item": plan_fields(item)}
+        if isinstance(ask, resume.Broker):
+            ask.context = suggestions.fingerprint(ask.context, full, linked)
         result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"]), ask, rules=policy.prompt)
         if result.outcome != "done" or not result.summary.strip():
             raise RuntimeError("financier model review did not produce a result")
