@@ -16,6 +16,7 @@ from dashboard.console.inbox.policy import (
     veranda_mail,
     visible,
 )
+from dashboard.console.inbox.question_groups import _signal_group
 from dashboard.console.project_filter import DisplayScope
 
 
@@ -38,7 +39,9 @@ async def pending(scope: DisplayScope | None = None, chats: set[str] | None = No
             if not scope.matches(project, work=work):
                 continue
         allowed.add(event["id"])
+    indexed = {event["id"]: event for event in events}
     return [{"event_id": str(body["event_id"]), "question": redact_view(body["question"]),
+             "signal_group": _signal_group(body, indexed[body["event_id"]]),
              "status": "open", "delivery": body.get("delivery"), "owner_signal": "question"}
             for body in rows if body["event_id"] in allowed]
 

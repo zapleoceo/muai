@@ -350,9 +350,11 @@ export function inboxView(root, ctx) {
 
   function focusQuestion() {
     if (!target) return;
-    const entry = [...questions.children].find(node => node.dataset.event === target);
+    const entry = [...questions.querySelectorAll("[data-event]")].find(node => node.dataset.event === target);
     if (!entry) return;
     target = null;
+    const group = entry.parentElement.closest("details[data-group]");
+    if (group) group.open = true;
     entry.open = true;
     entry.querySelector("textarea").focus();
   }
