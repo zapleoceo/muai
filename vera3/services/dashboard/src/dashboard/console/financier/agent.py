@@ -15,7 +15,7 @@ from typing import Any
 from vera_shared.llm.broker_client import chat_async_via_broker
 from vera_shared.llm.templates_dashboard import TEMPLATES
 
-from dashboard.console.financier import deps, flag, tools
+from dashboard.console.financier import deps, flag, resume, tools
 
 log = logging.getLogger(__name__)
 
@@ -55,11 +55,7 @@ def build_messages(event: dict[str, Any], rules: str = "") -> list[dict[str, str
 
 
 def broker_ask(capability: str, workflow: str) -> Ask:
-    async def ask(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
-        return await chat_async_via_broker(
-            agent="finance", messages=messages, capability=capability, response_format={"type": "json_object"},
-            max_tokens=800, temperature=0, workflow=workflow, queue="agent.office", require_queue=True)
-    return ask
+    return resume.Broker(chat_async_via_broker, capability, workflow)
 
 
 def _parse(text: str) -> dict[str, Any] | None:
@@ -88,7 +84,10 @@ async def run(event: dict[str, Any], ctx: tools.Ctx, ask: Ask, rules: str = "") 
             return result
         name = str(reply.get("tool") or "")
         args = reply.get("args") if isinstance(reply.get("args"), dict) else {}
-        answer = await tools.call(name, args, ctx)
+        if isinstance(ask, resume.Broker):
+            answer = await ask.tool(lambda name=name, args=args: tools.call(name, args, ctx), name)
+        else:
+            answer = await tools.call(name, args, ctx)
         result.calls.append(name)
         messages = [*messages, {"role": "assistant", "content": text},
                     {"role": "user", "content": json.dumps({"tool": name, "result": answer},

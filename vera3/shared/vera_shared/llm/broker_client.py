@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -223,6 +224,7 @@ async def chat_async_via_broker(
     model: str | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
     free_only: bool = False,
     interactive: bool = False,
     queue: str | None = None,
@@ -237,6 +239,7 @@ async def chat_async_via_broker(
     занятый free-пул дольше интерактивных.
     `resume_job_id` — джоба, оставшаяся у брокера после прошлого
     BrokerJobPending: опросить её, а не отправлять payload заново.
+    on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
     if require_queue and (not queue or model):
@@ -274,6 +277,8 @@ async def chat_async_via_broker(
         job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
     else:
         job = await _submit_job(c, capability, queue if not model else None, payload)
+    if on_submitted is not None:
+        await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            workflow=workflow, event_id=event_id, capability=capability)

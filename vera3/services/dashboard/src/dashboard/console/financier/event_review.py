@@ -13,11 +13,11 @@ from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import agent, deps_ledger
+from dashboard.console.financier import agent, deps_ledger, resume
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.event_queue import KIND, LABELS, decisions, handoffs
 from dashboard.console.financier.minimal import event_fields, tx_fields
-from dashboard.console.financier.suggestions import MAX_ATTEMPTS
+from dashboard.console.financier.suggestions import MAX_ATTEMPTS, fingerprint
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.studio_team import repo
 
@@ -81,12 +81,13 @@ def _same(row: dict, policy: Policy, old: dict) -> bool:
     return old.get("revision") == row["revision"] and old.get("policy") == policy.receipt
 
 
-async def review_events(ctx: Ctx, ask: agent.Ask, limit: int) -> tuple[int, int]:
+async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] | None = None) -> tuple[int, int]:
     """Scan in pages so a delayed receipt or a retry below the bank cursor is still processed."""
     handled = failed = 0
+    waiting = waiting if waiting is not None else set()
     before = None
     policies = {}
-    while handled + failed < limit:
+    while handled + failed + len(waiting) < limit:
         async with get_session() as db:
             query = select(Item.id, Item.source_ref).where(
                 Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
@@ -109,15 +110,18 @@ async def review_events(ctx: Ctx, ask: agent.Ask, limit: int) -> tuple[int, int]
             if _same(row, policy, old) and (old.get("decision") or old.get("attempts", 0) >= MAX_ATTEMPTS):
                 continue
             try:
-                result = await _decide(row, policy, ctx, ask)
-                if result is None:
-                    continue
+                key = f"event:{row['event_id']}"
+                context = fingerprint(row["revision"], policy.receipt, sorted(ctx.refs))
+                async with resume.checkpoint(ask, key, context) as bound:
+                    result = await _decide(row, policy, ctx, bound)
+                    if result and await _store(row, policy, old, result):
+                        handled += 1
+            except resume.Deferred:
+                waiting.add(row["event_id"])
             except Exception as exc:  # noqa: BLE001
                 log.warning("financier: event %s: %s", row["event_id"], type(exc).__name__)
-                result = None
+                await _store(row, policy, old, None)
                 failed += 1
-            if await _store(row, policy, old, result) and result:
-                handled += 1
-            if handled + failed >= limit:
+            if handled + failed + len(waiting) >= limit:
                 break
     return handled, failed
