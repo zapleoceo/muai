@@ -14,6 +14,13 @@ the first recorded claim in UTC+7 and a link to the original card. If a
 closure note contains only technical details, the report tries the most recent
 progress entry. If both are empty, it says the result was not described.
 
+Telegram links the card number in the report heading. A card without a
+numeric inbox number uses the link label «Карточка». The plain-text fallback
+puts the same URL beside the label in the heading. The sender also relocates
+the matching footer link in a queued ordinary report written by an older
+version. The stored report and its delivery receipt remain tied to the same
+closure event.
+
 The elapsed interval includes waiting. An executor can report a known total
 on its own line in the closing note, for example `Фактические затраты: 0,024 USD`.
 The report attributes that amount to the executor. If the declaration is absent,
