@@ -25,7 +25,7 @@ def registration_reference(ident: str, epoch: int) -> str:
     return hashlib.sha256(f"{ident}:{epoch}".encode()).hexdigest()[:10]
 
 
-def _display(value: str | None) -> str | None:
+def display_text(value: str | None) -> str | None:
     if not value or not value.isprintable() or re.search(r"li_\S+~|[^\s@]+@[^\s@]+\.[^\s@]+", value):
         return None
     return redact_view(value)
@@ -98,16 +98,16 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             passport = passport_view(reg if current else None)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
-                configured_model=_display((info or {}).get("executor_model")) or passport.declared_model,
-                label=_display(label) or _anonymous(_display(reg.runtime if reg else None) or _display(principal), ident),
-                principal=_display(principal) or "Не указано",
-                account=_display(principal) if checked else None,
-                runtime=_display(reg.runtime) if current else None,
-                machine=_display(reg.machine) if current else None,
+                configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
+                label=display_text(label) or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident),
+                principal=display_text(principal) or "Не указано",
+                account=display_text(principal) if checked else None,
+                runtime=display_text(reg.runtime) if current else None,
+                machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
                 last_seen_at=max(seen, reg.last_seen_at) if current else seen,
                 ready_until=reg.ready_until if status == "ready" else None,
-                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := _display(key))],
+                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,
                 passport=passport)
         if current and reg.status != "disabled" and project and principal in principals:

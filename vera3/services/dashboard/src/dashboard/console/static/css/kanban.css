@@ -18,6 +18,8 @@
 .kcol[data-column=stuck] .count { color:var(--red); background:var(--red-soft); }
 .kcol[data-column=done] .count { color:var(--green); background:var(--green-soft); }
 .kcol .kempty { display:none; }
+.karchive:not([hidden]) { display: grid; gap: 6px; }
+.karchive p { font-size: 12px; overflow-wrap: anywhere; }
 .kcards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .kcard { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-control);
   padding: 8px 10px; cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }

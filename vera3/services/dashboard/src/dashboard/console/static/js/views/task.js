@@ -72,7 +72,7 @@ function facts(card) {
     // целиком текст прогресса есть в ходе работы; здесь — первая фраза
     ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
-    ["Ждём до", card.waiting_until && `${when(card.waiting_until)} ${card.waiting_reason ?? ""}`],
+    ["Причина ожидания", item.waiting_until && card.waiting_reason],
     ["Отвечает", card.responsible],
     ["Оценка работы агента", effort(card.estimate_hours)],
   ];
@@ -162,7 +162,8 @@ function service(card) {
 
 export function taskView(root, { params }) {
   return liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
-    const item = card.item;
+    const item = card.item.waiting_until === undefined && ["waiting", "stale_progress"].includes(card.item.state)
+      ? {...card.item, waiting_until:card.waiting_until} : card.item;
     const source = /^vera-inbox-([1-9][0-9]*)$/.exec(item.task_id);
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     // «никто не взял» уже сказано статусом
@@ -174,7 +175,7 @@ export function taskView(root, { params }) {
         item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       source && item.room === "main" && h("a", {href:"#event:"+source[1]}, "Исходное сообщение"),
-      facts(card),
+      facts({...card, item}),
       handoff(card, reload),
       actions(card, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),

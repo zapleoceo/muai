@@ -4,7 +4,8 @@
 import { h } from "../dom.js";
 import { duration, parseUtc } from "../format.js";
 import { reconcile } from "../keyed.js";
-import { actorName, firstSentence, GROUPS, statusPill, statusText } from "../ui.js";
+import { taskKey } from "../store.js";
+import { actorName, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -25,7 +26,6 @@ function janitorLine(item) {
   return h("p", { class: "kmeta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
 }
 
-const cardKey = item => JSON.stringify([item.room, item.task_id]);
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   item.holder, item.responsible, item.age_s == null ? null : duration(item.age_s), item.janitor]);
@@ -40,7 +40,7 @@ function card(item, open) {
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
-    class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
+    class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
@@ -65,9 +65,13 @@ function slaChip(sla, open) {
 const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
 
 /** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
-export function kanbanBoard({ firstColumn = null, open }) {
+export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   const columns = COLUMNS.map(column);
   const board = h("div", { class: "board" }, ...columns);
+  const load = h("button", { type: "button", class: "ghost", onclick: loadCompleted }, "Загрузить");
+  const archiveError = h("p", { class: "error", role: "alert", hidden: true });
+  const archive = h("div", { class: "karchive", hidden: true }, load, archiveError);
+  if (loadCompleted) board.querySelector("[data-column='done']").append(archive);
   const sla = h("span", { class: "ksla-slot" });
   const root = h("div", { class: "kanban" },
     h("div", { class: "toolbar kbar" }, sla,
@@ -81,26 +85,42 @@ export function kanbanBoard({ firstColumn = null, open }) {
     if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }
 
-  function counts() {
+  function counts(completed) {
     for (const col of columns) {
       const shown = col.querySelector(".kcards").children.length;
-      setText(col.querySelector(".count"), String(shown));
+      const history = col.dataset.column === "done" ? completed : null;
+      const total = history?.count ?? shown;
+      setText(col.querySelector(".count"), String(total));
       const empty = col.querySelector(".kempty");
-      if (!shown && !empty) col.append(h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
-      if (shown && empty) empty.remove();
+      if (!history && !total && !empty) col.append(h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
+      if ((history || total) && empty) empty.remove();
     }
   }
 
+  function archiveControls(completed) {
+    if (!completed) return;
+    const hidden = !(completed.canLoad || completed.loading || completed.error);
+    if (archive.hidden !== hidden) archive.hidden = hidden;
+    if (load.disabled !== completed.loading) load.disabled = completed.loading;
+    const label = completed.loading ? "Загрузка…" : completed.error ? "Повторить" :
+      completed.loaded ? "Загрузить ещё" : "Загрузить";
+    setText(load, label);
+    const errorHidden = !completed.error;
+    if (archiveError.hidden !== errorHidden) archiveError.hidden = errorHidden;
+    setText(archiveError, completed.error ?? "");
+  }
+
   /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
-  function update(groups) {
+  function update(groups, completed = null) {
     let held = false;
     COLUMNS.forEach(([id], i) => {
       const items = [...(groups[id] || [])].sort(oldestFirst);
       const stats = reconcile(columns[i].querySelector(".kcards"), items,
-        { key: cardKey, sig: cardSig, create: (item) => card(item, open) });
+        { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
       held ||= stats.held;
     });
-    counts();
+    counts(completed);
+    archiveControls(completed);
     reveal();
     return held;
   }

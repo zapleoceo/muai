@@ -1,6 +1,6 @@
 /** Как задача выглядит для человека: статус словами, кто делает, проект, короткая фраза. */
 import { h } from "./dom.js";
-import { duration } from "./format.js";
+import { duration, parseUtc, when } from "./format.js";
 
 const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
 
@@ -15,7 +15,7 @@ export const STATUS = {
   answered: { word: "ответ получен", tone: "neutral", group: "work" },
   handoff_pending: { word: "передаётся", tone: "neutral", group: "work" },
   waiting: { word: "ждёт", tone: "neutral", group: "work" },
-  paused: { word: "на паузе", tone: "neutral", group: "work" },
+  paused: { word: "На паузе", tone: "neutral", group: "work" },
   blocked: { word: "заблокирована", tone: "critical", group: "stuck" },
   done: { word: "готово", tone: "good", group: "done" },
   cancelled: { word: "отменена", tone: "neutral", group: "done" },
@@ -29,7 +29,7 @@ export const GROUPS = [
   ["done", "Готово за 24 ч"],
 ];
 
-const NAMES = { claude: "Claude", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
+const NAMES = { claude: "Claude", "claude-duet": "Duet", dot: "Dot", codex: "Codex", vera: "Вера", owner: "Дима" };
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };
 
@@ -43,10 +43,13 @@ export const agentName = (agent) => NAMES[agent] ?? agent;
 export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
   ? `${session} (${agentName(agent)})` : agentName(agent);
 
+/** Имя, которое владелец дал исполнителю; составное — только если имя не передано при входе. */
+export const executorName = (e) => e.name || e.session || e.label || agentName(e.agent);
+
 export function executorLabels(executors) {
   const shared = new Set(executors.filter((e) => e.session).map((e) => e.agent));
   return executors.map((e) => ({
-    ...e, label: actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
+    ...e, label: e.name || actorName(e) + (!e.session && shared.has(e.agent) ? " · без сессии" : ""),
   }));
 }
 
@@ -66,14 +69,27 @@ export function since(value) {
   return Math.max((Date.now() - at.getTime()) / 1000, 0);
 }
 
+function waitStatus(item) {
+  if (!item.waiting_until || !Number.isFinite(parseUtc(item.waiting_until).getTime())) return null;
+  const elapsed = item.wait_elapsed ?? item.state === "stale_progress";
+  const label = elapsed ? "Срок ожидания вышел" : "Ждёт до срока";
+  return `${label} · ${when(item.waiting_until)}`;
+}
+
+export function statusTitle(item) {
+  return waitStatus(item) || item.state_label;
+}
+
 export function statusText(item) {
+  const wait = waitStatus(item);
+  if (wait) return wait;
   const s = statusOf(item);
   const age = s.since ? since(item.state_since) : null;
   return age !== null ? `${s.word} ${duration(age)}` : s.word;
 }
 
 export function statusPill(item) {
-  return h("span", { class: `status tone-${statusOf(item).tone}`, title: item.state_label }, statusText(item));
+  return h("span", { class: `status tone-${statusOf(item).tone}`, title: statusTitle(item) }, statusText(item));
 }
 
 /** Длинные хэши, SHA и номера запусков — служебные: в списке они только шумят. */

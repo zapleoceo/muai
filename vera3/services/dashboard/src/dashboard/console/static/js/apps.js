@@ -48,7 +48,6 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
-const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
@@ -84,8 +83,6 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
-      // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
-      ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
     ],
@@ -138,7 +135,7 @@ export const APPS = {
 
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
-  sla: "tasks", events: "settings",
+  sla: "tasks",
   department: "agents-live", disconnected: "agents-live", people: "agents-live",
   org: "agents-live", duties: "agents-live",
   models: "pool", assignment: "pool",
@@ -168,6 +165,7 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "executors") key = "people";
   if (key === "cloudflare") key = "sites";
+  if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const event = /^event:([1-9][0-9]{0,18})$/.exec(key);
   if (event && BigInt(event[1]) <= 9223372036854775807n) return { eventId: event[1] };

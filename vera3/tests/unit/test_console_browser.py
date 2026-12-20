@@ -70,7 +70,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "settings", "events", "sites"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events", "sites"]
 
 
 @pytest_asyncio.fixture
@@ -600,7 +600,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await board.locator("[data-column='me'] [data-task='T-held']").count() == 1
     assert await board.locator("[data-column='new'] [data-task='T-free']").count() == 1
     assert await board.locator("[data-column='me'] .count").inner_text() == "1"
-    assert await board.locator("[data-column='done'] .kempty").count() == 1
+    assert await board.locator("[data-column='done'] .count").inner_text() == "0"
+    assert not await board.locator("[data-column='done'] .kcard").count()
     assert await summary.is_visible()  # дашборд — нижний слой, он под окном и не прячется
     await shot(page, f"{width}-tasks")
 
@@ -650,8 +651,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await page.wait_for_url("**/#sites")
     await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
 
-    await go(page, "office", "settings")
-    rules = view(page, "settings")
+    await go(page, "office", "events")
+    rules = view(page, "events")
     guard = rules.locator("[data-guard='protected_branch']")
     choice = guard.get_by_label("Режим protected_branch")
     assert await choice.locator("option[value='enforce']").is_disabled()
@@ -665,13 +666,12 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await rules.get_by_role("button", name="Откатить").click()
     await guard.locator("p.faint", has_text="рано").wait_for()
     assert await choice.input_value() == "observe"
-    await shot(page, f"{width}-settings")
-
-    await go(page, "office", "events")
-    await view(page, "events").locator("[data-hit='money_and_secrets']").wait_for()
+    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    await shot(page, f"{width}-guard-log")
 
     for section in OFFICE_SECTIONS:
         assert await window(page, "office").locator(f".sections-menu option[value='{section}']").count() == 1
+    assert not await window(page, "office").locator(".sections-menu option[value='settings']").count()
     assert await no_sideways_scroll(page)
     assert problems == []
 
@@ -810,6 +810,9 @@ async def test_board_done_has_no_daily_filter(served, chromium, sqlite_db):
                                updated_at=now - timedelta(hours=hours)))
     page, problems = await open_console(chromium, served, 1280, "#tasks")
     done = view(page, "tasks").locator("[data-column='done']")
+    await done.get_by_role("heading", name=re.compile(r"Готово\s*3")).wait_for()
+    assert not await done.locator("[data-task]").count()
+    await done.get_by_role("button", name="Загрузить", exact=True).click()
     await done.locator("[data-task='done-ui-0']").wait_for()
     assert "Готово" in await done.get_by_role("heading").inner_text()
     assert await done.locator(".count").inner_text() == "3"
@@ -906,7 +909,11 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
-    await view(phone, "settings").locator("[data-guard='protected_branch']").wait_for()
+    await phone.wait_for_url("**/#events")
+    rules = view(phone, "events")
+    await rules.locator("[data-guard='protected_branch']").wait_for()
+    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    assert not await view(phone, "settings").count()
     await phone.evaluate("location.hash = 'tasks'")
     await view(phone, "tasks").locator(".board").wait_for()
     await phone.evaluate("location.hash = 'home'")
@@ -1140,8 +1147,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     ]
 
     async def queue(route):
-        rows = items if "tab=active" in route.request.url else []
-        await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
+        await route.fulfill(json={"items": items, "done_day": {"all": 0}, "completed_count": 0})
 
     async def stuck(route):
         # честное «Застряли» (K3): заблокированные названы отдельно и в колонку не входят
@@ -1150,7 +1156,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
             {"key": "blocked", "label": "заблокированы", "count": 9}]}
         await route.fulfill(json={"after_s": 3600, "areas": {k: area for k in ("all", "work", "personal")}})
 
-    await context.route("**/api/queue?*", queue)
+    await context.route("**/api/queue/board", queue)
     await context.route("**/api/stuck", stuck)
     page = await context.new_page()
     await page.goto(f"{served}/console/#tasks")
@@ -1600,7 +1606,7 @@ async def test_tasks_first_paint_timeout_and_retry(served, chromium):
       window.fetch = (_, {signal}) => new Promise((resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason));
       });
-      window.view = liveView(root, () => api.queue("done"), data => [document.createTextNode(data.title)]);
+      window.view = liveView(root, () => api.boardQueue(), data => [document.createTextNode(data.title)]);
     }""")
     await page.locator(".load-error").wait_for(timeout=3000)
     board = page.locator("[data-view=tasks]")
@@ -1673,15 +1679,14 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     resume = asyncio.Event()
 
     async def queue(route):
-        active = "tab=active" in route.request.url
         rows = [{"room": "main", "task_id": f"T-{i}", "state": "needs_owner", "asks_owner": True,
                  "project": "P", "area": "personal", "title": f"Задача {i}", "age_s": 60} for i in range(40)]
         rows[0]["task_id"] = "T-held"
         rows[1]["title"] = title
-        if active and title == "Устарело":
+        if title == "Устарело":
             paused.set()
             await asyncio.wait_for(resume.wait(), 20)
-        await route.fulfill(json={"items": rows if active else [], "done_day": {"all": 0}})
+        await route.fulfill(json={"items": rows, "done_day": {"all": 0}, "completed_count": 0})
 
     async def detail(route):
         card = await (await route.fetch()).json()
@@ -1691,7 +1696,7 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
             card["questions"] = []
         await route.fulfill(json=card)
 
-    await page.route("**/api/queue?*", queue)
+    await page.route("**/api/queue/board", queue)
     await page.route("**/api/tasks/main/T-held", detail)
     page.on("request", lambda req: calls.append(req.url.split("/api/")[1]) if "/api/" in req.url else None)
     await page.goto(f"{served}/console/#tasks")
@@ -1708,10 +1713,10 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
         .observe(elFor('[data-view=tasks]'), {subtree:true, attributes:true, childList:true, characterData:true});
     }""")
     calls.clear()
-    async with page.expect_response("**/api/queue?tab=done"):
+    async with page.expect_response("**/api/queue/board"):
         await page.evaluate("emit('change', 11); emit('change', 11)")
     await page.wait_for_load_state("networkidle")
-    assert sorted(c for c in calls if c.startswith("queue?")) == ["queue?tab=active", "queue?tab=done"]
+    assert [c for c in calls if c.startswith("queue")] == ["queue/board"]
     assert await row.evaluate("el => document.activeElement === el && changes === 0 && board.isConnected")
     await page.evaluate("elFor('.content').scrollTop = 150")
     assert await page.evaluate("elFor('.content').scrollTop") == 150
@@ -1735,10 +1740,10 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     await page.evaluate("streams[0].onerror(); streams[0].onerror()")
     await page.locator("body[data-streams='2']").wait_for(state="attached")
     assert await page.evaluate("streams[0].closed && streams[1].url === 'api/stream?after=12'")
-    async with page.expect_response("**/api/queue?tab=active"):
+    async with page.expect_response("**/api/queue/board"):
         await page.evaluate("emit('hello', 12); emit('resync', 14); emit('change', 14)")
     await board.locator("[data-task=T-1]").get_by_text("После", exact=True).wait_for(state="attached")
-    async with page.expect_response("**/api/queue?tab=active"):
+    async with page.expect_response("**/api/queue/board"):
         resume.set()
     await page.wait_for_load_state("networkidle")
     assert await board.locator("[data-task=T-1] .title").inner_text() == "После"
