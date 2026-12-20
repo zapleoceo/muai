@@ -199,6 +199,10 @@ FROM sample
   into `instagram_sessions`, `is_active=True`. The password is held only
   in an in-memory flow dict for the duration of the 2FA round-trip (TTL
   600s) — never logged, never persisted in plaintext.
+- Instagram compares sender and account IDs as strings. A missing name
+  never defaults to the account holder for incoming messages. Unknown
+  senders retain their original ID when available. The graph receives a
+  peer name only after successful gateway delivery and a member ID match.
 - If there's no active session, `load_client()` raises `RuntimeError`;
   `main()` catches it and waits (re-checks every 10 min) instead of
   crashing — `restart:unless-stopped` previously crash-looped the
@@ -566,7 +570,12 @@ FROM sample
 
 ## Authorship contract (telegram / gmail / instagram / trello / slack / voice)
 
-Every event from a conversational source MUST encode author unambiguously:
+Instagram uses `author_role=unknown`, `direction=unknown` and the label
+`Неизвестный автор` if a missing ID prevents attribution. A known incoming
+ID without a matching username keeps `counterparty` and the same neutral
+label. In both cases `sender_username` is null.
+
+For identified authors, conversational events use these fields.
 
 - `content_text` first line: `Author: <label> [<self|counterparty>]`
 - `metadata.author_role` = `self` | `counterparty`
