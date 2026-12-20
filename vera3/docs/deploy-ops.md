@@ -28,8 +28,9 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
 3. **`test-shard` jobs** — pytest split into six parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
-   `tests/ci_shard.py`: a whole file goes to one shard, greedy by test count,
-   a Postgres test weighs 8). Without the variable a local `pytest tests/` runs
+   `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
+   time from `tests/ci_shard_timings.json`; a file missing there is estimated
+   at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
    everything. One process took 15–23 of a 21–30 minute run (20.12.2026).
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);

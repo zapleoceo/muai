@@ -2,17 +2,23 @@
 
 Делим по файлам, а не по тестам: фикстуры уровня модуля и порядок тестов
 внутри файла остаются как при прогоне одним процессом. Раскладка жадная по
-весу — самый тяжёлый файл в самый лёгкий шард. Тест на живом Postgres идёт
-в среднем в восемь раз дольше юнит-теста (замер прогона 20.12.2026: 0,39 с
-против 0,05 с), отсюда вес. Каждый шард собирает один и тот же набор и
+времени — самый долгий файл в самый лёгкий шард. Время файла берётся из
+`ci_shard_timings.json` (замер прогона одним процессом 20.12.2026); для
+нового файла — оценка по числу тестов: юнит-тест 0,05 с, тест на живом
+Postgres 0,4 с (средние того же замера). По одному числу тестов раскладка
+давала шарды от 1,8 до 4,7 мин. Каждый шард собирает один и тот же набор и
 считает одну и ту же раскладку, поэтому файл попадает ровно в один шард.
 """
 from __future__ import annotations
 
+import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 
-PG_WEIGHT = 8
+TIMINGS_PATH = Path(__file__).with_name("ci_shard_timings.json")
+UNIT_TEST_S = 0.05
+PG_TEST_S = 0.4
 
 
 def parse_shard(spec: str) -> tuple[int, int]:
@@ -23,17 +29,22 @@ def parse_shard(spec: str) -> tuple[int, int]:
     return index, total
 
 
-def file_weights(paths: Iterable[str]) -> Counter[str]:
-    """Вес файла = число его тестов, тест на Postgres весит `PG_WEIGHT`."""
-    weights: Counter[str] = Counter()
-    for path in paths:
-        weights[path] += PG_WEIGHT if "/integration/" in path.replace("\\", "/") else 1
-    return weights
+def load_timings(path: Path = TIMINGS_PATH) -> dict[str, float]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def assign(weights: Counter[str], total: int) -> dict[str, int]:
+def file_weights(paths: Iterable[str], timings: Mapping[str, float]) -> dict[str, float]:
+    """Вес файла в секундах: замер, если он есть, иначе оценка по числу тестов."""
+    counts: Counter[str] = Counter(path.replace("\\", "/") for path in paths)
+    return {
+        path: timings.get(path) or n * (PG_TEST_S if "/integration/" in path else UNIT_TEST_S)
+        for path, n in counts.items()
+    }
+
+
+def assign(weights: Mapping[str, float], total: int) -> dict[str, int]:
     """Файл → номер шарда (с единицы). Порядок детерминирован: вес, потом имя."""
-    loads = [0] * total
+    loads = [0.0] * total
     placed: dict[str, int] = {}
     for path in sorted(weights, key=lambda p: (-weights[p], p)):
         target = loads.index(min(loads))

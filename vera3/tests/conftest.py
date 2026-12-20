@@ -8,7 +8,11 @@ from __future__ import annotations
 import os
 
 import pytest
-from ci_shard import assign, file_weights, parse_shard
+from ci_shard import assign, file_weights, load_timings, parse_shard
+
+
+def _file_of(item: pytest.Item) -> str:
+    return item.nodeid.split("::", 1)[0].replace("\\", "/")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -16,8 +20,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if not spec:
         return
     index, total = parse_shard(spec)
-    placed = assign(file_weights(item.nodeid.split("::", 1)[0] for item in items), total)
-    keep = [item for item in items if placed[item.nodeid.split("::", 1)[0]] == index]
-    dropped = [item for item in items if placed[item.nodeid.split("::", 1)[0]] != index]
-    config.hook.pytest_deselected(items=dropped)
+    placed = assign(file_weights((_file_of(i) for i in items), load_timings()), total)
+    keep = [item for item in items if placed[_file_of(item)] == index]
+    config.hook.pytest_deselected(items=[item for item in items if placed[_file_of(item)] != index])
     items[:] = keep

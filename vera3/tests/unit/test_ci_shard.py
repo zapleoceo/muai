@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 import pytest
-from ci_shard import PG_WEIGHT, assign, file_weights, parse_shard
+from ci_shard import (
+    PG_TEST_S,
+    UNIT_TEST_S,
+    assign,
+    file_weights,
+    load_timings,
+    parse_shard,
+)
 
 
 def test_parse_shard_counts_from_one():
@@ -14,13 +21,15 @@ def test_parse_shard_rejects_bad_spec(spec):
         parse_shard(spec)
 
 
-def test_postgres_tests_weigh_more():
-    weights = file_weights(["tests/unit/test_a.py", "tests/unit/test_a.py", "tests/integration/test_b_pg.py"])
-    assert weights == {"tests/unit/test_a.py": 2, "tests/integration/test_b_pg.py": PG_WEIGHT}
+def test_measured_time_wins_and_new_files_are_estimated():
+    paths = ["tests/unit/a.py", "tests/unit/a.py", "tests/unit/b.py", "tests/integration/c_pg.py"]
+    weights = file_weights(paths, {"tests/unit/b.py": 9.0})
+    assert weights == {"tests/unit/a.py": 2 * UNIT_TEST_S, "tests/unit/b.py": 9.0,
+                       "tests/integration/c_pg.py": PG_TEST_S}
 
 
 def test_every_file_lands_in_exactly_one_shard_and_load_is_even():
-    weights = file_weights(f"tests/unit/test_{i % 40}.py" for i in range(4000))
+    weights = {f"tests/unit/test_{i}.py": float(i % 7 + 1) for i in range(60)}
     placed = assign(weights, 4)
     assert set(placed) == set(weights)
     loads = [sum(w for p, w in weights.items() if placed[p] == k) for k in (1, 2, 3, 4)]
@@ -29,4 +38,9 @@ def test_every_file_lands_in_exactly_one_shard_and_load_is_even():
 
 def test_assignment_does_not_depend_on_collection_order():
     paths = [f"tests/unit/test_{i}.py" for i in range(30)] * 3
-    assert assign(file_weights(paths), 5) == assign(file_weights(reversed(paths)), 5)
+    assert assign(file_weights(paths, {}), 5) == assign(file_weights(reversed(paths), {}), 5)
+
+
+def test_committed_timings_are_readable():
+    timings = load_timings()
+    assert timings and all(path.startswith("tests/") and seconds >= 0 for path, seconds in timings.items())
