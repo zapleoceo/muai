@@ -142,7 +142,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     return {
         key: item[key]
         for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision")
+                    "review", "project", "policy", "evidence", "owner_decision", "owner_context")
         if key in item
     }
 

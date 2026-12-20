@@ -123,7 +123,7 @@ async def handle_reply(message: Message, owner: int, bot: int) -> bool:
         log.warning("Office reply failed: %s", type(exc).__name__)
         result = "Не удалось проверить ответ. Повторите его сообщением в ответ на вопрос."
     if result is None:
-        if not (original.text or "").startswith((HEADER, INCOMING)):
+        if not (original.text or "").startswith((HEADER, INCOMING, "Gmail\n", "Telegram\n", "WhatsApp\n")):
             return False
         # Telegram may deliver a reply before the sender has committed its receipt.
         result = "Не удалось связать ответ с вопросом. Ответьте в Пульте."

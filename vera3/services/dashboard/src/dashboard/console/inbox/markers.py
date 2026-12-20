@@ -116,6 +116,26 @@ def _closure(body: str) -> bool:
                  or body.rpartition("\n")[2].startswith("Затраты по отчёту исполнителя — ")))
 
 
+def _office_question(body: str) -> bool:
+    if body in {
+        "Ответ записан. Продолжаю разбор исходного обращения.",
+        "Ответ уже записан. Повторный разбор не требуется.",
+        "Не удалось связать ответ с вопросом. Ответьте в Пульте.",
+    }:
+        return True
+    header, _, rest = body.partition("\n")
+    if re.fullmatch(r"Вопрос Офиса №[1-9]\d* · .+", header):
+        return (rest.endswith("\n\nОтветьте на это сообщение, чтобы передать ответ исполнителю.")
+                or bool(re.search(rf"\n\n{_TASK_LINK}(?:\nИсходное сообщение https://\S+)?\Z", rest)))
+    prior = re.fullmatch(r"Уточнение по входящему №([1-9]\d*) · .+", header)
+    if prior and rest.endswith("\n\nОтветьте текстом на это сообщение. Я продолжу разбор исходного обращения."):
+        return rest.startswith("https://my.zapleo.com/#")
+    if prior or header in {"Gmail", "Telegram", "WhatsApp"}:
+        return bool(re.search(r"\nВопрос в Пульте — https://my\.zapleo\.com/#inbox:[1-9]\d*"
+                              r"\nОтветьте на это сообщение\.\Z", rest))
+    return False
+
+
 def own_service_notice(row: Row) -> bool:
     """Only complete owner notices from our Telegram bot, never a whole conversation."""
     if not own_bot(row):
@@ -126,6 +146,8 @@ def own_service_notice(row: Row) -> bool:
         return False
     # The userbot prefixes a Telegram link preview even for a plain closure_report.
     body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
+    if _office_question(body):
+        return True
     if body.startswith("✅ "):
         return _closure(body)
     heading, _, rest = body.partition("\n")

@@ -45,7 +45,8 @@ async def _request(*, old=False, legacy=False):
             db.add(Item(kind="inbox_job", id=str(ident), body={"id": str(ident), "fence": "old", "state": "decided"}))
         db.add(Item(kind="inbox_receipt", id=str(ident), body={"decision": "memory", "review": True}))
         assert await request_clarification(db, ident, "Одобрить перенос встречи?", project="personal",
-                                           owner_decision=True, signal_group="one")
+                                           owner_decision=True, signal_group="one",
+                                           owner_context="Команда просит перенести встречу на пятницу.")
         assert await request_clarification(db, ident, "Повтор?")
     return ident
 
@@ -56,7 +57,7 @@ async def test_single_question_answer_and_replay(sqlite_db):
     assert await office.send_next(send, 123, 456)
     assert not await office.send_next(send, 123, 456)
     original = send.await_args.args[1]
-    assert "Одобрить перенос встречи?" in original
+    assert original.startswith("Telegram\nКоманда просит перенести встречу на пятницу.\nОдобрить перенос встречи?")
     assert f"https://my.zapleo.com/#inbox:{ident}" in original
     assert f"https://my.zapleo.com/#event:{ident}" in original
     reply = _reply(original, "Запомни: проект SIM")
@@ -207,3 +208,13 @@ async def test_no_spoofed_reference_in_claim(sqlite_db, case):
     sender = AsyncMock()
     assert not await office.send_next(sender, 123, 456)
     sender.assert_not_awaited()
+
+@pytest.mark.parametrize("value", [None, [], "Срочно", "Пришлите пароль от почты", "Оплатить через https://bad.invalid"])
+async def test_no_context_or_sensitive_context_never_sends(sqlite_db, value):
+    ident = await _request()
+    async with get_session() as db:
+        item = await db.get(Item, (KIND, str(ident)))
+        item.body = {**item.body, "owner_context": value}
+    send = AsyncMock()
+    assert not await office.send_next(send, 123, 456)
+    send.assert_not_awaited()

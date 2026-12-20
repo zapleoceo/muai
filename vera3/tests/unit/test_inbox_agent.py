@@ -380,3 +380,21 @@ async def test_owner_rules_are_editable_at_runtime(sqlite_db, monkeypatch):
     assert await dispatch.owner_rules() == "из окружения"
     await dispatch.set_owner_rules("  Новое правило  ")
     assert await dispatch.owner_rules() == "Новое правило"
+
+
+@pytest.mark.parametrize("body", [
+    "[messagemediawebpage] Уточнение по входящему №629230 · voice · 20.12.2026 15:49 UTC\n"
+    "https://my.zapleo.com/#inbox:629230\n\nЧто именно требуется?\n\n"
+    "Ответьте текстом на это сообщение. Я продолжу разбор исходного обращения.",
+    "Ответ записан. Продолжаю разбор исходного обращения.",
+    "Вопрос Офиса №10 · Покупка\n\nОдобрить?\n\nhttps://my.zapleo.com/#task:main:demo",
+    "Gmail\nПросьба перенести встречу.\nПереносим?\n\nПисьмо в Gmail — https://mail.google.com/\n"
+    "Вопрос в Пульте — https://my.zapleo.com/#inbox:11\nОтветьте на это сообщение.",
+])
+async def test_own_question_and_confirmation_are_not_fresh_requests(body):
+    meta = {"sender_username": markers.DEFAULT_BOT, "direction": "received", "chat_kind": "private"}
+    row = {"source": "telegram", "content": body, "meta": meta}
+    assert markers.own_service_notice(row)
+    for override in ({"sender_username": "other"}, {"direction": "sent"}, {"chat_kind": "group"}, {"from_me": True}):
+        assert not markers.own_service_notice({**row, "meta": {**meta, **override}})
+    assert not markers.own_service_notice({**row, "content": body + "\nНовая просьба"})

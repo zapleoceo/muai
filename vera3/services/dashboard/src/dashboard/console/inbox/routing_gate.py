@@ -52,7 +52,8 @@ def _delivery(row: Row, item: Row, text: str) -> Row:
     if not identity:
         return {}
     key = (identity, meta.get("message_thread_id"), " ".join(re.findall(r"\w+", text.casefold())))
-    return {"owner_decision": True, "signal_group": sha256(json.dumps(key).encode()).hexdigest()}
+    return {"owner_decision": True, "owner_context": item.get("owner_context"),
+            "signal_group": sha256(json.dumps(key).encode()).hexdigest()}
 
 
 def routine(row: Row) -> bool:

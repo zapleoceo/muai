@@ -100,7 +100,8 @@ async def test_inconsistent_or_actionable_messages_are_never_quiet(sqlite_db):
 async def test_owner_decision_and_duplicate(sqlite_db, question, required, delivery):
     await _ready()
     await add(sqlite_db, *(event(n, meta={"chat_id": 99}, importance=85) for n in (1, 2)))
-    agent = AsyncMock(return_value={"route": "ask", "question": question, "owner_decision": required})
+    agent = AsyncMock(return_value={"route": "ask", "question": question, "owner_decision": required,
+                                  "owner_context": "Команда запросила согласование закупки."})
     await rapid.process_event(await lease(1), agent=agent)
     assert (await st.find(KIND, "1"))["delivery"] == delivery
     async with sqlite_db() as db:

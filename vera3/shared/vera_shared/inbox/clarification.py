@@ -30,6 +30,19 @@ def _recent(event: EventRow, since: str | None, now: datetime) -> bool:
     return event.received_at >= start and event.occurred_at >= start
 
 
+def decision_context(value: object, question: str) -> str:
+    if not isinstance(value, str):
+        return ""
+    summary = unicodedata.normalize("NFKC", value).strip()
+    if (not 14 <= len(summary) <= 140 or summary == question.rstrip("?")
+            or redact_view(summary) != summary
+            or any(unicodedata.category(c).startswith("C") for c in summary)
+            or re.search(r"@|://|[^\W_][.。｡][^\W\d_]|[<>?№]|\d{6,}|(?:\d[\s()-]*){9}"
+                         r"|входящ(?:ее|ему|его) сообщени|(?:пароль|код входа|токен|секрет)", summary, re.I)):
+        return ""
+    return summary
+
+
 async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, project: str | None,
                            now: datetime) -> bool:
     """Check both at enqueue and immediately before claiming a delivery, including retries."""
@@ -51,7 +64,8 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
             or not 10 <= len(question) <= 220
             or not question.endswith("?") or question.count("?") != 1
             or re.search(r"проект|карточк|исполнител|project|https?://|что сделать"
-                         r"|как поступить|к чему отнести|куда отнести|кому передать",
+                         r"|как поступить|к чему отнести|куда отнести|кому передать|что изображено|что именно .*потребовал"
+                         r"|что делать|уточни(?:те)? по входящему|что с этим|входящему №",
                          question, re.I)):
         return False
     cutoff = await db.get(Item, ("inbox", "recovery"))
@@ -67,7 +81,8 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
 
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
-                                owner_decision: bool = False, manual_only: bool = False) -> bool:
+                                owner_decision: bool = False, owner_context: str | None = None,
+                                manual_only: bool = False) -> bool:
     """Keep the backlog visible without sending historical questions."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
@@ -78,7 +93,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
         return existing.body["status"] == "open"
     now = utc_naive_now()
     prompt = redact_view(question.strip())[:3000]
-    eligible = (owner_decision is True and signal_group and not manual_only
+    summary = decision_context(owner_context, prompt)
+    eligible = (owner_decision is True and summary and signal_group and not manual_only
                 and await telegram_allowed(db, event, prompt, project, now))
     related = None
     if eligible:
@@ -93,7 +109,7 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
         "at": now.isoformat(), "project": project, "question": prompt,
-        **({"owner_decision": True} if eligible and not related else {}),
+        **({"owner_decision": True, "owner_context": summary} if eligible and not related else {}),
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),

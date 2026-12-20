@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND as INBOX
-from vera_shared.inbox.clarification import telegram_allowed
+from vera_shared.inbox.clarification import decision_context, telegram_allowed
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
@@ -52,7 +52,8 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     event = (await db.get(EventRow, ident) if type(ident) is int and 0 < ident < 2**63
              and str(ident) == item.id else None)
     prompt = item.body["question"]
-    if (not event or not visible_source(event) or not await telegram_allowed(
+    summary = decision_context(item.body.get("owner_context"), prompt)
+    if (not summary or not event or not visible_source(event) or not await telegram_allowed(
             db, event, prompt, item.body.get("project"), utc_naive_now())):
         item.body = {**item.body, "delivery": "manual"}
         item.body.pop("retry_at", None)
@@ -62,7 +63,7 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     origin = f"Сообщение в Пульте — https://my.zapleo.com/#event:{ident}"
     if link:
         origin = f"Письмо в Gmail — {link}" if channel == "Gmail" else f"Сообщение в Telegram — {link}"
-    return reserve(item, f"{INCOMING}{ident} · {channel}\n{prompt}\n{origin}\n"
+    return reserve(item, f"{channel}\n{summary}\n{prompt}\n\n{origin}\n"
                    f"Вопрос в Пульте — https://my.zapleo.com/#inbox:{ident}\n"
                    "Ответьте на это сообщение.")
 
@@ -94,6 +95,9 @@ async def settle(kind: str, ident: str, owner: int, bot: int, mid: int | None, e
 async def recover(key: str, original: str) -> None:
     """A direct reply to the exact message sent by our bot proves ambiguous delivery."""
     match = re.match(rf"({HEADER}|{INCOMING})([1-9][0-9]{{0,18}}) · ", original)
+    if not match and original.partition("\n")[0] in {"Gmail", "Telegram", "WhatsApp"}:
+        match = re.search(r"\n(Вопрос в Пульте — )https://my\.zapleo\.com/#inbox:([1-9]\d{0,18})"
+                          r"\nОтветьте на это сообщение\.\Z", original)
     if not match:
         return
     kind, field = (KIND, "state") if match[1] == HEADER else (INBOX, "delivery")
