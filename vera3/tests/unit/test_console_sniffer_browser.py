@@ -38,6 +38,9 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
                           "retry_offers": {"bike_chat": {"decision": {"code": "ok"}, "attempts_used": 0}}},
             "reject-retry": {"status": "created"},
             "session": {"sessions": [], "can_reauth": True, "ttl_s": 600},
+            "agent-settings": {"version": 3, "enabled": True, "prompt": "Инструкция",
+                               "catalog_mode": "catalog", "queue": "agent.sniffer",
+                               "max_turns": 4, "max_calls": 8, "deadline_s": 10},
             "session/start": {"status": "code_required", "flow_id": FLOW, "ttl_s": 600},
             "session/verify": {"status": "saved"},
         }
