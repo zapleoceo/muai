@@ -14,6 +14,7 @@ import { watchSignOut } from "./signout.js";
 import { invalidate, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
+import { returnCard } from "./return-card.js";
 
 let card = null;
 
@@ -111,7 +112,8 @@ const ctx = studioContext(desk, { task: openTask });
 topBar(ctx);
 const board = widgets(ctx, officeOpen);
 desk.onReveal = board.show;
-if (!route(location.hash)) desk.reveal();
+const loginDestination = returnCard();
+if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 store.subscribe("tasks", badge);
 watchSignOut();
