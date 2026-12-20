@@ -278,6 +278,27 @@ python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interva
 `once` — один опрос (проверка), `run` — цикл с паузой `--interval`: в E1 `office_wait`
 соединение не держит, с E3 паузу заменит длинный `office_wait`.
 
+Клиент может зарегистрировать паспорт v3. Для этого укажите фактическую модель через
+`--model` и передайте email аккаунта провайдера переменной окружения
+`OFFICE_PROVIDER_ACCOUNT`. `--provider`, `--effort` и `--runtime` уточняют паспорт.
+На сервере с регистрацией имени сессии можно добавить `--session` с её точной меткой.
+Для отдельного экземпляра используйте собственный `--state-file`.
+
+Пример для исполнителя в зарегистрированном корне Git, где `ws-acer-vera` совпадает
+с серверной записью workspace для этой машины и подключения.
+
+```powershell
+Set-Location D:/Projects/Vera-office
+python vera3/scripts/office_executor_client.py once --projects Vera --machine ACERDZ --runtime codex-cli --model gpt-6.3-astra --provider openai --workspace-id ws-acer-vera --state-file "$env:USERPROFILE/.vera/acer-vera-executor.json"
+```
+
+С `--workspace-id` заявляется один проект. После пробы живости этот же экземпляр
+вызывает `answer_access_probe` из своего рабочего каталога. При успехе клиент
+повторяет проверку через 30 минут или после новой регистрации. Значение
+`workspace_access` показывает исход проверки. Сервер сверяет её действительность
+при выдаче и приёме офера. Если допуск или проверка доступны не сразу, результат
+виден в следующем опросе. Для приёма задач нужен живой маяк рабочей сессии.
+
 Защита (Dot, room #8825):
 - **Новый экземпляр** — только если сервер явно отверг handle («instance handle is
   stale»). «call office_hello first» — повтор `office_hello` тем же экземпляром. Отказ
