@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_queue import _still_eligible
 
 
@@ -58,7 +59,7 @@ async def reopened(s: AsyncSession, room: str, *, since: datetime, now: datetime
         offer.offer_epoch == dispatch.offer_epoch, offer.state.in_(("accepted", "sent")))
     rows = await s.execute(select(task.task_id, task.project).join(dispatch, and_(
         dispatch.room == task.room, dispatch.task_id == task.task_id)).where(
-        task.room == room, task.status == "open", task.auto_pickup.is_(True),
+        task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
@@ -73,7 +74,7 @@ async def offer_candidates(s: AsyncSession, room: str, *, since: datetime, now: 
     """Apply the batch size after the canary filter, within the first offer window."""
     task = RoomTaskRow
     rows = await s.execute(select(task.task_id, task.project).where(
-        task.room == room, task.status == "open", task.auto_pickup.is_(True),
+        task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         task.created_at >= since, task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),

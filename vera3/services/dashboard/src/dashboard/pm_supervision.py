@@ -7,20 +7,24 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.attention import Attention
 from vera_shared.room.messages import add_message
+from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
 _MANAGER = "PM_Astra_Acer"
@@ -31,19 +35,32 @@ _LIMIT = 4
 
 
 async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, dict[str, Any]]:
-    # Include takeover and owner decisions to invalidate previous reminders.
+    # A new QA revision resets escalation, while ordinary heartbeats do not.
     result: dict[str, dict[str, Any]] = {}
-    entries = await db.execute(select(Event.task_id, Event.id, Event.kind, Event.data, Event.at).where(
-        Event.room == room, Event.task_id.in_(keys),
-        Event.kind.in_(("watchdog_action", "claimed", "unblocked", "answered", "resumed", "progress")),
-    ).order_by(Event.id.desc()))
+    stages: dict[str, tuple[str, datetime]] = {}
+    resumed: set[str] = set()
+    kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
+             "review", "waiting", "handoff_offer", "rebind", "lease_expired")
+    detail = case((Event.kind == "watchdog_action", Event.data))
+    entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at).where(
+        Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).order_by(Event.id.desc()))
     for key, ident, kind, data, at in entries:
+        if kind in REVIEW_END:
+            resumed.add(key)
+        if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
+            stages.setdefault(key, (kind, at))
         if key in result:
             continue
-        if kind != "watchdog_action":
+        if kind == "lease_expired":
+            result[key] = {"at": at, "id": ident, "notified": True}
+        elif kind != "watchdog_action":
             result[key] = {"at": at, "id": ident}
         elif (data or {}).get("action") in _ACTIONS:
             result[key] = {**data, "at": at, "id": ident}
+        elif (data or {}).get("action") in ("checkpoint", "escalate"):
+            result[key] = {"at": at, "id": ident, "notified": True}
+    for key, (stage, at) in stages.items():
+        result[key].update(stage=stage, stage_at=at)
     return result
 
 
@@ -56,14 +73,22 @@ def _time(value: str | None) -> datetime | None:
 
 
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
-    if (row.status in _TERMINAL or label.state in ("needs_owner", "in_progress")
-            or label.owner_paused or (row.waiting_decision_owner == 'owner'
-            and row.waiting_until and row.waiting_reason and label.state != 'answered')):
+    if (row.status in _TERMINAL or label.state == "needs_owner" or row.recovery_hold
+            or label.owner_paused or (row.waiting_decision_owner in {"owner", "dima"}
+            and (row.waiting_until or row.waiting_reason))):
         return None
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
-    if label.state in ("blocked", "paused", "recovery_hold") and row.next_checkpoint_at:
+    if prior.get("stage_at"):
+        due = max(prior["stage_at"], row.last_progress_at or prior["stage_at"]) + timedelta(minutes=15)
+        if row.lease_holder and row.lease_until:
+            due = min(due, row.lease_until)
+        if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:
+            due = max(due, row.next_checkpoint_at)
+    elif label.state == "in_progress":
+        return None
+    elif label.state in ("blocked", "paused", "unassigned") and row.next_checkpoint_at:
         due = row.next_checkpoint_at
     elif label.state in ("lease_expired", "stale_progress"):
         due = label.since or row.lease_until or row.updated_at
@@ -71,9 +96,24 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         due = (row.last_progress_at or prior.get("at") or row.created_at) + _GRACE
     else:
         due = (label.since or row.updated_at) + _GRACE
+    if prior.get("notified"):
+        due = max(due, prior["at"] + timedelta(minutes=15))
     if prior.get("action") in _ACTIONS:
         due = max(due, _time(prior.get("due")) or prior["at"] + timedelta(minutes=15))
     return due if due <= now else None
+
+
+_STEPS = {
+    "review": "Уточни, кто принял работу на проверку и срок заключения.",
+    "qa_submitted": "Проверь запуск ОТК по сданному SHA.",
+    "qa_running": "Проверь результат запущенного ОТК, не запускай дубликат.",
+    "qa_fallback": "Проверь, принял ли резервный проверяющий ОТК.",
+    "qa_passed": "ОТК пройден. Проверь CI, выпуск и фактическую версию.",
+    "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
+    "qa_deployed": "Проверь отчёт о выпуске и попроси исполнителя завершить карточку.",
+    "handoff_pending": "Получи подтверждение приёма передачи или подбери замену.",
+    "answered": "Проверь, что исполнитель подтвердил ответ владельца.",
+}
 
 
 async def _signal(room: str, key: str, now: datetime) -> bool:
@@ -89,7 +129,10 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
         due = now + timedelta(minutes=min(120, 15 * 2 ** (attempt - 1)))
         external = area_of(row, load_rules()) != PERSONAL or any(
             isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
-        if not row.responsible and not external:
+        if await attestation_for(db, room, key):
+            return False
+        recovered = None if external else await recover(db, row, label, now)
+        if not row.responsible and not external and not recovered:
             row.responsible = _MANAGER
         # Do not renew a live lease, erase overdue progress or change an owner's decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
@@ -99,9 +142,17 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                   if external else
                   "Сверь прогресс, доступы и зависимость. Подтверди приём или организуй передачу "
                   "без прерывания действующей аренды. Укажи результат и срок следующей проверки.")
-        body = f"{_MANAGER}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
+        stage = prior.get("stage", label.state)
+        if not external:
+            if recovered:
+                action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
+            elif stage in _STEPS:
+                action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
+        target = DISPATCHER if attempt > 1 else _MANAGER
+        body = f"{target}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
-                "responsible": row.responsible, "attempt": attempt, "dispatcher": _MANAGER}
+                "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
+                "stage": stage, "recovered": bool(recovered)}
         event = await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                                    source_kind=SERVICE, text=body, data=data, fencing_token=row.fencing_token)
         digest = sha256(f"{room}:{key}:{event.id}".encode()).hexdigest()[:32]

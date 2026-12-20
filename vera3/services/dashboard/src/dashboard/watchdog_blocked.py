@@ -12,6 +12,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -19,6 +20,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.pm_recovery import recover
 
 _DISPATCHER = DISPATCHER
 _GRACE = timedelta(minutes=1)
@@ -37,7 +39,7 @@ async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, 
         if kind in _RESET:
             episodes[key] = (0, at)
         elif kind == "watchdog_action":
-            if (data or {}).get("action") == "blocked_dispatch":
+            if (data or {}).get("action") in ("blocked_dispatch", "pm_followup"):
                 episodes.pop(key, None)
         elif key in episodes and not episodes[key][0] and (
             kind == "blocked" or (data or {}).get("status") == "blocked"
@@ -49,7 +51,7 @@ async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, 
 def _eligible(row: Task, now: datetime) -> bool:
     return (row.status == "blocked" and not row.pending_handoff_to
             and not any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
-            and not row.recovery_hold and row.waiting_decision_owner != "owner"
+            and not row.recovery_hold and row.waiting_decision_owner not in {"owner", "dima"}
             and not (row.waiting_decision_owner and not row.waiting_until)
             and (row.waiting_until is None or row.waiting_until <= now))
 
@@ -65,8 +67,10 @@ async def _send(room: str, key: str, now: datetime) -> bool:
         label = (await attention_map(db, [row], now))[room, key]
         if label.state != "blocked" or label.owner_paused:
             return False
-        if await attestation_for(db, room, key):
+        if await attestation_for(db, room, key) or await under_review(db, row):
             return False
+        if await recover(db, row, label, now):
+            return True
         due = now + _CONTROL
         if not (row.responsible or "").strip():
             row.responsible = _DISPATCHER
