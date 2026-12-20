@@ -45,6 +45,8 @@ class OfferHandler:
             got = self._call("office_accept", ref)
         except ToolError as exc:
             return "not_allowed" if "not_allowed" in str(exc) else "offer_lost"
+        if got.get("ok") is False:
+            return "not_allowed"
         session = fresh_session_for(got.get("project"), self._root)
         if session is None:
             self._release(instance, got, "office canary: no live session for the project")
@@ -70,7 +72,7 @@ class OfferHandler:
         mine = instance_id(instance)
         deadline = self._clock() + PICKUP_TIMEOUT_S
         while True:
-            events = self._call("room_task_history", {"task_id": task_id}).get("events", [])
+            events = self._call("room_task_history", {"task_id": task_id, "instance": instance}).get("events", [])
             if any(e.get("kind") == "rebind"
                    and (e.get("data") or {}).get("from_instance") == mine for e in events):
                 return True

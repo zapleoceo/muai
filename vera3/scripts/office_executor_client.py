@@ -30,6 +30,7 @@ from executor_state import STATE_FILE, StateBusy, StateFile
 from office_access_probe import DEFAULT_TTL_S, answer_access_probe
 from room_env import load_env, require
 from room_mcp_client import ToolError, call_tool
+from room_registration import RegistrationError, checked_call, save_and_ack
 
 DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
 #: токен уходит только сюда, по HTTPS и без переадресаций (room #8825)
@@ -95,6 +96,8 @@ class Client:
         if self._claim.get("registration_version") == 3:
             method = "room_executor_register"
             arguments["model"] = self._claim["model"]["declared"]
+            if self._claim.get("session"):
+                arguments["session"] = self._claim["session"]
         try:
             issued = self._call(method, {**arguments, "resume": resume})
         except ToolError as exc:
@@ -103,6 +106,8 @@ class Client:
                 raise
             issued = self._call(method, arguments)
         self._state.save(issued["instance"])
+        if method == "room_executor_register":
+            save_and_ack(self._call, issued["instance"], issued.get("rules"), self._state.path.with_suffix(".rules.md"))
         return issued["instance"]
 
     def enroll(self) -> dict[str, Any]:
@@ -198,8 +203,11 @@ def _client(args: argparse.Namespace, state: StateFile) -> Client:
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return call_tool(url, token, name, arguments, opener=opener)
 
+    def protected(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return checked_call(call, name, args, state.path.with_suffix(".rules.md"))
+
     return Client(call, projects=projects, machine=args.machine,
-                  max_parallel=args.max_parallel, state=state, offers=OfferHandler(call),
+                  max_parallel=args.max_parallel, state=state, offers=OfferHandler(protected) if passport else None,
                   account=account, runtime=args.runtime, session=args.session,
                   passport=passport, workspace_id=args.workspace_id)
 
@@ -253,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
                 run(client, args.interval)
     except KeyboardInterrupt:
         return 0
-    except (ToolError, StateBusy, urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+    except (ToolError, RegistrationError, StateBusy, urllib.error.URLError, TimeoutError, ConnectionError) as exc:
         print(f"office executor client: {error_code(exc)}", file=sys.stderr)
         return 3 if isinstance(exc, StateBusy) else 2
     return 0

@@ -2,6 +2,7 @@
 файл состояния, разрешённый адрес и безопасные коды ошибок (room #8825)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import urllib.error
@@ -34,7 +35,10 @@ class Server:
             raise queued.pop(0)
         if name in {"room_instance_hello", "room_executor_register"}:
             self.issued += 1
-            return {"instance": f"li_{self.issued}~s"}
+            return {"instance": f"li_{self.issued}~s", "rules": {"text": "rules", "version": 7,
+                    "sha256": hashlib.sha256(b"rules").hexdigest()}}
+        if name == "room_rules_ack":
+            return {"ok": True, "version": arguments["version"]}
         if name == "office_hello":
             return {"status": "enrolling"}
         if name == "office_wait":
@@ -126,7 +130,7 @@ def test_unverified_workspace_does_not_handle_offers(monkeypatch, state) -> None
     )
     assert client.beat()["workspace_access"] == "access_rejected:out_of_scope"
     assert _names(server)[-1] == "office_access_probe"
-    assert server.calls[1][1]["session"] == "Acer_Vera"
+    assert server.calls[0][1]["session"] == server.calls[2][1]["session"] == "Acer_Vera"
 
 
 @pytest.mark.parametrize("label", ["fixture@example.invalid", None])
@@ -148,7 +152,8 @@ def test_cli_registers_v3_with_its_private_account_label(monkeypatch, tmp_path, 
         "--session", "Acer_Vera", "--model", "codex-test-3", "--effort", "high",
         "--provider", "openai", "--workspace-id", "ws-acer", "--state-file", str(state_path),
     ]) == 0
-    issued, hello = server.calls[:2]
+    issued, ack, hello = server.calls[:3]
+    assert ack[0] == "room_rules_ack"
     assert issued[0] == "room_executor_register"
     assert hello[1]["registration_version"] == 3
     assert hello[1].get("provider_account") == ({"provider": "openai", "label": label} if label else None)

@@ -23,8 +23,10 @@ from executor_sessions import (
     take_task,
     write_beacon,
 )
+from room_env import load_env, require
+from room_registration import register_listener
 
-PICKUP_HINT = ("claim it now with your own instance: room_instance_hello, then "
+PICKUP_HINT = ("use this registered session and its acknowledged instance for "
                "room_task_claim(task_id, instance=<your handle>, takeover=true)")
 
 
@@ -52,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=3600.0)
     args = parser.parse_args(argv)
     projects = tuple(p.strip() for p in args.projects.split(",") if p.strip())
+    load_env()
+    register_listener(os.getenv("VERA_MCP_URL", "https://dima.veranda.my/mcp"), require("ROOM_MCP_TOKEN"), args.session)
     task = wait(args.session, str(Path(args.workspace).resolve()), projects, args.timeout)
     if task is None:
         return 3
