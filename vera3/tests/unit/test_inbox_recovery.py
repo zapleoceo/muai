@@ -34,7 +34,8 @@ async def test_pending_retries_retain_original_sla_and_offer_manual_after_exhaus
     for run in range(3):
         await rapid.process_event(ticket, agent=failed, target_s=60)
         saved = await st.find(jobs.INPUT, "1")
-        assert saved["state"] == "fallback" and ("due" in saved) == (run < 2)
+        assert saved["state"] == "fallback" and saved["due"]
+        assert bool(saved.get("manual_review")) == (run == 2)
         if run < 2:
             ticket = await lease(1, rechecks=saved["rechecks"])
     assert all(call.args[1] > 0 for call in failed.await_args_list)

@@ -121,6 +121,17 @@ async def test_g1_open_question_and_owner_wait_refuse_claim(sqlite_db):
     assert await gate(via="next") == "owner_question"  # вопрос раньше ожидания
 
 
+async def test_legacy_owner_request_is_visible_after_expiry(sqlite_db):
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import load_detail
+    tok = (await claim())["fencing_token"]
+    await wait(room=R, task_id=T, agent="claude", fencing_token=tok, until_seconds=3600,
+               reason="жду решения", decision_owner="owner")
+    now = utc_naive_now() + timedelta(hours=2)
+    item, *_ = await load_detail(R, T, now)
+    assert queue_item(item, now).owner_signal == "question"
+
+
 async def test_g1_owner_wait_refuses_claim_next_accept(sqlite_db):
     tok = (await claim())["fencing_token"]
     await wait(room=R, task_id=T, agent="claude", fencing_token=tok, until_seconds=3600,

@@ -23,7 +23,7 @@ async def test_single_financier_owner(monkeypatch, mode, flag, expected):
     for module in (app, service):
         monkeypatch.setattr(module, "init_engine", AsyncMock())
         monkeypatch.setattr(module, "close_engine", AsyncMock())
-    for module in (app.inbox_worker, app.finance_inbox, app.bybit_worker, app.mono_sync, app.fx_worker,
+    for module in (app.office_pm, app.inbox_worker, app.finance_inbox, app.bybit_worker, app.mono_sync, app.fx_worker,
                    service.explain_worker):
         monkeypatch.setattr(module, "loop", AsyncMock())
     monkeypatch.setattr(service, "_heartbeat", AsyncMock())

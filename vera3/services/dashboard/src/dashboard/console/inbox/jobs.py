@@ -148,7 +148,11 @@ def finish_input(item: Item, state: str, **facts: object) -> None:
             finish(item, state, due=utc_naive_now() + timedelta(seconds=(60, 300)[count]),
                    rechecks=count + 1, **facts)
             return
-        facts["manual_review"] = True
+        # A slow lane survives persistent handler failures and process restarts.
+        finish(item, state, due=utc_naive_now() + timedelta(minutes=min(120, 15 * 2 ** min(count - 2, 3))),
+               rechecks=count + 1, manual_review=True, **facts)
+        return
+    item.body = {k: v for k, v in item.body.items() if k not in {"manual_review", "error", "failures"}}
     finish(item, state, **facts)
 
 
@@ -160,7 +164,9 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
         now = utc_naive_now()
         failures = item.body.get("failures", 0) + 1
         if kind == INPUT and failures >= 5:
-            finish(item, "manual", failures=failures, error=type(error).__name__, manual_review=True)
+            finish(item, "fallback", failures=failures, error=type(error).__name__, manual_review=True,
+                   due=now + timedelta(minutes=min(120, 15 * 2 ** min(failures - 5, 3))),
+                   rechecks=max(2, item.body.get("rechecks", 0)))
             return
         finish(
             item,
