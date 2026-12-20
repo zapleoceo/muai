@@ -202,6 +202,55 @@ async def test_completed_board_loads_pages_on_demand_and_removes_reopened_card(s
         await context.close()
 
 
+async def test_completed_board_refreshes_first_page_after_a_new_completion_during_paging(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    archive = [task(i, state="done", state_label="готово") for i in range(27)]
+    calls = []
+
+    async def board(route):
+        await route.fulfill(json={"items": [], "cursor": 10, "completed_count": 26,
+                                  "done_day": {"all": 1}, "done_projects": {}})
+
+    async def completed(route):
+        before = parse_qs(urlsplit(route.request.url).query).get("before", [None])[0]
+        calls.append(before)
+        if before:
+            items, next_cursor = archive[25:26], None
+        elif len(calls) == 1:
+            items, next_cursor = archive[:25], "tail"
+        else:
+            items, next_cursor = [archive[26], *archive[:24]], "refreshed-tail"
+        await route.fulfill(json={"items": items, "next": next_cursor})
+
+    async def changes(route):
+        await route.fulfill(json={"items": [], "removed": [], "cursor": 11, "completed_count": 27,
+                                  "done_day": {"all": 2}, "done_projects": {}})
+
+    try:
+        await context.route("**/api/queue/board", board)
+        await context.route(re.compile(r"/api/queue/completed(?:\?|$)"), completed)
+        await context.route(re.compile(r"/api/queue/changes\?"), changes)
+        await page.goto(f"{served}/console/#tasks")
+        lane = browser.view(page, "tasks").locator("[data-column=done]")
+        await lane.get_by_role("button", name="Загрузить", exact=True).click()
+        await lane.locator("[data-task='T-24']").wait_for()
+
+        await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10'}}, 10)")
+        await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
+        await lane.get_by_role("heading", name=re.compile(r"Готово\s*27")).wait_for()
+        await lane.get_by_role("button", name="Загрузить ещё").click()
+        await lane.locator("[data-task='T-25']").wait_for()
+        assert not await lane.locator("[data-task='T-26']").count()
+        await lane.get_by_role("button", name="Загрузить ещё").click()
+        await lane.locator("[data-task='T-26']").wait_for()
+        assert calls == [None, "tail", None]
+        assert await lane.locator("[data-task]").count() == 27
+        assert not await lane.get_by_role("button", name="Загрузить ещё").count()
+        assert not problems
+    finally:
+        await context.close()
+
+
 def inbox_rows(title: str = "Письмо 0", extra: list | None = None) -> list[dict]:
     rows = [{"id": str(i), "source": "gmail", "at": AT, "title": title if i == 0 else f"Письмо {i}",
              "text": "Текст", "decision": "action", "reason": "Ждут", "importance": 0, "project": "Vera",

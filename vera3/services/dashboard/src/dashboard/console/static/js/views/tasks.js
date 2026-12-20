@@ -50,14 +50,15 @@ export function tasksView(root, ctx) {
     if (loading) return;
     const state = store.get("tasks");
     const count = state.meta?.completedCount ?? 0;
+    const before = next;
     loading = true;
     error = null;
     draw(state);
     try {
-      const data = await api.queueCompleted(next);
+      const data = await api.queueCompleted(before);
       for (const item of data.items) completed.set(taskKey(item), item);
-      next = data.next ?? null;
-      requestedCount = count;
+      next = completed.size < count ? data.next ?? null : null;
+      if (before === null) requestedCount = count;
       loaded = true;
     } catch (failure) {
       error = failure.message;
