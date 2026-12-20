@@ -1193,7 +1193,9 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     board = view(page, "tasks").locator(".board")
     await board.locator("[data-task='T-0']").wait_for()
     assert not await view(page, "tasks").locator(".kjump").count()
-    assert await board.locator(".count").all_text_contents() == ["0", "8", "1", "9", "0"]
+    counts = await board.locator("[data-column] .count").evaluate_all(
+        "nodes => Object.fromEntries(nodes.map(n => [n.closest('[data-column]').dataset.column, n.textContent]))")
+    assert counts == {"me": "0", "new": "8", "work": "1", "waiting": "0", "stuck": "9", "done": "0"}
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
@@ -1205,7 +1207,9 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     await go(page, "office", "summary")
     figures = view(page, "summary").locator("[data-figure] b")
     await figures.first.wait_for()
-    assert await figures.all_text_contents() == ["8", "1", "0", "0", "0"]
+    counts = await figures.evaluate_all(
+        "nodes => Object.fromEntries(nodes.map(n => [n.closest('[data-lane]').dataset.lane, n.textContent]))")
+    assert counts == {"new": "8", "work": "1", "me": "0", "waiting": "0", "stuck": "0", "done": "0"}
     assert "заблокированы 9" in await view(page, "summary").locator(".lane-note").inner_text()
     await shot(page, "390-summary")
     await context.close()
