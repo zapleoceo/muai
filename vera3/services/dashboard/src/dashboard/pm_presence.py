@@ -6,9 +6,8 @@ import re
 from datetime import datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, or_, select
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -23,6 +22,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.writer_kind import is_executor
 from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
@@ -86,13 +86,13 @@ async def _answer(db, client, now):
 async def _check(db, key, now, may_ask):
     room = office_room()
     task = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
-    if (not task or task.status != "in_progress" or not task.lease_holder or not task.auto_pickup
+    if (not task or task.status != "in_progress" or not task.lease_holder
             or task.pending_handoff_to or task.recovery_hold or task.waiting_decision_owner in {"owner", "dima"}
             or area_of(task, load_rules()) != PERSONAL
             or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ())):
         return False
     policy = await pm_models.policy_for(db, task)
-    if not policy or policy.get("manual") or not policy.get("trusted"):
+    if policy and (policy.get("manual") or not policy.get("trusted")):
         return False
     client = await _binding(db, task)
     if not client:
@@ -116,8 +116,16 @@ async def _check(db, key, now, may_ask):
         return False
     if not may_ask or reg and reg.status in ("sleeping", "quota"):
         return False
+    return await _ask(db, client, reg, seen, now, key)
+
+
+async def _ask(db, client, reg, seen, now, key=None):
+    room = office_room()
+    info = client.client_info or {}
+    if not is_executor(client.principal, None) or client.principal.casefold() in {"dima", "human", "owner", "unknown", "default"}:
+        return False
     manager = _manager(info, reg)
-    session = info.get("session")
+    session = info.get("session") or client.label
     if (not manager or not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", session)
             or session.casefold() in {"dot", "claude-duet", "duet", "owner", "dima"}):
         return False
@@ -125,16 +133,48 @@ async def _check(db, key, now, may_ask):
     if previous.get("epoch") == client.epoch and previous.get("seen") == seen.isoformat():
         return False
     digest = sha256(f"{client.instance_id}:{client.epoch}:{seen.isoformat()}".encode()).hexdigest()
+    body = (f"Сессия {session} ещё доступна? Если она в архиве, не будите её и ответьте archived. "
+            "Иначе один раз попробуйте восстановить связь. Если не получилось, ответьте unreachable. "
+            "Ответьте точным словом через in_reply_to. Возврат подтвердит новый сигнал самой сессии.")
     msg = await add_message(db, room=room, task_id=key, message_id="presence-" + digest,
-                            from_agent="watchdog", to_agent=manager, status="request",
-                            body=f"Проверьте связь с сессией {session}. Если она в архиве, не будите её и "
-                                 "ответьте archived. Иначе один раз попробуйте восстановить связь. Если не "
-                                 "получилось, ответьте unreachable. Ответьте точным словом через in_reply_to. "
-                                 "Возврат подтвердит новый сигнал самой сессии.")
+                            from_agent="watchdog", to_agent=manager, body=body,
+                            status="request" if key else "question")
     client.client_info = {**info, KEY: {"epoch": client.epoch, "seen": seen.isoformat(), "status": "waiting",
                                       "manager": manager, "request": msg.message_id, "message": msg.id,
                                       "until": (now + SILENT).isoformat()}}
     return True
+
+
+def _has_work():
+    # Taskless polling must never bypass a pause, review, owner wait or a live task binding.
+    return exists().where(
+        Task.room == office_room(), Task.status.not_in(("done", "cancelled")),
+        Task.lease_holder == Instance.principal,
+        or_(Task.holder_instance == Instance.instance_id,
+            and_(Task.holder_instance.is_(None), Task.holder_session.is_not(None),
+                 Task.holder_session == Instance.client_info["session"].as_string())))
+
+
+async def _idle(db, now, limit):
+    if limit <= 0:
+        return 0
+    query = (select(Instance).join(Reg, Reg.executor_id == Instance.instance_id)
+             .where(Reg.epoch == Instance.epoch, Reg.principal == Instance.principal,
+                    Reg.status.in_(("enrolling", "ready", "busy")),
+                    Reg.last_seen_at <= now - SILENT, Instance.last_seen_at <= now - SILENT,
+                    or_(Reg.last_seen_at > now - HISTORY, Instance.last_seen_at > now - HISTORY),
+                    ~_has_work()).order_by(Instance.instance_id).with_for_update(of=Instance, skip_locked=True))
+    asked = 0
+    for client in await db.scalars(query):
+        reg, seen = await _pulse(db, client)
+        if (not reg or reg.status not in ("enrolling", "ready", "busy")
+                or not SILENT <= now - seen < HISTORY or detached(client.client_info or {}, client.epoch, seen)):
+            continue
+        if await _ask(db, client, reg, seen, now):
+            asked += 1
+            if asked == limit:
+                break
+    return asked
 
 
 async def check_presence(now: datetime | None = None) -> int:
@@ -144,10 +184,8 @@ async def check_presence(now: datetime | None = None) -> int:
         waiting = select(Instance).where(Instance.client_info[KEY]["status"].as_string() == "waiting")
         for client in await db.scalars(waiting.with_for_update(skip_locked=True)):
             await _answer(db, client, now)
-        keys = list(await db.scalars(select(Task.task_id).join(
-            Item, (Item.kind == "office_pm") & (Item.id == Task.task_id)).where(
-                Task.room == office_room(), Task.status == "in_progress", Task.auto_pickup.is_(True),
-                Task.created_by == "office_dashboard", Task.lease_holder.is_not(None),
+        keys = list(await db.scalars(select(Task.task_id).where(
+                Task.room == office_room(), Task.status == "in_progress", Task.lease_holder.is_not(None),
                 Task.holder_instance.is_not(None) | Task.holder_session.is_not(None)).order_by(Task.task_id)))
     requests = 0
     for key in keys:
@@ -157,4 +195,6 @@ async def check_presence(now: datetime | None = None) -> int:
                     requests += 1
         except Exception:
             log.exception("PM presence reconciliation failed")
+    async with get_session() as db:
+        requests += await _idle(db, now, MAX_REQUESTS - requests)
     return requests

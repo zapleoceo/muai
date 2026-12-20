@@ -7,6 +7,7 @@ from dashboard.console import overview
 from dashboard.console.agents_screen import agents_screen
 from sqlalchemy import select
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
@@ -130,3 +131,32 @@ async def test_fresh_bound_session_only_without_tasks(sqlite_db):
     for status in ("disabled", "sleeping", "expired", "reconnect", "offline"):
         assert not connected(status, now, now)
     assert not connected("busy", now + MIN, now)
+
+@pytest.mark.parametrize("with_task", [True, False])
+async def test_registered_developer_without_pm_task(sqlite_db, with_task):
+    client = await register_instance(principal="codex", session=SESSION)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        db.add(Reg(executor_id=client["instance_id"], epoch=1, principal="codex",
+                   status="busy" if with_task else "enrolling", runtime="Room MCP", machine="acer",
+                   model={"declared": TERRA}, last_seen_at=now))
+    if with_task:
+        await tasks.claim(room="main", task_id="regular", agent="codex", session=SESSION,
+                          instance=client["instance"], lease_seconds=3600)
+    assert await presence.check_presence(now + 16 * MIN) == 1
+    assert not await presence.check_presence(now + 17 * MIN)
+    async with sqlite_db() as db:
+        request, = list(await db.scalars(select(Message)))
+        assert request.to_agent == "dot" and request.task_id == ("regular" if with_task else None)
+        assert request.status == ("request" if with_task else "question")
+        await add_message(db, room="main", message_id="notice", from_agent="dot", to_agent="watchdog",
+                          in_reply_to=request.message_id, body="archived")
+    assert not await presence.check_presence(now + 18 * MIN)
+    assert not await presence.check_presence(now + 70 * MIN)
+    async with sqlite_db() as db:
+        state = (await db.get(Instance, client["instance_id"])).client_info[KEY]
+        assert state["status"] == "archived"
+        if with_task:
+            task = await db.get(Task, ("main", "regular"))
+            assert task.status == "open" and not task.auto_pickup
+        assert len(list(await db.scalars(select(Message)))) == 2
