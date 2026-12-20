@@ -118,3 +118,15 @@ async def test_broker_evidence(sqlite_db, monkeypatch, provider, model, decision
     result = await qa_broker.check(**args, revision=running["revision"])
     assert result["status"] == decision
     assert calls == ["/v1/queues/agent.office.qa/readiness", "/v1/jobs", "/v1/jobs/123"]
+
+
+async def test_broker_selected_model_receipt_does_not_claim_served_model():
+    choice = {"provider": "codex-sub", "model": "codex-sub/gpt-6.1-sol"}
+    body = {**choice, "model_served": None,
+            "route": {"queue": "agent.office.qa", "version": 1, "chosen": choice},
+            "text": '{"approved":false,"reason":"Logic error"}'}
+    approved, _, evidence = qa_broker.verdict(body)
+    assert approved is False
+    assert evidence["model_served"] is None and evidence["model_selected"] == choice["model"]
+    with pytest.raises(ValueError, match="unverified model"):
+        qa_broker.verdict({**body, "model": "another-model"})
