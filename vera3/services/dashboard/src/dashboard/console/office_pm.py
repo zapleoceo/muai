@@ -7,10 +7,17 @@ import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.llm.broker_client import BrokerJobPending, chat_async_via_broker
+from vera_shared.llm.agent_registry import get_agent
+from vera_shared.llm.broker_client import (
+    BrokerJobErrored,
+    BrokerJobGone,
+    BrokerJobPending,
+    chat_async_via_broker,
+)
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -101,25 +108,60 @@ def _brief(row: dict, answer: str) -> str:
     return brief
 
 
-async def _prepare(row: dict, prompt: str) -> str:
-    async with st._use() as db:
+class _InvalidBrief(ValueError):
+    """The broker finished but the answer cannot be issued."""
+
+
+async def _version() -> dict:
+    entry = await get_agent("pm")
+    return {"prompt_version": str(entry["version"]),
+            "prompt_hash": hashlib.sha256(entry["prompt"].encode()).hexdigest()}
+
+
+async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
+    # Snapshot the variable context and key before POST. Never reuse an ID under different rules.
+    async with st.atomic(), st._use() as db:
+        live = await _held(row)
+        if not live:
+            return None
+        if (live.get("policy") == policy and all(live.get(k) == v for k, v in version.items())
+                and (live.get("brief") or live.get("broker_key"))):
+            return live
         tasks = await db.execute(select(Task.task_id, Task.title).where(
             Task.room == office_room(), Task.project == row["project"], Task.status.in_(("open", "in_progress", "blocked")),
-            Task.title == row["title"]).limit(5))
+            Task.title == row["title"]).order_by(Task.task_id).limit(5))
         context = [{"id": key, "title": redact_view(title)} for key, title in tasks]
+        return await st.put(KIND, row["id"], dict(live, **version, policy=policy, brief=None, broker_job=None,
+                            broker_key="office-pm-" + uuid4().hex, broker_context=context))
+
+
+async def _prepare(row: dict, prompt: str) -> str:
+    async def submitted(job_id: int | str, prompt_version: str) -> None:
+        async with st.atomic():
+            live = await _held(row)
+            if (not live or live["broker_key"] != row["broker_key"] or live["prompt_version"] != prompt_version
+                    or live.get("broker_job") not in (None, job_id)):
+                raise ValueError("PM submission superseded")
+            await st.put(KIND, row["id"], dict(live, broker_job=job_id))
+
     scope = ("Подготовь ТЗ разработчику." if row["trusted"] else
              "Только внутренняя проверка сигнала и оценка. Любая реализация, изменение и внешние действия запрещены.")
     system = "\n".join((TEMPLATES["pm"], prompt, scope,
                         "Верни только объект JSON, не более 1500 символов суммарно, со строковыми полями: "
                         + ", ".join(FIELDS)))
     request = {k: row[k] for k in ("project", "title", "goal", "event_id", "trusted")}
+    request["related"] = row["broker_context"]
     answer, _ = await chat_async_via_broker(
         agent="pm",
         messages=[{"role": "system", "content": system},
-                  {"role": "user", "content": redact_view(json.dumps(dict(request, related=context), ensure_ascii=False))}],
+                  {"role": "user", "content": redact_view(json.dumps(request, ensure_ascii=False))}],
         queue="agent.office.pm", require_queue=True, workflow="office.pm", poll_deadline_s=120,
-        resume_job_id=row.get("broker_job"), temperature=0.1)
-    return _brief(row, answer)
+        resume_job_id=row["broker_job"], resume_only=row["broker_job"] is not None, temperature=0.1,
+        on_submitted=submitted, idempotency_key=row["broker_key"], expected_prompt_version=row["prompt_version"])
+    try:
+        return _brief(row, answer)
+    except (ValueError, TypeError) as exc:
+        raise _InvalidBrief from exc
 
 
 def _after(seconds: int) -> str:
@@ -184,43 +226,44 @@ async def tick() -> bool:
     if not row:
         return False
     reason = "Ожидаются правила проекта и PM"
-    broker_job = row.get("broker_job")
     try:
         policy = await _policy(row["project"])
         if not policy.allowed:
             raise ValueError("unknown project")
-        if row.get("policy") != policy.receipt:
-            broker_job = None
-            row = dict(row, broker_job=None)
-        if not row.get("brief") or row.get("policy") != policy.receipt:
+        version = await _version()
+        reserved = await _reserve(row, policy.receipt, version)
+        if not reserved:
+            return True
+        row = reserved
+        if not row.get("brief"):
             reason = "Ожидается полное ТЗ через подписку PM"
-            broker_job = None
-            async with st.atomic():
-                if not (live := await _held(row)):
-                    return True
-                await st.put(KIND, row["id"], dict(live, brief=None, policy=policy.receipt))
             brief = await _prepare(row, policy.prompt)
             current = await _policy(row["project"])
-            if not current.allowed or current.receipt != policy.receipt:
+            if not current.allowed or current.receipt != policy.receipt or await _version() != version:
                 raise ValueError("policy changed")
             async with st.atomic():
                 if not (live := await _held(row)):
                     return True
-                await st.put(KIND, row["id"], dict(live, brief=brief, policy=policy.receipt, broker_job=None))
+                await st.put(KIND, row["id"], dict(live, brief=brief, broker_context=None))
         reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
         target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"])
         if not recipient or target == selection.PM:
             raise ValueError("no developer")
+        current = await _policy(row["project"])
+        if not current.allowed or current.receipt != policy.receipt or await _version() != version:
+            raise ValueError("PM instructions changed before delivery")
         await _publish(row, target)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
-        if isinstance(exc, BrokerJobPending):
-            broker_job = exc.job_id
         log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
             if live := await _held(row):
+                if isinstance(exc, (BrokerJobGone, BrokerJobErrored, _InvalidBrief)):
+                    live.update(broker_key=None, broker_job=None, broker_context=None)
+                elif isinstance(exc, BrokerJobPending) and live.get("broker_job") is None:
+                    live["broker_job"] = exc.job_id
                 delay = min(600, 15 * 2 ** min(6, row["attempts"] - 1))
                 await st.put(KIND, row["id"], dict(live, state="retry", reason=reason,
-                                                   until=_after(delay), broker_job=broker_job))
+                                                   until=_after(delay)))
     return True
 
 

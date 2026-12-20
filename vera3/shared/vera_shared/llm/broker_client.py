@@ -124,7 +124,7 @@ def _refusal(r: httpx.Response) -> dict | None:
 
 
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
-                payload: dict[str, Any]) -> dict[str, Any]:
+                payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
     headers = {}
     if path == "/v1/embed":
         entry = await get_agent("embedding")
@@ -134,6 +134,8 @@ async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
         payload = {**payload, "metadata": {"agent": entry["id"], "prompt_version": version,
                                            "context": entry["name"], "task": entry["prompt"]}}
     elif path == "/v1/jobs":
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         labels = payload.get("labels") or {}
         if not labels.get("agent") or not labels.get("prompt_version"):
             raise ValueError("Anonymous broker jobs are not allowed")
@@ -230,6 +232,8 @@ async def chat_async_via_broker(
     interactive: bool = False,
     queue: str | None = None,
     require_queue: bool = False,
+    idempotency_key: str | None = None,
+    expected_prompt_version: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -244,6 +248,8 @@ async def chat_async_via_broker(
     on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
+    if idempotency_key is not None and (not idempotency_key or not require_queue):
+        raise ValueError("Idempotent submission requires a key and a fixed queue")
     if resume_only and resume_job_id is None:
         raise ValueError("A resume-only poll needs a broker job")
     if require_queue and (not queue or model):
@@ -279,8 +285,11 @@ async def chat_async_via_broker(
     if not agent:
         raise ValueError("A named Vera agent is required")
     payload = await prepare_payload(agent, payload, template_vars=template_vars, redact_input=redact_input)
+    if expected_prompt_version is not None and payload["labels"]["prompt_version"] != expected_prompt_version:
+        raise ValueError("Agent prompt changed before submission")
     if require_queue and queue:
-        job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
+        options = {"idempotency_key": idempotency_key} if idempotency_key else {}
+        job = await _post(c, "/v1/jobs", {"queue": queue}, payload, **options)
     else:
         job = await _submit_job(c, capability, queue if not model else None, payload)
     if on_submitted is not None:
