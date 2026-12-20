@@ -107,6 +107,10 @@ async def decide(rows: list[Row], job: int | str | None = None, *,
 async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
                           budget: float, routing: Row | None, runtime: str) -> dict[int, Row]:
     payload, links = await context.packet(rows)
+    if len(rows) == 1 and rows[0].get("_related_example"):
+        from dashboard.console.inbox.revisits import GUIDE
+        payload["related_example"] = rows[0]["_related_example"]
+        prompt += " " + GUIDE
     answers = {row["id"]: row.get("owner_answer") for row in rows}
     for entry in payload["inputs"]:
         if answer := answers.get(entry["id"]):

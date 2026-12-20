@@ -8,7 +8,7 @@ from vera_shared.inbox.clarification import KIND, answer_clarification
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.inbox import repo
+from dashboard.console.inbox import repo, revisit_match, revisits
 from dashboard.console.inbox.policy import (
     CHANNELS,
     SYSTEM,
@@ -41,6 +41,7 @@ async def pending(scope: DisplayScope | None = None, chats: set[str] | None = No
         allowed.add(event["id"])
     indexed = {event["id"]: event for event in events}
     return [{"event_id": str(body["event_id"]), "question": redact_view(body["question"]),
+             **revisits.preview(indexed[body["event_id"]], body, chats or set()),
              "signal_group": _signal_group(body, indexed[body["event_id"]]),
              "status": "open", "delivery": body.get("delivery"), "owner_signal": "question"}
             for body in rows if body["event_id"] in allowed]
@@ -50,6 +51,7 @@ async def answer(event_id: int, body: dict) -> dict:
     text = body.get("answer")
     if not isinstance(text, str) or not 0 < event_id < 2**63:
         raise HTTPException(422, "Нужны номер входящего и текст ответа")
+    requested = revisit_match.intent(text, body.get("revisit") is True)
     async with get_session() as db:
         event = await db.get(EventRow, event_id)
         if (not event or event.source not in CHANNELS + SYSTEM
@@ -59,4 +61,7 @@ async def answer(event_id: int, body: dict) -> dict:
             accepted = await answer_clarification(db, event_id, text)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        if requested and accepted:
+            count = await revisits.schedule(db, event_id)
+            return {"accepted": True, "revisit_requested": True, "revisiting": count}
     return {"accepted": accepted}

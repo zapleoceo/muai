@@ -137,15 +137,19 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
 async def _has_card(event_id: int) -> bool:
     # The active list alone cannot protect an archived or cancelled obligation.
     async with st._use() as db:
-        query = select(Task.task_id, Task.refs).where(Task.room == office_room())
-        key = f"vera-inbox-{event_id}"
-        if db.get_bind().dialect.name == "postgresql":
-            refs = cast(Task.refs, JSONB)
-            return bool(await db.scalar(query.where(or_(
-                Task.task_id == key, refs.contains([{"kind": "event", "ref": str(event_id)}]),
-                refs.contains([{"kind": "event", "ref": event_id}]))).limit(1)))
-        return any(task == key or any(isinstance(ref, dict) and ref.get("kind") == "event"
-                   and str(ref.get("ref")) == str(event_id) for ref in refs or []) for task, refs in await db.execute(query))
+        return await _linked(db, event_id)
+
+
+async def _linked(db, event_id: int) -> bool:
+    query = select(Task.task_id, Task.refs).where(Task.room == office_room())
+    key = f"vera-inbox-{event_id}"
+    if db.get_bind().dialect.name == "postgresql":
+        refs = cast(Task.refs, JSONB)
+        return bool(await db.scalar(query.where(or_(
+            Task.task_id == key, refs.contains([{"kind": "event", "ref": str(event_id)}]),
+            refs.contains([{"kind": "event", "ref": event_id}]))).limit(1)))
+    return any(task == key or any(isinstance(ref, dict) and ref.get("kind") == "event"
+               and str(ref.get("ref")) == str(event_id) for ref in refs or []) for task, refs in await db.execute(query))
 
 
 async def retry_one(event_id: int, *, tail: bool = False) -> Row:

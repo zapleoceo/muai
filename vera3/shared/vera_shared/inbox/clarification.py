@@ -12,6 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.office.intake_common import office_room
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -145,13 +146,16 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     now = utc_naive_now().isoformat(timespec="microseconds")
     body = item.body
     project = await record_answer(db, event_id, body.get("project"), text, body["question"])
-    item.body = {**body, "status": "answered", "answer": text, "answered_at": now,
+    if body.get("revisit"):
+        body = {**body, "revisit": {**body["revisit"], "state": "answered"}}
+    item.body = {**body, "status": "answered", "answer": text, "answered_at": now, "via_mcp": VIA_MCP.get(),
                  "project": project or body.get("project")}
     if not job:
         job = Item(kind="inbox_job", id=key, body={"id": key, "at": now})
         db.add(job)
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
     job.body.pop("fence", None)
+    job.body.pop("revisit", None)
     receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:
         receipt.body = {**receipt.body, "decision": "pending", "review": False,

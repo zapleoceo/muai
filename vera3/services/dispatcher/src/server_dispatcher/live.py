@@ -127,8 +127,12 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
                     revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
                                 ticket.get("rechecks"), policy.receipt)
                     prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
+                extra = {}
+                if example := row.get("_related_example"):
+                    prefix += "-related-" + ticket["revisit"]["key"][:16]
+                    extra["related_example"] = example
                 decision = await decide(item, ports, idem_prefix=prefix, live=True, project=choice.project,
-                                        policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")))
+                                        policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
         except Exception as exc:
             fault = type(exc).__name__
             raise
