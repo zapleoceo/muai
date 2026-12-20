@@ -32,7 +32,7 @@ def _run(tmp_path: Path, steps: list[str]) -> list[str]:
     bindir.mkdir(parents=True, exist_ok=True)
     sent = tmp_path / "sent.txt"
     for name, body in (
-        ("curl", f'echo "$@" >> "{sent.as_posix()}"\nexit 0\n'),
+        ("curl", f'printf \'%s\\0\' "$@" >> "{sent.as_posix()}"\nexit 0\n'),
         ("logger", "exit 0\n"),
     ):
         path = bindir / name
@@ -51,11 +51,16 @@ def _run(tmp_path: Path, steps: list[str]) -> list[str]:
     if not sent.exists():
         return []
     out = []
-    for line in sent.read_text(encoding="utf-8").splitlines():
-        if "monitor" in line:
+    for argument in sent.read_text(encoding="utf-8").split("\0"):
+        if not argument.startswith("text="):
+            continue
+        assert "%0A" not in argument
+        if argument.startswith("text=⚠️ <b>Вера</b>\n"):
             out.append("alert")
-        elif "recovered" in line:
+        elif argument.startswith("text=✅ <b>Вера · восстановление</b>\n"):
             out.append("recover")
+        else:
+            pytest.fail("Неизвестный формат уведомления монитора")
     return out
 
 
