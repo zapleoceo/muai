@@ -29,11 +29,16 @@ def _name(value: Any, size: int) -> str | None:
 def usage_fields(data: dict[str, Any]) -> dict[str, Any]:
     """Whitelist once, before a D1 decision can leave the queue adapter."""
     cost = data.get("cost_usd")
+    latency = _counter(data.get("latency_ms"))
+    # Subscription jobs can omit provider latency. The broker measures execution
+    # from first start to completion separately from the initial queue wait.
+    if latency is None:
+        latency = _counter(data.get("run_ms"))
     return {
         "tokens_in": _counter(data.get("tokens_in")),
         "tokens_out": _counter(data.get("tokens_out")),
         "cache_read_tokens": _counter(data.get("cache_read_tokens")),
-        "latency_ms": _counter(data.get("latency_ms")),
+        "latency_ms": latency,
         "model_served": _name(data.get("model_served"), 100),
         "cost_usd": cost if type(cost) in (int, float) and 0 <= cost < 1e12 and math.isfinite(cost) else None,
     }
