@@ -57,7 +57,8 @@ def _time(value: str | None) -> datetime | None:
 
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
     if (row.status in _TERMINAL or label.state in ("needs_owner", "in_progress")
-            or label.owner_paused):
+            or label.owner_paused or (row.waiting_decision_owner == 'owner'
+            and row.waiting_until and row.waiting_reason and label.state != 'answered')):
         return None
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None

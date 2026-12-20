@@ -70,7 +70,11 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     # У задачи без аренды тоже может быть действующий срок ожидания.
     until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
         UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
-    asks = item.attention.state == NEEDS_OWNER and item.voice_delivery is None
+    # Older clients recorded a decision request as wait(owner). It has a dedicated
+    # wait_resolve action and must not trigger a second Telegram message.
+    legacy = (row.status not in (DONE, CANCELLED) and row.waiting_decision_owner == "owner"
+              and row.waiting_until is not None and bool(row.waiting_reason))
+    asks = (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),

@@ -153,6 +153,9 @@ async def room_task_wait(
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Wait for an external event with a deadline."""
+    if (decision_owner or "").strip().casefold() == "owner":
+        raise ToolError("Для решения владельца задайте конкретный вопрос через room_task_ask. "
+                        "Обычное ожидание остаётся на контроле исполнителя.")
     task = await task_wait.wait(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         until_seconds=until_seconds, reason=reason, decision_owner=decision_owner)
