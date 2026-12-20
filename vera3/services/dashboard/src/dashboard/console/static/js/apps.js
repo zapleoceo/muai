@@ -105,7 +105,7 @@ export const APPS = {
     render: brokerView,
     sections: [
       ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
-      ["queues", "Очереди", "links", brokerQueues],
+      ["queues", "Цепочки", "links", brokerQueues],
       ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
       ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],
