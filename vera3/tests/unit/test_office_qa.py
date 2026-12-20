@@ -104,4 +104,3 @@ async def test_broker_evidence(sqlite_db, monkeypatch, provider, model, decision
     result = await qa_broker.check(**args, revision=running["revision"])
     assert result["status"] == decision
     assert calls == ["/v1/queues/agent.office.qa/readiness", "/v1/jobs", "/v1/jobs/123"]
-

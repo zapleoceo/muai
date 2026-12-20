@@ -164,4 +164,3 @@ async def delivery(room, task_id, revision, sha, merge, tree, ci, deploy, probe)
         event = await _write(db, row, "qa_deployed", {**data, "merge": merge, "deploy": deploy,
                              "http": probe}, text, to=data["developer"])
         return {"status": event.kind, "revision": event.id}
-

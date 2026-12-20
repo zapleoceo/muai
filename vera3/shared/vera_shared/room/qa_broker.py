@@ -89,4 +89,3 @@ async def check(room, task_id, revision, ci, base, tree, diff):
     except (AttributeError, ValueError, KeyError, TypeError, ImportError):
         approved, reason = None, "нет достоверного результата автоматической проверки"
     return await qa.finish(room, task_id, rev, approved, reason, evidence=evidence)
-

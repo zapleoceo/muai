@@ -133,4 +133,3 @@ if __name__ == "__main__":
     except Exception as error:
         print(type(error).__name__, file=sys.stderr)
         sys.exit(1)
-

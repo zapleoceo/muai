@@ -52,4 +52,3 @@ async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, 
 
 QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_verdict)
 QA_WORKER_TOOLS = (qa_pending, qa_check, qa_delivery)
-
