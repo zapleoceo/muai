@@ -52,6 +52,8 @@ async function queueRequest(path) {
 }
 
 export const api = {
+  officeProjects: () => request("api/office-projects"),
+  saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data),
   connectors: () => request("api/connectors"),
   telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
@@ -87,13 +89,19 @@ export const api = {
     return queueRequest(`api/queue?${query}`);
   },
   boardQueue: () => queueRequest("api/queue/board"),
-  queueCompleted: (before = null) => queueRequest(
-    before === null ? "api/queue/completed" : `api/queue/completed?before=${enc(before)}`),
+  queueCompleted: (before = null, filters = {}) => {
+    const query = new URLSearchParams();
+    if (before !== null) query.set("before", before);
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
+    return queueRequest("api/queue/completed" + (query.size ? "?" + query : ""));
+  },
   queueChanges: (since, activeOnly = false) =>
     request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),
   setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
+  taskSource: (room, id, signal) => request(taskPath(room, id) + "/source",
+    {signal, cache:"no-store", redirect:"error"}),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   handoff: (room, id, to, hours, version) => post(taskPath(room, id) + "/handoff",
@@ -117,6 +125,9 @@ export const api = {
   financier: signal => request("api/finance/financier", {signal}),
   hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
   agentActivity: signal => request("api/agents/activity", { signal }),
+  agentRoles: signal => request("api/agents/roles", { signal }),
+  assignAgent: payload => request("api/agents/assign", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:AbortSignal.timeout(125000)}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),

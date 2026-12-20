@@ -131,7 +131,7 @@ async def test_empty_passport_is_shown_as_incomplete(sqlite_db):
     assert group["key"] is None and group["windows"] == []
     row, = group["sessions"]
     assert row["passport_complete"] is False and row["stale"] is True and row["reported_at"] is None
-    assert row["passport_missing"] == ["account", "plan", "model", "hardware", "limits", "report"]
+    assert row["passport_missing"] == ["plan", "model", "hardware", "limits", "report"]
     assert row["model"] is None and row["cards_in_work"] == 0
 
 
@@ -407,7 +407,7 @@ async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch
     assert card["host"] == "test-server / dispatcher" and card["room_status"] == "ready"
     assert card["queue_name"] == "agent.office" and card["model"] == "codex-real"
     assert card["model_served"] == "model-that-replied"
-    assert card["target_s"] == 60 and card["within"] == 1
+    assert card["target_s"] == 30 and card["within"] == 0
 
     live.update(active=False, checked_at=(now - timedelta(minutes=5)).isoformat())
     card = (await _get()).json()["dispatcher"]

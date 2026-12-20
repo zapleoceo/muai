@@ -342,16 +342,16 @@ async def _brain_failed() -> None:
 
 
 @uses_db
-async def test_failed_brain_with_live_holder_sends_status_once():
+async def test_failed_brain_with_live_holder_silently_consumes_status():
     await _opened()
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 1
     assert await voice_worker.notify_failed(rec) == 0
-    assert rec.sent == [help_worker.assigned_text("dot")]
+    assert await voice_worker.notify_failed(rec) == 0
+    assert rec.sent == []
     row = await queue_row("vc-help1")
-    assert row.notified_at is not None and row.source["notice"]["message_id"] == 1
+    assert row.notified_at is not None and "notice" not in row.source
 
 
 @uses_db
@@ -364,8 +364,7 @@ async def test_failed_brain_pending_offer_is_offered_not_working():
     await _brain_failed()
     rec = Recorder()
     await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.offered_text("codex")]
-    assert "жду принятия" in rec.sent[0] and "в работе" not in rec.sent[0]
+    assert rec.sent == []
 
 
 @uses_db
@@ -376,7 +375,7 @@ async def test_failed_brain_without_taker_escalates_instead_of_failure():
     rec = Recorder()
     await voice_worker.notify_failed(rec)
     await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.NO_TAKER_TEXT]
+    assert rec.sent == []
     esc = [m for m in await messages_in(ROOM) if m.to_agent == "dot"]
     assert len(esc) == 1
     assert (await queue_row("vc-help1")).help_state == "escalated"
@@ -408,16 +407,15 @@ async def test_failed_brain_no_authority_keeps_honest_failure():
 
 
 @uses_db
-async def test_failed_status_send_error_is_retried_once():
+async def test_failed_brain_suppressed_status_is_not_queued_for_retry():
     await _opened()
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
-    rec = Flaky(fail=1)
+    rec = AsyncMock(side_effect=ConnectionRefusedError())
     await voice_worker.notify_failed(rec)
-    assert (await queue_row("vc-help1")).notified_at is None
+    assert (await queue_row("vc-help1")).notified_at is not None
     await voice_worker.notify_failed(rec)
-    await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.assigned_text("dot")]
+    rec.assert_not_awaited()
 
 
 class ReadTimeout(Exception):

@@ -33,6 +33,8 @@ class RoomMessageRow(Base):
         UniqueConstraint("room", "message_id", name="uq_room_messages_message_id"),
         Index("ix_room_messages_room_id", "room", "id"),
         Index("ix_room_messages_created_at", "created_at"),
+        Index("ix_room_messages_task", "room", "task_id", "id",
+              postgresql_where=text("task_id IS NOT NULL"), sqlite_where=text("task_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)

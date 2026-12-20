@@ -15,9 +15,7 @@ import pytest
 import pytest_asyncio
 from bot_telegram import office_followup
 from bot_telegram import office_notice_worker as w
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.room import office_notice as n
 from vera_shared.room import office_room_permit as rp
 from vera_shared.room.office_room_attestation import ID_PREFIX, PREFIX
@@ -53,6 +51,10 @@ async def db(monkeypatch):
             CREATE TABLE room_tasks(room text default 'main', task_id text, title text default 'QA',
                 status text default 'done', refs jsonb default '[]');
             CREATE TABLE voice_command_queue(task_id text);
+            CREATE TABLE inbox_items(id bigserial, source_kind text, source_ref text, task_id text);
+            CREATE TABLE office_mail_items(task_ids jsonb, event_id bigint);
+            CREATE TABLE events(id bigint,source text,source_event_id text,account text,
+                                metadata jsonb,triage_status text);
             CREATE TABLE room_messages(id bigserial primary key, created_at timestamp default
                 (now() at time zone 'UTC'), room text default 'main', task_id text, message_id text,
                 from_agent text, to_agent text, status text default 'request', body text,
@@ -80,106 +82,30 @@ async def _manage(e, action="allow", **kw):
                                      "start": "невідомо", "spent": "невідомо"} | kw))
 
 
-async def _close_automatic(s: AsyncSession, task: str = "sample") -> int:
-    await s.execute(text("INSERT INTO room_tasks(task_id) VALUES(:task)"), {"task": task})
-    event = await s.scalar(text("INSERT INTO room_task_events(task_id) VALUES(:task) RETURNING id"),
-                           {"task": task})
-    await n.prepare_automatic_notice(s, event_id=event, task_id=task, body="Готово")
-    return event
-
-
-async def test_automatic_report_uses_actual_event_and_redacts_before_clipping(db) -> None:
-    first = datetime(2026, 1, 1, 0, 0)
-    end = first + timedelta(hours=25, seconds=15)
-    await db.execute("INSERT INTO room_task_events(task_id,kind,at) VALUES('sample','claimed',$1)", first)
-    await db.execute("INSERT INTO room_tasks(task_id) VALUES('sample')")
-    task = RoomTaskRow(room="main", task_id="sample", title="A & B", last_progress_text="old")
-    async with n.get_session() as s:
-        event_id = await s.scalar(text("INSERT INTO room_task_events(task_id,at) "
-                                       "VALUES('sample',:end) RETURNING id"), {"end": end})
-        event = RoomTaskEventRow(id=event_id, room="main", task_id="sample", kind="done", at=end,
-                                 text="Result <ok> password=not_for_delivery " + "x" * 3000)
-        await n.queue_closure_report(s, task, event)
-    send = AsyncMock(return_value=456)
-    assert await w.send_next_notice(send, first.replace(tzinfo=UTC))
-    html, plain = send.await_args.args
-    assert "A &amp; B" in html and "Result &lt;ok&gt;" in html
-    assert "not_for_delivery" not in plain and "25:00:15" in plain
-    assert plain.splitlines()[0].endswith("/#task:main:sample") and len(plain) < 1800
-    assert '<a href="https://my.zapleo.com/#task:main:sample">Карточка</a>' in html.splitlines()[0]
-    assert await n.notice_status("sample") == {
-        "event_id": event_id, "state": "sent", "attempts": 1, "message_id": 456}
-
-
-async def test_automatic_closure_delivered_once_without_a_permit(db) -> None:
+async def test_done_requires_explicit_permit_and_retires_previous_automatic_reports(db):
+    event = await _add(db)
     cut = datetime.now(UTC) - timedelta(days=2)
-    old = await _add(db, "previous")
-    async with n.get_session() as s:
-        event = await _close_automatic(s)
-        assert await db.fetchval("SELECT state FROM office_notice WHERE event_id=$1", event) is None
-    row = await db.fetchrow("SELECT state,body,permit_until,attempts FROM office_notice "
-                            "WHERE event_id=$1", event)
-    assert tuple(row) == ("ready", "Готово", None, 0)
-    send = AsyncMock(return_value=9190)
-    results = await asyncio.gather(w.send_next_notice(send, cut), w.send_next_notice(send, cut))
-    assert results.count(True) == 1
+    send = AsyncMock(return_value=123)
     assert not await w.send_next_notice(send, cut)
-    send.assert_awaited_once_with("Готово", "Готово")
-    assert await n.notice_status("sample") == {
-        "event_id": event, "state": "sent", "attempts": 1, "message_id": 9190}
-    assert await n.notice_status("previous") == {
-        "event_id": old, "state": "pending", "attempts": 0, "message_id": None}
-    assert await db.fetchval("SELECT count(*) FROM office_notice_permits") == 0
-
-
-async def test_automatic_ready_survives_manual_commands_and_delay(db, active_permits) -> None:
-    async with n.get_session() as s:
-        event = await _close_automatic(s)
-        await n.prepare_automatic_notice(s, event_id=event, task_id="sample", body="Інше")
-    for action in ("hold", "allow", "private"):
-        try:
-            if action == "private":
-                await _permit(event)
-            else:
-                await _manage(event, action)
-        except ValueError:
-            pass  # Explicit rejection and a no-op both preserve the automatic report.
-        row = await db.fetchrow("SELECT state,body,permit_until,attempts FROM office_notice "
-                                "WHERE event_id=$1", event)
-        assert tuple(row) == ("ready", "Готово", None, 0)
-    assert await db.fetchval("SELECT count(*) FROM office_notice_permits") == 0
-    await db.execute("UPDATE room_task_events SET at=at-interval '1 day' WHERE id=$1", event)
-    send = AsyncMock(return_value=4242)
-    assert await w.send_next_notice(send, active_permits - timedelta(days=2))
-    send.assert_awaited_once_with("Готово", "Готово")
-
-
-async def test_automatic_prepare_never_reuses_held_or_attempted_reports(db) -> None:
-    held = await _add(db)
-    await _manage(held)
-    await _manage(held, "hold")
-    attempts = await _add(db, "attempted")
-    await db.execute("UPDATE office_notice SET attempts=1 WHERE event_id=$1", attempts)
-    previous = await db.fetch("SELECT * FROM office_notice ORDER BY event_id")
-    async with n.get_session() as s:
-        await n.prepare_automatic_notice(s, event_id=held, task_id="sample", body="Інше")
-        await n.prepare_automatic_notice(s, event_id=attempts, task_id="attempted", body="Інше")
-    assert await db.fetch("SELECT * FROM office_notice ORDER BY event_id") == previous
-
-
-async def test_automatic_closure_respects_voice_exclusions_and_rollback(db) -> None:
-    with pytest.raises(RuntimeError, match="rollback closure"):
-        async with n.get_session() as s:
-            event = await _close_automatic(s, "rolled")
-            assert await s.scalar(text("SELECT state FROM office_notice WHERE event_id=:e"),
-                                  {"e": event}) == "ready"
-            raise RuntimeError("rollback closure")
-    assert not await db.fetchval("SELECT 1 FROM room_task_events WHERE task_id='rolled'")
-    await db.execute("INSERT INTO voice_command_queue VALUES('voice')")
-    async with n.get_session() as s:
-        await _close_automatic(s, "voice")
-        await _close_automatic(s, "help-example")
-    assert not await db.fetch("SELECT * FROM office_notice")
+    await db.execute("UPDATE office_notice SET state='ready',body='legacy' WHERE event_id=$1", event)
+    assert not await w.send_next_notice(send, cut)
+    send.assert_not_awaited()
+    row = await db.fetchrow("SELECT state,body,attempts FROM office_notice WHERE event_id=$1", event)
+    assert tuple(row) == ("pending", None, 0)
+    await db.execute("""UPDATE room_task_events SET data='{"owner_result":"Виправлено"}';
+        INSERT INTO events VALUES (7,'gmail','abcdef1234567890','owner@example.invalid','{}','done');
+        INSERT INTO office_mail_items VALUES ('["sample"]',7)""")
+    with pytest.raises(ValueError, match="exact owner_result"):
+        await _manage(event, result="Подмена текста")
+    await _manage(event)
+    results = await asyncio.gather(w.send_next_notice(send, cut), w.send_next_notice(send, cut))
+    assert sorted(results) == [False, True]
+    send.assert_awaited_once()
+    for part in send.await_args.args:
+        assert "https://my.zapleo.com/#task:main:sample" in part and "Виправлено" in part
+        assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in part
+        assert "Відкрити" not in part and "невідомо" not in part
+    assert await db.fetchval("SELECT body FROM office_notice WHERE event_id=$1", event) == "✅ Виправлено"
 
 
 async def test_future_ordinary_only_and_rollback(db):

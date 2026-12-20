@@ -1,13 +1,41 @@
-.app-symbol{color:var(--ink);background:var(--control,var(--pane));display:grid;place-items:center;flex:none;
- width:32px;height:32px;border:1px solid var(--separator,var(--line));border-radius:var(--radius-control,8px)}
+.app-symbol{--tile-color:#53627a;color:var(--ink);background:var(--control,var(--pane));display:grid;place-items:center;flex:none;
+ width:32px;height:32px;border:1px solid var(--separator,var(--line));border-radius:10px}
+/* Keep application identity visible in both the dock and the window sidebar. */
+.app-symbol.office { --tile-color:#2560bc; }
+.app-symbol.team { --tile-color:#9d3f78; }
+.app-symbol.broker { --tile-color:#9e5211; }
+.app-symbol.finance { --tile-color:#03735b; }
+.app-symbol.vera { --tile-color:#6450c6; }
+:is(#dock,.app-heading) .app-symbol {
+  background:linear-gradient(165deg,color-mix(in srgb,var(--tile-color) 86%,white),var(--tile-color));
+  color:white; border-color:#ffffff38; box-shadow:inset 0 1px #ffffff26,var(--shadow-control);
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  #dock .app-symbol { transition:transform .14s var(--ease); }
+  #dock button:hover .app-symbol { transform:scale(1.07); }
+}
+@media (forced-colors:active) {
+  :is(#dock,.app-heading) .app-symbol { color:ButtonText; border-color:ButtonText; }
+  #dock button[aria-pressed=true],.section-strip>aside .item.selected { border:2px solid Highlight; }
+}
 .app-symbol svg{width:19px;height:19px}
 .frame{display:flex;flex:1;min-height:0;position:relative}
 .section-strip{display:contents}
 .section-strip>aside{display:flex;flex-shrink:0}
-.app-heading{display:flex;align-items:center;gap:10px;margin:3px 8px 24px}
-.app-heading h2{font-size:20px}
+.app-heading{display:flex;align-items:center;gap:10px;margin:2px 8px 14px}
+.app-heading h2{font-size:17px;line-height:1.2;overflow-wrap:anywhere}
 .section-strip>aside .item{flex-shrink:0}
-.section-strip>aside .selected{box-shadow:inset 0 0 0 1px #8271e80e}
+.section-strip>aside .item.selected{background:var(--accent-fill);color:var(--on-accent);font-weight:600}
+.section-strip>aside .item.selected svg{color:inherit}
+.section-strip>aside .item.selected .counter{background:var(--on-accent);color:var(--accent-fill)}
+@container app-window (min-width:741px){
+  .section-strip>aside { width:190px; padding:14px 9px; gap:3px; }
+  .section-strip>aside .item {
+    white-space:normal; line-height:1.25; padding:6px 9px; gap:9px; min-height:44px;
+  }
+  .section-strip>aside .item svg { width:18px; height:18px; }
+  @media (pointer:fine) { .section-strip>aside .item { min-height:32px; } }
+}
 .counter{background:var(--accent-fill);color:var(--on-accent);margin-left:auto;border-radius:20px;padding:0 6px}
 .frame .content,.inspector[open]{position:relative;flex:1;min-width:0;container-type:inline-size;overflow:auto;overscroll-behavior:contain}
 .frame:has(.inspector[open]) .content{display:none}
@@ -113,7 +141,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
   .section-strip>aside .counter{margin-left:0}
   .frame .sections-menu{position:relative;display:flex;flex:none;align-items:center;
     justify-content:center;width:40px;height:40px;background:var(--bg);border:1px solid var(--line);
-    border-radius:10px;box-shadow:-8px 0 8px var(--pane);color:var(--accent)}
+    border-radius:10px;color:var(--accent)}
   .sections-menu select{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
   .sections-menu:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
   .inspector form>.end{position:static}
@@ -125,6 +153,17 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
   .section-strip>aside .item svg{display:none}
 }
 .sections-menu{display:none}
+/* An outward ring gets cropped by the horizontal section scroller and the dock. */
+#bar :focus-visible, #dock :focus-visible,
+:is(.section-strip,.desk-timeline,.desk-actions,.lane-grid,.desk-accounts,.subsections) :focus-visible {
+  outline:2px solid var(--focus); outline-offset:-3px;
+}
+.section-strip>aside .selected:focus-visible { outline-color:var(--on-accent); }
+@media (pointer:coarse) {
+  #bar button, .titlebar .window-controls button, .titlebar .tool { min-width:44px; min-height:44px; }
+  .section-strip>aside .item, .frame .sections-menu { min-height:44px; }
+  .frame .sections-menu { width:44px; }
+}
 @media(max-height:620px){
   .inspector form>.end{position:static}
 }

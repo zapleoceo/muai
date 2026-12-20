@@ -63,6 +63,7 @@ class EventRow(Base):
         Index("ix_events_account", "account"),
         Index("ix_events_project", "project"),
         Index("ix_events_nature", "nature"),
+        Index("ix_events_received_id", "received_at", "id"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)

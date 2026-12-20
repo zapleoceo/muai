@@ -28,7 +28,6 @@ from vera_shared.voice_help.preliminary import (
 )
 from vera_shared.voice_help.queue_state import (
     mark_escalated,
-    mark_reminded,
     mark_taken,
     watched_help,
 )
@@ -55,14 +54,12 @@ from vera_shared.voice_help.tracking import (
     CLOSED,
     ESCALATE,
     FINAL_TASK_STATUSES,
-    REMIND,
     TAKEN,
     next_step,
     task_holder,
 )
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
-from bot_telegram.help_notices import send_help_notice
 
 log = logging.getLogger(__name__)
 
@@ -72,11 +69,10 @@ REPROMPT_TEXT = "Не расслышала поручение, повтори."
 
 
 def uncertain_source_text(instruction: str) -> str:
-    return f"Не уверена, что это твоё поручение: «{redact_secrets(instruction)}». Если это ты, повтори его."
-
-
-ESCALATED_TEXT = "Пока никто не взял, эскалировала dot."
-REMIND_TEXT = "Срочную просьбу всё ещё никто не взял (20 мин). Посмотри комнату."
+    detail = " ".join(redact_secrets(instruction).split())
+    if len(detail) > 200:
+        detail = detail[:199].rstrip() + "…"
+    return f"Это твоё поручение? «{detail}» Если да, повтори его."
 
 
 async def say(send: Send, text: str) -> None:
@@ -207,11 +203,7 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
         await mark_taken(row.command_id, holder, now)
     elif step == ESCALATE:
         await escalate(task_id=row.task_id)
-        if await send_help_notice(send, row.command_id, ESCALATE, ESCALATED_TEXT, now):
-            await mark_escalated(row.command_id, now)
-    elif step == REMIND:
-        if await send_help_notice(send, row.command_id, REMIND, REMIND_TEXT, now):
-            await mark_reminded(row.command_id, now)
+        await mark_escalated(row.command_id, now)
     elif step == CLOSED:
         if status == "done":
             if not await deliver_result(send, row, now):
@@ -226,18 +218,6 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
 
 ASSIGNED, OFFERED, ESCALATING, FAILED, EXECUTOR_FINAL = (
     "assigned", "offered", "escalating", "failed", "executor_final")
-NOTICE_KEY = "notice"
-
-
-def assigned_text(agent: str) -> str:
-    return f"Мозг не ответил; задача у {agent}, в работе."
-
-
-def offered_text(agent: str) -> str:
-    return f"Мозг не ответил. Передаю задачу {agent}, жду принятия."
-
-
-NO_TAKER_TEXT = "Мозг не ответил; никто не взял задачу, эскалировала dot."
 
 
 async def failure_route(row: VoiceCommandRow) -> tuple[str, str]:

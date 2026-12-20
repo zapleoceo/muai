@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from math import ceil
 from statistics import median
 
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import ci, jobs, payments, repo
@@ -28,7 +29,7 @@ def _reason(row: Row, since: datetime | None, now: datetime) -> str:
         return "payment_check"
     if row["source"] == "voice_command":
         return "voice_check"
-    if jobs.elapsed(row["received_at"], now) <= 15000:
+    if jobs.elapsed(row["received_at"], now) <= DECISION_SLA_MS:
         return "in_budget"
     if row["status"] != "done":
         return "triage_incomplete"
@@ -63,7 +64,7 @@ async def report() -> Row:
                 group["invalid_clock"] += 1
                 continue
             group["decided"] += 1
-            group["within_15s" if delay <= 15000 else "late"] += 1
+            group["within_30s" if delay <= DECISION_SLA_MS else "late"] += 1
             samples.setdefault(src, []).append(delay)
         if len(rows) < 500:
             break

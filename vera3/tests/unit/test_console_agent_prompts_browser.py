@@ -21,6 +21,8 @@ async def test_registry_preserves_drafts_and_filters_in_existing_agent_cards(ser
     monkeypatch.setattr(sniffer, "_call", remote)
     page, _ = await open_console(chromium, served, width)
     try:
+        # This fixture describes the legacy registry without employee roles.
+        await page.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
         await page.evaluate("location.hash='agents-live'")
         view = window(page, "team").locator("[data-view=agents-live]")
         section = view.get_by_role("region", name="Подключённые агенты")

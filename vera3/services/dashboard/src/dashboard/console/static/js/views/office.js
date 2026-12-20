@@ -13,12 +13,12 @@ export function newTask(ctx,draft={}){
   const client_id=crypto.randomUUID().replaceAll("-","");
   modal("Новая задача",form("Добавить в очередь",async close=>{
     const result=await api("studio/tasks",{title:titleField.value.trim(),goal:goal.value.trim(),project:project.value.trim(),priority:Number(priority.value),client_id});
-    if(!close())return;
+    if(!close({returnToPrevious:true}))return;
     if(result.preparing){
       toast("PM готовит ТЗ. Следить за подготовкой можно во Входящих.");
       ctx.reload();return;
     }
-    ctx.open("office","tasks");ctx.reload();ctx.task(result.room,result.task_id);
+    ctx.reload();ctx.task(result.room,result.task_id);
   },label("Название",titleField),box("cols",label("Проект",project,choices),label("Приоритет",priority)),
     label("Ожидаемый результат",goal),draft.text?.length>1800&&sub("Вставлены первые 1 800 знаков ответа. Проверьте текст перед отправкой."),sub("Перед выдачей разработчику PM подготовит ТЗ. Ход подготовки виден во Входящих.")));
   titleField.focus();

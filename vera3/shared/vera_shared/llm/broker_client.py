@@ -124,16 +124,18 @@ def _refusal(r: httpx.Response) -> dict | None:
 
 
 async def _post(c: httpx.AsyncClient, path: str, params: dict[str, str],
-                payload: dict[str, Any]) -> dict[str, Any]:
+                payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
     headers = {}
     if path == "/v1/embed":
-        entry = await get_agent("embedding")
+        entry = await get_agent("embedding", runtime=True)
         version = str(entry["version"])
         headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": version}
         # Metadata is for the Broker. Embedding models must continue to see exactly the same input.
         payload = {**payload, "metadata": {"agent": entry["id"], "prompt_version": version,
                                            "context": entry["name"], "task": entry["prompt"]}}
     elif path == "/v1/jobs":
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         labels = payload.get("labels") or {}
         if not labels.get("agent") or not labels.get("prompt_version"):
             raise ValueError("Anonymous broker jobs are not allowed")
@@ -230,6 +232,8 @@ async def chat_async_via_broker(
     interactive: bool = False,
     queue: str | None = None,
     require_queue: bool = False,
+    idempotency_key: str | None = None,
+    expected_prompt_version: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Submit+poll against /v1/jobs — same request/response contract as
     chat_via_broker, but never holds the connection open. A slow provider can
@@ -244,6 +248,8 @@ async def chat_async_via_broker(
     on_submitted — сохранить ID и версию промпта после POST, до первого опроса.
     `require_queue` — использовать только указанный маршрут, без отката на capability.
     """
+    if idempotency_key is not None and (not idempotency_key or not require_queue):
+        raise ValueError("Idempotent submission requires a key and a fixed queue")
     if resume_only and resume_job_id is None:
         raise ValueError("A resume-only poll needs a broker job")
     if require_queue and (not queue or model):
@@ -270,7 +276,7 @@ async def chat_async_via_broker(
         try:
             return await _poll_job(c, resume_job_id, ceiling=ceiling, poll_after_s=2.0,
                                    workflow=workflow, event_id=event_id,
-                                   capability=capability)
+                                   capability=capability, agent=agent)
         except (BrokerJobGone, BrokerJobErrored) as e:
             if resume_only:
                 raise
@@ -279,15 +285,18 @@ async def chat_async_via_broker(
     if not agent:
         raise ValueError("A named Vera agent is required")
     payload = await prepare_payload(agent, payload, template_vars=template_vars, redact_input=redact_input)
+    if expected_prompt_version is not None and payload["labels"]["prompt_version"] != expected_prompt_version:
+        raise ValueError("Agent prompt changed before submission")
     if require_queue and queue:
-        job = await _post(c, "/v1/jobs", {"queue": queue}, payload)
+        options = {"idempotency_key": idempotency_key} if idempotency_key else {}
+        job = await _post(c, "/v1/jobs", {"queue": queue}, payload, **options)
     else:
         job = await _submit_job(c, capability, queue if not model else None, payload)
     if on_submitted is not None:
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
-                           workflow=workflow, event_id=event_id, capability=capability)
+                           workflow=workflow, event_id=event_id, capability=capability, agent=agent)
 
 
 async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
@@ -306,12 +315,12 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
                     poll_after_s: float, workflow: str | None, event_id: int | None,
-                    capability: str, interactive: bool = False) -> tuple[str, dict[str, Any]]:
+                    capability: str, interactive: bool = False, agent: str | None = None) -> tuple[str, dict[str, Any]]:
     data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s,
                           interactive=interactive)
     meta = _chat_meta(data)
     receipt = f"job:{job_id}" if type(job_id) is int and 0 < job_id < 2**63 else None
-    await _log_usage({**meta, "meter": usage_meter(data), "receipt_key": receipt,
+    await _log_usage({**meta, "meter": usage_meter(data, agent=agent), "receipt_key": receipt,
                       "latency_ms": usage_fields(data)["latency_ms"]},
                      workflow, event_id, capability)
     return data.get("text", ""), meta
@@ -335,8 +344,9 @@ async def embed_via_broker(texts: str | list[str]) -> list[list[float]]:
     global _embed_model
     _embed_model = str(data.get("model") or "")
     meter = usage_meter({"tokens_in": data.get("tokens_in"), "tokens_out": 0,
-                         "cost_usd": data.get("cost_usd"), "latency_ms": data.get("latency_ms"),
-                         "model_served": data.get("model_served")})
+                         "key_tier": data.get("key_tier"), "billing_type": data.get("billing_type"),
+                         "billed_usd": data.get("billed_usd"), "latency_ms": data.get("latency_ms"),
+                         "model_served": data.get("model_served")}, agent="embedding")
     await _log_usage({**meta, "meter": meter}, "embed", None, "embedding")
     return data.get("embeddings", [])
 

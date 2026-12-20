@@ -1,7 +1,7 @@
 /* Входящие занимают ширину рабочей области Офиса, включая узкое окно на большом экране. */
 .inbox-screen {
   --inbox-cols: minmax(5.3ch,max-content) minmax(0,2fr) minmax(0,1.25fr) minmax(0,2fr) minmax(0,1.25fr) 14px;
-  display:grid; grid-template-columns:minmax(0,1fr); gap:8px; overflow-wrap:anywhere;
+  --inbox-gap:8px; display:grid; grid-template-columns:minmax(0,1fr); gap:var(--inbox-gap); overflow-wrap:anywhere;
 }
 .inbox-header, .inbox-search, .inbox-pager, .inbox-meta {
   display:flex; align-items:center; gap:8px; min-width:0 }
@@ -9,6 +9,7 @@
 .inbox-header > button { margin-inline-start:auto; white-space:nowrap; }
 .inbox-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
 .inbox-mode-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
+.inbox-backlog:empty,
 .inbox-screen .error:empty, .inbox-pager:empty { display:none }
 .inbox-screen .error button { margin-left:10px }
 .inbox-totals { display:grid; flex:1 0 auto; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
@@ -140,7 +141,8 @@
 .inbox-file-status { display:block; padding:0 12px 12px; font-size:13px; color:var(--muted) }
 /* «Новых: N» висит над списком в слоте нулевой высоты: слот есть всегда, поэтому появление
    кнопки ничего не сдвигает. */
-.inbox-newer-slot { position:sticky; top:8px; z-index:2; height:0; display:flex; justify-content:center }
+/* Keep room for the sticky counter without moving messages on arrival. */
+.inbox-newer-slot { margin-bottom:calc(-1 * var(--inbox-gap)); position:sticky; top:8px; z-index:2; height:0; display:flex; justify-content:center }
 .ov .inbox-newer { min-height:var(--target); padding:0 14px; border-radius:999px;
   box-shadow:var(--shadow-control) }
 .inbox-newer[hidden] { display:none }
@@ -168,3 +170,7 @@
 .inbox-security { color: var(--red); font-weight: 600; }
 .inbox-security[data-expected="true"] { color: inherit; font-weight: 400; }
 .inbox-expected { margin-top: .5rem; }
+
+@media (max-width: 480px) {
+  .inbox-screen { --inbox-gap:5px; }
+}

@@ -17,7 +17,10 @@ pytestmark = pytest.mark.asyncio
 
 async def _one(now):
     counts = Counter()
-    _, tasks_by_key = await _office(now, counts, {})
+    from dashboard.console.project_filter import DisplayScope
+
+    _, tasks_by_key = await _office(now, counts, {}, DisplayScope("", "", {}, {}),
+                                    include_archive=True, link_messages=True)
     assert counts["stuck"] == sum(t["group"] == "stuck" for t in tasks_by_key.values())
     return tasks_by_key["example"]
 

@@ -33,24 +33,24 @@ async def _run(n):
 
 
 @pytest.mark.parametrize("source", ["telegram", "whatsapp", "gmail"])
-async def test_notification_group_is_scoped_and_answers_stay_separate(sqlite_db, source):
+async def test_project_questions_are_panel_only_and_answers_stay_separate(sqlite_db, source):
     await _ready()
     await add(sqlite_db, _message(1, source=source), _message(2, source=source),
               _message(3, source=source, account="separate"),
               _message(4, source=source, chat=101, sender="other@example.invalid"),
               _message(5, "anomaly", source=source))
-    assert (await _run(1))["delivery"] == "pending"
+    assert (await _run(1))["delivery"] == "manual"
     repeat = await _run(2)
-    assert repeat["delivery"] == "manual" and repeat["grouped_with"] == "1"
+    assert repeat["delivery"] == "manual"
     assert "example.invalid" not in str(repeat)
     for ident in (3, 4, 5):
-        assert (await _run(ident))["delivery"] == "pending"
+        assert (await _run(ident))["delivery"] == "manual"
     async with sqlite_db() as db:
         assert await answer_clarification(db, 1, "personal")
     assert await owner_answer(2) is None
     assert (await st.find(KIND, "2"))["status"] == "open"
     await add(sqlite_db, _message(6, source=source))
-    assert (await _run(6))["delivery"] == "pending"
+    assert (await _run(6))["delivery"] == "manual"
 
 
 async def test_simple_messages_and_pending_wait_for_triage(sqlite_db):
@@ -85,6 +85,29 @@ async def test_inconsistent_or_actionable_messages_are_never_quiet(sqlite_db):
         assert question["status"] == "open"
         assert (await st.find(repo.RECEIPT, str(ident)))["review"]
         if ident in (1, 4):
-            assert question["delivery"] == "pending"
+            assert question["delivery"] == "manual"
     assert (await st.find(KIND, "3"))["delivery"] == "manual"
     assert (await st.find(KIND, "5"))["delivery"] == "manual"
+
+
+@pytest.mark.parametrize(("question", "required", "delivery"), [
+    ("К какому проекту отнести?", True, "manual"),
+    ("Одобрить покупку? Оплатить её?", True, "manual"),
+    ("Одобрить покупку?", False, "manual"),
+    ("Одобрить покупку?", "true", "manual"),
+    ("Одобрить покупку?", True, "pending"),
+])
+async def test_owner_decision_and_duplicate(sqlite_db, question, required, delivery):
+    await _ready()
+    await add(sqlite_db, *(event(n, meta={"chat_id": 99}, importance=85) for n in (1, 2)))
+    agent = AsyncMock(return_value={"route": "ask", "question": question, "owner_decision": required,
+                                  "owner_context": "Команда запросила согласование закупки."})
+    await rapid.process_event(await lease(1), agent=agent)
+    assert (await st.find(KIND, "1"))["delivery"] == delivery
+    async with sqlite_db() as db:
+        assert await answer_clarification(db, 1, "Да")
+    await rapid.process_event(await lease(2), agent=agent)
+    second = await st.find(KIND, "2")
+    assert second["delivery"] == "manual" and second["status"] == "open"
+    if delivery == "pending":
+        assert second["grouped_with"] == "1"

@@ -1,0 +1,62 @@
+/* A single, persistent set of editors inside the map panel. */
+.role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
+.role-heading h1 { margin:0 }
+.role-actions button { min-height:38px; padding:8px 12px }
+.role-settings .role-edit label { display:grid; gap:6px; font-weight:600 }
+.role-settings .role-edit textarea { padding:9px; line-height:1.45; font-weight:400 }
+.role-settings .role-tool { border:1px solid var(--line); border-radius:12px; background:var(--surface) }
+.role-tool > summary { cursor:pointer; font-size:13px; font-weight:600; padding:12px; min-height:44px }
+.role-tool > .stack { padding:0 10px 10px }
+.role-tool[open] > summary { color:var(--accent) }
+.role-settings .role-tool > .stack,.role-settings .ag-dispatch { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:9px }
+.role-result p { white-space:pre-wrap; overflow-wrap:anywhere }
+.am-orbit .am-node[data-role] .am-node-icon { background:var(--tint); color:var(--accent); border-radius:14px }
+.am-orbit .am-node[data-role]:is([aria-pressed=true],:hover) .am-node-icon { background:var(--accent-fill); color:var(--on-accent) }
+.am-orbit .am-node[data-role] .am-node-label { background:var(--pane); border-radius:5px }
+.am-orbit .am-node[data-role=transcriber] .am-node-label { font-size:11px; padding-inline:0 }
+.am-orbit:has([data-staff=true]) { grid-template-columns:minmax(0,1.35fr) minmax(310px,1fr) }
+@container (max-width:690px) {
+  .am-orbit:has([data-staff=true]) {grid-template-columns:minmax(0,1fr)}
+  .role-heading h1 {font-size:16px}
+  .role-actions button {font-size:12px; padding:6px 8px}
+  .ag-screen:has([data-staff=true]) .ag-counters {gap:4px}
+  .ag-screen:has([data-staff=true]) .ag-count {font-size:11px; padding:3px 5px}
+  .ag-screen:has([data-staff=true]) .ag-count strong {font-size:13px}
+  .am-orbit .am-stage[data-staff=true] .am-node-icon {width:36px; height:36px}
+  .am-orbit .am-stage[data-staff=true] .am-node {transform:translate(-50%,-18px)}
+  .am-orbit:has([data-staff=true]) .am-graphic {height:470px}
+  .am-orbit:has(.ag-settings[data-active=true]) .am-graphic {height:auto}
+}
+.ag-settings {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  padding:10px 12px 14px;
+  gap:12px;
+  min-width:0;
+  overflow-wrap:anywhere;
+  container:agent-settings / inline-size;
+}
+.ag-settings .ag-flow, .ag-settings .ag-people-grid {grid-template-columns:minmax(0,1fr)}
+.ag-settings .ag-flow > *, .ag-settings .ag-people > *, .ag-settings .ag-managed {min-width:0; width:100%}
+.ag-settings .ag-people {padding:0; border:none; background:transparent}
+.ag-settings .ag-resource {margin:8px 0; padding:0; border:none}
+.ag-settings .ag-node-body {padding:10px}
+.ag-settings .ag-facts {grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
+.ag-settings .ag-node-copy, .ag-settings .ag-facts > *, .ag-settings .toolbar > * {min-width:0}
+.ag-settings :is(input,textarea,select,button) {max-width:100%; min-width:0}
+.ag-settings textarea {width:100%; resize:vertical}
+.ag-settings .toolbar {flex-wrap:wrap}
+.ag-settings .ag-group + .ag-group {margin:0}
+.am-panel .am-selection:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+.am-panel .ag-team-summary .am-members li {display:grid; gap:3px; padding:8px 0; border-bottom:1px solid var(--line)}
+.am-panel .ag-team-summary .am-members small {text-align:start}
+.am-panel .ag-team-summary button {text-align:start; justify-self:start; overflow-wrap:anywhere}
+.ag-settings[data-active=true] .ag-managed > summary {padding-block:6px}
+.ag-settings[data-active=true] .ag-managed > summary .ag-route-icon {display:none}
+.ag-settings[data-active=true] .ag-managed > summary strong {font-size:13px}
+@container agent-settings (max-width:355px) {
+  .ag-settings .ag-facts {grid-template-columns:minmax(0,1fr); gap:3px}
+  .ag-settings .ag-facts dd {margin-bottom:5px}
+  .ag-settings .cols {grid-template-columns:minmax(0,1fr)}
+  .ag-settings .ag-window {grid-template-columns:minmax(0,1fr)}
+}

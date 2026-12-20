@@ -5,10 +5,16 @@ import { h } from "../dom.js";
 import { whenFree } from "../keyed.js";
 import { daySla, groupTasks, store, taskKey } from "../store.js";
 import { kanbanBoard } from "./kanban.js";
+import { projectFilter } from "./project-filter.js";
 
 export function tasksView(root, ctx) {
   const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted });
+  const scope = projectFilter(reset);
+  const clear = h("button", {type:"button", class:"plain", hidden:true, onclick:() => { scope.reset(); reset(); }},
+    "Сбросить");
+  board.root.querySelector(".kbar").prepend(h("div", {class:"kfilters"}, scope.area, scope.project, clear));
   const completed = new Map();
+  let generation = 0, filteredCount = null, observedCount = null;
   let next = null;
   let loaded = false;
   let loading = false;
@@ -16,6 +22,27 @@ export function tasksView(root, ctx) {
   let requestedCount = null;
   let waiting = false;
   let shown = false;
+
+  function reset() {
+    generation++;
+    completed.clear();
+    loaded = loading = false;
+    next = error = requestedCount = filteredCount = observedCount = null;
+    clear.hidden = !scope.active();
+    draw(store.get("tasks"));
+  }
+
+  async function readCount(version) {
+    try {
+      const data = await api.queueCompleted(null, {...scope.params(), count_only:"true"});
+      if (generation !== version) return;
+      filteredCount = data.total ?? 0;
+    } catch (failure) {
+      if (generation !== version) return;
+      error = failure.message;
+    }
+    draw(store.get("tasks"));
+  }
 
   function draw(state) {
     if (state.error && !state.ready) {
@@ -29,17 +56,24 @@ export function tasksView(root, ctx) {
       root.replaceChildren(board.root);
       shown = true;
     }
-    const count = state.meta?.completedCount ?? 0;
+    scope.update([...state.items.values()].map(item => item.project));
+    const all = state.meta?.completedCount ?? 0;
+    if (scope.active() && observedCount !== all) {
+      observedCount = all;
+      if (all > 0) void readCount(generation);
+      else filteredCount = 0;
+    }
+    const count = scope.active() ? filteredCount : all;
     for (const key of completed.keys()) {
       if (state.items.has(key)) {
         completed.delete(key);
         requestedCount = null;
       }
     }
-    const groups = groupTasks(state.items.values());
+    const groups = groupTasks([...state.items.values()].filter(scope.matches));
     groups.done = [...completed.values()];
     const canLoad = count > 0 && (!loaded || next !== null || (count !== requestedCount && count > completed.size));
-    const held = board.update(groups, { count, canLoad, loaded, loading, error });
+    const held = board.update(groups, { count:count ?? "…", canLoad, loaded, loading, error });
     if (held && !waiting) {
       waiting = true;
       whenFree(root, () => { waiting = false; draw(store.get("tasks")); });
@@ -49,36 +83,43 @@ export function tasksView(root, ctx) {
   async function loadCompleted() {
     if (loading) return;
     const state = store.get("tasks");
-    const count = state.meta?.completedCount ?? 0;
+    const version = generation;
     const before = next;
     loading = true;
     error = null;
     draw(state);
     try {
-      const data = await api.queueCompleted(before);
+      const data = await api.queueCompleted(before, scope.params());
+      if (generation !== version) return;
+      if (scope.active()) filteredCount = data.total ?? filteredCount;
+      const count = scope.active() ? filteredCount : state.meta?.completedCount ?? 0;
       for (const item of data.items) completed.set(taskKey(item), item);
       next = completed.size < count ? data.next ?? null : null;
       if (before === null) requestedCount = count;
       loaded = true;
     } catch (failure) {
-      error = failure.message;
+      if (generation === version) error = failure.message;
     } finally {
-      loading = false;
-      draw(store.get("tasks"));
+      if (generation === version) {
+        loading = false;
+        draw(store.get("tasks"));
+      }
     }
   }
 
   async function sla() {
-    board.setSla(await daySla().catch(() => null));
+    const day = await daySla().catch(() => null);
+    board.setSla(day?.development ? {...day.development, target_pct:day.target_pct} : null);
     return true;
   }
 
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
   store.subscribe("tasks", (state) => draw(state));
+  void scope.refresh();
   sla();
   return {
     /** Фоновый сигнал уже обработало хранилище; явный вызов (кнопка, смена раздела) перечитывает. */
-    refresh: ({ keepInput = false } = {}) => (keepInput ? sla() : store.refresh("tasks").then(sla)),
+    refresh: ({ keepInput = false } = {}) => (keepInput ? sla() : Promise.all([store.refresh("tasks"), scope.refresh()]).then(sla)),
     aim: (params) => { if (params?.group) board.aim(params.group); },
   };
 }

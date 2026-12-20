@@ -14,7 +14,7 @@ from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
 from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.areas import load_rules
+from dashboard.console.areas import AreaRules, load_rules
 from dashboard.event_text import describe, one_line, parse_content
 
 NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
@@ -57,8 +57,8 @@ def visible(row: Row) -> bool:
     return True
 
 
-def work(row: Row, chats: set[str]) -> bool:
-    if row["source"] == "slack" or load_rules().is_work_project(row["project"]):
+def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
+    if row["source"] == "slack" or (rules or load_rules()).is_work_project(row["project"]):
         return True
     meta = row["meta"] or {}
     hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
@@ -84,8 +84,8 @@ def linked_history(row: Row) -> bool:
     return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
 
 
-def classify(row: Row, chats: set[str]) -> tuple[str, str]:
-    if work(row, chats):
+def classify(row: Row, chats: set[str], rules: AreaRules | None = None) -> tuple[str, str]:
+    if work(row, chats, rules):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
     if linked_history(row):
         return "memory", "История WhatsApp · без автоматического поручения"

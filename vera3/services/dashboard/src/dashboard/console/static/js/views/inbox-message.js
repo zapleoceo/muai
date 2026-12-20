@@ -11,7 +11,7 @@ function size(bytes) {
     (mb ? " МБ" : " КБ");
 }
 
-function fileView(id, file, index) {
+export function fileView(id, file, index) {
   // Only local paths built from the event ID and position, never a source URL.
   const href = "api/inbox/" + encodeURIComponent(id) + "/files/" + index;
   const status = h("span", {class:"inbox-file-status", role:"status"}, file.problem);

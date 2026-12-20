@@ -68,8 +68,8 @@ TRIAGE_PROMPT_TEMPLATE = TEMPLATES["triage"] + """
 {content}
 ---
 
-Верни СТРОГО JSON: {{"importance": <0-100>, "project": "<""" + _PROJECT_ENUM + """>", "nature": "<world_event|my_intent>", "topics": [<2-4 """ \
-    """рус. тега нижний регистр из: """ + _TRIAGE_TOPICS + """>], "people_mentioned": """ \
+Верни СТРОГО JSON: {{"importance": <0-100>, "project": "<""" + _PROJECT_ENUM + """>", "nature": "<world_event|my_intent>", "topics": [<""" \
+    """русские теги в нижнем регистре из: """ + _TRIAGE_TOPICS + """>], "people_mentioned": """ \
     """[<люди>], "signals": [{{"type": "task|event|news|offer|question|decision|""" \
     """anomaly", "summary": "<кратко>", "date": "<ISO|null>"}}], "needs_action": """ \
     """<bool>}}
@@ -87,7 +87,7 @@ TRIAGE_BATCH_PROMPT_HEADER = TEMPLATES["triage-batch"] + """
 
 Верни СТРОГО JSON: {{"results": [{{"event_id": <int>, "importance": <0-100>, """ \
     """"project": "<""" + _PROJECT_ENUM + """>", "nature": """ \
-    """"<world_event|my_intent>", "topics": [<2-4 рус. тега нижний регистр из: """ \
+    """"<world_event|my_intent>", "topics": [<русские теги в нижнем регистре из: """ \
     + _TRIAGE_TOPICS + """>], "people_mentioned": [<люди>], "signals": [{{"type": """ \
     """"task|event|news|offer|question|decision|anomaly", "summary": "<кратко>", """ \
     """"date": "<ISO|null>"}}], "needs_action": <bool>}}, ...]}} — ОДИН объект на КАЖДЫЙ event_id выше, """ \

@@ -8,8 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import require_instance_if_canary
@@ -80,6 +82,9 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     if (row.status != "open" or not row.auto_pickup
             or (row.lease_holder and row.lease_until and row.lease_until > now)):
         return False
+    if (row.pending_handoff_to or (row.waiting_until and row.waiting_until > now)
+            or await under_review(s, row)):
+        return False
     if not await _deps_done(s, row):
         return False
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос open/answered, ожидание владельца
@@ -98,7 +103,9 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     q = (select(RoomTaskRow.task_id).where(
         RoomTaskRow.room == room, RoomTaskRow.status == "open",
         RoomTaskRow.auto_pickup.is_(True), _no_live_lease(utc_naive_now()),
-        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question())
+        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
+        RoomTaskRow.pending_handoff_to.is_(None),
+        or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
         .order_by(RoomTaskRow.priority, RoomTaskRow.created_at).limit(CANDIDATES))
     if project is not None:
         q = q.where(RoomTaskRow.project == project)
@@ -137,6 +144,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             if required_ref and not any(
                     r.get("ref") == required_ref
                     for r in row.refs or []):
+                continue
+            if await pm_models.refusal(s, row, now, agent, session, identity):
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)

@@ -9,9 +9,10 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
-from vera_shared.room.office_notice import queue_closure_report
+from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -65,11 +66,19 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if not own_live and (refusal := await check_new_lease(
                     s, row, now, agent=agent, via="claim")) is not None:
                 raise TaskBusy(refusal.message)
+            new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
+                           or session and session != row.holder_session)
+            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+                raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
+            previous_until = row.lease_until
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
+            if outcome == "heartbeat":
+                from vera_shared.room.qa import preserve_review_lease
+                await preserve_review_lease(s, row, previous_until)
             if title is not None:
                 row.title = title
             if paths is not None:
@@ -139,7 +148,10 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if note is not None:
             row.note = note
         if extend_seconds is not None:
+            from vera_shared.room.qa import preserve_review_lease
+            previous_until = row.lease_until
             row.lease_until = now + timedelta(seconds=extend_seconds)
+            await preserve_review_lease(s, row, previous_until)
         if next_action is not None:
             row.next_action = next_action
         if priority is not None:
@@ -184,8 +196,13 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
-                  status: str, note: str | None = None,
+                  status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None) -> dict[str, Any]:
+    delivery: dict[str, Any] = {"status": status}
+    if owner_result is not None:
+        if status != "done":
+            raise ValueError("owner_result requires done")
+        delivery["owner_result"] = owner_result_text(owner_result)
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
@@ -207,12 +224,10 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         if note is not None:
             row.note = note
         row.updated_at = utc_naive_now()
-        event = await record_event(
+        await record_event(
             s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
             agent=agent, session=row.holder_session, account=row.holder_account,
-            fencing_token=fencing_token, text=note, data={"status": status},
+            fencing_token=fencing_token, text=note, data=delivery,
         )
-        if status == "done":
-            await queue_closure_report(s, row, event)
         await s.refresh(row)
         return task_dict(row)

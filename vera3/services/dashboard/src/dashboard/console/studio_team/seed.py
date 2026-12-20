@@ -132,3 +132,32 @@ def seed_plans() -> list[tuple[str, plans.Plan]]:
         title=title, trigger=trigger, time=at, weekday=0, rev=0, enabled=False,
         steps=[plans.Step(agent="staff-" + s, prompt=p, review=r) for s, p, r in steps]))
         for key, title, trigger, at, steps in FLOWS]
+
+
+# Preserve r04 seed identities, saved plans and explicit owner edits. Only the
+# original first-revision personas receive these role-specific handoff hints.
+_GUIDANCE = {
+    "atlas": "Объедини дубли и выдели независимые потоки. Для проверки очереди предложи Пульса, причин — Ирис, расходов Брокера — Призму, подключений — Пикселя, подготовки сводки — Луну.",
+    "pulse": "Выяви просрочки, дубли, лишнее дробление и свободных исполнителей. Для проверки причин предложи Ирис, для решения по ресурсам — Атласа.",
+    "iris": "Если выводы расходятся, опиши способ проверки. Для решения по приоритетам предложи Атласа, для подготовки проверенной сводки — Луну.",
+    "prism": "Укажи риски и возможности экономии с сохранением качества. Для перепроверки динамики предложи Ирис, для решения о расходах — Атласа.",
+    "pixel": "При сбое предложи Пульса для оценки последствий в очереди, Атласа для координации устранения. Укажи причину, если она подтверждена.",
+    "luna": "Сформулируй, что изменилось, где и зачем. Если выводы спорны или требуют решения, верни их Атласу с указанием пробела.",
+}
+
+
+def team_instruction(agent: dict, policy: dict) -> str:
+    """Render the live handoff rules without rebinding any saved plan."""
+    persona = agent.get("persona") or ""
+    peers = policy.get("peers") or []
+    for slug, name, role, _, zone, initial, *_ in ROLES:
+        if (agent["agent_def_id"] == "staff-" + slug and agent["name"] == name and policy["role"] == role
+                and agent["version"] == policy["rev"] == 1 and persona == f"Зона ответственности: {zone}\n{initial}"):
+            if slug == "pulse":
+                persona = persona.replace("три приоритетных действия", "приоритетные действия по значимости")
+            persona += "\n" + _GUIDANCE[slug]
+            break
+    return (f"{persona}\nРоль: {policy['role']}\n"
+            f"Доступные направления передачи: {', '.join(peers) or 'нет'}. "
+            "Рекомендуй только доступный переход по плану. Если его нет, оставь вывод в журнале. "
+            "Не утверждай, что передача выполнена, пока Студия её не подтвердила.")

@@ -7,15 +7,19 @@ from pydantic import BaseModel
 from sqlalchemy import String, and_, case, cast, literal, null, or_, select, union_all
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.llm.agent_registry import CATALOG
+from vera_shared.llm.employee_roles import role_for_tool
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.employee_tasks import recent_choices
 
 WINDOW = timedelta(hours=6)
 LIMIT = 35
@@ -44,9 +48,19 @@ class AgentActivityItem(BaseModel):
     target: AgentActivityActor | None = None
 
 
+class BrokerActivity(BaseModel):
+    id: str
+    at: datetime
+    agent: str
+    success: bool
+    role: str | None = None
+    reason: str | None = None
+
+
 class AgentActivityView(BaseModel):
     generated_at: datetime
     items: list[AgentActivityItem]
+    broker: list[BrokerActivity]
 
 
 def _actor(agent: str | None, session: str | None = None) -> AgentActivityActor | None:
@@ -144,4 +158,17 @@ async def agent_activity() -> AgentActivityView:
             ))
             if len(items) == LIMIT:
                 break
-    return AgentActivityView(generated_at=now, items=items)
+        # Limit by receipt id first. No scan of the entire accounting history on each refresh.
+        receipts = await db.execute(
+            select(Call.id, Call.created_at, Call.meter["agent"].as_string(), Call.success)
+            .order_by(Call.id.desc()).limit(48)
+        )
+        broker = [
+            BrokerActivity(id=f"call:{key}", at=at.replace(tzinfo=UTC), agent=agent, success=ok,
+                           role=role_for_tool(agent))
+            for key, at, agent, ok in receipts if since <= at <= until and agent in CATALOG
+        ][:16]
+    choices = await recent_choices(since.replace(tzinfo=UTC))
+    broker.extend(BrokerActivity(**row) for row in choices)
+    broker.sort(key=lambda call: call.at, reverse=True)
+    return AgentActivityView(generated_at=now, items=items, broker=broker)

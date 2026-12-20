@@ -4,7 +4,7 @@
   grid-template-columns:minmax(0,1.55fr) minmax(338px,1fr); align-items:start; }
 .desk-metrics,.now,.desk-side { background:var(--surface,var(--bg)); border:1px solid var(--separator,var(--line));
   border-radius:var(--radius-card,14px);overflow:hidden; }
-.desk-metrics { display:grid; grid-column:1/-1; grid-template-columns:repeat(4,minmax(0,1fr)); padding:9px; }
+.desk-metrics { display:grid; grid-column:1/-1; grid-template-columns:repeat(5,minmax(0,1fr)); padding:9px; }
 .desk-metric { padding:10px clamp(9px,1.5vw,20px); display:flex; flex-direction:column; gap:5px;
   border-radius:var(--radius-control,8px);align-items:start;font-variant-numeric:tabular-nums; }
 .desk-metric>span { font-weight:550; display:flex; align-items:center; gap:7px; font-size:13px; }
@@ -47,6 +47,7 @@ button.desk-metric:hover,.desk-timeline button:hover { background:var(--pane); }
 .subtab:hover { background:var(--pane); }
 .subtab[aria-pressed=true] { background:var(--tint); color:var(--accent); }
 @media(max-width:850px){
+  .desktop .desk-metrics .desk-metric:nth-child(5) {grid-column:1/-1; flex-direction:row; align-items:center; flex-wrap:wrap; gap:8px}
   .desk-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
   .desktop { padding:10px 6px; }
   .desk-metric { padding:8px; gap:3px; }

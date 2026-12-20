@@ -91,7 +91,8 @@ export function widgets(ctx, open) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
   const cost = metric(scope, "broker", () => openSpending(ctx));
-  const sla = metric("SLA за 24 ч", "gauge", () => ctx.open("sla"));
+  const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
+  const devSla = metric("SLA · Разработка", "gauge", () => ctx.open("sla"));
   const people = metric("Исполнители", "team", () => ctx.open("team", "people"));
   const health = metric("Коннекторы", "links", () => showConnectorDetails());
   const connectorDetails = h("div", {id: "desk-connector-details", class: "desk-down", hidden: true});
@@ -107,7 +108,7 @@ export function widgets(ctx, open) {
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, names, queue);
   root.append(h("div", { class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, cost.node, sla.node, people.node, health.node, connectorDetails), feed, side));
+    h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, connectorDetails), feed, side));
 
   let version = 0;
   let lastStats = 0;
@@ -193,10 +194,18 @@ export function widgets(ctx, open) {
       .catch(() => { if (lastStats === id) { people.fail(); patchChildren(groups, [h("p", {}, "Реестр недоступен")]); } });
     daySla().then(day => {
       if (lastStats !== id) return;
-      const pct = day.share_pct;
-      sla.set(pct == null ? "—" : pct + "%", pct == null ? "Нет задач" :
-        "Взяты за ≤" + day.target_s + "\u00a0с · цель " + day.target_pct + "%", pct != null && pct < day.target_pct ? "warn" : "", pct);
-    }).catch(() => { if (lastStats === id) sla.fail(); });
+      for (const [tile, stage, label, goal] of [
+        [inboxSla, day.inbox, "Получение → решение", 95],
+        [devSla, day.development, "Готовность → приём", 90],
+      ]) {
+        if (!stage) { tile.fail(); continue; }
+        const pct = stage.share_pct;
+        const caption = label + " ≤" + stage.target_s + " с";
+        tile.set(pct == null ? "—" : pct + "%", caption + " · 24 ч",
+          pct != null && pct < goal ? "warn" : "", pct);
+        tile.node.title = caption + " за сутки. " + (stage.total ? "В срок " + stage.within + " из " + stage.total : "Нет данных для расчёта");
+      }
+    }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
   async function updateFeed(current) {
     try {

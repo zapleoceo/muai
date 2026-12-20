@@ -14,7 +14,7 @@ chromium = browser.chromium
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width,height", [(390, 844), (1440, 1000)])
+@pytest.mark.parametrize("width,height", [(375, 740), (390, 844), (1280, 800), (1440, 1000)])
 async def test_agent_usage_filters_and_charts(served, chromium, width, height):
     context = await chromium.new_context(viewport={"width": width, "height": height})
     await context.add_cookies(
@@ -27,6 +27,7 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
             rows.append(
                 {
                     **_bucket((days[i], "D1", "sample-12", "server-dispatcher", model)),
+                    "billing": "paid",
                     "calls": n,
                     "measured": n,
                     "priced": n,
@@ -42,6 +43,19 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
                 }
             )
     rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000})
+    for billing, tokens, agent, op in [
+        ("free", 216, "Сортировка", "triage"),
+        ("subscription", 380, "Embedding", "embed"),
+        ("unknown", 92, "Runner", "office-run"),
+        ("paid", 67, "Runner", "office-run"),
+    ]:
+        rows.append({
+            **_bucket((days[-1], agent, "sample-17", op, "Lite")),
+            "calls": 1, "measured": 1, "billing": billing, "input": tokens,
+            "priced": 0, "usd": 9876.54, "repeat_usd": 9876.54,
+        })
+    rows.append({**_bucket((days[-1], "Legacy", "sample-18", "office-run", "")),
+                 "calls": 1, "priced": 1, "usd": 9876.54})
     requests = []
 
     async def handle(route):
@@ -56,6 +70,12 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
         view = page.locator(".au-screen")
         await expect(view.locator(".au-bars button")).to_have_count(7)
         await expect(view.locator(".au-reviews")).to_contain_text("Pro")
+        tiles = view.locator(".au-tiles")
+        await expect(tiles.locator("button")).to_have_count(6)
+        values = [v.replace("\u00a0", "") for v in await tiles.locator("strong").all_text_contents()]
+        assert values == ["6,20 $*", "67027", "216", "380", "92*", "253"]
+        await expect(view.locator(".au-coverage")).to_contain_text("Платных запросов без суммы · 1")
+        assert "876,54" not in await view.inner_text()
         assert await view.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
         assert len(requests) == 1
         if path := os.getenv("AGENT_USAGE_SCREENSHOTS"):
@@ -64,8 +84,20 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
             await page.screenshot(path=Path(path) / f"chart-{width}.png")
             await view.locator(".au-reviews").scroll_into_view_if_needed()
             await page.screenshot(path=Path(path) / f"reviews-{width}.png")
+        await tiles.get_by_text("По подписке", exact=True).click()
+        await expect(view.locator(".au-chart")).to_contain_text("380")
+        await view.get_by_role("button", name="Операции", exact=True).click()
+        await expect(view.locator(".au-ranks")).to_contain_text("Разбор событий Веры")
+        await expect(view.locator(".au-ranks")).to_contain_text("Индексация для поиска по смыслу")
+        await view.get_by_label("Карточки", exact=True).select_option("sample-17")
+        await expect(tiles.locator("strong").first).to_have_text("—")
+        assert "$" not in await view.inner_text()
+        await view.get_by_text("Сбросить", exact=True).click()
+        await view.get_by_label("Карточки", exact=True).select_option("sample-12")
+        await expect(tiles.locator("strong").first).to_have_text("6,20 $")
+        await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Агенты", exact=True).select_option("Review")
-        await view.get_by_role("button", name=re.compile("^Работа")).click()
+        await view.get_by_label("Показатель", exact=True).select_option("work_ms")
         await expect(view.locator(".au-chart")).to_contain_text("1 ч 15 мин")
         await view.get_by_text("Сбросить", exact=True).click()
         await view.get_by_label("Карточки", exact=True).select_option("sample-12")

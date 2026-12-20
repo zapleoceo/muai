@@ -20,6 +20,7 @@ from vera_shared.room.attention import UNASSIGNED
 from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.discipline_rules import HANDOVER_STEPS, Step, due_steps, rule_for
 from vera_shared.room.messages import add_message
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -62,7 +63,11 @@ async def _check(router: PickRouter, room: str, task_id: str, now: datetime,
         row = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
         if row is None or await attestation_for(s, room, task_id):
             return []
-        state = (await attention_map(s, [row], now))[(room, task_id)].state
+        label = (await attention_map(s, [row], now))[(room, task_id)]
+        if (label.owner_paused or row.waiting_decision_owner or row.pending_handoff_to
+                or (row.waiting_until and row.waiting_until > now)):
+            return []
+        state = label.state
         rule = rule_for(state)
         anchor = await repo.last_attempt_at(s, room, task_id)
         if state == UNASSIGNED:  # открыта заново — отсчёт с момента, когда её отпустили
@@ -72,6 +77,8 @@ async def _check(router: PickRouter, room: str, task_id: str, now: datetime,
         steps = due_steps(rule, anchor=anchor, next_checkpoint_at=row.next_checkpoint_at,
                           done=await repo.done_steps(s, room, task_id, rule, anchor, mode),
                           now=now)
+        if steps and await under_review(s, row):
+            return []
         written: list[str] = []
         for step in steps:
             target = (await pick_executor(router, row.project, now.replace(tzinfo=UTC),

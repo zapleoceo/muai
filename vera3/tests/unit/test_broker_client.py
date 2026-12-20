@@ -11,7 +11,7 @@ from vera_shared.llm import agent_registry
 
 @pytest.fixture(autouse=True)
 def _registry(monkeypatch):
-    entry = agent_registry._entry("studio", None)
+    entry = agent_registry._runtime(agent_registry._entry("studio", None), agent_registry._role("analyst", None))
     monkeypatch.setattr(agent_registry, "get_agent", AsyncMock(return_value=entry))
 
 
@@ -151,7 +151,8 @@ async def test_embed_via_broker_with_str_input(monkeypatch, sqlite_db):
 
     assert vectors == [[0.1, 0.2, 0.3]]
     assert captured["json"]["metadata"] == {
-        "agent": "embedding", "prompt_version": "1", "context": "Поисковый индекс Веры", "task": "Index this material",
+        "agent": "embedding", "prompt_version": "1", "context": "Поисковый индекс Веры",
+        "task": agent_registry.ROLES["investigator"][1] + "\n\nIndex this material",
     }
     assert captured["json"]["input"] == ["hello"]  # NOT ['h', 'e', 'l', ...]
 

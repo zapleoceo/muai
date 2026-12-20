@@ -132,3 +132,18 @@ async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, mo
     assert repeat == initial
     assert {(r["room"], r["task_id"], r["title"]) for r in initial} == {("office-room", "mine", "Личное")}
     assert [r["at"] for r in initial] == sorted((r["at"] for r in initial), reverse=True)
+
+
+async def test_only_registry_agent_ids_in_broker_activity(sqlite_db):
+    from vera_shared.db.models import UsageLogRow
+
+    async with get_session() as db:
+        for agent in ("pm", "hidden-agent", None, "embedding"):
+            db.add(UsageLogRow(provider="hidden-provider", model="hidden-model", capability="chat",
+                               meter={"agent": agent, "task": "hidden-task"}, success=agent != "pm"))
+        await db.commit()
+    async with client(console_app()) as owner:
+        response = await owner.get(URL)
+    calls = response.json()["broker"]
+    assert [(r["agent"], r["success"]) for r in calls] == [("embedding", True), ("pm", False)]
+    assert "hidden-" not in response.text

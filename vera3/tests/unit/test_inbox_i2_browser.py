@@ -15,7 +15,7 @@ chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
 
 AT = "2026-12-15T04:00:00"
-SLA = {"target_ms": 60000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
+SLA = {"target_ms": 30000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
 
 
 def row(ident, reaction, waits, **extra):
@@ -69,7 +69,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     sla = view.locator(".inbox-sla summary")
     await expect(sla).to_have_text("SLA 90%")
     await sla.click()
-    await view.get_by_text("SLA решения: 90% за 60 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
+    await view.get_by_text("SLA решения: 90% за 30 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
     await sla.click()
 
     async with page.expect_response(lambda r: "waiting=1" in r.url):

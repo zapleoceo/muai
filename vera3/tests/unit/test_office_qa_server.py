@@ -31,11 +31,11 @@ async def test_review_sends_only_diff_of_confirmed_revision(monkeypatch):
         assert request.headers["accept"] == "application/vnd.github.diff"
         return httpx.Response(200, text=PATCH)
 
-    async def pending(room, after, *, review_only):
+    async def pending(room, after, *, review_only, urgent_only, cutoff, reservations):
         assert room == "main" and after == 0 and review_only
         return [ITEM]
 
-    async def check(*args):
+    async def check(*args, verify):
         started.append(args)
         return {"status": "qa_running"}
 
@@ -64,13 +64,41 @@ async def test_stale_pr_cannot_be_read_as_the_submitted_revision():
 async def test_idle_reviewer_wakes_without_a_periodic_pass(monkeypatch):
     calls = asyncio.Queue()
 
-    async def idle():
-        calls.put_nowait(True)
+    async def idle(cutoff):
+        calls.put_nowait(cutoff)
 
     monkeypatch.setattr(qa_worker, "review_pass", idle)
     async with qa_worker.review_running():
-        assert await asyncio.wait_for(calls.get(), 1)
+        first = await asyncio.wait_for(calls.get(), 1)
+        assert first.minute == first.second == first.microsecond == 0
         assert calls.empty()
         qa_worker.wake_review()
-        assert await asyncio.wait_for(calls.get(), 1)
+        assert await asyncio.wait_for(calls.get(), 1) is None
         assert calls.empty()
+
+
+async def test_urgent_wake_preserves_batch_retry_and_next_hour(monkeypatch):
+    from datetime import datetime, timedelta
+
+    now = datetime(2026, 12, 20, 8, 45)
+    elapsed = 0
+    calls = asyncio.Queue()
+
+    async def review(cutoff):
+        calls.put_nowait(cutoff)
+        return 30 if cutoff else None
+
+    monkeypatch.setattr(qa_worker, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(qa_worker, "utc_naive_now", lambda: now)
+    monkeypatch.setattr(qa_worker, "review_pass", review)
+    async with qa_worker.review_running():
+        first = await asyncio.wait_for(calls.get(), 1)
+        assert first == now.replace(minute=0)
+        qa_worker.wake_review()
+        assert await asyncio.wait_for(calls.get(), 1) is None
+        elapsed = 30
+        qa_worker.wake_review()
+        assert await asyncio.wait_for(calls.get(), 2) == first
+        now += timedelta(hours=1)
+        qa_worker.wake_review()
+        assert await asyncio.wait_for(calls.get(), 1) == now.replace(minute=0)

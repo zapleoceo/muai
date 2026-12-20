@@ -14,6 +14,7 @@ from vera_shared.db.models_office_guards import OfficeGuardHitRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.janitor.rules import WAIT_FOR, Verdict
 from vera_shared.room.messages import add_message
+from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 
@@ -24,7 +25,7 @@ NOTES_WINDOW_LIMIT = 500
 
 async def live_rows(s: AsyncSession) -> list[RoomTaskRow]:
     return list((await s.execute(select(RoomTaskRow).where(
-        RoomTaskRow.status.in_(("open", "in_progress"))))).scalars())
+        RoomTaskRow.status.in_(("open", "in_progress")), ~review_condition()))).scalars())
 
 
 async def row_for_update(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:

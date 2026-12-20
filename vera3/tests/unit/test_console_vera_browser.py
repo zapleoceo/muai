@@ -61,7 +61,7 @@ class FakeSearch:
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_vera_sections_open_without_errors(served, chromium, width):
     with patch("dashboard.console.vera.events.load_events_page", AsyncMock(return_value=EventsPage([ROW], False, False))), \
-            patch("dashboard.console.vera.events.get_stats", AsyncMock(return_value=STATS)), \
+            patch("dashboard.console.vera.events.get_event_sources", AsyncMock(return_value=STATS["sources_all"])), \
             patch("dashboard.console.vera.progress.get_stats", AsyncMock(return_value=STATS)):
         page, problems = await open_console(chromium, served, width)
         for section in SECTIONS:
@@ -91,7 +91,7 @@ async def test_search_to_event_window(served, chromium, monkeypatch):
 async def test_events_list_filter_and_window(served, chromium):
     load = AsyncMock(return_value=EventsPage([ROW], False, False))
     with patch("dashboard.console.vera.events.load_events_page", load), \
-            patch("dashboard.console.vera.events.get_stats", AsyncMock(return_value=STATS)), \
+            patch("dashboard.console.vera.events.get_event_sources", AsyncMock(return_value=STATS["sources_all"])), \
             patch("dashboard.console.vera.events.load_event_card", AsyncMock(return_value=(ROW, {}))):
         page, problems = await open_console(chromium, served, 1280)
         await go(page, "vera", "vera-events")
@@ -187,7 +187,7 @@ async def test_people_graph_card_and_merge_preview(served, chromium, width):
     await dialog.get_by_text("Останется главной").wait_for()
     await dialog.get_by_role("button", name="Объединить", exact=True).click()
     await dialog.get_by_text("Карточки объединены").wait_for()
-    await dialog.get_by_role("button", name="Вернуть").click()
+    await dialog.get_by_role("button", name="Вернуть", exact=True).click()
     await page.wait_for_function("() => document.querySelector('#toast')?.textContent === 'Возвращено'")
     assert problems == []
 

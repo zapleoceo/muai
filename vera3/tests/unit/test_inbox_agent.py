@@ -17,8 +17,7 @@ from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import bulk_markers
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.room.office_report import closure_report
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -83,10 +82,7 @@ async def test_context_flags_own_bot_bulk_and_new_text(sqlite_db, monkeypatch):
 
 
 def _report():
-    now = utc_naive_now()
-    task = RoomTaskRow(task_id="demo", title="Проверить план")
-    closing = RoomTaskEventRow(session="demo", at=now, text="План проверен")
-    return closure_report(task, closing, now - timedelta(minutes=1))
+    return "✅ План проверен\n\nКарточка задачи https://my.zapleo.com/#task:main:demo"
 
 
 def _draft(title="Срочное личное сообщение"):
@@ -134,7 +130,7 @@ async def test_own_service_notice_requires_sender_and_complete_template(monkeypa
              "Исполнитель — Тест\nВремя начала не записано\nНет данных об учтённых затратах по задаче.")
     linked = ("✅ Тест · №10\n\nВсё готово.\n\nИсполнитель — Тест\nНачало работы — 10:00\n"
               "До закрытия прошло 00:01:00\nЗатраты по отчёту исполнителя — 1 USD")
-    for body in (_report(), plain, linked, _draft(), _draft("Ответ на твой вопрос")):
+    for body in (_report(), "✅ План проверен\n\nКарточка задачи · Исходное сообщение", plain, linked, _draft(), _draft("Ответ на твой вопрос")):
         row = {"source": "telegram", "content": body, "meta": meta}
         assert markers.own_service_notice(row)
         assert not markers.own_service_notice({**row, "source": "gmail"})
@@ -384,3 +380,21 @@ async def test_owner_rules_are_editable_at_runtime(sqlite_db, monkeypatch):
     assert await dispatch.owner_rules() == "из окружения"
     await dispatch.set_owner_rules("  Новое правило  ")
     assert await dispatch.owner_rules() == "Новое правило"
+
+
+@pytest.mark.parametrize("body", [
+    "[messagemediawebpage] Уточнение по входящему №629230 · voice · 20.12.2026 15:49 UTC\n"
+    "https://my.zapleo.com/#inbox:629230\n\nЧто именно требуется?\n\n"
+    "Ответьте текстом на это сообщение. Я продолжу разбор исходного обращения.",
+    "Ответ записан. Продолжаю разбор исходного обращения.",
+    "Вопрос Офиса №10 · Покупка\n\nОдобрить?\n\nhttps://my.zapleo.com/#task:main:demo",
+    "Gmail\nПросьба перенести встречу.\nПереносим?\n\nПисьмо в Gmail — https://mail.google.com/\n"
+    "Вопрос в Пульте — https://my.zapleo.com/#inbox:11\nОтветьте на это сообщение.",
+])
+async def test_own_question_and_confirmation_are_not_fresh_requests(body):
+    meta = {"sender_username": markers.DEFAULT_BOT, "direction": "received", "chat_kind": "private"}
+    row = {"source": "telegram", "content": body, "meta": meta}
+    assert markers.own_service_notice(row)
+    for override in ({"sender_username": "other"}, {"direction": "sent"}, {"chat_kind": "group"}, {"from_me": True}):
+        assert not markers.own_service_notice({**row, "meta": {**meta, **override}})
+    assert not markers.own_service_notice({**row, "content": body + "\nНовая просьба"})

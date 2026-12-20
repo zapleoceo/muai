@@ -1,4 +1,4 @@
-"""Живой остаток распознавания медиа для дашборда.
+"""Живой остаток распознавания медиа Telegram для дашборда.
 
 `scripts/media_requeue.py` считает остаток раз в три часа и кладёт в
 `app_control`. Для «сколько всего медиа проходит политику» этого хватает — цифра
@@ -37,15 +37,15 @@ _cache: tuple[int, float] | None = None
 #: список — константа кода, не пользовательский ввод.
 _KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(RECOGNIZED_MEDIA_KINDS))
 
-#: Тот же набор условий стоит в предикате частичного индекса (миграция 034).
-#: Меняешь здесь — меняй и там; расхождение ловит тест test_media_backlog.
+#: Индекс 034 покрывает более широкий набор источников. Виды медиа и
+#: правила каналов должны по-прежнему совпадать с предикатом индекса.
 _UNRECOGNIZED_SQL = f"""
     SELECT {peer_sql()} AS chat_id,
            metadata->>'chat_kind'  AS chat_kind,
            metadata->>'media_kind' AS media_kind,
            COUNT(*) AS n
     FROM events
-    WHERE metadata->>'media_kind' IN ({_KINDS_SQL})
+    WHERE source = 'telegram' AND metadata->>'media_kind' IN ({_KINDS_SQL})
       AND (metadata->>'media_recognition' IS NULL
            OR metadata->>'media_recognition' = 'failed')
       AND COALESCE(metadata->>'media_permanent', 'false') <> 'true'

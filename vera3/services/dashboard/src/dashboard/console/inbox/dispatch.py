@@ -113,6 +113,12 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
         if answer := answers.get(entry["id"]):
             entry["owner_answer"] = answer
     prompt += " Учти ответ владельца owner_answer. Укажи confidence (0..1), при неуверенности ask_owner."
+    prompt += (" Только для ask_owner по важному обращению, где требуется одно конкретное решение"
+               " исключительно владельца, добавь owner_decision=true и один короткий вопрос."
+               " В owner_context укажи одним предложением до 140 знаков, кто обратился, о чём и какой срок"
+               " известен. Перескажи факты без контактов, ссылок, секретов и служебных номеров."
+               " Вопрос должен быть понятен без перехода по ссылке и требовать конкретного выбора."
+               " При сомнениях, выборе проекта, карточки или исполнителя этот признак запрещён.")
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
@@ -245,7 +251,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         source = NAMES[channel(row["source"])]
         goal = context.brief(summary)
         if not facts:
-            if await gate.prepare(row):
+            if await gate.prepare(row, automatic=automatic):
                 raise HTTPException(409, "Сначала уточните проект входящего")
             facts = await gate.stamped(row, {})
         if facts.get("project") in ("itstep", "sinos"):
@@ -255,7 +261,8 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
         async with st.atomic(), st._use() as db:
             if not await gate.current(db, row, facts):
                 raise HTTPException(409, "Изменились проект или правила")
-            if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}", 2):
+            if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}",
+                                              2, row.get("owner_answer")):
                 from dashboard.console import office_pm
                 preparing = await office_pm.preparing(prepared)
                 await save_decision(ident, "action", "Готовится ТЗ PM" if preparing else "Уже есть карточка",

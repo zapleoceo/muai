@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from html import escape
 
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.redact import redact_secrets
+from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
     GUARD_VERSION,
@@ -30,7 +32,7 @@ from vera_shared.voice_commands import (
     revive_stale,
 )
 from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
-from vera_shared.voice_help.policy import source_uncertain
+from vera_shared.voice_help.policy import help_room, source_uncertain
 from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
 from vera_shared.voice_help.queue_state import (
     WATCHED,
@@ -44,17 +46,10 @@ from vera_shared.voice_help.room_intake import escalate, open_help_task
 from bot_telegram.answer_delivery import deliver_answer
 from bot_telegram.brain import BrainError, ask_brain, save_event
 from bot_telegram.help_worker import (
-    ASSIGNED,
     ESCALATING,
-    EXECUTOR_FINAL,
     FAILED,
-    NO_TAKER_TEXT,
-    NOTICE_KEY,
-    OFFERED,
     REPROMPT_TEXT,
-    assigned_text,
     failure_route,
-    offered_text,
     say,
     track_help,
     uncertain_source_text,
@@ -91,6 +86,9 @@ def ack_text(instruction: str) -> str:
 
 def failed_text(instruction: str) -> str:
     if instruction:
+        instruction = " ".join(redact_secrets(instruction).split())
+        if len(instruction) > 200:
+            instruction = instruction[:199] + "…"
         return f"Не смогла выполнить поручение: „{instruction}“."
     return "Не смогла выполнить голосовое поручение."
 
@@ -124,7 +122,7 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     if uncertain and row.acked_at is None:
         held = await claim(row.command_id, "intake", now, "intake_notice")
         if held is None:
-            text = uncertain_source_text(row.instruction)
+            text = uncertain_source_text(row.instruction) + "\n" + task_link(task_id, help_room())
             try:
                 msg_id = await send(escape(text, quote=False), text)
             except Exception as exc:
@@ -199,45 +197,6 @@ def _reason(e: Exception) -> str:
     return f"BrainError {e}" if isinstance(e, BrainError) else type(e).__name__
 
 
-async def _route_failed(command_id: str) -> tuple[str, str]:
-    row = await get_command(command_id)
-    if row is None or row.help_state is None:
-        return FAILED, ""  # не срочная просьба: как раньше
-    return await failure_route(row)
-
-
-async def _status_notice(send: Send, command_id: str, route: str, agent: str) -> int:
-    """Вместо «не смогла»: задача жива. Один раз, квитанция — message_id заявки notice."""
-    now = utc_naive_now()
-    lost = await claim(command_id, "notice", now, NOTICE_KEY)
-    if lost is not None:
-        log.info("voice-worker: %s — статус уже в заявке (%s), не повторяю",
-                 command_id, lost["state"])
-        if lost["state"] != "error":
-            await mark_notified(command_id)
-        return 0
-    row = await get_command(command_id)
-    text = {ASSIGNED: assigned_text, OFFERED: offered_text}.get(route, lambda _a: NO_TAKER_TEXT)(agent)
-    try:
-        if route == ESCALATING:
-            await escalate(task_id=row.task_id)
-        msg_id = await send(escape(text, quote=False), text)
-    except Exception as e:
-        state = classify_send_error(e)
-        await settle(command_id, "notice", state, key=NOTICE_KEY)
-        log.warning("voice-worker: статус по %s не отправлен (%s), %s", command_id,
-                    type(e).__name__, "повторю" if state == "error" else "исход неизвестен")
-        return 0
-    if not msg_id:
-        await settle(command_id, "notice", "unknown", key=NOTICE_KEY)
-        return 0
-    await settle(command_id, "notice", "sent", msg_id, key=NOTICE_KEY)
-    if route == ESCALATING and row.help_state == "opened":
-        await mark_escalated(command_id, now)
-    await mark_notified(command_id)
-    return 1
-
-
 async def notify_failed(send: Send) -> int:
     """Сообщить владельцу о поручениях, выполнить которые не вышло. → сколько.
 
@@ -251,15 +210,19 @@ async def notify_failed(send: Send) -> int:
             # «Не смогла» поверх полученного ответа — ложь владельцу.
             await mark_notified(command_id)
             continue
-        route, agent = await _route_failed(command_id)
-        if route == EXECUTOR_FINAL:
-            log.info("voice-worker: %s — финал за исполнителем, «не смогла» не шлю", command_id)
-            await mark_notified(command_id)
-            continue
-        if route != FAILED:
-            done += await _status_notice(send, command_id, route, agent)
-            continue
+        row = await get_command(command_id)
+        if row and row.help_state is not None:
+            route, _ = await failure_route(row)
+            if route != FAILED:
+                # A live task or an executor result supersedes the failed preliminary answer.
+                if route == ESCALATING and row.help_state == "opened":
+                    await escalate(task_id=row.task_id)
+                    await mark_escalated(command_id, utc_naive_now())
+                await mark_notified(command_id)
+                continue
         text = failed_text(instruction)
+        if row and row.task_id:
+            text += "\n" + task_link(row.task_id, help_room())
         try:
             await send(escape(text, quote=False), text)
         except Exception as e:

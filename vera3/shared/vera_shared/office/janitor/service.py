@@ -26,6 +26,7 @@ from vera_shared.office.janitor.rules import (
     is_candidate,
 )
 from vera_shared.office.policy.service import load_modes
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -69,6 +70,9 @@ async def _plan(now: datetime) -> list[tuple[RoomTaskRow, CardFacts]]:
             r.status, r.lease_holder, r.lease_until, r.updated_at,
             bool(refs[(r.room, r.task_id)]) or has_marks(texts_of(r)), now)]
         att = await attention_map(s, rows, now)
+        rows = [r for r in rows if not att[r.room, r.task_id].owner_paused
+                and not r.waiting_decision_owner and not r.pending_handoff_to
+                and not (r.waiting_until and r.waiting_until > now)]
         attested = {(r.room, r.task_id): await attestation_for(s, r.room, r.task_id) is not None
                     for r in rows}
     asked = sorted({ref for r in rows for ref in refs[(r.room, r.task_id)]
@@ -88,6 +92,12 @@ async def _apply(row: RoomTaskRow, v: Verdict, now: datetime) -> bool:
         live = await repo.row_for_update(s, row.room, row.task_id)
         if live is None or (live.status, live.fencing_token, live.updated_at) != (
                 row.status, row.fencing_token, row.updated_at):
+            return False
+        label = (await attention_map(s, [live], now))[live.room, live.task_id]
+        if (label.owner_paused or label.state in {"needs_owner", "paused", "answered", "recovery_hold"}
+                or live.waiting_decision_owner or live.pending_handoff_to
+                or (live.waiting_until and live.waiting_until > now)
+                or await under_review(s, live) or await attestation_for(s, live.room, live.task_id)):
             return False
         if v.kind == RETURN_TO_POOL:
             await repo.return_to_pool(s, live, v, now)

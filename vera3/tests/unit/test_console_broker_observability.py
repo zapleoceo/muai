@@ -27,8 +27,12 @@ async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixe
     app = console_app()
     async with client(app, signed_in=False) as guest:
         assert (await guest.get(BASE + "/requests")).status_code == 401
+        assert (await guest.get(BASE + "/overview")).status_code == 401
     assert seen == []
     async with client(app) as owner:
+        overview = await owner.get(BASE + "/overview?period=7d&unexpected=1")
+        assert overview.status_code == 200 and overview.headers["cache-control"] == "no-store"
+        assert str(seen.pop().url) == "https://aib.invalid/management/overview?period=7d"
         filters = {"type": "job", "sort": "provider", "project_name": "Vera", "model_name": "Terra",
                    "provider_name": "codex", "latency_min": "100", "tokens_max": "300", "cost_max": "0.25"}
         listed = await owner.get(BASE + "/requests", params={**filters, "irrelevant": "ignored"})

@@ -85,6 +85,7 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
   const controls = [
     h("p", {class:"muted"}, agent ? "Действуют вместе с правилами проекта. При конфликте нужен ответ владельца." :
       "Общие правила диспетчера дополняются правилами проекта и агента. Запрет любого уровня обязателен."),
+    ...(!agent ? [h("a", {href:"#projects"}, "Описания и правила проектов")] : []),
     scope, catalogNote, field, h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
   ];
   if (standalone) {

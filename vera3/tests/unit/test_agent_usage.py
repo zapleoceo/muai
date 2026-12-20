@@ -6,7 +6,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import agent_usage as accounting
 from server_dispatcher.queue_client import QueueClient
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -101,7 +101,7 @@ async def test_receipt_replay_cache_and_missing_cost(sqlite_db):
     assert d1["input"] == 1400 and d1["cache"] == 800 and d1["output"] == 100
     assert d1["repeats"] == 1 and d1["repeat_tokens"] == 750 and d1["latency_ms"] == 162
     assert not d1["model"] and d1["priced"] == 0 and d1["measured"] == 2
-    assert rows["runner"]["priced"] == 1 and rows["runner"]["measured"] == 0
+    assert rows["runner"]["priced"] == 0 and rows["runner"]["measured"] == 0
 
 
 async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeypatch):
@@ -152,3 +152,73 @@ async def test_legacy_unlinked_cost_and_distinct_operations(sqlite_db):
     rows = {r["operation"]: r for r in (await accounting.agent_usage(7, 0))["rows"]}
     assert rows["triage"]["repeats"] == 1 and not rows["inbox-dispatch"]["repeats"]
     assert not any(r["priced"] or r["model"] or r["task"] for r in rows.values())
+
+
+async def test_batch_boundary_preserves_receipts_and_lease(sqlite_db, monkeypatch):
+    now = datetime(2026, 12, 20, 18)
+    monkeypatch.setattr(accounting, "utc_naive_now", lambda: now)
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="cross", title="sample", created_by="test",
+                           updated_at=now, lease_until=now + timedelta(minutes=5)))
+        await db.flush()
+        await db.execute(insert(RoomTaskEventRow), [
+            {"room": "main", "task_id": "cross", "agent": "bot", "kind": "claimed" if i == 0 else "heartbeat",
+             "at": now - timedelta(seconds=2100 - i)} for i in range(2001)
+        ])
+        await db.execute(insert(UsageLogRow), [
+            {"created_at": now, "workflow": "triage", "provider": "api", "model": "test",
+             "capability": "chat", "event_id": i % 2000, "tokens_in": 1} for i in range(2001)
+        ])
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
+    assert rows["office-work"]["work_ms"] == 2100_000
+    assert rows["triage"]["calls"] == 2001
+    assert rows["triage"]["repeats"] == rows["triage"]["repeat_tokens"] == 1
+
+
+async def test_group_billing_ignores_estimates_and_counts_actual_debits(sqlite_db):
+    base = {"tokens_in": 11, "tokens_out": 4, "cost_usd": 20.0, "model_served": "same"}
+    evidence = [
+        {"key_tier": "paid"}, {"key_tier": "paid", "billed_usd": 0.031},
+        {"provider": "claude-sub"}, {"billing_type": "subscription"},
+        {"key_tier": "trial"}, {"key_tier": "free"}, {"billing_type": "api"},
+        {"cost_usd": 0}, {"key_tier": "free", "billed_usd": 4},
+    ]
+    for index, extra in enumerate(evidence, 1):
+        await save_receipt("triage", index, {**base, **extra}, item=2, task_id="same")
+    result = await accounting.agent_usage(1, 420)
+    rows = {row["billing"]: row for row in result["rows"]}
+    assert len(result["rows"]) == 4
+    assert {k: v["calls"] for k, v in rows.items()} == {"paid": 2, "free": 2, "subscription": 2, "unknown": 3}
+    assert all(r["agent"] == "Разбор событий Веры" and r["input"] == 11 * r["calls"] for r in rows.values())
+    paid = rows["paid"]
+    assert paid["priced"] == paid["repeat_priced"] == 1
+    assert paid["usd"] == paid["repeat_usd"] == 0.031
+    assert sum(r["repeats"] for r in rows.values()) == 8
+    for k in ("subscription", "unknown", "free"):
+        assert rows[k]["priced"] == rows[k]["usd"] == rows[k]["repeat_usd"] == 0
+
+
+async def test_legacy_provider_and_receipt_flag_are_not_proof_of_a_charge(sqlite_db):
+    async with sqlite_db() as db:
+        for op, provider in (("embed", "voyage"), ("triage", "codex-sub")):
+            db.add(UsageLogRow(provider=provider, model="declared", capability="test", workflow=op,
+                               cost_usd=12.3, meter={"priced": True}, tokens_in=10))
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
+    assert rows["embed"]["agent"] == "Поисковый индекс Веры"
+    assert rows["embed"]["billing"] == "unknown" and rows["triage"]["billing"] == "subscription"
+    assert not any(r["usd"] or r["priced"] for r in rows.values())
+
+
+@pytest.mark.parametrize("amount", [True, -1, "1", float("inf"), float("nan"), None, 0])
+async def test_only_validated_broker_amounts_are_counted(sqlite_db, amount):
+    receipt = QueueClient._done({"key_tier": "paid", "cost_usd": 2, "billed_usd": amount}, 999, 1).usage
+    await save_receipt("server-dispatcher", 1, receipt, agent="D1")
+    row, = (await accounting.agent_usage(1, 0))["rows"]
+    assert row["billing"] == "paid" and row["usd"] == 0
+    assert row["priced"] == int(amount == 0)
+
+
+async def test_nominally_free_openrouter_key_may_serve_paid_routes(sqlite_db):
+    await save_receipt("triage", 1, {"provider": "openrouter", "key_tier": "free", "cost_usd": 0.1})
+    row, = (await accounting.agent_usage(1, 0))["rows"]
+    assert row["billing"] == "unknown" and row["priced"] == row["usd"] == 0

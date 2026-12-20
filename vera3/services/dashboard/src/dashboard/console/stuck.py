@@ -60,6 +60,11 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
     row, att = item.row, item.attention
     if att.state in (DONE, CANCELLED):
         return None
+    if (getattr(row, "waiting_decision_owner", None) == "owner" and row.waiting_until
+            and row.waiting_reason and not getattr(item, "voice_delivery", None)):
+        return "owner"
+    if getattr(att, "owner_paused", False) and att.state != NEEDS_OWNER:
+        return "paused"
     if att.state in _BY_STATE:
         return _BY_STATE[att.state]
     # срок ожидания важнее держателя: у карточки без аренды он тоже законная причина ждать

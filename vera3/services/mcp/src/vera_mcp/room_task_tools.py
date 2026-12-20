@@ -19,6 +19,7 @@ from vera_shared.room import (
     task_wait,
     tasks,
 )
+from vera_shared.room.passport_poll import after_write
 from vera_shared.room.task_fields import IncompleteTask
 from vera_shared.voice_help.status_read import voice_status_for_task
 
@@ -129,7 +130,7 @@ async def room_task_progress(
     task = await task_progress.progress(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         result=result, next_checkpoint_seconds=next_checkpoint_seconds)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_view(task), **await after_write(client_of(ctx), instance)}
 
 
 async def room_task_state(
@@ -198,10 +199,16 @@ async def room_task_release(
     room: Room = "main", status: Literal["open", "done", "blocked"] = "done",
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
+    owner_result: Annotated[str | None, Field(max_length=500)] = None,
 ) -> dict[str, Any]:
-    """Отпустить задачу: done — сделано, blocked — упёрлись, open — вернуть в общий пул. Release a task you hold."""
+    """Отпустить задачу. Для done напишите owner_result своими словами в 1–3 предложениях.
+    Что изменилось, где и зачем? Как проверить — только если это сложно. Технические
+    доказательства, версии, ссылки и номера CI оставьте в note. Само закрытие ничего не рассылает.
+    blocked — нужна помощь, open — вернуть в общий пул. Release a task you hold.
+    """
     task = await tasks.release(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                               fencing_token=fencing_token, instance=instance, status=status, note=note)
+                               fencing_token=fencing_token, instance=instance, status=status, note=note,
+                               owner_result=owner_result)
     return {"ok": True, "task": task_view(task)}
 
 
@@ -221,7 +228,7 @@ async def room_tasks(
     limit: Annotated[int, Field(ge=1, le=200)] = 50,
     queue: Literal["open", "unclaimed"] | None = None,
 ) -> dict[str, Any]:
-    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
+    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
     return {"room": room, "tasks": tasks_view(await task_queue.list_tasks(
         room=_room(room), status=status, limit=limit, queue=queue))}
 

@@ -259,7 +259,7 @@ async def _checks(conn, monkeypatch):
         ok = (await _event("normal", source="gmail"))[0]["event_id"]
         ident = (await _event("old", source="gmail"))[0]["event_id"]
         await conn.execute(
-            "UPDATE events SET received_at=timezone('UTC',now())-interval '20 seconds' WHERE id=$1",
+            "UPDATE events SET received_at=timezone('UTC',now())-interval '35 seconds' WHERE id=$1",
             ident,
         )
         for _ in range(4):
@@ -629,7 +629,7 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
         await _processes(conn)
         await _server_checks(conn)
         report = await audit.report()
-        assert report["gmail"]["late"] >= 1 and report["telegram"]["within_15s"] >= 1
+        assert report["gmail"]["late"] >= 1 and report["telegram"]["within_30s"] >= 1
         assert (
             report["telegram"].get("in_budget", 0) + report["telegram"].get("triage_incomplete", 0)
             == 1

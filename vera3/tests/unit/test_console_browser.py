@@ -589,7 +589,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
-    assert await page.locator("#launcher .desk-metric").count() == 4
+    assert await page.locator("#launcher .desk-metric").count() == 5
+    await page.locator("#launcher .desk-metric").get_by_text("Получение → решение ≤30 с · 24 ч").wait_for()
+    await page.locator("#launcher .desk-metric").get_by_text("Готовность → приём ≤60 с · 24 ч").wait_for()
     # на карточке вопрос open и вопрос answered: ответить можно только на первый
     assert await summary.get_by_role("button", name="Ответить").count() == 1
     assert await summary.get_by_text("Какой порт?").count() == 0
@@ -611,7 +613,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await board.locator("[data-task='T-held']").click()
     card = page.locator("[data-card='task:main:T-held']")
     await card.get_by_text("Какой домен?").first.wait_for()
-    assert await board.is_hidden()
+    assert await board.is_visible() == (width == 1280)
     assert page.url.endswith("#task:main:T-held")
     assert await card.get_by_role("button", name="Ответить").count() == 1
     await card.locator("[data-action='pause']").click()
@@ -633,8 +635,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
 
     await go(page, "office", "tasks")
     await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).click()
-    await view(page, "sla").get_by_role("heading", name="Цель выполнена", exact=False).or_(
-        view(page, "sla").get_by_role("heading", name="Пока нечего считать")).first.wait_for()
+    await view(page, "sla").get_by_role("heading", name="Все задачи Офиса по дням").wait_for()
 
     await go(page, "office", "sites")
     sites = view(page, "sites")
@@ -728,7 +729,8 @@ async def test_kanban_all_tasks_and_sla_without_filters(served, chromium, width)
     await board.locator("[data-task='T-work']").wait_for()
     await board.locator("[data-task='T-held']").wait_for()
     assert not await view(page, "tasks").get_by_role("group", name="Область").count()
-    assert not await view(page, "tasks").get_by_label("Проект", exact=True).count()
+    for label in ("Тип", "Проект"):
+        assert await view(page, "tasks").get_by_label(label, exact=True).input_value() == ""
     assert not await window(page, "office").locator("[data-tab='sla']:visible").count()
     await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).wait_for()
     await page.reload()
@@ -1389,6 +1391,7 @@ async def test_broker_owner_usage(served, chromium, width):
     app = window(page, "broker")
     content = app.locator(".content")
     await content.get_by_text("Beta", exact=True).wait_for()
+    assert "false" not in (await content.inner_text()).splitlines()
     assert await content.evaluate("el => el.scrollWidth <= el.clientWidth + 2")
     assert await content.locator(".br-stats strong").all_text_contents() == ["15,00 $", "13", "8", "4", "4", "2", "18", "16"]
     await content.get_by_text("Границы журналов · UTC").wait_for()
@@ -1454,6 +1457,7 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     content = app.locator(".content")
     panel = app.locator(".inspector")
     await content.locator(".chart").wait_for()
+    assert "false" not in (await content.inner_text()).splitlines()
     await shot(page, f"{width}-broker-usage")
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await content.get_by_text("Сценарии").click()
@@ -1768,6 +1772,8 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     board = view(page, "tasks")
     row = board.locator("[data-task=T-held]")
     await row.wait_for()
+    # Project options and SLA load independently of the board. Observe only the later patch.
+    await page.wait_for_load_state("networkidle")
     await page.evaluate("emit('hello', 10)")
     await row.focus()
     await page.evaluate("""() => {
@@ -1852,7 +1858,7 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     await page.keyboard.press("Escape")
     await go(page, "office", "summary")
     assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
-    await desk.get_by_role("button").filter(has_text="SLA за 24 ч").click()
+    await desk.get_by_role("button").filter(has_text="SLA · Разработка").click()
     await view(page, "sla").wait_for()
     assert await window(page, "office").locator("[data-section=summary]").count() == 0
     assert problems == []

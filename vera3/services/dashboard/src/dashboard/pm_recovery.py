@@ -1,0 +1,74 @@
+"""Evidence-based PM recovery. Caller holds the task lock throughout."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db import models_office_registry  # noqa: F401 — office_offers FK
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatch.offers_repo import withdraw_open
+from vera_shared.room.attention import Attention
+from vera_shared.room.review_guard import under_review
+from vera_shared.room.single_executor import single_executor_mode
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
+from vera_shared.room.task_queue import _deps_done
+from vera_shared.voice_help.attest_state import attestation_for
+
+
+async def _dependency_block(db: AsyncSession, row: Task) -> bool:
+    # A generic block may concern access, the build, or a decision. Require
+    # an explicit dependency reference as well as confirmation in Room.
+    if not row.depends_on:
+        return False
+    if row.waiting_decision_owner in row.depends_on:
+        return True
+    reason = await db.scalar(select(Event.text).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.kind == "blocked",
+        Event.fencing_token == row.fencing_token).order_by(Event.id.desc()).limit(1))
+    return any(reason == f"depends_on={key}" for key in row.depends_on)
+
+
+async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime) -> str | None:
+    """Only resolve a proven blocker. Never assign a lease or enable auto-pickup."""
+    if (label.owner_paused or label.state not in {"lease_expired", "blocked", "unassigned"}
+            or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
+            or single_executor_mode() != "off" or _unconfirmed_voice(row.refs)
+            or (row.lease_holder and (not row.lease_until or row.lease_until > now))
+            or (row.waiting_until and row.waiting_until > now)
+            or (row.next_checkpoint_at and row.next_checkpoint_at > now)):
+        return None
+    expired = bool(row.waiting_until and row.waiting_until <= now)
+    if row.status == "blocked":
+        if not await _dependency_block(db, row):
+            return None
+        reason = "Все указанные зависимости выполнены"
+    elif row.pending_handoff_to and row.lease_holder:
+        reason = "Срок аренды отправителя истёк до подтверждения передачи"
+    elif expired:
+        reason = "Истёк срок ожидания исполнителя"
+    else:
+        return None
+    if (not await _deps_done(db, row) or await under_review(db, row)
+            or await attestation_for(db, row.room, row.task_id)):
+        return None
+    if await db.scalar(select(Offer.offer_id).where(
+            Offer.room == row.room, Offer.task_id == row.task_id,
+            Offer.state == "sent", Offer.expires_at > now).limit(1)):
+        return None
+    previous = row.lease_holder
+    await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
+    clear_holder_wait(row)
+    row.lease_holder = row.lease_until = row.pending_handoff_to = None
+    row.holder_session = row.holder_account = row.holder_instance = row.holder_epoch = None
+    row.status, row.updated_at, row.next_checkpoint_at = "open", now, None
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
+                       agent="watchdog", source_kind=SERVICE, text=reason,
+                       fencing_token=row.fencing_token, data={
+                           "action": "pm_requeue", "previous_holder": previous,
+                           "auto_pickup": row.auto_pickup, "from": label.state})
+    return reason

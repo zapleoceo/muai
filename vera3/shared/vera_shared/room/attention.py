@@ -115,6 +115,19 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
 
 
 def attention_dict(a: Attention) -> dict[str, Any]:
-    return {"state": a.state, "label": a.label_ru,
-            "since": a.since.isoformat() if a.since else None,
+    """Operator-facing view only. Supervision and metrics use the raw Attention."""
+    state, label, since = a.state, a.label_ru, a.since
+    signal = None
+    if state == NEEDS_OWNER:
+        signal = "question"
+    elif a.owner_paused:
+        signal = "deferred"
+        # The raw timestamp can describe lease expiry, not the start of a pause.
+        state, label, since = PAUSED, "◷ Отложено владельцем", None
+        if a.snoozed_until is not None:
+            label += f" до {a.snoozed_until:%d.%m.%Y %H:%M} UTC"
+    return {"state": state, "label": label, "owner_signal": signal,
+            "owner_paused": a.owner_paused,
+            "snoozed_until": a.snoozed_until.isoformat() if a.snoozed_until else None,
+            "since": since.isoformat() if since else None,
             "last_result_at": a.last_result_at.isoformat() if a.last_result_at else None}

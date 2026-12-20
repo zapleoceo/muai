@@ -204,3 +204,21 @@ async def test_manual_retry_does_not_steal_a_live_retry_lease(sqlite_db):
         await recovery.retry_one(1)
     assert exc.value.status_code == 409
     assert (await st.find(jobs.INPUT, "1"))["fence"] == "synthetic"
+
+
+async def test_backlog_candidates_cover_exact_window_and_keys_outside_it(sqlite_db):
+    await configure()
+    stop = utc_naive_now().replace(microsecond=0)
+    start = stop - timedelta(days=1)
+    old = start - timedelta(seconds=1)
+    await st.put("inbox", "config", {"unified_since": jobs.stamp(start)})
+    await st.put("inbox", "recovery", {"since": jobs.stamp(stop)})
+    await add(sqlite_db, *(event(n, received_at=at)
+                           for n, at in enumerate((old, start, stop, old, stop, start), 1)))
+    for key in ("invalid", "9999999999999999999", "-9223372036854775809", "4", "6"):
+        await st.put(repo.RECEIPT, key, {"decision": "pending"})
+    for key in ("5", "6"):
+        await st.put(jobs.INPUT, key, {"manual_review": True})
+    assert [x["event_id"] for x in (await recovery.backlog())["items"]] == [6, 5, 4, 2]
+    assert [x["event_id"] for x in (await recovery.backlog(before=5))["items"]] == [4, 2]
+    assert [x["event_id"] for x in (await recovery.backlog(historical=True))["items"]] == [4, 2]

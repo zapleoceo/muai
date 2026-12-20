@@ -37,6 +37,15 @@ async def prune_reports(s: AsyncSession, executor_id: str, before: datetime) -> 
         OfficeExecutorReportRow.executor_id == executor_id, OfficeExecutorReportRow.at < before))
 
 
+async def report_only(s: AsyncSession, row: OfficeExecutorRow) -> bool:
+    """A Room passport has no Office enrollment or project access."""
+    if row.runtime != "Room MCP":
+        return False
+    event = OfficeExecutorEventRow
+    return await s.scalar(select(event.id).where(event.executor_id == row.executor_id,
+                          event.kind.in_(("hello", "reconnect"))).limit(1)) is None
+
+
 async def checked_registration(s: AsyncSession, executor_id: str) -> bool:
     """Для уже обновлённого экземпляра не разрешаем откат к неподтверждённой заявке."""
     event = OfficeExecutorEventRow

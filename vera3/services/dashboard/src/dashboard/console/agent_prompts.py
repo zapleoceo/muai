@@ -100,4 +100,33 @@ async def save(request: Request, response: Response) -> dict[str, Any]:
     return result
 
 
+class RoleUpdate(Update):
+    project: Literal["vera"]
+
+
+def _role(item: dict) -> dict:
+    return {"project": "vera", **{key: item[key] for key in ("id", "name", "prompt", "version")},
+            "tools": [entry("vera", tool) for tool in item["tools"]]}
+
+
+async def roles(response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": [_role(item) for item in await agent_registry.list_roles()]}
+
+
+async def save_role(request: Request, response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        body = RoleUpdate.model_validate(await request.json())
+        saved = await agent_registry.save_role(body.id, body.prompt, body.expected_version)
+    except KeyError:
+        raise HTTPException(404, "Должность не найдена.") from None
+    except RuntimeError:
+        raise HTTPException(409, "Правила сотрудника изменились. Загрузите актуальную версию.") from None
+    except ValueError:
+        raise HTTPException(422, "Проверьте должность, инструкцию и версию.") from None
+    tools = next(item["tools"] for item in await agent_registry.list_roles() if item["id"] == body.id)
+    return {"item": _role({**saved, "tools": tools})}
+
+
 WRITE = [Depends(require_same_origin)]

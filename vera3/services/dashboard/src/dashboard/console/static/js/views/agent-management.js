@@ -58,19 +58,8 @@ function agentCard(id, title, detail, children, mount) {
 
 export function connectedAgents(data, ctx, reload, saved, mounted, finance, registry) {
   const hubs = new Map((data.hubs || []).map(a => [a.name, a]));
-  const system = [...(data.managed || [])];
-  if (!system.some(a => a.id === "sniffer")) {
-    system.push({id:"sniffer", name:"SnifferBot", queue_name:"agent.sniffer"});
-  }
-  // The service card predates the broker registry and keeps its existing deep link.
   const promptId = a => a.id === "session-parser" && !a.project ? "claude-session" : a.id;
-  const existing = new Set(["vera:dispatcher", ...system.map(a => (a.id === "sniffer" ? "sniffer:" : "vera:") + promptId(a))]);
-  for (const row of registry.entries()) {
-    if (!existing.has(row.project + ":" + row.id)) {
-      system.push({id:row.id, project:row.project, name:row.name, description:row.workflow, queue_name:row.queue});
-    }
-  }
-  const cards = system.map(a => {
+  const cards = data.managed.map(a => {
     const hub = hubs.get(a.hub_name);
     if (hub) hubs.delete(a.hub_name);
     const project = a.project || (a.id === "sniffer" ? "sniffer" : "vera");
@@ -126,7 +115,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
       ctx.studio && button("Создать агента", () => edit(), "plain"),
       data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
     registry.controls(),
-    registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
+    !data.roles?.length && registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
       button("К системному шаблону диспетчера", event => {
         const field = event.currentTarget.closest(".ag-screen").querySelector('[data-key="prompt:vera:dispatcher"] textarea');
         const group = field?.closest("details");

@@ -9,6 +9,7 @@ from sqlalchemy import literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope
@@ -178,11 +179,11 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
             due=now + timedelta(seconds=min(failures, 5)),
             failures=failures,
             error=type(error).__name__,
-            overdue=elapsed(datetime.fromisoformat(item.body["at"]), now) > 15000,
+            overdue=elapsed(datetime.fromisoformat(item.body["at"]), now) > DECISION_SLA_MS,
         )
 
 
-def receipt_time(received: datetime, now: datetime, target_ms: int = 15000) -> Row:
+def receipt_time(received: datetime, now: datetime, target_ms: int = DECISION_SLA_MS) -> Row:
     delay = elapsed(received, now)
     return {
         "at": now.replace(tzinfo=UTC).isoformat(timespec="microseconds"),

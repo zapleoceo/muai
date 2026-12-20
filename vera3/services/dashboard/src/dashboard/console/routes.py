@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
-from dashboard.console import agent_prompts, deps, live, session
+from dashboard.console import agent_prompts, deps, live, projects, session
 from dashboard.console.activity import ActivityView, activity_view
 from dashboard.console.agent_activity import AgentActivityView, agent_activity
 from dashboard.console.agent_usage import agent_usage
@@ -23,6 +23,7 @@ from dashboard.console.contracts import (
     SlaView,
     TaskCard,
 )
+from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
@@ -40,9 +41,11 @@ from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
 from dashboard.console.stuck_view import StuckView, stuck_view
+from dashboard.console.task_source import task_source
 
 router = APIRouter()
 api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+api.include_router(projects.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
 STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
 UNAVAILABLE_PAGE = ("<!doctype html><meta charset=utf-8><title>Пульт</title>"
@@ -81,9 +84,11 @@ async def get_board_queue() -> QueueView:
 
 
 @api.get("/queue/completed", response_model=CompletedQueue)
-async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None) -> CompletedQueue:
+async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None,
+                              area: Area | None = None, project: Annotated[str, Query(max_length=128)] = "",
+                              count_only: bool = False) -> CompletedQueue:
     try:
-        return await completed_view(before)
+        return await completed_view(before, area=area or "", project=project, count_only=count_only)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -94,6 +99,9 @@ async def get_task(room: str, task_id: str) -> TaskCard:
     if card is None:
         raise HTTPException(404, "задача не найдена")
     return card
+
+
+api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
 
 
 @api.get("/executors", response_model=ExecutorsView)
@@ -129,6 +137,8 @@ async def get_agent_usage(days: Annotated[int, Query(ge=1, le=30)] = 7,
     return await agent_usage(days, offset_minutes)
 
 
+api.add_api_route("/agents/roles", agent_prompts.roles, methods=["GET"])
+api.add_api_route("/agents/roles", agent_prompts.save_role, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
 api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
 
@@ -136,6 +146,9 @@ api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], depen
 @api.get("/agents", response_model=AgentsScreen)
 async def get_agents() -> AgentsScreen:
     return await agents_screen()
+
+
+api.add_api_route("/agents/assign", assign_employee, methods=["POST"], dependencies=agent_prompts.WRITE)
 
 
 @api.get("/agents/activity", response_model=AgentActivityView)

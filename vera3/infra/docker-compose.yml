@@ -113,6 +113,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
+      PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
       OFFICE_NOTICE_ROOM_PERMITS: ${OFFICE_NOTICE_ROOM_PERMITS:-0}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
@@ -134,6 +136,7 @@ services:
       ROOM_METADATA_ENABLED: ${ROOM_METADATA_ENABLED:-0}
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
       OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
+      OFFICE_PROBE_BINDING: ${OFFICE_PROBE_BINDING:-}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
@@ -563,6 +566,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
+      PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       WA_SOCKET: /run/wa/control.sock
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"

@@ -18,7 +18,6 @@ from vera_shared.projects.rules import match_context
 CONFIRM_BELOW = 0.75
 #: Нет claim за столько — эскалация dot; за столько — ещё напоминание владельцу.
 ESCALATE_AFTER = timedelta(minutes=5)
-REMIND_AFTER = timedelta(minutes=20)
 
 AGENT = "vera"
 RESPONSIBLE = "Claude"

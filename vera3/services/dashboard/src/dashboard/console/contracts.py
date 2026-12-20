@@ -86,6 +86,7 @@ class QueueChanges(BaseModel):
 
 class CompletedQueue(BaseModel):
     items: list[QueueItem]
+    total: int | None = None
     next: str | None = None
 
 
@@ -175,7 +176,17 @@ class ExecutorsView(BaseModel):
     registry: RegistryView
 
 
+class StageSla(BaseModel):
+    target_s: int
+    total: int
+    within: int
+    pending_late: int
+    share_pct: float | None
+
+
 class SlaView(BaseModel):
+    inbox: StageSla | None = None
+    development: StageSla | None = None
     window_days: int
     target_s: int
     target_pct: int

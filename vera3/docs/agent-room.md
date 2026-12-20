@@ -275,7 +275,15 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 
 **MCP.**
 - `room_tasks` и ответ `room_inbox` (ключ `my_tasks` — мои незавершённые задачи) несут
-  `attention {state, label, since, last_result_at}` (`attention_dict`). `room_tasks` получил
+  `attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}`.
+  При паузе или активной отсрочке владельца `attention_dict` показывает `paused`,
+  метку «◷ Отложено владельцем» и `owner_signal=deferred`. Срок отсрочки в UTC
+  доступен в `snoozed_until`. Для бессрочной паузы срок пуст. Начало паузы
+  `since` оставляем пустым, поскольку время истечения аренды к нему не относится.
+  Открытый вопрос имеет приоритет (`needs_owner`, `owner_signal=question`).
+  После окончания отсрочки снова виден текущий статус. Сама аренда и расчёт
+  состояния для PM и метрик не меняются.
+  `room_tasks` получил
   фильтр `queue`: `open` — все незавершённые, `unclaimed` — незавершённые без живой аренды
   (свободные и с истёкшей арендой). Код — `vera_shared/room/task_queue.py`
   (`list_tasks`, `held_by`) и `task_attention.py` (`attention_map`, `tasks_with_attention`:
@@ -1020,3 +1028,7 @@ VARCHAR(16)` NULL без DEFAULT (правка каталога; старые с
 `POST /console/api/tasks/{room}/{task_id}/close-question` с qid, reason
 и expected_fencing_token из question_close_version. Используется существующее
 действие владельца. История сохраняется, ответ от его имени не создаётся.
+
+## История сообщений задачи
+
+Миграция 119 добавляет частичный индекс `ix_room_messages_task` по `(room, task_id, id)` для чтения ветки задачи в обе стороны по курсору. В индекс входят только сообщения с заполненным `task_id`. После публикации применить через `scripts/apply_migration.sh infra/migrations/119_room_messages_task.sql` вне транзакции и проверить план чтения малой ветки.

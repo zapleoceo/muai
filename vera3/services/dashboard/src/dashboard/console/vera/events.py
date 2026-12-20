@@ -19,7 +19,7 @@ from dashboard.events_view import (
 )
 from dashboard.redaction import redact_event_row
 from dashboard.source_registry import resolve_source
-from dashboard.stats import get_stats
+from dashboard.stats import get_event_sources
 
 router = section_router()
 _PREVIEW = 240
@@ -40,8 +40,8 @@ def _item(row: Mapping[str, Any]) -> dict[str, Any]:
 
 async def _filters() -> dict[str, Any]:
     try:
-        sources = (await get_stats())["sources_all"]
-    except (SQLAlchemyError, KeyError, OSError):
+        sources = await get_event_sources()
+    except (SQLAlchemyError, OSError):
         sources = []
     return {"sources": [{"key": key, "title": resolve_source(key).title, "count": count}
                         for key, count in sources if key],

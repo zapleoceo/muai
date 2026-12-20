@@ -132,7 +132,7 @@ async def _recognize_audio(audio_bytes: bytes, mime: str) -> str:
         raise RuntimeError(f"http 413: audio > {_MAX_AUDIO_BYTES // (1024 * 1024)}MB")
     suffix = ".ogg" if "ogg" in (mime or "") else ".mp3"
     files = {"file": (f"audio{suffix}", audio_bytes, mime or "audio/ogg")}
-    entry = await get_agent("media_transcribe")
+    entry = await get_agent("media_transcribe", runtime=True)
     headers = {**_broker_headers(), "X-Agent-Id": entry["id"], "X-Prompt-Version": str(entry["version"])}
     fields = {"context": "Голосовое вложение Веры, один аудиофайл.",
               "task": "Распознай речь в приложенном аудио.", "prompt": entry["prompt"]}

@@ -9,10 +9,12 @@ from typing import Any
 
 from mcp.server.mcpserver import Context
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.passport_poll import after_write
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 from vera_mcp.room_enrollment import room_executor_register, room_rules_ack
+from vera_mcp.room_passport import room_executor_report
 from vera_mcp.tool_errors import contract_refusals
 
 
@@ -24,7 +26,8 @@ async def room_instance_hello(
     principal = client_of(ctx)
     issued = await register_instance(principal=principal, label=label, resume=resume,
                                      session=check_session(principal, session))
-    return {"ok": True, **issued}
+    return {"ok": True, **issued, **await after_write(principal, issued["instance"])}
 
 
-INSTANCE_TOOLS = tuple(contract_refusals(fn) for fn in (room_instance_hello, room_executor_register, room_rules_ack))
+INSTANCE_TOOLS = tuple(contract_refusals(fn) for fn in (
+    room_instance_hello, room_executor_register, room_executor_report, room_rules_ack))

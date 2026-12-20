@@ -20,6 +20,7 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
+from dashboard.event_text import describe, parse_content
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"
@@ -75,8 +76,13 @@ async def detail(request: Request, event_id: int) -> dict:
     source = NAMES[channel(row["source"])]
     if row["source"] in {"telegram", "whatsapp"}:
         source += " · " + media.display(str((row["meta"] or {}).get(row["source"] + "_label") or "Основной")[:40])
-    return {"source": source, "at": row["at"].isoformat() + "Z",
-            "text": media.display(row["content"] or ""),
+    text = media.display(row["content"] or "")
+    parsed = parse_content(text)
+    line = describe(parsed, row["meta"] or {})
+    return {"sender": media.display(line.who)[:160], "subject": line.subject,
+            "body": parsed.body if parsed.headers else None,
+            "source": source, "at": row["at"].isoformat() + "Z",
+            "text": text,
             "transcript": media.display(row["transcript_text"] or ""),
             "attachments": [file.public() for file in files], "problem": problem}
 

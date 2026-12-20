@@ -2,7 +2,7 @@
  * обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K), тема, справка и часы. */
 import { editAgent } from "../views/agents.js";
 import { newTask } from "../views/office.js";
-import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../kit.js";
+import { back, box, button, empty, getStored, h, input, mark, modal, remember, span, sub, tool } from "../kit.js";
 import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";
@@ -68,7 +68,7 @@ export function topBar(ctx) {
         ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
         .filter(([title]) => title.toLowerCase().includes(term));
-      results.replaceChildren(...matches.slice(0, 30).map(([title, key, fn]) => button(title, () => { hide(); fn(); }, "item", key)));
+      results.replaceChildren(...matches.slice(0, 30).map(([title, key, fn]) => button(title, () => { back(); fn(); }, "item", key)));
       if (!matches.length) results.append(empty("Совпадений нет"));
     }
     q.oninput = filter;
@@ -117,7 +117,7 @@ export function topBar(ctx) {
   const logo = button("Vera OS", apps, "brand");
   logo.prepend(mark());
   const create = (e) => popup(e, [
-    ["Новая задача", "tasks", () => { ctx.open("office", "tasks"); newTask(ctx); }],
+    ["Новая задача", "tasks", () => { if (!ctx.focus()) ctx.open("office", "tasks"); newTask(ctx); }],
     ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
   const theme = tool("Тёмная тема", "moon", toggleTheme);
   const windowMenu = button("Окна", windows);

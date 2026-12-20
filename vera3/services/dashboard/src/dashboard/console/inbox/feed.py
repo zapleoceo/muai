@@ -1,17 +1,22 @@
 """Одна временная шкала. Курсор (UTC, ключ) переживает новые события и одинаковые секунды."""
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 from datetime import datetime, timedelta
+from functools import partial
 
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.areas import AreaRules, area_of, load_rules
+from dashboard.console.contracts import QueueItem
 from dashboard.console.financier.event_queue import event_results
 from dashboard.console.inbox import ci, clarifications, finance_rows, marks, repo
 from dashboard.console.inbox.media_source import display
@@ -29,9 +34,11 @@ from dashboard.console.inbox.policy import (
 )
 from dashboard.console.inbox.problem_details import explain_problems
 from dashboard.console.inbox.sources import tiles
+from dashboard.console.project_filter import DisplayScope, display_scope
 from dashboard.console.queue_view import queue_item
+from dashboard.console.repo import prior_claims
 from dashboard.console.studio_team import state as st
-from dashboard.tasks_service import load_tabs
+from dashboard.tasks_service import TaskItem, load_tabs
 
 PAGE = 30
 STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
@@ -98,8 +105,8 @@ def _origin(row: Row, party: str) -> Row:
     return {"channel": channel(row["source"]), "party": display(party), "url": url, "at": _iso(row["at"])}
 
 
-def _same_project(row: Row, project: str) -> bool:
-    return not project or (row["project"] or "-") == project
+def _display_project(row: Row, label: str) -> str | None:
+    return "veranda" if label != "work" and veranda_mail(row) else row["project"]
 
 
 def _in_page(row: Row, before: str, scanned: str | None, oldest: bool) -> bool:
@@ -127,53 +134,81 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
         raise HTTPException(422, "Неверная граница страницы") from exc
 
 
-async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict]:
-    tabs = await load_tabs(now)
+def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[QueueItem, dict]:
+    row = raw.row
+    item = queue_item(raw, now, rules)
+    key = item.task_id
+    delivery = bool(tab != "done" and item.holder and item.holder.agent == "vera"
+                    and not item.holder.session)
+    holder = (item.holder.session or item.holder.agent) if item.holder and not delivery else None
+    group = _group(item.state, delivery) if tab != "done" else None
+    if group and (item.owner_signal or (not delivery and item.waiting_until and item.waiting_until > now)):
+        group = "waiting"
+    elif group and item.state == "answered" and not holder:
+        group = "unclaimed"
+    checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
+    task = {"task_id": key, "room": item.room, "title": item.title,
+            "owner_signal": item.owner_signal,
+            "snoozed_until": _iso(item.snoozed_until) if item.snoozed_until else None,
+            "next_checkpoint_at": _iso(item.next_checkpoint_at) if item.next_checkpoint_at else None,
+            "holder": holder, "delivery": delivery, "group": group,
+            "next": item.next_step, "progress": item.progress_text,
+            "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
+            "checkpoint": _iso(checkpoint) if checkpoint else None,
+            "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
+            "wait_elapsed": item.wait_elapsed,
+            "handoff": bool(row.pending_handoff_to),
+            "state": item.state, "state_label": item.state_label,
+            "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
+            if raw.row.last_progress_at else None}
+    return item, task
+
+
+async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope, *,
+                  include_archive: bool, link_messages: bool) -> tuple[list, dict]:
+    tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     decisions = await repo.direct_decisions()
-    rows, lookup, problems = [], {}, {}
+    rows, lookup, problems, free = [], {}, {}, {}
+    rules = load_rules()
+    room = office_room()
     for tab in ("me", "work", "done"):
         for raw in tabs[tab]:
-            item = queue_item(raw, now)
-            if item.area == "work":
-                continue
-            key = item.task_id
             row = raw.row
-            delivery = bool(tab != "done" and item.holder and item.holder.agent == "vera"
-                            and not item.holder.session)
-            holder = (item.holder.session or item.holder.agent) if item.holder and not delivery else None
-            group = _group(item.state, delivery) if tab != "done" else None
-            if group and item.owner_signal:
-                group = "waiting"
-            checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
-            task = {"task_id": key, "room": item.room, "title": item.title,
-                    "owner_signal": item.owner_signal,
-                    "snoozed_until": _iso(item.snoozed_until) if item.snoozed_until else None,
-                    "next_checkpoint_at": _iso(item.next_checkpoint_at) if item.next_checkpoint_at else None,
-                    "holder": holder, "delivery": delivery, "group": group,
-                    "next": item.next_step, "progress": item.progress_text,
-                    "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
-                    "checkpoint": _iso(checkpoint) if checkpoint else None,
-                    "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
-                    "wait_elapsed": item.wait_elapsed,
-                    "handoff": bool(row.pending_handoff_to),
-                    "state": item.state, "state_label": item.state_label,
-                    "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
-                    if raw.row.last_progress_at else None}
+            key = row.task_id
+            if area_of(row, rules) == "work":
+                if scope.matches(row.project, work=True):
+                    count["restricted"] += 1
+                continue
+            # Counters cover the archive even when only the open list is requested.
+            if scope.matches(row.project) and not key.startswith("vera-inbox-"):
+                at = row.created_at
+                last["office"] = max(at, last.get("office", at))
+                if at >= now - timedelta(days=1):
+                    count["office"] += 1
+                    count["action"] += 1
+            if tab == "done" and not include_archive:
+                # Resolve only closed tasks linked from the actual message page, after pagination.
+                if link_messages and row.room == room:
+                    lookup[key] = partial(_summary, raw, now, rules, tab)
+                continue
+            item, task = _summary(raw, now, rules, tab)
+            group = task["group"]
+            if item.owner_signal:
+                task["checkpoint"] = None
+            if group == "unclaimed":
+                free[item.room, key] = task
             if group == "stuck":
                 problems[item.room, key] = (task, item.state_since)
-            if item.room == office_room():
+            if item.room == room:
                 lookup[key] = task
+            if not scope.matches(item.project):
+                continue
             if tab != "done":
                 count["open"] += 1
                 count[group] += 1
             at = raw.row.created_at
             if key.startswith("vera-inbox-") and item.state == "cancelled":
                 continue
-            if not key.startswith("vera-inbox-"):
-                last["office"] = max(at, last.get("office", at))
-                if at >= now - timedelta(days=1):
-                    count["office"] += 1
-                    count["action"] += 1
             number = _number(key.removeprefix("vera-inbox-")) if key.startswith("vera-inbox-") else None
             rows.append({"id": f"office:{item.room}:{key}", "at": _iso(at), "source": "office",
                          "event_number": str(number) if number is not None else None,
@@ -181,13 +216,15 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                          "decision": "action", "importance": None, "project": item.project,
                          "topics": [], "context": [], "reason": decisions.get(key, item.state_label),
                          "memory": "Ход работы сохранён в карточке Офиса", "task": task, "can_create": False})
+    for ref in await prior_claims(list(free)):
+        free[ref]["returned"] = True
     await explain_problems(problems)
     return rows, lookup
 
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
                     wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                    oldest: bool = False, project: str = "", tg: str | None = None) -> tuple[list, str | None]:
+                    oldest: bool = False, scope: DisplayScope, tg: str | None = None) -> tuple[list, str | None]:
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
@@ -199,7 +236,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
     for _ in range(4):
         page = await repo.events(since=None if history or ident else start, before=bound, sources=streams,
                                  term="" if ident else q, ident=ident, limit=175,
-                                 pending_only=decision == "pending", wa=wa, oldest=oldest, project=project, tg=tg)
+                                 pending_only=decision == "pending", wa=wa, oldest=oldest, scope=scope, tg=tg)
         found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
             bound = (row["at"], row["id"])
@@ -209,6 +246,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             if not marks.matches_filters(_mark(found.get(row["id"]), project_mail), reaction, waiting):
                 continue
             label, reason = classify(row, chats)
+            if not scope.matches(_display_project(row, label), work=label == "work"):
+                continue
             if project_mail and label != "work" and (row["receipt"] or {}).get("reaction") in ("finance", "payment_notice"):
                 label, reason = "memory", VERANDA_REASON
             if decision and not history and decision != label:
@@ -265,6 +304,8 @@ async def _enrich(items: list, lookup: dict) -> None:
         m["mark"] = mark
         m["waits"] = marks.waits_for_owner(mark)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")
+        if callable(lookup.get(key)):
+            _, lookup[key] = lookup[key]()
         m["task"] = lookup.get(key) or tasks.get(key)
         if m["decision"] == "work" or (m["task"] and m["task"]["state"] == "cancelled" and m["decision"] != "action"):
             m["task"] = None
@@ -276,20 +317,32 @@ async def _enrich(items: list, lookup: dict) -> None:
 
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                oldest: bool = False, project: str = "", tg: str | None = None) -> Row:
+                oldest: bool = False, project: str = "", tg: str | None = None, area: str = "") -> Row:
+    scope = await display_scope(area, project)
     now = utc_naive_now()
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
     last = {}
     projects = set()
-    for row in await repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM):
+    rules = load_rules()
+    include_archive = source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
+    # Independent reads, each with its own short-lived session. Never share a session between tasks.
+    daily, (office, lookup) = await asyncio.gather(
+        repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM),
+        _office(now, counts, last, scope, include_archive=include_archive, link_messages=decision not in TASK_FILTERS),
+    )
+    for row in daily:
         if visible(row):
-            projects.add("veranda" if veranda_mail(row) else row["project"] or "-")
+            label = classify(row, chats, rules)[0]
+            shown_project = _display_project(row, label)
+            projects.add(shown_project or "-")
+            if not scope.matches(shown_project, work=label == "work"):
+                continue
             name = channel(row["source"])
             last.setdefault(name, row["at"])
             counts[name] += 1
-            counts[classify(row, chats)[0]] += 1
-    office, lookup = await _office(now, counts, last)
+            counts[label] += 1
+    del daily  # Release message bodies before loading and enriching the page.
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
     projects.update(row["project"] or "-" for row in office if row["task"]["group"])
@@ -299,12 +352,12 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     original_matches: set[str] = set()
     if decision in TASK_FILTERS and q and not ident:
         ids = [int(row["event_number"]) for row in office
-               if row["task"]["group"] and row["event_number"] and _same_project(row, project)]
+               if row["task"]["group"] and row["event_number"]]
         if ids:
             originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
             original_matches = {str(row["id"]) for row in originals if visible(row)}
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
-        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, project=project, tg=tg)
+        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg)
     await close_expected(items)
     if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
         for m in office:
@@ -320,12 +373,14 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             evidence = " ".join(info.get(k) or "" for k in ("actor", "reason", "executor"))
             matches = (m["event_number"] == str(ident) if ident else
                        m["event_number"] in original_matches or q.casefold() in f'{m["title"]} {m["text"]} {evidence}'.casefold())
-            if matches and _same_project(m, project) and _in_page(m, before, scanned, oldest):
+            if matches and _in_page(m, before, scanned, oldest):
                 items.append(m)
     money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
     for m in money:  # как строки Офиса: в границах страницы и просмотренного окна, чтобы курсор считался по всем
         mark = m["mark"]
-        if (not ident and _same_project(m, project) and _in_page(m, before, scanned, oldest)
+        if not scope.matches(m["project"]):
+            continue
+        if (not ident and _in_page(m, before, scanned, oldest)
                 and marks.matches_filters(mark, reaction, waiting)):
             m["waits"] = marks.waits_for_owner(mark)
             items.append(m)
@@ -337,13 +392,14 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     cursor = _key(items[PAGE - 1]) if len(items) > PAGE else scanned
     items = items[:PAGE]
     await _enrich(items, lookup)
+    del lookup
     linked = {int(m["event_number"]): m for m in items if m["source"] == "office" and m["event_number"]}
     if linked:
         for raw in await repo.events(ids=list(linked), sources=CHANNELS + SYSTEM):
             if visible(raw):
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
-    questions = await clarifications.pending()
+    questions = await clarifications.pending(scope, chats)
     pending = {question["event_id"]: question for question in questions}
     for item in items:
         if item.get("event_number") in pending:
@@ -351,11 +407,11 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             item["can_create"] = False
             item["waits"] = True
     config = await st.find("inbox", "config") or {}
-    sources = await tiles(last, counts)
+    sources, sla = await asyncio.gather(tiles(last, counts), marks.sla_summary())
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
-            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
+    return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
+            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

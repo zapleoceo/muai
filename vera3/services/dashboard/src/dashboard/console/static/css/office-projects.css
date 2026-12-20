@@ -1,0 +1,40 @@
+.pr-layout {
+  display:grid; grid-template-columns:minmax(182px, 26%) minmax(0, 1fr);
+  gap:clamp(16px, 3cqi, 32px); align-items:start; color:var(--ink); container-type:normal;
+}
+.pr-index,.pr-editor,.pr-form,.pr-field { min-width:0; }
+.pr-index input,.pr-field textarea,.pr-index select { width:100%; box-sizing:border-box; }
+.pr-index select { display:none; }
+.pr-list { max-height:min(64vh, 720px); overflow:auto; padding:0 4px 8px 0; }
+.pr-list h3 { font-size:12px; color:var(--muted); margin:14px 8px 5px; font-weight:600; }
+.pr-list button.plain {
+  display:flex; width:100%; align-items:center; justify-content:space-between;
+  gap:6px; padding:7px 10px; border:0; text-align:left; min-height:var(--target);
+  overflow-wrap:anywhere; white-space:normal; font-weight:500;
+}
+.pr-list button.plain { margin-block:2px; background:transparent; box-shadow:none; }
+.pr-list button.plain:hover { background:var(--hover); }
+.pr-list button.plain[aria-pressed=true] { background:var(--accent-fill); color:var(--on-accent); }
+.pr-count { font-size:12px; font-variant-numeric:tabular-nums; }
+.pr-form { display:grid; gap:16px; padding-bottom:20px; }
+.pr-form p { margin:0; font-size:13px; }
+.pr-head,.pr-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.pr-head { justify-content:space-between; }
+.pr-head h2 { margin:0; font-size:21px; overflow-wrap:anywhere; }
+.pr-field { display:grid; gap:6px; font-weight:600; color:var(--ink); }
+.pr-field select,.pr-field textarea { font:inherit; font-weight:400; }
+.pr-field textarea { line-height:1.45; padding:10px 12px; resize:vertical; }
+.pr-info { border-left:3px solid var(--accent); padding-left:12px; }
+.pr-actions { position:sticky; bottom:0; padding-block:8px; background:var(--bg); }
+.pr-actions [role=status] { font-size:13px; overflow-wrap:anywhere; }
+@container (max-width:620px) {
+  .pr-layout { grid-template-columns:1fr; }
+  .pr-index select { display:block; }
+  .pr-index input,.pr-list { display:none; }
+}
+@media (max-width:640px) {
+  .pr-layout { grid-template-columns:1fr; }
+  .pr-index select { display:block; }
+  .pr-index input,.pr-list { display:none; }
+  .pr-field textarea,.pr-field select,.pr-index select { font-size:16px; }
+}

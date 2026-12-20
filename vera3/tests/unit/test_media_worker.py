@@ -161,7 +161,7 @@ async def test_claim_batch_returns_empty_on_zero_limit():
 
 def test_claim_batch_voice_only_filters_kind():
     # voice_only=True добавляет фильтр по kind, чтобы при капе vision
-    # разбирать только whisper-события; без него — весь media_pending
+    # разбирать только whisper-события; без него — весь Telegram media_pending
     import inspect
     src = inspect.getsource(repo._claim_batch)
     assert "voice_only" in inspect.signature(repo._claim_batch).parameters
@@ -185,6 +185,17 @@ class _FakeClaimSession:
         res = MagicMock()
         res.mappings.return_value.all.return_value = []
         return res
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice_only", [False, True])
+async def test_claim_limits_telegram_before_lease(voice_only):
+    """The download contract requires Telegram IDs, even for voice-only batches."""
+    sess = _FakeClaimSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._claim_batch(1, voice_only=voice_only)
+    selection = sess.sql.split("SELECT id FROM events")[1].split("FOR UPDATE")[0]
+    assert "source = 'telegram'" in selection.split("ORDER BY")[0]
 
 
 @pytest.mark.asyncio

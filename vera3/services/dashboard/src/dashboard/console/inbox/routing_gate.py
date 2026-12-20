@@ -15,8 +15,21 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
 from vera_shared.voice_help.attest_state import attestation_for
 
+from dashboard.console.inbox import markers
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
 from dashboard.console.studio_team import state as st
+
+_URGENT = re.compile(
+    r"^\s*(?:(?:это|задача|это задача|сделай|надо|нужно)\s+)?"
+    r"(?:срочн(?:о|ая)|экстренно|urgent)(?=$|[\s!:,.—-])", re.I)
+
+
+def owner_priority(default: int | None, *instructions: str | None) -> int | None:
+    """Only an explicit owner instruction may upgrade ordinary PM intake."""
+    if default in (None, 1, 2) and any(_URGENT.match(value or "") for value in instructions):
+        return 0
+    return default
+
 
 _REQUEST = re.compile(
     r"[?？]|\b(?:прошу|нужно|надо|срочно|должен|требуется|пожалуйста|сдела|проверь|проверить|"
@@ -42,19 +55,17 @@ def _simple(row: Row) -> bool:
 
 def _delivery(row: Row, item: Row, text: str) -> Row:
     choice = row.get("_project_choice")
-    if not choice or choice.reason != "unknown_project" or item.get("project"):
+    if (item.get("route") != "ask" or item.get("owner_decision") is not True or item.get("review")
+            or not choice or choice.question or not choice.project or choice.project != item.get("project")
+            or item.get("linked") or item.get("same") or markers.own_bot(row)):
         return {}
     meta = row.get("meta") or {}
     identity = policy.source_identity(row.get("source") or "", row.get("account") or "", meta)
-    if not _important(row):
-        return {"manual_only": True}
     if not identity:
         return {}
-    # Dates and summaries describe individual events. The pending project question
-    # is the same for the same signal types in this topic. Keep all events in UI.
-    types = sorted({str(s.get("type")) for s in signals(row)})
-    key = (identity, meta.get("message_thread_id"), text, types)
-    return {"signal_group": sha256(json.dumps(key).encode()).hexdigest()}
+    key = (identity, meta.get("message_thread_id"), " ".join(re.findall(r"\w+", text.casefold())))
+    return {"owner_decision": True, "owner_context": item.get("owner_context"),
+            "signal_group": sha256(json.dumps(key).encode()).hexdigest()}
 
 
 def routine(row: Row) -> bool:
@@ -71,12 +82,23 @@ def routine(row: Row) -> bool:
                 and not (signals(row) or triage.get("needs_action") or row.get("nature") == "my_intent"))
 
 
-async def prepare(row: Row) -> Row | None:
+async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
     if (row.get("receipt") or {}).get("clarification") and not row.get("owner_answer"):
         row["owner_answer"] = await owner_answer(row["id"])
     choice = await policy.resolve_project(row)
     row["_project_choice"] = choice
     row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
+    meta = row.get("meta") or {}
+    if (automatic and rules.allowed and choice.project == "news" and choice.reason == "verified"
+            and policy.SOURCE_KIND in choice.evidence and row.get("source") == "telegram"
+            and meta.get("is_channel") is True and meta.get("is_group") is False
+            and not row.get("owner_answer") and meta.get("author_role") != "self"
+            and row.get("nature") != "my_intent" and not any(
+                s.get("type") in {"anomaly", "security_alert"} for s in signals(row))):
+        # A broadcast explicitly marked news by its owner is not an assignment.
+        return {"route": "memory", "reaction": "no_action", "save": True, "review": False,
+                "project": choice.project, "evidence": choice.evidence, "policy": rules.receipt,
+                "reason": "Канал отмечен владельцем как источник новостей"}
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
                 and not row.get("owner_answer") and not _important(row) and not routine(row)):
@@ -145,14 +167,16 @@ async def notify(db: AsyncSession, task: RoomTaskRow, ident: int) -> bool:
     return True
 
 
-async def pm_task(ident: int, project: str, role: str, goal: str, priority: int) -> str | None:
+async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
+                  answer: str | None = None) -> str | None:
     from dashboard.console import office_pm
 
     title = f"Проверка входящего №{ident}"
     if role != "tech" and not await office_pm.required(project, title, goal):
         return None
     return await office_pm.enqueue(task_id=f"vera-inbox-{ident}", project=project, title=title,
-                                   goal=goal, event_id=ident, priority=priority, trusted=False)
+                                   goal=goal, event_id=ident, priority=owner_priority(priority, answer),
+                                   trusted=False)
 
 
 async def defer_pm_link(card: str, ident: int) -> bool:

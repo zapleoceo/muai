@@ -27,6 +27,7 @@ def test_sla_days_count_claims_within_target_and_skip_fresh_unclaimed():
                      (day, None), (NOW - timedelta(seconds=3), None)], NOW)
     assert len(days) == SLA_DAYS
     by_day = {d.day: d for d in days}
+    assert by_day[datetime(2026, 12, 11)].claimed == 2
     assert (by_day[datetime(2026, 12, 11)].total, by_day[datetime(2026, 12, 11)].within) == (3, 1)
     assert by_day[datetime(2026, 12, 12)].total == 0
 

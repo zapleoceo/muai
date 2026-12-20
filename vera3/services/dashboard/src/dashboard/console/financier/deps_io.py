@@ -21,12 +21,16 @@ _UNSETTLED = (
 )
 
 
+def _event_ref(sqlite: bool) -> str:
+    # Guard the cast itself: a source reference may also contain opaque text or overflow BIGINT.
+    return ("CAST(i.source_ref AS BIGINT)" if sqlite else
+            "CASE WHEN i.source_ref ~ '^[0-9]{1,19}$' AND (length(i.source_ref) < 19"
+            " OR i.source_ref <= '9223372036854775807') THEN CAST(i.source_ref AS BIGINT) END")
+
+
 def _personal(session: Any) -> str:
     operator = "REGEXP" if session.get_bind().dialect.name == "sqlite" else "~"
-    # Keep the events primary-key lookup indexed even for retries. Other kinds use opaque references.
-    ref = ("CAST(i.source_ref AS BIGINT)" if operator == "REGEXP" else
-           "CASE WHEN i.source_ref ~ '^[0-9]{1,19}$' AND (length(i.source_ref) < 19"
-           " OR i.source_ref <= '9223372036854775807') THEN CAST(i.source_ref AS BIGINT) END")
+    ref = _event_ref(operator == "REGEXP")
     return (
         f" AND (i.source = 'gmail' AND lower(coalesce(i.account, '')) {operator} :veranda_mail_pattern) IS NOT TRUE"
         " AND NOT EXISTS (SELECT 1 FROM events e WHERE i.source_kind = 'event'"
@@ -60,15 +64,18 @@ async def finance_inbox(after_id: int = 0, limit: int = 20, *, refs: set[str] | 
 
 async def inbox_count() -> int:
     pending = _UNSETTLED if await has_table("financier_seen") else "tx_id IS NOT NULL"
-    if flag.enabled() and await has_table("console_studio_items"):
-        pending = (f"((i.source_kind <> 'event' AND ({pending})) OR (i.source_kind = 'event'"
-                   " AND i.task_id IS NULL AND i.status='decided' AND EXISTS"
-                   " (SELECT 1 FROM events e WHERE CAST(e.id AS TEXT)=i.source_ref"
-                   " AND e.triage_status IS DISTINCT FROM 'hidden') AND NOT EXISTS"
-                   " (SELECT 1 FROM console_studio_items d WHERE d.kind='finance_event_result'"
-                   " AND d.id=i.source_ref AND d.body->>'decision' IS NOT NULL)))")
+    events = flag.enabled() and await has_table("console_studio_items")
     params = {"max_attempts": MAX_ATTEMPTS, "veranda_mail_pattern": veranda_mail_pattern()}
     async with get_session() as s:
+        if events:
+            ref = _event_ref(s.get_bind().dialect.name == "sqlite")
+            # Lookup by the events PK. Preserve exact textual identity ("081" is not "81").
+            pending = (f"((i.source_kind <> 'event' AND ({pending})) OR (i.source_kind = 'event'"
+                       " AND i.task_id IS NULL AND i.status='decided' AND EXISTS"
+                       f" (SELECT 1 FROM events e WHERE e.id = {ref} AND CAST(e.id AS TEXT)=i.source_ref"
+                       " AND e.triage_status IS DISTINCT FROM 'hidden') AND NOT EXISTS"
+                       " (SELECT 1 FROM console_studio_items d WHERE d.kind='finance_event_result'"
+                       " AND d.id=i.source_ref AND d.body->>'decision' IS NOT NULL)))")
         return int(await s.scalar(text(
             "SELECT count(*) FROM inbox_items i WHERE reaction = 'to_finance' AND status <> 'closed'"
             f"{_personal(s)} AND ({pending})"), params) or 0)

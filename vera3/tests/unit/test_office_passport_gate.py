@@ -1,4 +1,4 @@
-"""Решение владельца #13143 («3 да»): v3 без модели и аккаунта не ready и без назначений.
+"""v3 без модели не ready и без назначений.
 
 v1/v2 не затронуты: проба делает их ready, как на master."""
 from __future__ import annotations
@@ -93,7 +93,7 @@ async def test_v3_filled_later_by_office_report_becomes_ready(sqlite_db) -> None
 
 
 async def test_ready_executor_drops_out_after_empty_v3_hello(sqlite_db) -> None:
-    executor_id, handle, _ = await _hello(2)
+    _, handle, _ = await _hello(2)
     await _probe_to_ready(handle)
     out = await enrollment.office_hello("claude", handle, _claim(3))
     assert out["status"] == "enrolling" and out["passport_complete"] is False
@@ -115,3 +115,10 @@ async def test_v1_and_v2_become_ready_without_passport_as_on_master(sqlite_db, v
     wait = await _probe_to_ready(handle)
     assert set(wait) == WAIT_KEYS
     assert await _routed(sqlite_db) == ("ranked", (executor_id,))
+
+
+async def test_model_without_provider_account_still_needs_probe(sqlite_db):
+    _, handle, out = await _hello(3, passport.Profile(model={"declared": "Model 2"}))
+    assert out["passport_complete"] is True and out["status"] == "enrolling"
+    assert await _routed(sqlite_db) == ("none_eligible", ())
+    await _probe_to_ready(handle)

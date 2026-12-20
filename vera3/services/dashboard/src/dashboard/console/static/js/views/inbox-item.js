@@ -59,8 +59,10 @@ function taskView(task) {
   if (task.waiting_until) return describe(statusText(task),
     task.wait || task.next || (task.wait_elapsed ? "Нужна сверка" : "Ждём до указанного срока"),
     task.wait_elapsed ? "stop" : "wait");
+  if (state === "answered" && !held)
+    return describe("Ответ получен", "Исполнителю нужно принять ответ и продолжить задачу", "new");
   if (["unassigned","open"].includes(state))
-    return describe(assigned ? "Не принято" : "Ищем исполнителя",
+    return describe(task.returned ? "Возвращено в очередь" : assigned ? "Не принято" : "Ищем исполнителя",
       assigned ? "Ждём подтверждения от "+assigned : "Диспетчер должен назначить исполнителя", "new");
   if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
   if (state==="needs_owner") return describe(statusText(task), task.next, "wait");

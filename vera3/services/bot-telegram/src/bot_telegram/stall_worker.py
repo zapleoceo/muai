@@ -1,15 +1,8 @@
-"""Пульт зависших задач: одно сообщение владельцу, правится на месте раз в `INTERVAL_S`.
-
-Новое сообщение (со звуком) — только когда `stall_board.plan` просит `send`: не чаще раза
-в сутки, и только если есть зависшие задачи; прежнее при этом удаляется, чтобы в чате
-оставался один пульт. Цикл и нажатия кнопок делят один замок — иначе два одновременных
-прохода могли бы прислать два пульта.
-"""
+"""Только ручное обновление доски с кнопок уже выданного сообщения."""
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from html import escape
 
 from aiogram import Bot
@@ -18,13 +11,18 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.room import stall_board
 
 log = logging.getLogger(__name__)
-INTERVAL_S = 300
 _lock = asyncio.Lock()
 _GONE = ("message to edit not found", "message can't be edited", "message_id_invalid")
 
 
 def enabled() -> bool:
-    return os.environ.get("STALL_BOARD_ENABLED", "0") == "1"
+    """Legacy launchers must leave automatic board messages off even with the old flag."""
+    return False
+
+
+async def run_forever(bot: Bot, owner_id: int, interval_s: float = 300) -> None:
+    """An older launcher may still schedule this entry point during rollout."""
+    del bot, owner_id, interval_s
 
 
 def markup(buttons: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup | None:
@@ -80,14 +78,3 @@ async def press(bot: Bot, owner_id: int, data: str) -> str:
     toast = await stall_board.press(data)
     await sync(bot, owner_id)
     return toast
-
-
-async def run_forever(bot: Bot, owner_id: int, interval_s: float = INTERVAL_S) -> None:
-    while True:
-        try:
-            await sync(bot, owner_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("stall board pass failed")
-        await asyncio.sleep(interval_s)

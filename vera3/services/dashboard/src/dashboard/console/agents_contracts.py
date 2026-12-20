@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
+from vera_shared.inbox.sla import DECISION_SLA_MS
 
 DispatcherMode = Literal["live", "paused"]
 
@@ -44,7 +45,7 @@ class DispatcherCard(BaseModel):
     share_pct: float | None = None
     p50_s: float | None = None
     p90_s: float | None = None
-    target_s: int = 15
+    target_s: int = DECISION_SLA_MS // 1000
     misses: dict[str, int] = {}
     errors: list[AgentError] = []
     available: bool = True

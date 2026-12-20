@@ -25,6 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.pick.rank import limits_exhausted
@@ -74,6 +75,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                               access or PgProjectAccess(task.room))
         if not await offers_repo.can_receive_offer(s, task, now, principal):
             raise OfferLost("task no longer eligible")
+        if reason := await pm_models.refusal(s, task, now, principal, None, ident):
+            raise OfferLost(reason)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (

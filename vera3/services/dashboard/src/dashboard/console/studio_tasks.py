@@ -17,7 +17,7 @@ from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
-from dashboard.console.inbox import repo, selection
+from dashboard.console.inbox import repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -54,7 +54,8 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
             return {"task_id": existing, "room": room, "created": False}
         if await office_pm.required(body.project, title, goal):
             key = await office_pm.enqueue(task_id=task_id, project=body.project, title=title, goal=goal,
-                                          priority=body.priority, trusted=True)
+                                          priority=routing_gate.owner_priority(body.priority, title, goal),
+                                          trusted=True)
             pending = await office_pm.preparing(key)
             await st.put(repo.RECEIPT, task_id, {"decision": "action", "task_id": key, "at": st.clock(),
                          "fingerprint": fingerprint, "role": "tech", "pm_preparing": pending,
@@ -84,8 +85,10 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 @router.get("/pm-preparations")
 async def preparations() -> dict[str, Any]:
     rows = await st.rows(office_pm.KIND, states=office_pm.ACTIVE)
+    fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
+              "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],
-                       **{k: row[k] for k in ("title", "project", "at", "attempts", "reason")}} for row in rows]}
+                       **{k: row[k] for k in fields if k in row}} for row in rows]}
 
 
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],

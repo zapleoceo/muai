@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room.lease_instances import instance_profile, register_instance
+from vera_shared.room.passport_poll import after_write
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
@@ -49,6 +50,7 @@ async def room_executor_register(
     return {
         "ok": True,
         **issued,
+        **await after_write(principal, issued["instance"]),
         "model": model,
         "rules": office_rules.snapshot(),
         "rules_outdated": True,

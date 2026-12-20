@@ -101,7 +101,12 @@ async def load_policy(project: str | None, agent: str, session: AsyncSession | N
     rules = texts.get(PROJECT_RULES_KIND) or DEFAULT_PROJECT
     if key in {"itstep", "sinos"}:
         rules = WORK_RULE + "\n" + rules
-    agent_rules = (common, texts.get("policy"), texts.get(AGENT_RULES_KIND) or DEFAULT_AGENT)
+    fallback = DEFAULT_AGENT
+    if key not in {"sim", "veranda"}:
+        fallback = ("Действуй в пределах полномочий. При неопределённости проверь доступные источники "
+                    "и правила проекта. Передай вопрос профильному исполнителю по маршруту своей роли. "
+                    "У владельца уточняй только решение, которое зависит от него.")
+    agent_rules = (common, texts.get("policy"), texts.get(AGENT_RULES_KIND) or fallback)
     return Policy(key, role, rules, "\n".join(filter(None, agent_rules)))
 
 
@@ -184,6 +189,7 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
 async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
                         question: str) -> str | None:
     """Called only from an authenticated owner reply, in the same transaction."""
+    del question  # The owner’s answer determines the project. Never infer it from the question.
     answer = text.strip().casefold().rstrip(".!")
     persistent = re.match(r"^(?:всегда|запомни|на будущее)\b[\s,:-]*", answer)
     if persistent:

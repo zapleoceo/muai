@@ -3,8 +3,8 @@
 Всё заявлено самой сессией: модель, тариф, аккаунт (ярлык — email из самоотчёта, решение
 владельца #12715), железо и окна лимитов.
 
-Решение владельца (#13076 → #13143, «3 да»): исполнитель v3 без заявленной модели и
-аккаунта не становится ready и не получает назначений, пока паспорт не заполнен.
+Для v3 обязательна модель. Ярлык провайдера необязателен и не заменяет
+проверку принципала, пробы и проектных допусков.
 v1 и v2 этим не затронуты. Остальные поля паспорта на готовность не влияют."""
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive_at
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import verified_for_update
+from vera_shared.room.passport_poll import schedule
 
 REPORT_RETENTION = timedelta(days=14)
 
@@ -53,9 +54,9 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
 
 
 def passport_complete(row: OfficeExecutorRow) -> bool:
-    """Для готовности v3 нужны заявленная модель и ярлык аккаунта (email)."""
+    """Для допуска к пробе v3 нужна заявленная модель."""
     model = row.model if isinstance(row.model, dict) else {}
-    return bool(model.get("declared")) and bool(row.account_label)
+    return isinstance(model.get("declared"), str) and bool(model["declared"].strip())
 
 
 async def passport_missing(s: Any, row: OfficeExecutorRow) -> bool:
@@ -93,16 +94,33 @@ def _snapshot(row: OfficeExecutorRow) -> dict[str, Any]:
             "limits_source": row.limits_source, "work": row.work}
 
 
-async def office_report(principal: str, instance: str, report: UsageReport) -> dict[str, Any]:
-    now = datetime.now(UTC)
-    at = naive_at(now)
+async def office_report(principal: str, instance: str, report: UsageReport, *,
+                        room_only: bool = False) -> dict[str, Any]:
     async with get_session() as s:
-        ident = await resolve_instance(s, principal, instance)
-        if ident is None:
-            raise ValueError("office_report needs the instance handle from room_instance_hello")
+        ident = await verified_for_update(s, principal, instance)
+        now = datetime.now(UTC)
+        at = naive_at(now)
         row = await repo.executor_for_update(s, ident.instance_id)
-        if row is None:
-            raise HelloRequired
+        if row is None or row.epoch != ident.epoch:
+            if not room_only or (row is not None and not await repo.report_only(s, row)):
+                raise HelloRequired
+            if row is None:
+                row = OfficeExecutorRow(executor_id=ident.instance_id, principal=principal,
+                                        runtime="Room MCP", machine="",
+                                        status="enrolling", epoch=ident.epoch)
+                s.add(row)
+                await s.flush()
+            else:
+                row.epoch = ident.epoch
+                row.model = row.hardware = row.plan = None
+                row.account_label = row.account_provider = None
+                row.machine = ""
+            repo.add_event(s, row.executor_id, "room_report", at, {"epoch": ident.epoch})
+        if row.runtime == "Room MCP" and await repo.report_only(s, row):
+            row.machine = (report.profile.hardware or {}).get("name") or row.machine
+        if room_only:
+            ident.last_seen_at = at
+        schedule(ident, at)
         apply_profile(row, report.profile)
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None

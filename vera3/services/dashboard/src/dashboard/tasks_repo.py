@@ -12,20 +12,20 @@ EVENTS_LIMIT = 200
 GANTT_EVENTS_LIMIT = 20000
 
 
-async def all_tasks(s: AsyncSession) -> list[RoomTaskRow]:
+async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
     # Ограничиваем только архив. Задачу нельзя вытеснить из очереди потоком закрытий.
     t = RoomTaskRow
     closed = t.status.in_(("done", "cancelled"))
     order = (t.updated_at.desc(), t.room, t.task_id)
-    archive = select(t.room, t.task_id).where(closed).order_by(*order).limit(CLOSED_LIMIT)
+    archive = select(t.room, t.task_id).where(closed, archive_filter).order_by(*order).limit(CLOSED_LIMIT)
     q = select(t).where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
     return list((await s.execute(q)).scalars().all())
 
 
-async def recent_done_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
+async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) -> list[RoomTaskRow]:
     # Terminal attention uses updated_at for its state_since.
     t = RoomTaskRow
-    q = select(t).where(t.status == "done", t.updated_at >= since)
+    q = select(t).where(t.status == "done", t.updated_at >= since, predicate)
     return list((await s.execute(q)).scalars().all())
 
 
@@ -37,15 +37,15 @@ async def board_rows(s: AsyncSession, since: datetime) -> list[RoomTaskRow]:
     return list(await s.scalars(q))
 
 
-async def count_completed(s: AsyncSession) -> int:
+async def count_completed(s: AsyncSession, *, predicate=True) -> int:
     return (await s.scalar(select(func.count()).select_from(RoomTaskRow)
-                           .where(RoomTaskRow.status == "done"))) or 0
+                           .where(RoomTaskRow.status == "done", predicate))) or 0
 
 
 async def completed_rows(s: AsyncSession, before: tuple[datetime, str, str] | None,
-                         limit: int) -> list[RoomTaskRow]:
+                         limit: int, *, predicate=True) -> list[RoomTaskRow]:
     t = RoomTaskRow
-    q = select(t).where(t.status == "done")
+    q = select(t).where(t.status == "done", predicate)
     if before is not None:
         at, room, task_id = before
         q = q.where(or_(t.updated_at < at,

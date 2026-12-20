@@ -10,6 +10,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
@@ -70,7 +71,7 @@ async def request_pickup(task_id: str, target: str, recipient: str) -> None:
     await post_message(**pickup_request(office_room(), task_id, target, recipient))
 
 
-async def presence(now: datetime) -> tuple[dict[str, str], Counter]:
+async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
     room = office_room()
     async with get_session() as s:
@@ -87,6 +88,8 @@ async def presence(now: datetime) -> tuple[dict[str, str], Counter]:
             Task.status.in_(("open", "in_progress", "blocked"))))
         load = Counter()
         for task in tasks:
+            if task.task_id == skip_task:
+                continue
             live = task.lease_holder and task.lease_until and task.lease_until > now
             target = task.holder_session if live else task.responsible
             if target and (live or task.status == "open"):
@@ -94,8 +97,18 @@ async def presence(now: datetime) -> tuple[dict[str, str], Counter]:
         return active, load
 
 
-async def select_executor(project: str, role: str, goal: str, hint: str = "acer") -> tuple[str, str | None, str]:
-    active, load = await presence(utc_naive_now())
+async def declared_models(db, now: datetime) -> dict[str, str]:
+    from dashboard.console.inbox.delivery import PRINCIPALS
+    by_session: dict[str, set[str]] = {}
+    for principal, session, model in (await pm_models.profiles(db, now)).values():
+        if PRINCIPALS.get(session) == principal:
+            by_session.setdefault(session, set()).add(model)
+    return {s: options.pop() for s, options in by_session.items() if len(options) == 1}
+
+
+async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
+                          models=None, exclude=(), skip_task=None) -> tuple[str, str | None, str]:
+    active, load = await presence(utc_naive_now(), skip_task=skip_task)
     candidates = [s for s, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
     if role in ("reply", "finance", "personal"):
         candidates.append("Acer_Inbox")
@@ -105,6 +118,14 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         candidates.append(LABELS[hint])
     elif role in ("tech", "research"):
         candidates.append("DOT" if role == "tech" else "PM_Astra_Cloud")
+    if models:
+        from dashboard.console.inbox.delivery import PRINCIPALS
+        async with get_session() as db:
+            known = await declared_models(db, utc_naive_now())
+        candidates = [s for s in candidates if s not in exclude and s in known
+                      and active.get(s.casefold()) == PRINCIPALS.get(s)
+                      and pm_models.family(known[s]) in models]
+        candidates.sort(key=lambda s: models.index(pm_models.family(known[s])))
     for label in candidates:
         key = label.casefold()
         if key in active and not load[key]:
