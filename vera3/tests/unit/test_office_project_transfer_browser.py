@@ -24,15 +24,15 @@ async def test_preview_is_recipient_bound(chromium, served, width):
 
     def add(key, label, area):
         projects.append(
-            dict(
-                key=key,
-                label=label,
-                area=area,
-                aliases=[],
-                rules={key: ""},
-                description="",
-                can_transfer=True,
-            )
+            {
+                "key": key,
+                "label": label,
+                "area": area,
+                "aliases": [],
+                "rules": {key: ""},
+                "description": "",
+                "can_transfer": True,
+            }
         )
 
     add("team", "Команда", "work")
@@ -64,6 +64,7 @@ async def test_preview_is_recipient_bound(chromium, served, width):
             )
         projects[:] = [p for p in projects if p["key"] != data["source"]]
         await route.fulfill(json=data)
+        return None
 
     await context.route(
         "**/api/office-projects", lambda r: r.fulfill(json={"projects": projects})
@@ -117,7 +118,7 @@ async def test_preview_is_recipient_bound(chromium, served, width):
         await commit.click()
         await expect(view.locator(".pr-head h2")).to_have_text("Команда")
         assert transfers == [
-            dict(source="demo", target="team", token=t) for t in ("3", "4")
+            {"source": "demo", "target": "team", "token": t} for t in ("3", "4")
         ]
         await button("Удалить проект…").click()
         await button("Предпросмотр").click()
