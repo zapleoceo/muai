@@ -45,6 +45,33 @@ async def test_overview_deduplicates_only_proven_statement_link(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_overview_counts_posted_bybit_card_purchase_once_when_in_sync_cache(sqlite_db, monkeypatch):
+    from dashboard.console.finance import balances, bybit, bybit_sync, ledger, overview
+    from dashboard.console.studio_team import state as st
+
+    today = ledger.today()
+    day = today.isoformat()
+    ident = "bybit-" + "a" * 32
+    proof = "b" * 64
+    scope = "fixture"
+    monkeypatch.setattr(bybit, "account_scope", lambda: scope)
+    await st.put(balances.STORE, "USD", {"snapshots": [
+        {"day": (today - timedelta(days=1)).isoformat(), "account": "Bybit", "balance": "100", "provider": "bybit"}]})
+    candidate = {"id": ident, "day": day, "amount": "12", "currency": "USD", "kind": "expense",
+                 "title": "Card purchase", "source": bybit_sync.CHANNEL, "proof": proof}
+    await st.put(bybit_sync.STORE, scope + "/" + day[:7], {"items": {ident: candidate}})
+    record = ledger.Record(rev=0, kind="expense", day=day, amount="12", currency="USD", title="Card purchase",
+                           account=bybit_sync.CHANNEL)
+    await st.edit(ledger.STORE, ident, 0, {**record.clean(), "source": bybit_sync.CHANNEL, "proof": proof})
+
+    report = await overview.read()
+    [operation] = report["items"]
+    assert operation["id"] == ident and operation["origin"] == "ledger"
+    [account] = report["balances"]["currencies"]["USD"]["accounts"]
+    assert account["account"] == "Bybit" and account["values"][-1] == "88"
+
+
+@pytest.mark.asyncio
 async def test_history_cursor_keeps_older_months_and_has_no_overlap(sqlite_db):
     from dashboard.console.finance import ledger, mono_sync, overview
     from dashboard.console.studio_team import state as st

@@ -1,4 +1,4 @@
-"""Broker requests, details and operational pages in the owner window."""
+"""The live request table and its details in the owner window."""
 from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
@@ -11,7 +11,8 @@ chromium = shared.chromium
 pytestmark = pytest.mark.asyncio
 
 ROW = {"ref": "job-4", "request_id": "job-4", "state": "ok", "project": "vera",
-       "model": "test-model", "created_at": "2026-12-10T10:00:00", "cost_usd": 0}
+       "provider": "codex-sub", "model": "test-model", "kind": "job",
+       "created_at": "2026-12-10T10:00:00", "cost_usd": 0}
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -29,30 +30,78 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
         elif path == "requests/job-4":
             result = {"summary": ROW, "job": {"id": 4, "status": "done", "retry_count": 0},
                       "attempts": [{"model": "confirmed-model", "status": "ok"}]}
-        elif path == "audit":
-            result = {"items": [{"id": 2, "actor": "owner", "action": "queue.activate"}], "next_before": None}
-        elif path == "holds":
-            result = {"items": [{"ref": "hold-4", "amount": 0}], "next_page": None, "total_amount": 0}
         else:
-            result = {"version": "broker-fixture", "usage_retention_days": 30}
+            result = {"by_status": {"pending": 2, "running": 1}}
         await route.fulfill(json=result)
 
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(8000)
     await page.get_by_role("heading", name="Запросы").wait_for()
-    await page.get_by_label("ID запроса").fill("job-4")
+    table = page.get_by_role("table", name="Запросы Брокера")
+    await page.get_by_label("ID запроса", exact=True).fill("job-4")
+    await page.get_by_text("Все фильтры").click()
+    await page.get_by_label("Проект", exact=True).fill("vera")
+    await page.get_by_label("Время ответа, мс от").fill("100")
     await page.get_by_role("button", name="Применить").click()
-    await page.locator("a.bo-export[href*='q=job-4']").wait_for()
+    await page.locator("a.bo-export[href*='request_id=job-4']").wait_for()
+    await table.get_by_role("button", name="Провайдер", exact=True).click()
+    await table.get_by_role("columnheader", name="Провайдер").locator("[aria-hidden]").wait_for()
+    assert await table.get_by_role("columnheader", name="Провайдер").get_attribute("aria-sort") == "descending"
     await page.get_by_role("button", name="Следующая страница").click()
     await page.get_by_role("button", name="С начала").wait_for()
-    assert any(path == "requests" and q.get("page") == ["1"] for path, q in seen)
-    await page.get_by_role("button", name="job-4", exact=False).click()
-    await page.get_by_text("confirmed-model").wait_for()
+    assert any(q.get("page") == ["1"] and q.get("sort") == ["provider"] and q.get("project_name") == ["vera"]
+               and q.get("latency_min") == ["100"] for path, q in seen if path == "requests")
+    await table.get_by_role("button", name="job-4", exact=True).click()
+    drawer = page.get_by_role("complementary", name="job-4")
+    await drawer.get_by_text("confirmed-model").wait_for()
+    assert await table.is_visible()
+    if width == 1280:
+        left, right = await table.bounding_box(), await drawer.bounding_box()
+        assert right["x"] > left["x"]
     await page.get_by_role("button", name="Закрыть карточку").click()
-    for key, expected in (("broker-audit", "queue.activate"), ("broker-holds", "hold-4"),
-                          ("broker-settings", "broker-fixture")):
-        await page.evaluate("(section) => location.hash = section", key)
-        await page.get_by_text(expected, exact=True).wait_for()
+    assert await drawer.is_hidden()
+    assert await page.locator("[data-section=broker-audit],[data-section=broker-holds],"
+                              "[data-section=broker-settings],[data-section=jobs]").count() == 0
+    assert not errors
+    await page.context.close()
+
+
+async def test_request_table_updates_with_selected_details_and_unapplied_filter(served, chromium, sqlite_db):
+    page, errors = await shared.open_console(chromium, served, 1280, "#broker-requests")
+    changed = False
+    queries = []
+
+    async def data(route):
+        url = urlsplit(route.request.url)
+        path = url.path.removeprefix("/console/api/studio/broker/")
+        job = {**ROW, "state": "ok" if changed else "running"}
+        if path == "requests":
+            queries.append(parse_qs(url.query))
+            new = {**ROW, "ref": "job-5", "request_id": "job-5", "state": "pending"}
+            result = {"items": [new, job] if changed else [job], "next_page": None}
+        elif path == "requests/job-4":
+            result = {"summary": job, "job": None, "attempts": []}
+        else:
+            result = {"by_status": {}}
+        await route.fulfill(json=result)
+
+    await page.clock.install()
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.reload()
+    row = page.get_by_role("button", name="job-4", exact=True)
+    await row.click()
+    drawer = page.get_by_role("complementary", name="job-4")
+    await drawer.get_by_text("В работе").wait_for()
+    draft = page.get_by_label("ID запроса", exact=True)
+    await draft.fill("не применено")
+    changed = True
+    await page.clock.fast_forward(5_100)
+    await page.get_by_role("button", name="job-5", exact=True).wait_for()
+    assert await page.locator(".breq-table tbody tr[data-key]").first.get_attribute("data-key") == "job-5"
+    assert await draft.input_value() == "не применено"
+    assert await draft.evaluate("element => element === document.activeElement")
+    assert all(q.get("sort") == ["time"] and q.get("dir") == ["desc"] and "request_id" not in q for q in queries)
+    await drawer.get_by_text("Успешно").wait_for()
     assert not errors
     await page.context.close()

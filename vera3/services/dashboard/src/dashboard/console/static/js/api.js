@@ -34,6 +34,7 @@ const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
 export const api = {
   connectors: () => request("api/connectors"),
+  telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
   whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
     {...target, confirmed:action === "start" || action === "revoke"}),
   listener: (mode, id, data) => post("api/connectors/listener/" +
@@ -83,6 +84,7 @@ export const api = {
   stuck: () => request("api/stuck"),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
+  setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),

@@ -13,10 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
+from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.agents_contracts import AgentError, DispatcherCard
+from dashboard.console.agents_contracts import (
+    AgentError,
+    DispatcherCard,
+    DispatcherMode,
+)
+from dashboard.console.ports import NotAvailable
 from dashboard.console.sla import TARGET_S, percentile
+from dashboard.console.studio_team import state as studio
 
 WINDOW_H = 24
 ERRORS = 5
@@ -49,14 +57,19 @@ def _fault(value: object) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value) else None
 
 
-async def _live_state(s: AsyncSession) -> dict[str, Any]:
-    try:
-        from vera_shared.inbox.live_dispatcher import read_state
-    except ModuleNotFoundError as error:
-        if error.name != "vera_shared.inbox.live_dispatcher":
-            raise
-        return {}
-    return await read_state(s)
+async def set_dispatcher_mode(mode: DispatcherMode) -> None:
+    """Save the owner's choice for D1 without modifying ingestion or delivery."""
+    if not live_dispatcher.configured_live():
+        raise NotAvailable("Серверный диспетчер не настроен для рабочего режима")
+    async with studio.atomic():
+        runtime = await studio.find(live_dispatcher.KIND, live_dispatcher.KEY) or {}
+        now = utc_naive_now()
+        if not live_dispatcher.owner_control_available(runtime, now):
+            raise NotAvailable("Служба диспетчера пока не подтвердила управление режимом")
+        old = await studio.find(live_dispatcher.CONTROL_KIND, live_dispatcher.KEY) or {}
+        if old.get("mode", "live") != mode:
+            await studio.put(live_dispatcher.CONTROL_KIND, live_dispatcher.KEY,
+                             {"mode": mode, "changed_at": now.isoformat()})
 
 
 async def _shadow_at(s: AsyncSession) -> datetime | None:
@@ -70,9 +83,11 @@ async def _shadow_at(s: AsyncSession) -> datetime | None:
 
 
 async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
-    state = await _live_state(s)
+    state = await live_dispatcher.read_state(s)
     configured = os.getenv("DISPATCHER_MODE", "").strip().lower()
     requested = configured if configured in ("off", "shadow", "live") else None
+    if requested == "live" and state.get("owner_paused"):
+        requested = "paused"
     shadow_at = await _shadow_at(s) if requested == "shadow" else None
     legacy_row = await s.get(ConsoleStudioItemRow, ("inbox", "config"))
     legacy = legacy_row.body if legacy_row and isinstance(legacy_row.body, dict) else {}
@@ -83,7 +98,8 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
                     and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
     active = state.get("active") is True
     checked = _at(state.get("checked_at"))
-    result: dict[str, Any] = {"requested_mode": requested, "shadow_at": shadow_at}
+    result: dict[str, Any] = {"requested_mode": requested, "shadow_at": shadow_at,
+                             "owner_control_available": state.get("owner_control_available") is True}
     if active or (requested == "live" and not legacy_alive):
         target = state.get("target_s")
         result.update({
@@ -106,6 +122,9 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
         })
     elif requested in ("shadow", "off"):
         result.update({"mode": requested, "name": SERVER_DISPATCHER if requested == "shadow" else None})
+    elif requested == "paused":
+        result.update({"mode": "fallback" if legacy.get("enabled") and legacy.get("fast_dispatch") else requested,
+                       "name": LEGACY_DISPATCHER})
     return result
 
 

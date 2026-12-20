@@ -29,19 +29,23 @@ async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixe
         assert (await guest.get(BASE + "/requests")).status_code == 401
     assert seen == []
     async with client(app) as owner:
-        listed = await owner.get(BASE + "/requests", params={"type": "job", "irrelevant": "ignored"})
+        filters = {"type": "job", "sort": "provider", "project_name": "Vera", "model_name": "Terra",
+                   "provider_name": "codex", "latency_min": "100", "tokens_max": "300", "cost_max": "0.25"}
+        listed = await owner.get(BASE + "/requests", params={**filters, "irrelevant": "ignored"})
         assert listed.json() == {"items": []}
-        assert dict(seen[-1].url.params) == {"type": "job"}
+        assert dict(seen[-1].url.params) == filters
         assert (await owner.get(BASE + "/requests/job-4")).status_code == 200
         assert seen[-1].url.path == "/management/requests/job-4"
         assert (await owner.get(BASE + "/requests/not-a-reference")).status_code == 422
-        exported = await owner.get(BASE + "/requests.csv", params={"type": "job"})
+        exported = await owner.get(BASE + "/requests.csv", params=filters)
         assert exported.text == "reference\njob-4\n"
+        assert dict(seen[-1].url.params) == filters
         assert exported.headers["content-disposition"] == 'attachment; filename="aibroker-requests.csv"'
         assert "no-store" in exported.headers["cache-control"]
-        for path in ("/audit", "/holds", "/settings", "/requests/queue"):
-            assert (await owner.get(BASE + path)).status_code == 200
-            assert seen[-1].url.path == "/management" + path
+        assert (await owner.get(BASE + "/requests/queue")).status_code == 200
+        assert seen[-1].url.path == "/management/requests/queue"
+        for path in ("/audit", "/holds", "/settings"):
+            assert (await owner.get(BASE + path)).status_code == 404
 
 
 async def test_broker_observability_reports_missing_feature_scope_without_upstream_detail(sqlite_db, monkeypatch):
@@ -51,6 +55,6 @@ async def test_broker_observability_reports_missing_feature_scope_without_upstre
 
     monkeypatch.setattr(broker_management, "_client", upstream)
     async with client(console_app()) as owner:
-        result = await owner.get(BASE + "/audit")
+        result = await owner.get(BASE + "/requests")
     assert result.status_code == 403
     assert result.json()["detail"] == "Этот раздел ещё не подключён к Брокеру."

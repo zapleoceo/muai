@@ -73,8 +73,8 @@ async def detail(request: Request, event_id: int) -> dict:
         files, _ = media.stored(row, None)
         problem = _UNAVAILABLE
     source = NAMES[channel(row["source"])]
-    if row["source"] == "whatsapp":
-        source += " · " + media.display(str((row["meta"] or {}).get("whatsapp_label") or "Основной")[:40])
+    if row["source"] in {"telegram", "whatsapp"}:
+        source += " · " + media.display(str((row["meta"] or {}).get(row["source"] + "_label") or "Основной")[:40])
     return {"source": source, "at": row["at"].isoformat() + "Z",
             "text": media.display(row["content"] or ""),
             "transcript": media.display(row["transcript_text"] or ""),
