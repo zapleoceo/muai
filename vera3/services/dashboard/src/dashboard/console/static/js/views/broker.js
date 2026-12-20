@@ -45,6 +45,10 @@ function showModel(ctx,m) {
     m.output_modalities?.length > 0 && line("Выход",m.output_modalities.join(", ")),
     box("row wrap",...(m.capabilities||[]).map(c=>span(c,"tag"))),
     m.also_served_by?.length > 0 && box("tile stack",sub("Другие маршруты"),...m.also_served_by.map(id=>h("code",{},id))),
+    m.billing_type === "api" && m.owned_by && button("Ключи провайдера", () => {
+      hide();
+      ctx.open("broker", "pool", { key: m.owned_by, provider: m.owned_by, addKey: true });
+    }, "plain", "lock"),
     m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
       sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }

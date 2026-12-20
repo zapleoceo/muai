@@ -186,6 +186,12 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
         path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
         if path == "broker/queues":
             data = history
+        elif path == "models":
+            data = [
+                {"id": "codex-sub/fixture-terra", "name": "Terra fixture", "owned_by": "codex-sub",
+                 "capabilities": ["chat:fast"], "billing_type": "subscription", "available": True},
+                {"id": "test/vision", "name": "Terra vision", "owned_by": "codex-sub", "capabilities": ["vision"]},
+            ]
         elif path.endswith("/stats"):
             data = {"jobs": 0, "spend_usd": 0, "answered": []}
         elif path.endswith("/versions"):
@@ -226,10 +232,15 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     assert await rows.first.get_by_label("Поставщик").input_value() == "claude-sub"
     await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
     assert await rows.first.get_by_label("Поставщик").input_value() == "codex-sub"
+    await rows.first.get_by_role("button", name="Выбрать модель").click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_label("Поиск модели").fill("Terra")
+    await dialog.get_by_role("button", name="Terra fixture", exact=False).click()
+    assert await rows.first.get_by_label("Модель").input_value() == "codex-sub/fixture-terra"
     await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")
     await view.get_by_role("button", name="Сохранить черновик").click()
     await view.get_by_text("Черновик сохранён", exact=False).wait_for()
-    assert requests[0]["steps"] == [steps[1], steps[0], steps[2]]
+    assert requests[0]["steps"] == [steps[1], {**steps[0], "model": "codex-sub/fixture-terra"}, steps[2]]
     assert requests[0]["budget_usd_day"] == 0.25
 
     await view.get_by_text("chat-fast", exact=True).click()

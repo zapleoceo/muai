@@ -27,6 +27,9 @@
 .bq-edit-step { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 7em 6em auto;
   gap: 6px; align-items: center; padding: 4px; border-radius: 6px; outline: 1px solid var(--line); }
 .bq-edit-step > input, .bq-edit-step > select { width: 100%; min-width: 0; }
+.bq-model-input { min-width: 0; display: grid; gap: 4px; }
+.bq-model-input input { width: 100%; min-width: 0; }
+.bq-model-picker { justify-self: start; min-height: 32px; max-width: 100%; white-space: normal; }
 .bq-grip, .bq-del { min-width: 40px; min-height: 40px; }
 .bq-grip { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: grab; touch-action: none; }
 .bq-grip:active { cursor: grabbing; }

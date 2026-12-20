@@ -1,5 +1,6 @@
 /** Брокер → Цепочки. */
 import { api, box, button, h, icon, number, usd } from "../kit.js";
+import { pickStepModel } from "./broker-step-model.js";
 import { stepHandle } from "./broker-step-order.js";
 
 const base = "studio/broker/queues";
@@ -17,9 +18,9 @@ const editable = q => q.kind !== "system" || q.editable === true;
 
 const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
 
-export function brokerQueues(root) {
+export function brokerQueues(root, ctx) {
   let queues = [], current = null, stats, checks = {}, busy = false;
-  let showArchive = false, requested = null;
+  let showArchive = false, requested = ctx?.params?.name || null;
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
   const list = box("bq-list"), detail = box("bq-detail");
   root.replaceChildren(box("bq-wrap",
@@ -186,7 +187,15 @@ export function brokerQueues(root) {
         const set = (key, val) => { if (val === "" || val == null) delete s[key]; else s[key] = val; };
         return box("bq-edit-step", stepHandle(i, rows, move),
           h("input", { value: s.provider, placeholder: "поставщик", "aria-label": "Поставщик", oninput: e => set("provider", e.target.value.trim()) }),
-          h("input", { value: s.model || "", placeholder: "модель (любая)", "aria-label": "Модель", oninput: e => set("model", e.target.value.trim()) }),
+          box("bq-model-input",
+            h("input", { value: s.model || "", placeholder: "Модель по умолчанию", "aria-label": "Модель",
+              oninput: e => set("model", e.target.value.trim()) }),
+            button("Выбрать модель", () => pickStepModel(cap.value, s, model => {
+              if (s.provider !== model.owned_by) set("tier", null);
+              set("provider", model.owned_by);
+              set("model", model.id);
+              drawSteps();
+            }), "bq-model-picker", "search")),
           h("select", { "aria-label": "Ключи", onchange: e => set("tier", e.target.value) },
             ...[["", "любые ключи"], ["free", "free"], ["paid", "paid"]].map(([v, t]) => h("option", { value: v, selected: (s.tier || "") === v }, t))),
           h("input", { type: "number", min: "0.2", step: "0.1", value: s.timeout_ms / 1000, "aria-label": "Таймаут шага, с",
