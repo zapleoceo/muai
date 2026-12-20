@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -30,7 +32,7 @@ def public_error(health_error: str) -> str:
 
 
 def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
-    """(state, error): ok | down | off | no_secret — как в контракте /hub/status."""
+    """Отличить сбой проверки от выключенного, ненастроенного или ещё не проверенного подключения."""
     if not row.enabled:
         return "off", ""
     if needs_secret(row.auth_kind) and not row.secret_enc:
@@ -38,10 +40,10 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
     if (row.transport == "stdio" and not row.command) or (
             row.transport == "http" and not row.url and row.auth_kind != "url"):
         return "off", "нет адреса или команды"
+    if row.health_at is None or row.health in {"unknown", "disabled", "needs_config", "needs_secret"}:
+        return "pending", NOT_CHECKED
     if row.health == "ok":
         return "ok", ""
-    if row.health == "unknown" or row.health_at is None:
-        return "down", NOT_CHECKED
     return "down", public_error(row.health_error or row.health)
 
 
@@ -53,7 +55,7 @@ def connector_view(row: HubUpstreamRow) -> dict[str, Any]:
     state, error = connector_state(row)
     return {"id": f"{row.project}/{row.slug}", "title": row.title or row.slug,
             "project": PROJECTS.get(row.project, row.project), "summary": row.summary,
-            "direct_for": list(row.direct_for or []), "state": state,
+            "direct_for": list(row.direct_for or []), "enabled": row.enabled, "state": state,
             "last_ok_at": _iso(row.last_ok_at), "checked_at": _iso(row.health_at),
             "latency_ms": row.latency_ms, "tools": row.tool_count, "error": error}
 
@@ -69,10 +71,14 @@ def build_status(categories: list[HubCategoryRow], rows: list[HubUpstreamRow]) -
         by_id.get(row.category_id or "", fallback)["connectors"].append(connector_view(row))
     if fallback["connectors"] and OTHER["id"] not in by_id:
         out.append(fallback)
-    views = [v for g in out for v in g["connectors"]]
-    return {"total": len(views), "ok": sum(v["state"] == "ok" for v in views),
-            "categories": out}
+    counts = Counter(v["state"] for g in out for v in g["connectors"])
+    return {"total": len(rows), "connected": counts["ok"] + counts["down"] + counts["pending"],
+            "ok": counts["ok"], "down": counts["down"], "pending": counts["pending"],
+            "not_connected": counts["off"] + counts["no_secret"], "categories": out}
 
 
-async def hub_status() -> dict[str, Any]:
-    return build_status(await list_categories(), await list_upstreams())
+async def hub_status(*, visible: Callable[[str, str], bool] | None = None) -> dict[str, Any]:
+    rows = await list_upstreams()
+    if visible is not None:
+        rows = [row for row in rows if visible(row.project, row.slug)]
+    return build_status(await list_categories(), rows)

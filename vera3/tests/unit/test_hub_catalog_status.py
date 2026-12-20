@@ -37,7 +37,7 @@ def test_connector_states_follow_the_contract():
         == ("no_secret", "")
     assert connector_state(row(4, "stepan", "stepan", "", transport="stdio"))[0] == "off"
     assert connector_state(row(5, "sniffer", "catalog", "https://c", health="unknown")) \
-        == ("down", NOT_CHECKED)
+        == ("pending", NOT_CHECKED)
     assert connector_state(row(6, "sniffer", "personal", "https://p", health="down",
                                health_at=CHECKED, health_error="timeout: slow")) \
         == ("down", "не ответил вовремя")
@@ -66,6 +66,7 @@ def test_status_groups_by_category_and_counts_ok():
             row(3, "personal", "telegram", "", enabled=False, category_id=None)]
     status = build_status(cats, rows)
     assert (status["total"], status["ok"]) == (3, 1)
+    assert (status["connected"], status["down"], status["not_connected"], status["pending"]) == (2, 1, 1, 0)
     assert [c["id"] for c in status["categories"]] == ["memory", "money", "other"]
     memory = status["categories"][0]["connectors"][0]
     assert memory["id"] == "vera/memory" and memory["tools"] == 9
@@ -156,4 +157,23 @@ async def test_hub_service_serves_the_same_status(sqlite_db):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://hub") as c:
         body = (await c.get(STATUS_PATH)).json()
-    assert body["total"] == 1 and body["categories"][0]["connectors"][0]["state"] == "down"
+    assert body["total"] == 1 and body["categories"][0]["connectors"][0]["state"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_personal_hub_status_counts_only_its_visible_connectors(sqlite_db):
+    await save_upstream(UpstreamSpec("itstep", "crm", url="https://crm.example/mcp", enabled=False))
+    await save_upstream(UpstreamSpec("stepan", "stepan", url="https://stepan.example/mcp", enabled=False))
+    uid = await save_upstream(UpstreamSpec("aib", "video", url="https://video.example/mcp"))
+    await set_health(uid, "ok")
+    await save_upstream(UpstreamSpec("vera", "calendar", url="http://calendar"))
+    await save_upstream(UpstreamSpec("personal", "telegram", enabled=False))
+    async with client(console_app()) as c:
+        body = (await c.get("/console/api/hub/status")).json()
+    assert (body["total"], body["connected"], body["ok"], body["pending"], body["down"], body["not_connected"]) == (
+        3, 2, 1, 1, 0, 1)
+    assert {v["id"] for g in body["categories"] for v in g["connectors"]} == {
+        "aib/video", "vera/calendar", "personal/telegram"}
+    app = build_app(background=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as c:
+        assert (await c.get(STATUS_PATH)).json()["total"] == 5

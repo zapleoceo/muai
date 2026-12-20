@@ -13,10 +13,17 @@ from vera_shared.hub.repo_agents import (
     rotate_agent,
     update_agent,
 )
-from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
+from vera_shared.hub.repo_upstreams import (
+    list_upstreams,
+    save_upstream,
+    set_upstream_enabled,
+)
 from vera_shared.hub.secrets import HubKeyMissing
+from vera_shared.hub.status import connector_state
 
 from dashboard.console.vera.gate import WRITE, section_router
+from dashboard.console.vera.hub_catalog import visible_in_personal_hub
+from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.hub_forms import grants_from_form, upstream_from_form
 
 router = section_router()
@@ -50,6 +57,13 @@ class AgentBody(BaseModel):
     allow: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=200)
     enabled: bool = True
     note: str | None = Field(default=None, max_length=500)
+
+
+class UpstreamSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project: str = Field(min_length=1, max_length=16)
+    slug: str = Field(min_length=1, max_length=16)
+    enabled: bool
 
 
 class RotateBody(BaseModel):
@@ -102,12 +116,16 @@ def _keep_stored(spec: Any, stored: Any) -> None:
 async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
     в ответе лишь признак «задано»; у апстрима признак секрета, у агента начало токена."""
+    gmail_setup = "/api/gmail/start" if gmail_oauth_configured() else None
     return {"projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
             "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
-                           "enabled": u.enabled, "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
+                           "enabled": u.enabled, "state": connector_state(u)[0],
+                           "personal_hub": visible_in_personal_hub(u.project, u.slug),
+                           "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
+                           "timeout_s": u.timeout_s, "max_concurrency": u.max_concurrency}
                           for u in await list_upstreams()],
             "agents": [{"id": a.id, "name": a.name, "token_prefix": a.token_prefix, "allow": list(a.allow or []),
                         "enabled": a.enabled, "has_note": bool(a.note)} for a in await list_agents()]}
@@ -130,6 +148,17 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:
         raise HTTPException(422, BAD_FIELDS) from error
+    return {"ok": True}
+
+
+@router.post("/hub/upstream/enabled", dependencies=WRITE)
+async def vera_hub_upstream_enabled(body: UpstreamSwitch) -> dict[str, bool]:
+    if not visible_in_personal_hub(body.project, body.slug):
+        raise HTTPException(404, NOT_FOUND)
+    try:
+        await set_upstream_enabled(body.project, body.slug, body.enabled)
+    except LookupError as error:
+        raise HTTPException(404, NOT_FOUND) from error
     return {"ok": True}
 
 

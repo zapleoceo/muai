@@ -1,7 +1,9 @@
 /** Вера: источники и загрузка истории, параметры обработки, хаб MCP, его вызовы, подключённые проекты. */
 import {h,box,span,sub,button,icon,modal,api,form,toast,input,label,select,stamp,empty} from "../kit.js";
+import {hubData} from "../store.js";
 import {connectorLabel,connectorTone} from "../connector-states.js";
 import {callStatus,lastCallNote,serverStatus as connectionStatus} from "./hub-status.js";
+import {hubConnectionStatus,hubNeedsSetup,hubSwitch,openHubConnector} from "./vera-hub-edit.js";
 
 function connectedProjects(endpoints){
   const projects=new Map();
@@ -78,18 +80,41 @@ export async function veraView(ctx,section){
       button("Все входящие",()=>ctx.open("inbox"),"plain","jobs"),
       button("Открыть хаб MCP",()=>ctx.open("hub"),"text","links"));
   }
-  const {endpoints,members,events}=await ctx.load("studio/hub");
+  const [studio,status]=await Promise.all([
+    ctx.load("studio/hub"),
+    ["connected","hublog"].includes(section) ? null : hubData(),
+  ]);
+  const {endpoints,members,events}=studio;
   if(section==="connected")return connectedProjects(endpoints);
   const log=section==="hublog",q=input(log?"Клиент, метод, инструмент":"Проект, сервер или протокол",{type:"search"}),list=box("stack");
+  const personal=(status?.categories || []).flatMap(group=>group.connectors.map(row=>{
+    const [project,slug]=row.id.split("/");
+    return {...row,project,slug};
+  }));
+  const refresh=()=>ctx.reload();
+  function logRow(x){
+    return box("record",box("copy",h("b",{},[x.agent,x.tool||x.method].join(" → ")),
+      sub([stamp(x.created_at),x.project,x.upstream].filter(Boolean).join(" · "))),callStatus(x.status),
+      sub((x.duration_ms??"—")+" мс"));
+  }
+  function connectorRows(title,rows){
+    return rows.length && h("section",{class:"stack"},h("h2",{},title),...rows.map(x=>
+      box("record",icon("links"),box("copy",h("b",{},x.title||x.slug),
+        sub([x.id,x.checked_at&&stamp(x.checked_at)].filter(Boolean).join(" · "))),
+      hubConnectionStatus(x),box("toolbar",button("Подключить",()=>openHubConnector(x,refresh),"plain"),hubSwitch(x,refresh)))));
+  }
   function paint(){
-    const rows=(log?events:endpoints).filter(x=>JSON.stringify(x).toLowerCase().includes(q.value.trim().toLowerCase()));
-    list.replaceChildren(...rows.map(x=>log?box("record",box("copy",h("b",{},[x.agent,x.tool||x.method].join(" → ")),sub([stamp(x.created_at),x.project,x.upstream].filter(Boolean).join(" · "))),callStatus(x.status),sub((x.duration_ms??"—")+" мс")):
-      box("record",icon("links"),box("copy",h("b",{},x.title||x.slug),sub(x.project+"/"+x.slug+" · "+x.transport+" · "+(x.tool_count??"—")+" инстр.")),sub(stamp(x.health_at)),connectionStatus(x))));
-    if(!rows.length)list.append(empty("Нет записей"));
+    const rows=(log?events:personal).filter(x=>JSON.stringify(x).toLowerCase().includes(q.value.trim().toLowerCase()));
+    if (!rows.length){list.replaceChildren(empty("Нет записей"));return;}
+    if(log){list.replaceChildren(...rows.map(logRow));return;}
+    list.replaceChildren(...[
+      connectorRows("Включённые",rows.filter(x=>x.enabled && !hubNeedsSetup(x))),
+      connectorRows("Требуют настройки",rows.filter(hubNeedsSetup)),
+      connectorRows("Выключенные",rows.filter(x=>!x.enabled)),
+    ].filter(Boolean));
   }
   q.oninput=paint;paint();
   return box("pad",h("h1",{},log?"Вызовы хаба":"Хаб MCP"),
-    !log&&sub("Серверов включено · "+endpoints.filter(x=>x.enabled).length+" из "+endpoints.length+" · Клиентов · "+members.length),
     !log&&h("details",{class:"tile"},h("summary",{},"Клиенты и разрешённые подключения"),...members.map(m=>box("record",box("copy",h("b",{},m.name),sub((m.allow||[]).join?.(", ")||"Нет подключений"),sub(stamp(m.last_seen_at))),span(m.enabled?"Включён":"Выключен","tag")))),
     log&&box("note",lastCallNote(events,members,stamp)),
     sub(log?"Последние 150 вызовов без аргументов и ответов":"Инвентаризация хаба Веры. У сотрудников департамента отдельные настройки доступа."),q,list);

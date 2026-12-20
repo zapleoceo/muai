@@ -13,6 +13,7 @@ from vera_shared.hub.repo_categories import save_category
 from vera_shared.hub.status import hub_status
 
 from dashboard.console import actions, session
+from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
 router = APIRouter(prefix="/console/api/hub", dependencies=[Depends(session.require_console)])
 WRITE = [Depends(actions.require_same_origin)]
@@ -26,7 +27,7 @@ class Category(BaseModel):
 
 @router.get("/status")
 async def status() -> dict[str, Any]:
-    return await hub_status()
+    return await hub_status(visible=visible_in_personal_hub)
 
 
 @router.post("/categories", dependencies=WRITE)
@@ -35,4 +36,4 @@ async def put_category(body: Category) -> dict[str, Any]:
         await save_category(body.id, body.title, body.sort)
     except HubNameError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return await hub_status()
+    return await status()

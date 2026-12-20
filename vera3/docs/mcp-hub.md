@@ -236,15 +236,16 @@ stateless, JSON-ответы), за которым стоят все серве�
 (`dashboard/console/hub_api.py`, вход владельца). Ответ:
 
 ```
-{"total":11,"ok":4,"categories":[{"id":"memory","title":"Память","connectors":[
+{"total":11,"connected":4,"ok":4,"down":0,"pending":0,"not_connected":7,
+ "categories":[{"id":"memory","title":"Память","connectors":[
   {"id":"vera/memory","title":"…","project":"Vera","summary":"…","direct_for":[],
-   "state":"ok|down|off|no_secret","last_ok_at":"…Z","checked_at":"…Z",
+   "enabled":true,"state":"ok","last_ok_at":"…Z","checked_at":"…Z",
    "latency_ms":40,"tools":25,"error":""}]}]}
 ```
 
-`state`: `off` — выключен или нет адреса/команды; `no_secret` — нужен секрет;
-`ok` — последняя проверка прошла; `down` — не прошла или ещё не было
-(`NOT_CHECKED`). Поле `error` — только вид ошибки и код HTTP (`public_error`): сырой
+`off` означает выключенный или неполностью настроенный коннектор. `no_secret` означает,
+что не задан ключ. `ok` и `down` отражают успешную и неуспешную проверки, `pending`
+означает ожидание проверки после настройки. Поле `error` содержит только вид ошибки и код HTTP (`public_error`). Сырой
 `health_error` может нести текст ответа апстрима, а у `auth_kind=url` секрет — сам адрес,
 поэтому наружу он не отдаётся; в ответе нет и `url`. Текст rpc-ошибки апстрима
 `health_loop` и в базу не пишет (`stored_error`). Коннектор без категории или с
@@ -254,8 +255,14 @@ stateless, JSON-ответы), за которым стоят все серве�
 Кто видит: `/console/api/hub/status` и `POST /console/api/hub/categories` — под
 `require_console` (сессия пульта выдаётся только после входа владельца, `is_owner_session`
 в `auth_routes`); запись — ещё и `require_same_origin`. `GET /hub/status` хаба наружу не
-проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. M = `total` (все коннекторы), N = `ok`. Тема живых обновлений
+проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. Плитка показывает `ok` из `connected`, то есть настроенных и включённых подключений. Предупреждение учитывает только `down`. Тема живых обновлений
 `hub` (`pg_notify` из триггеров миграции 102 при смене видимого состояния).
+
+В личном хабе пульта `visible_in_personal_hub` убирает из витрины `stepan/stepan`
+и `itstep/crm`. Оба подключения остаются в реестре и в списках доступа агентов.
+Экраны показывают переключатель владельца и результат последней проверки отдельно.
+`vera_hub_upstream_enabled` (`UpstreamSwitch`) меняет флаг через `set_upstream_enabled`,
+сохраняет адрес и секрет и ждёт очередной проверки доступности.
 
 ### Каталог и здоровье
 
