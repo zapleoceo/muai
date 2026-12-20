@@ -77,7 +77,7 @@
 .am-lines > path[data-muted=true] { opacity:.22 }
 .am-node {
   position:absolute; top:var(--map-y); left:var(--map-x); transform:translate(-50%,-23px);
-  display:grid; justify-items:center; gap:3px; width:clamp(68px,20%,122px); min-width:0; text-align:center;
+  display:grid; justify-items:center; gap:3px; width:clamp(82px,25%,122px); min-width:0; text-align:center;
   color:var(--ink); border-radius:var(--radius-control);
 }
 .am-node-icon {

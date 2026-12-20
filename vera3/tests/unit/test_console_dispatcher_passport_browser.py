@@ -179,6 +179,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         assert await dispatcher_node.evaluate("(node) => node.style.getPropertyValue('--map-y')") != "50%"
         await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
         await expect(graph.locator("[data-kind=group]")).to_have_count(2)
+        for name in ("Диспетчер", "Разработка", "ОТК", "SnifferBot"):
+            label = graph.get_by_role("button", name=name, exact=True).locator(".am-node-label")
+            assert await label.evaluate("(el) => el.scrollWidth <= el.clientWidth"), name
         for edge in await graph.locator(".am-lines > path").evaluate_all("paths => paths.map(p => p.dataset.key)"):
             assert "group" not in edge and "sniffer" not in edge  # no event named those subjects
         clipped_nodes = await graph.locator(".am-stage").evaluate("""stage => {
