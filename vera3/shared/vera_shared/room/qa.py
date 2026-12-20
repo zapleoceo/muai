@@ -12,11 +12,37 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
+
+REVIEWERS = ("dot", "claude-duet")
+RESERVE = timedelta(minutes=20)
+LEASE = timedelta(minutes=90)
+
+
+def next_hour(at):
+    return at.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+
+def _paused(row, label):
+    return (row.recovery_hold or row.pending_handoff_to or label.owner_paused
+            or label.state in ("needs_owner", "paused", "waiting", "answered")
+            or row.waiting_decision_owner in ("owner", "dima") and (row.waiting_reason or row.waiting_until))
+
+
+async def _guard(db, row):
+    labels = await attention_map(db, [row], utc_naive_now())
+    if _paused(row, labels[row.room, row.task_id]):
+        raise TaskBusy("ОТК приостановлен")
+
+
+def _expired(event, now):
+    return event.kind == "qa_fallback" and event.data.get("manual") and event.at + RESERVE <= now
+
 
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")
 WORKER = "office-qa"
@@ -29,10 +55,20 @@ async def latest(db, row):
                            Event.kind.in_(KINDS)).order_by(Event.id.desc()).limit(1))
 
 
+async def preserve_review_lease(db, row, previous):
+    if previous and row.lease_until < previous:
+        event = await latest(db, row)
+        if (event and event.fencing_token == row.fencing_token
+                and event.kind in ("qa_submitted", "qa_running", "qa_fallback")):
+            row.lease_until = previous
+
+
 async def require_review(db, row):
     event = await latest(db, row)
-    if event and (event.kind not in ("qa_passed", "qa_deployed") or event.fencing_token != row.fencing_token
-                  or event.data.get("project") != row.project or event.data.get("developer") != row.lease_holder):
+    if not event or event.kind == "qa_required" and (event.data or {}).get("qa_required") is False:
+        return
+    if (event.kind not in ("qa_passed", "qa_deployed") or event.fencing_token != row.fencing_token
+            or event.data.get("project") != row.project or event.data.get("developer") != row.lease_holder):
         raise TaskBusy("ОТК: сдайте PR и SHA через room_task_qa_submit и дождитесь заключения о коде.")
 
 
@@ -55,29 +91,71 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
     async with get_session() as db:
         row = await held_row(db, room, task_id, agent, fencing_token, instance)
         previous = await latest(db, row)
+        if not previous or (previous.data or {}).get("qa_required") is False:
+            return {"status": "qa_not_required"}
+        await _guard(db, row)
         data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project}
-        if previous and previous.fencing_token == fencing_token and previous.kind != "qa_required":
+        if previous.fencing_token == fencing_token and previous.kind != "qa_required":
             old = previous.data or {}
             if all(old.get(k) == v for k, v in data.items()):
                 return {"status": previous.kind, "revision": previous.id}
-            if previous.kind in ("qa_running", "qa_fallback"):
+            if previous.kind in ("qa_running", "qa_fallback") and not _expired(previous, utc_naive_now()):
                 raise TaskBusy("ОТК уже проверяет версию")
+        row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
         event = await _write(db, row, "qa_submitted", data, f"ОТК {repo} #{pr} {sha}", agent)
-        return {"status": event.kind, "revision": event.id}
+        return {"status": event.kind, "revision": event.id, "urgent": row.priority == 0}
 
 
-async def pending(room: str, after: int = 0, *, review_only: bool = False) -> list[dict[str, Any]]:
-    states = ("qa_submitted", "qa_running") if review_only else ("qa_submitted", "qa_running", "qa_passed")
-    fields = ("repo", "pr", "sha", "ci", "base", "tree", "job") if review_only else ("repo", "pr", "sha", "ci", "base", "tree")
+async def pending(room: str, after: int = 0, *, review_only: bool = False, urgent_only=False,
+                  reviewer=None, cutoff=None, reservations=None) -> list[dict[str, Any]]:
+    if reviewer is not None and reviewer not in REVIEWERS:
+        raise TaskBusy("Нужен независимый ОТК")
+    states = ["qa_submitted", "qa_fallback"]
+    if not reviewer:
+        states.append("qa_running")
+        if not review_only:
+            states.append("qa_passed")
+    fields = ("repo", "pr", "sha", "ci", "base", "tree")
+    if review_only:
+        fields += ("job",)
+    now = utc_naive_now()
+    items = []
     async with get_session() as db:
         ids = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(KINDS)).group_by(Event.task_id)
-        q = select(Event).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
-            Event.id.in_(ids), Event.id > after, Event.kind.in_(states),
-            Task.fencing_token == Event.fencing_token, Task.lease_until > utc_naive_now(),
+        q = select(Event, Task).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
+            Event.id.in_(ids), Event.kind.in_(states),
+            Task.fencing_token == Event.fencing_token, Task.lease_until > now,
             Task.status.in_(("in_progress", "blocked"))).order_by(Event.id).limit(30)
-        return [{"revision": e.id, "task_id": e.task_id, "state": e.kind,
-                 **{k: e.data.get(k) for k in fields}}
-                for e in await db.scalars(q)]
+        if urgent_only:
+            q = q.where((Task.priority == 0) | (Event.kind == "qa_running"))
+        while rows := (await db.execute(q.where(Event.id > after))).all():
+            labels = await attention_map(db, [row for _, row in rows], now)
+            for e, row in rows:
+                after = e.id
+                if (row.lease_holder != e.data["developer"] or row.project != e.data["project"]
+                        or _paused(row, labels[room, row.task_id]) or reviewer == row.lease_holder):
+                    continue
+                extra = {}
+                if e.kind == "qa_fallback":
+                    if _expired(e, now):
+                        if reviewer:
+                            continue
+                    elif not reviewer or e.data.get("recipient") != reviewer:
+                        if reservations is not None and row.priority == 0 and e.data.get("manual"):
+                            reservations.append(e.at + RESERVE)
+                        continue
+                    elif e.data.get("manual"):
+                        extra["manual_until"] = (e.at + RESERVE).isoformat() + "Z"
+                ready = e.at + RESERVE if e.kind == "qa_fallback" else e.at
+                if cutoff and row.priority != 0 and e.kind != "qa_running" and ready >= cutoff:
+                    continue
+                items.append({"revision": e.id, "task_id": e.task_id, "state": e.kind,
+                              **{k: e.data.get(k) for k in fields}, **extra})
+                if len(items) == 30:
+                    return items
+            if len(rows) < 30:
+                break
+    return items
 
 
 async def _current(db, room, task_id, revision, kinds):
@@ -88,19 +166,56 @@ async def _current(db, room, task_id, revision, kinds):
             or not row.lease_until or row.lease_until <= utc_naive_now()
             or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
         raise TaskBusy("Состояние ОТК или аренда изменились")
+    await _guard(db, row)
     return row, event
+
+
+async def take(room, task_id, revision, sha, reviewer):
+    async with get_session() as db:
+        row, old = await _current(db, room, task_id, revision, ("qa_submitted",))
+        if reviewer not in REVIEWERS or reviewer == row.lease_holder or sha != old.data["sha"]:
+            raise TaskBusy("Нужен независимый ОТК актуального SHA")
+        row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
+        data = {**old.data, "manual": True, "recipient": reviewer, "submission": old.id,
+                "ci": None, "tree": None, "base": None}
+        event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
+        return {"status": event.kind, "revision": event.id, "sha": sha, "urgent": row.priority == 0,
+                "manual_until": (event.at + RESERVE).isoformat() + "Z"}
+
+
+def _assigned(old, reviewer, sha):
+    if (reviewer not in REVIEWERS or reviewer != old.data.get("recipient")
+            or reviewer == old.data["developer"] or _expired(old, utc_naive_now()) or sha != old.data["sha"]):
+        raise TaskBusy("Проверяющий или версия изменились")
+
+
+async def assignment(room, task_id, revision, reviewer, sha):
+    async with get_session() as db:
+        _, old = await _current(db, room, task_id, revision, ("qa_fallback",))
+        _assigned(old, reviewer, sha)
+        return dict(old.data)
+
+
+async def _server(db, room, task_id, revision):
+    row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running", "qa_fallback"))
+    if old.kind == "qa_fallback" and not _expired(old, utc_naive_now()):
+        raise TaskBusy("Идёт ручная проверка")
+    return row, old
 
 
 async def start(room, task_id, revision, ci, base, tree):
     if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
         raise ValueError("Не подтверждена версия PR")
     async with get_session() as db:
-        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running"))
+        row, old = await _server(db, room, task_id, revision)
         if old.kind == "qa_running" and old.data.get("job"):
             return old.id, old.data, ""
         if old.kind == "qa_running" and old.at > utc_naive_now() - timedelta(minutes=5):
             raise TaskBusy("ОТК уже выполняется")
         data = {**old.data, "ci": ci, "base": base, "tree": tree, "submission": old.data.get("submission", old.id)}
+        data.pop("manual", None)
+        data.pop("recipient", None)
+        row.lease_until = max(row.lease_until, utc_naive_now() + RESERVE)
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")
         return event.id, data, f"{row.title}\n{row.next_action or ''}"
 
@@ -108,7 +223,7 @@ async def start(room, task_id, revision, ci, base, tree):
 async def reject_source(room, task_id, revision, reason):
     """Return a submission whose exact code cannot be read, without inventing a review."""
     async with get_session() as db:
-        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running"))
+        row, old = await _server(db, room, task_id, revision)
         if old.data.get("job"):
             raise TaskBusy("ОТК уже проверяет версию")
         event = await _write(db, row, "qa_rejected", old.data, f"ОТК не прочитал код. {reason}",
@@ -141,10 +256,17 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
         row, old = await _current(db, room, task_id, revision,
                                   ("qa_running",) if reviewer == WORKER else ("qa_fallback",))
         data = dict(old.data)
-        if reviewer != WORKER and (reviewer != data.get("recipient") or reviewer == data["developer"]
-                                   or type(approved) is not bool):
-            raise TaskBusy("ОТК назначен другому проверяющему")
-        if evidence:
+        if reviewer != WORKER:
+            proof = evidence or {}
+            _assigned(old, reviewer, proof.get("sha"))
+            if (type(approved) is not bool or not proof.get("ci")
+                    or proof.get("ci_status") not in ("success", "failure")
+                    or approved and proof["ci_status"] != "success"
+                    or data.get("ci") and data["ci"] != proof["ci"]
+                    or data.get("base") and data["base"] != proof.get("base")):
+                raise TaskBusy("Подтвердите CI и проверенную версию")
+            data.update({k: proof[k] for k in ("ci", "ci_status", "base")})
+        elif evidence:
             data.update(evidence)
         data["reviewer"] = reviewer
         ref = f"https://github.com/zapleoceo/{data['repo']}/pull/{data['pr']} {data['sha']}"

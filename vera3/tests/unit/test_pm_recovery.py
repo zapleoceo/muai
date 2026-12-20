@@ -82,9 +82,11 @@ async def test_blocked_only_explicit_proven_dependency_is_repaired(sqlite_db):
 async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
     await claim("work", 3600)
     async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.priority = 0
         await record_event(db, room="main", task_id="work", kind=stage, fencing_token=1,
                            agent="claude", data={"sha": "a"*40})
-    start = utc_naive_now()
+    start = utc_naive_now() + (5 if stage == "qa_fallback" else 0) * MIN
     assert not await pm.reconcile_office(start + MIN)
     assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
     assert not await pm.reconcile_office(start + 17 * MIN)
@@ -129,3 +131,14 @@ async def test_review_not_counted_against_pickup_batch_limit(sqlite_db, monkeypa
     selected = await task_queue.next_task(room="main", agent="claude", project="Vera",
                                           lease_seconds=900, session=None, account=None)
     assert selected["task_id"] == "ready"
+
+
+@pytest.mark.parametrize("stage", ["qa_submitted", "qa_fallback"])
+async def test_pm_respects_hourly_qa_and_reservation(sqlite_db, stage):
+    await claim("hourly", 7200)
+    async with get_session() as db:
+        event = await record_event(db, room="main", task_id="hourly", kind=stage,
+                                   fencing_token=1, agent="dot", data={"manual": stage == "qa_fallback"})
+        due = pm.next_hour(event.at + (pm.RESERVE if stage == "qa_fallback" else 0 * MIN)) + 15 * MIN
+    assert not await pm.reconcile_office(due - MIN)
+    assert await pm.reconcile_office(due + MIN) == ["hourly"]

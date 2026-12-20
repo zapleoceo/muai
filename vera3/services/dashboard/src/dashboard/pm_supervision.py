@@ -16,6 +16,7 @@ from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.attention import Attention
 from vera_shared.room.messages import add_message
+from vera_shared.room.qa import RESERVE, next_hour
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
@@ -38,16 +39,19 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     # A new QA revision resets escalation, while ordinary heartbeats do not.
     result: dict[str, dict[str, Any]] = {}
     stages: dict[str, tuple[str, datetime]] = {}
+    manual: set[str] = set()
     resumed: set[str] = set()
     kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
              "review", "waiting", "handoff_offer", "rebind", "lease_expired")
-    detail = case((Event.kind == "watchdog_action", Event.data))
+    detail = case((Event.kind.in_(("watchdog_action", "qa_fallback")), Event.data))
     entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at).where(
         Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).order_by(Event.id.desc()))
     for key, ident, kind, data, at in entries:
         if kind in REVIEW_END:
             resumed.add(key)
         if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
+            if key not in stages and kind == "qa_fallback" and (data or {}).get("manual"):
+                manual.add(key)
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -60,7 +64,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
         elif (data or {}).get("action") in ("checkpoint", "escalate"):
             result[key] = {"at": at, "id": ident, "notified": True}
     for key, (stage, at) in stages.items():
-        result[key].update(stage=stage, stage_at=at)
+        result[key].update(stage=stage, stage_at=at, manual=key in manual)
     return result
 
 
@@ -82,6 +86,13 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
     if prior.get("stage_at"):
         due = max(prior["stage_at"], row.last_progress_at or prior["stage_at"]) + timedelta(minutes=15)
+        if prior.get("stage") == "qa_submitted" and row.priority != 0:
+            due = max(due, next_hour(prior["stage_at"]) + timedelta(minutes=15))
+        if prior.get("stage") == "qa_fallback":
+            end = prior["stage_at"] + RESERVE
+            due = max(due, end)
+            if prior.get("manual"):
+                due = max(due, (end if row.priority == 0 else next_hour(end)) + timedelta(minutes=15))
         if row.lease_holder and row.lease_until:
             due = min(due, row.lease_until)
         if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:

@@ -1,6 +1,7 @@
 """Separate Room submission and trusted Acer worker MCP surfaces."""
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
@@ -9,7 +10,7 @@ from vera_shared.room import qa
 from vera_shared.room.qa_broker import check
 
 from vera_mcp.auth import client_of
-from vera_mcp.qa_worker import wake_review
+from vera_mcp.qa_worker import manual_proof, wake_review
 from vera_mcp.room_common import Ident, Instance, Room, _room
 
 Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
@@ -22,18 +23,36 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Lit
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
     result = await qa.submit(room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
                              repo=repo, pr=pr, sha=sha, instance=instance)
-    wake_review()
+    if result.pop("urgent", False):
+        wake_review()
     return result
 
 
-async def room_task_qa_verdict(task_id: Ident, revision: Positive, approved: Annotated[bool, Field(strict=True)],
+async def room_task_qa_available(ctx: Context, after: Annotated[int, Field(ge=0)] = 0,
+                                 room: Room = "main") -> dict[str, Any]:
+    """Dot/Duet — свободные версии и свои резервы. Следующая страница по последнему revision."""
+    return {"items": await qa.pending(_room(room), after, reviewer=client_of(ctx))}
+
+
+async def room_task_qa_take(task_id: Ident, revision: Positive, sha: Sha, ctx: Context,
+                            room: Room = "main") -> dict[str, Any]:
+    """Dot/Duet — взять актуальный PR на независимую проверку на 20 минут. Вернёт новый revision."""
+    result = await qa.take(_room(room), task_id, revision, sha, client_of(ctx))
+    if result.pop("urgent"):
+        asyncio.get_running_loop().call_later(qa.RESERVE.total_seconds(), wake_review)
+    return result
+
+
+async def room_task_qa_verdict(task_id: Ident, revision: Positive, sha: Sha, ci: Positive,
+                               approved: Annotated[bool, Field(strict=True)],
                                reason: Annotated[str, Field(min_length=1, max_length=1500)], ctx: Context,
                                room: Room = "main") -> dict[str, Any]:
-    """Только назначенный резервный проверяющий. revision — id события qa_fallback для конкретного SHA."""
+    """Dot/Duet — revision резерва, полный SHA, ci — ID запуска GitHub Actions, reason — что проверено."""
     reviewer = client_of(ctx)
-    if reviewer not in ("dot", "claude-duet"):
-        raise ValueError("Нужен назначенный резервный проверяющий")
-    return await qa.finish(_room(room), task_id, revision, approved, reason, reviewer=reviewer)
+    room = _room(room)
+    item = await qa.assignment(room, task_id, revision, reviewer, sha)
+    evidence = await manual_proof(item, ci, approved)
+    return await qa.finish(room, task_id, revision, approved, reason, reviewer=reviewer, evidence=evidence)
 
 
 async def qa_pending(after: int = 0) -> dict[str, Any]:
@@ -53,5 +72,5 @@ async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, 
     return await qa.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
 
 
-QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_verdict)
+QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_available, room_task_qa_take, room_task_qa_verdict)
 QA_WORKER_TOOLS = (qa_pending, qa_check, qa_delivery)

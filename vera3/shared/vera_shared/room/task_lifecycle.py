@@ -67,9 +67,13 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
+            previous_until = row.lease_until
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
+            if outcome == "heartbeat":
+                from vera_shared.room.qa import preserve_review_lease
+                await preserve_review_lease(s, row, previous_until)
             if title is not None:
                 row.title = title
             if paths is not None:
@@ -139,7 +143,10 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if note is not None:
             row.note = note
         if extend_seconds is not None:
+            from vera_shared.room.qa import preserve_review_lease
+            previous_until = row.lease_until
             row.lease_until = now + timedelta(seconds=extend_seconds)
+            await preserve_review_lease(s, row, previous_until)
         if next_action is not None:
             row.next_action = next_action
         if priority is not None:

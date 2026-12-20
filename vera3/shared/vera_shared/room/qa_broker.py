@@ -44,7 +44,7 @@ async def policy_for(project):
     return await load_policy(project, "otk")
 
 
-async def check(room, task_id, revision, ci, base, tree, diff):
+async def check(room, task_id, revision, ci, base, tree, diff, *, verify=None):
     rev, data, goal = await qa.start(room, task_id, revision, ci, base, tree)
     job = data.get("job")
     url = os.environ.get("BROKER_URL", "").rstrip("/")
@@ -95,4 +95,6 @@ async def check(room, task_id, revision, ci, base, tree, diff):
         approved, reason = None, "Брокер недоступен"
     except (AttributeError, ValueError, KeyError, TypeError, ImportError):
         approved, reason = None, "нет достоверного результата автоматической проверки"
+    if approved is not None and verify is not None and not await verify(data):
+        approved, reason = False, "Версия PR изменилась. Сдайте актуальный SHA."
     return await qa.finish(room, task_id, rev, approved, reason, evidence=evidence)
