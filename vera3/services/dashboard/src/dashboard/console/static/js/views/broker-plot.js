@@ -15,14 +15,14 @@ export function chartGroup() {
 const fmt = (ts, hourly) => hourly ? ts.slice(11,16) : ts.slice(8,10)+"."+ts.slice(5,7);
 const axis=new Intl.NumberFormat("ru",{notation:"compact",maximumSignificantDigits:3});
 
-export function plot(data,name,lines,palette,format,group,legend=[]) {
+export function plot(data,name,lines,palette,format,group,legend=[],errors=null) {
   const hourly=data.bucket==="hour", points=data.series, n=points.length, step=600/n;
   const totals=points.map((_,i)=>lines[0][i]==null?null:lines.reduce((v,line)=>v+line[i],0));
   const peak=Math.max(0,...totals.filter(Number.isFinite));
   const graph=svg("svg",{viewBox:"0 0 600 100",preserveAspectRatio:"none","aria-hidden":true},
     svg("path",{d:"M0 4H600M0 50H600M0 96H600",stroke:"var(--line)","stroke-dasharray":"5 4"}));
   const y=v=>96-(peak?92*v/peak:0);
-  if (legend.length || name==="Ошибки") {
+  if (legend.length) {
     totals.forEach((_,i)=>{
       let acc=0;
       lines.forEach((line,j)=>{
@@ -44,9 +44,14 @@ export function plot(data,name,lines,palette,format,group,legend=[]) {
     totals.forEach((v,i)=>v==null?finish():part.push(i));
     finish();
   }
+  errors?.forEach((v,i)=>{
+    if(!v) return;
+    const height=Math.max(4,92*v/peak);
+    graph.append(svg("rect",{x:(i+.2)*step,width:step*.6,y:96-height,height,rx:1,fill:"var(--red)"}));
+  });
   const marker=svg("rect",{width:step,height:100,fill:"var(--ink)",opacity:0});
   graph.append(marker);
-  const caption=i=>(hourly?fmt(points[i].ts,false)+" ":"")+fmt(points[i].ts,hourly)+" UTC · "+format(totals[i]);
+  const caption=i=>(hourly?fmt(points[i].ts,false)+" ":"")+fmt(points[i].ts,hourly)+" UTC · "+format(totals[i])+(errors?" · ошибок "+format(errors[i]):"");
   const initial=(legend.length?"За период · "+format(totals.reduce((a,b)=>a+b,0)):
     "Пик · "+(totals.every(v=>v==null)?"—":format(peak)));
   const current=sub(initial);

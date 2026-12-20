@@ -1,3 +1,4 @@
+import {activity} from "./broker-activity.js";
 /** Данные всех проектов. Результаты запросов и попытки у провайдеров считаются отдельно. */
 import {api, box, button, h, number, span, stamp, sub, svg, tabs, tool, usd} from "../kit.js";
 
@@ -13,11 +14,13 @@ let selected="24h", metric="calls";
 function traffic(data,group) {
   const lines = ["requests","errors"].map(key=>data.series.map(p=>p[key]));
   const [requests,errors]=lines.map(sum);
-  const card = (title,value,values,color,format=number) => box("tile bm-card",
-    box("row between wrap",sub(title),h("strong",{},value)),plot(data,title,[values],[color],format,group));
-  return box("bm-traffic",card("Запросы",number(requests),lines[0],"var(--accent)"),
-    card("Ошибки",number(errors),lines[1],"var(--red)"),
-    card("Доля ошибок",pct(ratio(errors,requests)),lines[0].map((v,i)=>ratio(lines[1][i],v)),"var(--serious)",pct));
+  return box("bm-traffic",
+    box("tile bm-card",box("row between wrap",
+      box("row",sub("Запросы"),h("strong",{class:"bm-volume"},number(requests))),
+      box("row",sub("Ошибки"),h("strong",{class:"bm-failed"},number(errors)))),
+      plot(data,"Запросы и ошибки",[lines[0]],["var(--accent)"],number,group,[],lines[1])),
+    box("tile bm-card",box("row between wrap",sub("Доля ошибок"),h("strong",{},pct(ratio(errors,requests)))),
+      plot(data,"Доля ошибок",[lines[0].map((v,i)=>ratio(lines[1][i],v))],["var(--serious)"],pct,group)));
 }
 
 function attempts(data) {
@@ -84,6 +87,7 @@ function journal(ctx,filters) {
 export function brokerOverview(ctx) {
   const body=box("bm-body"), picker=box("row"), time=sub("");
   let epoch=0;
+  const expanded={};
   async function load(quiet=false) {
     const auto=quiet===true;
     const version=++epoch, period=selected;
@@ -96,8 +100,9 @@ export function brokerOverview(ctx) {
           !Number.isInteger(p.requests)||!Number.isInteger(p.errors)||p.errors<0||p.errors>p.requests)) throw Error();
       if(auto && body.contains(document.activeElement)) return;
       const group=chartGroup();
+      const micro=activity(data,group,expanded);
       body.replaceChildren(traffic(data,group),sub("Ошибка — итоговый сбой запроса. Доля от всех запросов за интервал. Время UTC, крайние интервалы неполные."),
-        box("row between wrap",h("h2",{},"Попытки у провайдеров"),sub("Включая повторы")), box("bm-columns",models(data,group),attempts(data)), operations(ctx,data));
+        ...(micro?[micro]:[]),box("row between wrap",h("h2",{},"Попытки у провайдеров"),sub("Включая повторы")), box("bm-columns",models(data,group),attempts(data)), operations(ctx,data));
       time.textContent="Все проекты · обновлено "+stamp(data.end);
     } catch {
       if(version!==epoch) return;
@@ -119,7 +124,7 @@ export function brokerOverview(ctx) {
   const timer=setInterval(()=>{
     if(!node.isConnected) return clearInterval(timer);
     if(!document.hidden && node.getClientRects().length && !body.hasAttribute("aria-busy") &&
-      !body.contains(document.activeElement) && !node.querySelector(".bm-plot:hover")) void load(true);
+      !body.contains(document.activeElement) && !node.querySelector(".bm-plot:hover,.bm-micro:hover")) void load(true);
   },60000);
   return {node,ready};
 }

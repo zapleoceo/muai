@@ -45,6 +45,8 @@ async def test_question_overview(chromium, served, width, height):
         page.set_default_timeout(7000)
         await fixtures(context, questions)
         await context.route("**/api/inbox/2/clarification", reply)
+        await context.route("**/api/inbox/clarifications/revisit", lambda route: route.fulfill(
+            json={"queued": 5, "pending": 2, "skipped": 23}))
         await page.goto(f"{served}/console/#inbox")
         app = browser.window(page, "office")
         summary = app.locator(".inbox-pending > summary")
@@ -61,6 +63,8 @@ async def test_question_overview(chromium, served, width, height):
         await expect(app.locator(".inbox-questions [data-group]")).to_have_count(3)
         await expect(app.locator(".inbox-questions [data-event]")).to_have_count(30)
         await check(page, width, "groups")
+        await app.get_by_role("button", name="Перечитать и распределить").click()
+        await expect(app.locator(".iq-reread small")).to_contain_text("отправлено 5 · уже в очереди 2")
         await page.evaluate("location.hash='inbox:2'")
         entry = app.locator('.inbox-questions [data-event="2"]')
         await expect(entry.locator("textarea")).to_be_focused()

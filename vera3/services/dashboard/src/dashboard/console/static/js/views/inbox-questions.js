@@ -42,7 +42,7 @@ function questionRow(q) {
     } catch (err) { error.textContent = err.message; send.disabled = revisit.disabled = text.readOnly = false; }
   }, "primary");
   const node = h("details", {"data-event":id},
-    h("summary", {}, headline(q), h("span", {class:"iq-action"}, "Ответить")),
+    h("summary", {}, headline(q), h("span", {class:"iq-action"}, q.revisiting ? "На проверке" : "Ответить")),
     h("div", {class:"iq-body"},
       h("p", {}, q.question),
       h("div", {class:"iq-links"}, h("a", {href:"#event:" + id}, "Открыть сообщение", icon("external", 13)),
@@ -73,7 +73,7 @@ export function showQuestions(root, questions = []) {
   const row = q => {
     const old = rows.get(String(q.event_id));
     if (!old) return questionRow(q);
-    if (["title","question","project","source","can_revisit"].every(k => q[k] === old.question[k])) return old;
+    if (["title","question","project","source","can_revisit","revisiting"].every(k => q[k] === old.question[k])) return old;
     const next = questionRow(q);
     next.open = old.open;
     next.querySelector("textarea").value = old.querySelector("textarea").value;
@@ -153,4 +153,23 @@ export function preparations(root) {
       root.textContent = "Не удалось проверить подготовку ТЗ. " + err.message;
     }
   };
+}
+
+export function rereadQuestions() {
+  const note=h("small",{role:"status"},"Диспетчер учтёт сохранённые ответы во всех открытых вопросах.");
+  const run=button("Перечитать и распределить",async()=>{
+    if(run.disabled) return;
+    run.disabled=true;
+    note.textContent="Ищу похожие обращения…";
+    try {
+      const {queued,pending,skipped}=await api("inbox/clarifications/revisit",{});
+      const result=queued ? "На повторный разбор отправлено "+queued : "Новых совпадений нет";
+      note.textContent=[result,pending && "уже в очереди "+pending,skipped && "без изменений "+skipped]
+        .filter(Boolean).join(" · ");
+      toast(note.textContent);
+      await store.refresh("inbox");
+    } catch(err) { note.textContent=err.message; }
+    finally { run.disabled=false; }
+  },"plain","refresh");
+  return h("div",{class:"iq-reread"},run,note);
 }
