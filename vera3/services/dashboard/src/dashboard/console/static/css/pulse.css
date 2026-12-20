@@ -16,7 +16,7 @@
 }
 .desktop .desk-metric strong { max-width:100%; overflow-wrap:anywhere; }
 .desktop button.desk-metric:hover { background:var(--hover); border-color:var(--line-strong); }
-.desktop .desk-timeline-panel { grid-row:2; grid-column:1/-1; min-width:0; }
+
 .desktop .desk-metrics .present { grid-column:1/-1; border:0; border-top:1px solid var(--line); padding:10px;
   background:transparent; display:grid; gap:8px; min-width:0; max-height:235px; overflow:auto; scrollbar-width:thin; }
 .desktop .desk-metrics .present[hidden] { display:none; }

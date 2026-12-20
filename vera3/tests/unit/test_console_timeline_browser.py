@@ -11,6 +11,7 @@ chromium = browser.chromium
 async def test_live_agent_timeline(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
+        await page.locator(".desk-agent-history summary").click()
         panel = page.get_by_role("region", name="Активность агентов")
         await expect(panel).to_be_visible()
         await page.evaluate("""async () => {
