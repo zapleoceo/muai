@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import BigInteger, String, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
@@ -62,6 +62,20 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
     return "Во время паузы не создано задание разбора"
 
 
+def _candidates(start: datetime, stop: datetime):
+    """An event without a receipt or job is eligible only in the pause window."""
+    # The studio key is shared with other tools. Never cast arbitrary text to bigint.
+    digits = func.ltrim(Item.id, "-")
+    valid = Item.id.regexp_match(r"^-?[0-9]{1,19}$") & (
+        (func.length(digits) < 19)
+        | (digits <= case((Item.id.startswith("-"), "9223372036854775808"), else_="9223372036854775807"))
+    )
+    event_id = cast(case((valid, Item.id)), BigInteger)
+    keys = select(event_id.label("event_id")).where(Item.kind.in_((repo.RECEIPT, jobs.INPUT)))
+    # UNION collapses overlaps between jobs, receipts and the pause before pagination.
+    return keys.union(select(E.id).where(E.received_at >= start, E.received_at < stop)).subquery()
+
+
 async def backlog(before: int = 0, *, historical: bool = False) -> Row:
     cfg = await st.find("inbox", "config") or {}
     cutoff = (await st.find("inbox", "recovery") or {}).get("since", "")
@@ -72,7 +86,9 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
     key = cast(E.id, String)
     review = or_(r.body["review"].as_boolean().is_(True),
                  r.body["dispatcher_reaction"].as_string() == "needs_owner")
+    candidates = _candidates(datetime.fromisoformat(start), datetime.fromisoformat(cutoff or start))
     query = (select(E.id, j.body, r.body)
+             .join(candidates, candidates.c.event_id == E.id)
              .outerjoin(r, (r.kind == repo.RECEIPT) & (r.id == key))
              .outerjoin(j, (j.kind == jobs.INPUT) & (j.id == key))
              .where(E.source.in_(CHANNELS), E.triage_status != "hidden",
