@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from sqlalchemy import String, cast, exists, or_, select
+from sqlalchemy import String, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -91,6 +91,24 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     return await check_new_lease(s, row, now, agent=agent, via="next") is None
 
 
+async def _candidate_ids(query, *, sqlite):
+    # Page in stable order. An entire page may belong to projects this instance cannot enter.
+    created = RoomTaskRow.created_at
+    # SQLite CURRENT_TIMESTAMP lacks fractional seconds, unlike a rebound datetime.
+    order = (RoomTaskRow.priority, cast(created, String) if sqlite else created, RoomTaskRow.task_id)
+    page = query.add_columns(*order[:2]).order_by(*order).limit(CANDIDATES)
+    cursor = None
+    while True:
+        current = page if cursor is None else page.where(tuple_(*order) > cursor)
+        async with get_session() as s:
+            rows = (await s.execute(current)).all()
+        for ident, priority, created in rows:
+            cursor = (priority, created, ident)
+            yield ident
+        if len(rows) < CANDIDATES:
+            return
+
+
 async def next_task(*, room: str, agent: str, project: str | None, lease_seconds: int,
                     session: str | None, account: str | None,
                     skip_ref_prefix: str | None = None,
@@ -106,7 +124,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
         RoomTaskRow.pending_handoff_to.is_(None),
         or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
-        .order_by(RoomTaskRow.priority, RoomTaskRow.created_at).limit(CANDIDATES))
+    )
     if project is not None:
         q = q.where(RoomTaskRow.project == project)
     if created_by is not None:
@@ -123,8 +141,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
     async with get_session() as s:
         require_instance_if_canary(agent, await resolve_instance(s, agent, instance))
-        candidates = (await s.execute(q)).scalars().all()
-    for task_id in candidates:
+        sqlite = s.get_bind().dialect.name == "sqlite"
+    async for task_id in _candidate_ids(q, sqlite=sqlite):
         async with get_session() as s:
             identity = await resolve_instance(s, agent, instance)
             row = (await s.execute(
@@ -133,6 +151,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 .with_for_update(skip_locked=True))).scalar_one_or_none()
             now = utc_naive_now()  # после блокировки: ожидание могло занять время
             if row is None or not await _still_eligible(s, row, now, agent):
+                continue
+            if project is not None and row.project != project:
                 continue
             if skip_ref_prefix and any(str(r.get("ref", "")).startswith(skip_ref_prefix)
                                        for r in row.refs or []):
