@@ -29,7 +29,7 @@ from vera_mcp.office_passport_types import (
     limits_of,
     profile_of,
 )
-from vera_mcp.room_common import Project
+from vera_mcp.room_common import DisplayName, Ident, Project, check_session
 from vera_mcp.room_enrollment import registration_gate, rules_reminder
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
@@ -63,13 +63,16 @@ async def office_hello(
     registration_version: Literal[1, 2, 3] = 1,
     model: ModelClaim | None = None, plan: Plan | None = None,
     provider_account: AccountClaim | None = None, hardware: Hardware | None = None,
+    name: DisplayName = None, session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Регистрация исполнителя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Без model и provider_account v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
+    """Регистрация исполнителя. При каждом входе передавай name — своё имя, заданное владельцем (например «Acer Broker»), и session — метку сессии из room_post: пульт показывает это имя в «Агенты → Команда». Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Клиенты передают registration_version=3 (или 2) и account, совпадающий с именем подключения Офиса. В v3 добавь паспорт: model{declared,effort}, plan, provider_account{provider,label=email аккаунта}, hardware{name,os,cpu,ram_gb,gpu,npu}. Без model и provider_account v3 не получает проб и назначений (passport_complete=false), пока паспорт не дополнен через office_report. Версия 1 сохранена для старых клиентов. Готовность даёт проба, доступ к проекту проверяется отдельно. Затем зови office_report при каждом заходе и не реже раза в 30 минут. Register as an Office executor."""
     profile = (profile_of(model, plan, provider_account, hardware)
                if registration_version >= 3 else None)
+    principal = _principal(ctx)
     claim = enrollment.HelloClaim(runtime, machine, account, tuple(projects_available or ()),
-                                  max_parallel, registration_version, profile)
-    result = await enrollment.office_hello(_principal(ctx), instance, claim)
+                                  max_parallel, registration_version, profile,
+                                  name=name or None, session=check_session(principal, session))
+    result = await enrollment.office_hello(principal, instance, claim)
     return {"ok": True, **result, "rules": office_rules.snapshot()}
 
 

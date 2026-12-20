@@ -1,6 +1,6 @@
 /** Витрина активности. Окна не задают TTL готовности, доступа или аренды. */
 import { ARCHIVE_DAYS, UNKNOWN_FAMILY, archived, details, groupAccounts, utc } from "./agent-data.js";
-import { agentName } from "../ui.js";
+import { agentName, executorName } from "../ui.js";
 import { passport, placement, quotaReport, registrationPassport } from "./executors.js";
 import { box, button, empty, face, h, icon, span, stamp, sub } from "../kit.js";
 
@@ -38,7 +38,7 @@ function limitRow(label, sample) {
 
 function agentCard(ctx, row) {
   const { session, reg, state, last } = row;
-  const name = session?.session || session?.label || reg.label;
+  const name = session ? executorName(session) : reg.label;
   const principal = agentName(session?.agent || reg.principal);
   const tasks = session?.tasks || [];
   const report = quotaReport(reg);

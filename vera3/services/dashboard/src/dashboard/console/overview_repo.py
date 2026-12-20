@@ -9,9 +9,10 @@ from sqlalchemy.orm import load_only
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.registrations import registration_reference
+from dashboard.console.registrations import display_text, registration_reference
 
 
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:
@@ -65,6 +66,22 @@ async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor
     for changed in old ^ current:
         result.pop(changed[0], None)
     return result
+
+
+def name_key(agent: str, session: str | None) -> tuple[str, str]:
+    return agent, (session or "").casefold()
+
+
+async def display_names(s: AsyncSession, since: datetime) -> dict[tuple[str, str], str]:
+    """Имя, заданное владельцем, по принципалу и сессии: побеждает последний вход."""
+    i = RoomLeaseInstanceRow
+    q = (select(i.principal, i.label, i.client_info)
+         .where(i.label.is_not(None), i.last_seen_at >= since).order_by(i.last_seen_at))
+    names: dict[tuple[str, str], str] = {}
+    for principal, label, info in await s.execute(q):
+        if name := display_text(label):
+            names[name_key(principal, (info or {}).get(SESSION_KEY))] = name
+    return names
 
 
 async def done_since(s: AsyncSession, since: datetime) -> list[tuple[Actor | None, datetime]]:

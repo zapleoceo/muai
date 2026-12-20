@@ -25,7 +25,7 @@ from vera_shared.office.registry.readiness import reconnect, self_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive, naive_at, readiness_of, store_readiness
 from vera_shared.office.registry.tiers import tier_of
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import name_instance, resolve_instance
 
 READY_TTL_S = 180
 MAX_CLAIMED_PROJECTS = 32
@@ -40,6 +40,8 @@ class HelloClaim:
     max_parallel: int = 1
     registration_version: int = 1
     profile: Profile | None = None
+    name: str | None = None
+    session: str | None = None
 
 
 def _now() -> datetime:
@@ -58,7 +60,10 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
     now = _now()
     projects = sorted(set(claim.projects_available))[:MAX_CLAIMED_PROJECTS]
     async with get_session() as s:
-        ident = await resolve_instance(s, principal, instance)
+        if claim.name or claim.session:
+            ident = await name_instance(s, principal, instance, claim.name, claim.session)
+        else:
+            ident = await resolve_instance(s, principal, instance)
         if ident is None:
             raise ValueError("office_hello needs the instance handle from room_instance_hello")
         row = await repo.executor_for_update(s, ident.instance_id)

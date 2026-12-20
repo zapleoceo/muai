@@ -11,9 +11,11 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
@@ -21,6 +23,7 @@ from vera_shared.room.task_errors import StaleLease
 from vera_shared.timeutil import utc_naive_now
 
 SEPARATOR = "~"
+SESSION_KEY = "session"
 MAX_CLIENT_INFO_KEYS = 20
 
 
@@ -87,32 +90,82 @@ async def instance_profile(principal: str, handle: str, *, acknowledgement: tupl
 
 
 def _clean_info(client_info: dict[str, Any] | None) -> dict[str, Any]:
-    info = dict(list((client_info or {}).items())[:MAX_CLIENT_INFO_KEYS])
-    return {str(k)[:64]: str(v)[:200] for k, v in info.items()}
+    items = ((str(key)[:64], value) for key, value in (client_info or {}).items()
+             if str(key) != SESSION_KEY)
+    return {key: str(value)[:200] for key, value in islice(items, MAX_CLIENT_INFO_KEYS)}
+
+
+def _stored_session(info: dict[str, Any]) -> str | None:
+    session = info.get(SESSION_KEY)
+    return session if isinstance(session, str) and session else None
+
+
+async def _bind_session(s: AsyncSession, principal: str, session: str | None,
+                        bound: str | None = None) -> str | None:
+    if session is None:
+        return bound
+    key = session.casefold()
+    if bound is not None:
+        if bound.casefold() != key:
+            raise ValueError("session label does not match this executor instance")
+        return bound
+    # A shared principal can have several instances. Serialize first binding
+    # using the same case-insensitive label that the console uses to look up names.
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"room-executor-session:{principal}:{key}"})
+    i = RoomLeaseInstanceRow
+    q = select(i.client_info).where(i.principal == principal,
+                                    i.client_info[SESSION_KEY].as_string().is_not(None))
+    for info in (await s.execute(q)).scalars():
+        if (other := _stored_session(info)) is not None and other.casefold() == key:
+            raise ValueError("session label is already bound to another executor instance")
+    return session
 
 
 async def register_instance(*, principal: str, label: str | None = None,
                             client_info: dict[str, Any] | None = None,
-                            resume: str | None = None) -> dict[str, Any]:
+                            resume: str | None = None,
+                            session: str | None = None) -> dict[str, Any]:
+    """label — имя, которое владелец дал исполнителю; пульт показывает его вместо составного."""
     secret = secrets.token_urlsafe(24)
     now = utc_naive_now()
     async with get_session() as s:
         if resume is not None:
             row = await _verified(s, principal, resume, for_update=True)
+            bound = await _bind_session(s, principal, session, _stored_session(row.client_info))
+            info = _clean_info(client_info) if client_info is not None else row.client_info
+            row.client_info = {**info, SESSION_KEY: bound} if bound else info
             row.epoch += 1
             row.secret_sha256, row.last_seen_at = _digest(secret), now
-            if client_info is not None:
-                row.client_info = _clean_info(client_info)
             if label is not None:
                 row.label = label
         else:
+            bound = await _bind_session(s, principal, session)
+            info = _clean_info(client_info)
+            if bound is not None:
+                info[SESSION_KEY] = bound
             row = RoomLeaseInstanceRow(
                 instance_id=f"li_{secrets.token_hex(8)}", principal=principal, epoch=1,
                 secret_sha256=_digest(secret), label=label,
-                client_info=_clean_info(client_info), created_at=now, last_seen_at=now)
+                client_info=info, created_at=now, last_seen_at=now)
             s.add(row)
         issued = {"instance_id": row.instance_id, "epoch": row.epoch, "principal": principal,
                   "label": row.label, "resumed": resume is not None,
                   "instance": f"{row.instance_id}{SEPARATOR}{secret}"}
         await s.commit()
     return issued
+
+
+async def name_instance(s: AsyncSession, principal: str, handle: str, name: str | None,
+                        session: str | None) -> LeaseIdentity:
+    """Update the verified instance in the caller's enrollment transaction."""
+    row = await _verified(s, principal, handle, for_update=True)
+    previous = _stored_session(row.client_info)
+    bound = await _bind_session(s, principal, session, previous)
+    if name is not None:
+        row.label = name
+    if bound != previous:
+        row.client_info = {**row.client_info, SESSION_KEY: bound}
+    row.last_seen_at = utc_naive_now()
+    return LeaseIdentity(row.instance_id, row.epoch)
