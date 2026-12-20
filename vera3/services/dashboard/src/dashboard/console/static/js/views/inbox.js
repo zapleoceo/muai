@@ -35,7 +35,7 @@ function matches(row, decision, q, reaction = "", waiting = false) {
   return row.decision === decision;
 }
 
-/** Шапка: решения за сутки уложились в цель (15 с); `decision_ms` один источник для экрана и карточки агента. */
+/** Шапка: решения за сутки уложились в цель; `decision_ms` один источник для экрана и карточки агента. */
 function slaText(sla) {
   if (!sla || !sla.decided) return "SLA решения: за сутки решений нет";
   const share = Math.round(sla.in_time_share * 100);
@@ -104,6 +104,10 @@ export function inboxView(root, ctx) {
 
   const creating = new Set();
   const open = task => ctx.open("task", {room:task.room, taskId:task.task_id});
+  async function markExpected(id) {
+    await api.inboxExpected(id);
+    await store.refresh("inbox");
+  }
   async function enqueue(id) {
     if (creating.has(id)) return;
     creating.add(id);
@@ -249,7 +253,7 @@ export function inboxView(root, ctx) {
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, rowName(row, titles), {open, enqueue});
+      const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected});
       item[ROW] = row;
       return item;
     };

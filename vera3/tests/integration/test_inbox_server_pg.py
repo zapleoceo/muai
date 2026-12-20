@@ -525,3 +525,81 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
         """)
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
+    """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта прежним путём."""
+    from dashboard.console.inbox import api, feed
+    from vera_shared.inbox import owner_actions
+    from vera_shared.inbox import repo as inbox_repo
+
+    url = _test_url()
+    monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    await close_engine()
+    engine = await init_engine(url)
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
+    migrations = Path(__file__).resolve().parents[2] / "infra/migrations"
+    try:
+        async with engine.begin() as db:
+            await pg_schema_reset(db)
+        # Таблицы создаёт миграция (у неё DEFAULT для steps, нужный триггеру зеркала), не ORM.
+        await conn.execute("DROP TABLE IF EXISTS owner_actions; DROP TABLE IF EXISTS inbox_attempts; "
+                           "DROP TABLE IF EXISTS inbox_items")
+        await worker.configure(True)
+        for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql",
+                     "092_owner_actions.sql"):
+            body = (migrations / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        assert await jobs.activate()
+
+        async def model(rows, **kw):  # одна и та же модель решает оба письма
+            return {rows[0]["id"]: {"route": "memory", "save": True}}
+
+        monkeypatch.setattr(dispatch, "decide", model)
+        ok = {"from": "Bybit <noreply@bybit.com>", "subject": "API settings changed"}
+        plain = {"from": "GitHub <noreply@github.com>", "subject": "API token update"}
+        sec_id = (await _event("sec", source="gmail", metadata_=ok))[0]["event_id"]
+        plain_id = (await _event("plain", source="gmail", metadata_=plain))[0]["event_id"]
+        assert await server.run_one(jobs.INPUT) and await server.run_one(jobs.INPUT)
+
+        sec = await st.find(repo.RECEIPT, str(sec_id))
+        ordinary = await st.find(repo.RECEIPT, str(plain_id))
+        assert sec["security"]["action"] == "api_settings_changed" and "security" not in ordinary
+        assert {k: sec[k] for k in ("decision", "reaction")} == {k: ordinary[k] for k in ("decision", "reaction")}
+
+        mirror = {i.source_ref: i for i in await inbox_repo.recent(limit=50)}
+        assert (mirror[str(sec_id)].kind, mirror[str(sec_id)].reaction) == ("security", "security_alert")
+        assert (mirror[str(plain_id)].kind, mirror[str(plain_id)].reaction) == ("message", "no_action")
+
+        # То, что читает экран: строка ленты с пометкой; у обычного письма её нет.
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"] == {"system": "bybit", "action": "api_settings_changed",
+                                                 "hint": False, "expected": False}
+        assert "security" not in rows[str(plain_id)]
+
+        # «Это ожидаемо»: действие и закрытие из письма; лента гаснет; повторная запись документа не откатывает.
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert (await api.mark_expected(sec_id))["owner_action_id"]
+        assert await conn.fetchval("SELECT count(*) FROM owner_actions") == 1
+        await st.put(repo.RECEIPT, str(sec_id), {**await st.find(repo.RECEIPT, str(sec_id)), "touched": True})
+        after = await inbox_repo.get("event", str(sec_id))
+        assert (after.reaction, after.decided_by) == ("expected", "owner:owner")
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
+        # Откат и повторный накат 092 не возвращают закрытую тревогу: журнал вернулся с теми же id.
+        for folder, name in (("infra/rollback", "092_owner_actions_down.sql"), ("infra/migrations", "092_owner_actions.sql")):
+            body = (migrations.parent.parent / folder / name).read_text(encoding="utf8")
+            await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        rows = {r["id"]: r for r in (await feed.inbox("gmail", "", "", ""))["items"]}
+        assert rows[str(sec_id)]["security"]["expected"] is True
+        assert await owner_actions.recent() and "security" not in str(await owner_actions.recent())
+    finally:
+        await conn.execute("""
+            DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;
+            DROP TRIGGER IF EXISTS inbox_dispatch_task ON room_task_events;
+            DROP FUNCTION IF EXISTS inbox_dispatch_enqueue();
+        """)
+        await conn.close()
+        await close_engine()

@@ -7,11 +7,11 @@ from statistics import median
 from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
 REACTIONS = ("assign", "reply_needed", "no_action", "spam", "expected", "security_alert", "to_finance", "needs_owner")
 WAITING = ("needs_owner", "reply_needed", "security_alert")
-SLA_TARGET_MS = 15_000
 
 
 def waits_for_owner(mark: dict | None) -> bool:
@@ -41,7 +41,7 @@ async def sla_summary() -> dict:
         waiting = await s.scalar(select(func.count()).select_from(Item)
                                  .where(Item.reaction.in_(WAITING), Item.status != "closed", Item.received_at >= since))
     times = [ms for ms, _ in rows]
-    late = sum(1 for ms, state in rows if (state or "") != "in_time" or ms > SLA_TARGET_MS)
-    return {"target_ms": SLA_TARGET_MS, "decided": len(rows), "late": late,
+    late = sum(1 for ms, state in rows if (state or "") != "in_time" or ms > DECISION_SLA_MS)
+    return {"target_ms": DECISION_SLA_MS, "decided": len(rows), "late": late,
             "in_time_share": round(1 - late / len(rows), 3) if rows else None,
             "median_ms": int(median(times)) if times else None, "waiting": waiting or 0}

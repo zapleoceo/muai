@@ -91,6 +91,8 @@ export function inboxItem(row, source, actions) {
         (row.waits ? "Ждёт вас · " : "") + (reactions[row.mark.reaction] || row.mark.reaction),
         row.mark.decision_ms != null && " · " + (row.mark.decision_ms / 1000).toFixed(1) + " с"),
       row.review && h("span", {}, "Нужна сверка"),
+      row.security && h("span", {class:"inbox-security", "data-expected":String(row.security.expected),
+        role:"status"}, row.security.expected ? "Безопасность: подтверждено" : "Безопасность: проверьте"),
       status && h("span", {class:"inbox-person", title:status.owner},
         status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
     h("span", {class:"inbox-next-cell"},
@@ -109,6 +111,13 @@ export function inboxItem(row, source, actions) {
     try { await actions.enqueue(row.id); }
     catch (err) { error.textContent = err.message; create.disabled = false; }
   }}, icon("plus", 16), "Поставить в очередь");
+  const expect = h("button", {type:"button", class:"inbox-expected", onclick:async () => {
+    if (expect.disabled) return;
+    expect.disabled = true;
+    error.textContent = "";
+    try { await actions.markExpected(row.id); }
+    catch (err) { error.textContent = err.message; expect.disabled = false; }
+  }}, "Это ожидаемо");
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
@@ -117,7 +126,10 @@ export function inboxItem(row, source, actions) {
       h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
     row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
-      : row.can_create && create, tools, error);
+      : row.can_create && create,
+    tools,
+    row.security && !row.security.expected && expect,
+    row.security?.hint && h("p", {class:"muted"}, "Похоже на записанное вами действие"), error);
   const card = h("details", {class:"inbox-item", "data-id":row.id}, summary, detail);
   if (row.source !== "office") bindMessage(card, row, message);
   return card;

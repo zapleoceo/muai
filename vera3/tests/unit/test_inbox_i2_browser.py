@@ -14,7 +14,7 @@ chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
 
 AT = "2026-12-15T04:00:00"
-SLA = {"target_ms": 15000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
+SLA = {"target_ms": 60000, "decided": 20, "late": 2, "in_time_share": 0.9, "median_ms": 4200, "waiting": 1}
 
 
 def row(ident, reaction, waits, **extra):
@@ -63,7 +63,7 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     view = browser.view(page, "inbox")
     await view.get_by_role("button", name="Лента", exact=True).click()
     await view.locator(".inbox-item").first.wait_for()
-    await view.get_by_text("SLA решения: 90% за 15 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
+    await view.get_by_text("SLA решения: 90% за 60 с · медиана 4.2 с · опозданий 2 · ждут вас 1").wait_for()
 
     async with page.expect_response(lambda r: "waiting=1" in r.url):
         await view.get_by_role("button", name="Ждёт меня").click()
@@ -87,9 +87,9 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     draft = view.locator('[data-id="1"] textarea[aria-label="Черновик"]')
     await draft.fill("Спасибо, отвечу завтра")
     assert await draft.input_value() == "Спасибо, отвечу завтра"
-    # «Это ожидаемо» живёт только в D2: экран Входящих её не рисует ни у тревоги безопасности, ни у спама.
+    # Без признака тревоги из D2 действие не показывается.
     await view.locator('[data-id="2"] summary').click()
-    assert await view.locator("[data-action=expected]").count() == 0
+    assert await view.get_by_role("button", name="Это ожидаемо").count() == 0
 
     await view.get_by_text("Правила диспетчера", exact=True).click()
     box = view.get_by_label("Правила диспетчера")
@@ -107,8 +107,8 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     await context.close()
 
 
-async def test_i2_draws_no_expected_button(served, chromium):
-    """Кнопки «Это ожидаемо» в I2 нет даже у тревоги безопасности; фильтр и черновик живут между обновлениями."""
+async def test_i2_draft_and_filter_survive_refresh(served, chromium):
+    """Фильтр и черновик живут между обновлениями."""
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
@@ -132,7 +132,7 @@ async def test_i2_draws_no_expected_button(served, chromium):
     await view.get_by_role("button", name="Лента", exact=True).click()
     await view.get_by_role("button", name="Ждёт меня").click()
     await view.locator('[data-id="1"] summary').click()
-    assert await view.locator("[data-action=expected]").count() == 0
+    assert await view.get_by_role("button", name="Это ожидаемо").count() == 0
     await view.locator('[data-id="1"] [data-action=reply]').click()
     draft = view.locator('[data-id="1"] textarea[aria-label="Черновик"]')
     await draft.fill("черновик")

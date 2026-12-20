@@ -139,3 +139,6 @@
 .inbox-rules textarea { width:100%; box-sizing:border-box }
 .inbox-rules-actions, .inbox-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px }
 .inbox-actions textarea { width:100%; box-sizing:border-box }
+.inbox-security { color: var(--danger, #b3261e); font-weight: 600; }
+.inbox-security[data-expected="true"] { color: inherit; font-weight: 400; }
+.inbox-expected { margin-top: .5rem; }

@@ -163,7 +163,7 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
         if previous and (previous.get("task_id") or (not task_id and
                         (previous["decision"] != "pending" or decision == "pending"))):
             return previous
-        timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback")
+        timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
                                                       "task_id": task_id, "at": st.clock(), **facts, **timing})
