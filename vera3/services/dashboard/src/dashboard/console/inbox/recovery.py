@@ -17,6 +17,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope, jobs, repo
 from dashboard.console.inbox.policy import CHANNELS, Row, linked_history, visible, work
+from dashboard.console.prompt_feedback import note_edit
 from dashboard.console.studio_team import state as st
 
 
@@ -181,6 +182,8 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
             await st.put(repo.RECEIPT, key, {**receipt, "decision": "pending", "review": False})
         await st.put(jobs.INPUT, key, {"state": "queued", "manual_retry": not tail, "tail": tail,
                                        "at": job.get("at", now), "due": now})
+        if not tail:
+            await note_edit("retry", event_id=event_id)
     return {"queued": True}
 
 

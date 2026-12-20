@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import EVENT_KINDS, RoomTaskEventRow
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.source_kind import check_source_kind, current_source_kind
 
@@ -21,6 +22,8 @@ async def record_event(
     if kind not in EVENT_KINDS:
         raise ValueError(f"unknown task event kind {kind!r}")
     written_by = source_kind or current_source_kind()
+    if VIA_MCP.get() and agent == "owner":
+        data = {**(data or {}), "via_mcp": True}
     row = RoomTaskEventRow(room=room, task_id=task_id, kind=kind, agent=agent,
                            session=session, account=account,
                            fencing_token=fencing_token, text=text, data=data,

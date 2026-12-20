@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 from starlette.routing import compile_path
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_tree
 
 from dashboard.console import agent_prompts, session, sniffer
@@ -128,8 +129,12 @@ class ConsoleAPI:
                                 headers={"Origin": origin})
         log.info("Owner MCP actor=%s operation=%s", actor, operation)
         async with httpx.ASGITransport(app=self._local) as transport:
-            response = await transport.handle_async_request(request)
-            await response.aread()
+            marker = VIA_MCP.set(True)
+            try:
+                response = await transport.handle_async_request(request)
+                await response.aread()
+            finally:
+                VIA_MCP.reset(marker)
         status = response.status_code
         log.info("Owner MCP actor=%s operation=%s status=%s", actor, operation, status)
         if status == 204:

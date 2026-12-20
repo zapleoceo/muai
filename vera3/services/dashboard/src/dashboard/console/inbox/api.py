@@ -7,9 +7,10 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.telegram_accounts import SLOT
 
-from dashboard.console import actions, session, whatsapp
+from dashboard.console import actions, prompt_feedback, session, whatsapp
 from dashboard.console.areas import Area
 from dashboard.console.inbox import (
     clarifications,
@@ -124,7 +125,9 @@ async def revert_rules(body: dict | None = None) -> dict:
 @router.post("/{event_id}/task", dependencies=[Depends(actions.require_same_origin)])
 async def create(event_id: int) -> dict:
     from dashboard.console.inbox.dispatch import enqueue
-    return await enqueue(event_id)
+    result = await enqueue(event_id)
+    await prompt_feedback.note_edit("create_task", event_id=event_id)
+    return result
 
 
 @router.get("/owner-actions")
@@ -155,7 +158,7 @@ async def mark_expected(event_id: int) -> dict:
     with _journal():
         await owner_actions.recent(1)  # журнала нет (092 не накатана) — 503, а не вводящий в заблуждение 409
         try:
-            made = await owner_actions.mark_expected(str(event_id), recorded_by="owner")
+            made = await owner_actions.mark_expected(str(event_id), recorded_by="pult-mcp" if VIA_MCP.get() else "owner")
         except LookupError:
             raise HTTPException(404, "Нет такого входящего") from None
         except owner_actions.NotSecurityAlert as exc:

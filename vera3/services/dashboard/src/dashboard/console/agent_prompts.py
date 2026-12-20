@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vera_shared.llm import agent_registry
 
-from dashboard.console import sniffer
+from dashboard.console import prompt_feedback, sniffer
 from dashboard.console.actions import require_same_origin
 
 Project = Literal["vera", "sniffer"]
@@ -101,6 +101,7 @@ async def save_update(body: Update) -> dict[str, Any]:
         raise HTTPException(503, "Не удалось подтвердить сохранение промпта.") from None
     if result["id"] != body.id:
         raise HTTPException(503, "Вернулся другой агент. Обновите список.")
+    await prompt_feedback.note_edit("prompt", project=body.project, agent=body.id, text=body.prompt)
     return result
 
 
@@ -129,6 +130,7 @@ async def save_role(request: Request, response: Response) -> dict[str, Any]:
         raise HTTPException(409, "Правила сотрудника изменились. Загрузите актуальную версию.") from None
     except ValueError:
         raise HTTPException(422, "Проверьте должность, инструкцию и версию.") from None
+    await prompt_feedback.note_edit("role_prompt", project="vera", agent=body.id, text=body.prompt)
     tools = next(item["tools"] for item in await agent_registry.list_roles() if item["id"] == body.id)
     return {"item": _role({**saved, "tools": tools})}
 
