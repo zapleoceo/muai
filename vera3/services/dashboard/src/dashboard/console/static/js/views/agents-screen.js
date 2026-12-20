@@ -13,7 +13,7 @@ const MODE = { legacy:"Прежний разбор", live:"Рабочий реж
 const STATUS = {
   ready: "Готов", busy: "Занят", sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети",
   enrolling: "Ожидает пробы", expired: "Проба устарела", reconnect: "Нужна повторная регистрация",
-  instance_only: "Только в комнате", disabled: "Отключён",
+  instance_only: "Только в комнате", disabled: "Отключён", stale: "Отчёт устарел",
 };
 const MISSING = {
   account: "аккаунт", plan: "тариф", model: "модель", hardware: "железо", limits: "лимиты", report: "самоотчёт",
@@ -103,8 +103,10 @@ function roster(accounts, people) {
   const agents = accounts.flatMap(account => account.sessions.map(s => {
     const person = linked.get(s.reference);
     linked.delete(s.reference);
+    const cards = person?.tasks?.length ?? s.cards_in_work;
+    const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;
     return { ...s, account, label: person?.name || s.label, work: person?.tasks,
-      cards_in_work: person?.tasks?.length ?? s.cards_in_work,
+      cards_in_work: cards, status,
       reported_at: person?.last_seen_at || s.reported_at };
   }));
   const roomOnly = people.filter(p => !p.registration_reference || linked.has(p.registration_reference));
@@ -144,10 +146,7 @@ function routeNode(label, detail, symbol, open) {
     h("span", { class: "ag-node-copy" }, h("strong", {}, label), h("small", {}, detail)), icon("next", 14));
 }
 
-function agentFlow(data, now, open) {
-  const people = roster(data.accounts, data.people);
-  const active = people.filter(p => p.alive);
-  const old = people.filter(p => !p.alive);
+function agentFlow(data, active, old, now, open) {
   const cards = list => h("div", { class: "ag-people-grid" }, ...list.map(p => sessionCard(p, now, open)));
   const arrow = () => h("span", { class: "ag-flow-arrow", "aria-hidden": "true" });
   const route = data.dispatcherChain?.length ? data.dispatcher.queue_name : "Цепочка не подтверждена";
@@ -181,8 +180,12 @@ export function agentsView(root, { open }) {
       dispatcherChain:cached && cached.name === name ? cached.chain : null};
   }, (data) => {
     const now = parseUtc(data.generated_at);
-    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(data.counters),
-      agentFlow(data, now, open))];
+    const people = roster(data.accounts, data.people);
+    const active = people.filter(p => p.alive);
+    const old = people.filter(p => !p.alive);
+    const present = { ...data.counters, alive: active.length, busy: active.filter(p => p.status === "busy").length };
+    return [h("div", { class: "page ag-screen" }, h("h1", {}, "Маршрут задач"), counters(present),
+      agentFlow(data, active, old, now, open))];
   });
   // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
   const timer = setInterval(() => {

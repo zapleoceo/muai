@@ -30,7 +30,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
-                                 "counters": {"alive": 2, "busy": 1, "unassigned_cards": 0}, "accounts": [{
+                                 "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0}, "accounts": [{
                                      "label": "Исполнительский аккаунт", "provider": "codex", "windows": [],
                                      "sessions": [{"reference": "acer", "label": "Acer Office", "status": "busy",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
@@ -64,6 +64,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         view = page.locator(".win[data-win='team'] [data-view='agents-live']")
         card = view.locator(".ag-dispatcher")
         route_map = view.get_by_role("region", name="Маршрут входящих")
+        await expect(view.locator(".ag-counters")).to_contain_text("2 на связи")
         await expect(route_map.get_by_role("button", name=re.compile("^Входящие"))).to_be_visible()
         await expect(route_map.locator(".ag-dispatch").get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
         await expect(route_map.locator(":scope > :last-child")).to_have_attribute("aria-label", "Исполнители")
