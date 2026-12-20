@@ -55,8 +55,12 @@ def _page(title: str, body_html: str, *, code: int = 200) -> HTMLResponse:
 _FORM = """
 <h1>📸 Подключить Instagram</h1>
 <form method="post" action="/api/instagram/start">
-  <label>Username</label><input name="username" required>
-  <label>Password</label><input name="password" type="password" required>
+  <label for="instagram-username">Имя пользователя Instagram</label>
+  <input id="instagram-username" name="username" autocomplete="username" required>
+  <p class="mute">Введите имя из профиля Instagram без @. Если входите по телефону,
+  укажите + и код страны.</p>
+  <label for="instagram-password">Пароль</label>
+  <input id="instagram-password" name="password" type="password" autocomplete="current-password" required>
   <button type="submit">Войти</button>
 </form>
 {error}
@@ -84,15 +88,17 @@ async def instagram_start(
     from instagrapi import Client
     from instagrapi.exceptions import ChallengeRequired, TwoFactorRequired
 
-    user, pw = username.strip(), password.strip()
+    user, pw = username.strip().removeprefix("@"), password
     if not user or not pw:
         return _page("Instagram — вход",
                      _FORM.format(error='<p class="err">Заполни оба поля</p>'))
 
-    cl = Client()
-    cl.delay_range = [2, 5]
     try:
-        await _run_in_thread(cl.login, user, pw)
+        cl = Client()
+        cl.delay_range = [2, 5]
+        if await _run_in_thread(cl.login, user, pw) is False or not cl.user_id:
+            raise _IncompleteSession()
+        await _save_session(user, cl)
     except TwoFactorRequired:
         fid = secrets.token_hex(8)
         _flows[fid] = {"client": cl, "kind": "2fa", "username": user,
@@ -103,11 +109,10 @@ async def instagram_start(
         _flows[fid] = {"client": cl, "kind": "challenge", "ts": time.monotonic()}
         return _page("Instagram — код подтверждения", _verify_form(fid))
     except Exception as e:
-        log.warning("instagram login failed for %s: %s", user, e)
+        log.warning("Instagram login failed (%s)", type(e).__name__)
         return _page("Instagram — вход",
-                     _FORM.format(error=f'<p class="err">Ошибка: {_esc(str(e)[:200])}</p>'))
+                     _FORM.format(error=f'<p class="err">{_failure_message(e)}</p>'))
 
-    await _save_session(user, cl)
     return _done_page(user)
 
 
@@ -117,7 +122,8 @@ def _verify_form(flow_id: str) -> str:
 <p class="mute">Instagram прислал код (SMS/email/приложение) или запросил 2FA.</p>
 <form method="post" action="/api/instagram/verify">
   <input type="hidden" name="flow_id" value="{flow_id}">
-  <label>Код</label><input name="code" required autofocus>
+  <label for="instagram-code">Код подтверждения</label>
+  <input id="instagram-code" name="code" autocomplete="one-time-code" inputmode="numeric" required autofocus>
   <button type="submit">Подтвердить</button>
 </form>
 """
@@ -146,23 +152,52 @@ async def instagram_verify(
 
     cl = flow["client"]
     code = code.strip()
+    if not code:
+        return _page("Instagram — код подтверждения",
+                     _verify_form(flow_id) + '<p class="err">Введите код из Instagram.</p>')
+    username = flow.get("username") or getattr(cl, "username", "") or "unknown"
     try:
         if flow["kind"] == "challenge":
             cl.challenge_code_handler = lambda _u, _c: code
             await _run_in_thread(cl.challenge_resolve, cl.last_json)
         else:
-            await _run_in_thread(cl.login, flow["username"], flow["password"],
-                                 verification_code=code)
+            result = await _run_in_thread(cl.login, flow["username"], flow["password"],
+                                          verification_code=code)
+            if result is False:
+                raise _IncompleteSession()
+        if not cl.user_id:
+            raise _IncompleteSession()
+        await _save_session(username, cl)
     except Exception as e:
-        log.warning("instagram verify failed: %s", e)
+        log.warning("Instagram verification failed (%s)", type(e).__name__)
         flow["ts"] = time.monotonic()  # продлить TTL на время повторной попытки
         return _page("Instagram — код подтверждения",
-                     _verify_form(flow_id) + f'<p class="err">Ошибка: {_esc(str(e)[:200])}</p>')
+                     _verify_form(flow_id) + f'<p class="err">{_failure_message(e, verifying=True)}</p>')
 
     _flows.pop(flow_id, None)
-    username = flow.get("username") or getattr(cl, "username", "") or "unknown"
-    await _save_session(username, cl)
     return _done_page(username)
+
+
+class _IncompleteSession(RuntimeError):
+    """Instagram returned without a confirmed account session."""
+
+
+def _failure_message(error: Exception, *, verifying: bool = False) -> str:
+    from instagrapi.exceptions import (
+        BadPassword,
+        FeedbackRequired,
+        PleaseWaitFewMinutes,
+    )
+
+    if isinstance(error, (FeedbackRequired, PleaseWaitFewMinutes)):
+        return "Instagram временно ограничил попытки входа. Попробуйте позже."
+    if isinstance(error, BadPassword):
+        return "Instagram не принял данные входа. Проверьте имя пользователя и пароль."
+    if verifying:
+        return "Instagram не подтвердил подключение. Проверьте код или начните вход заново."
+    return (
+        "Instagram не подтвердил подключение. Попробуйте войти по имени пользователя из профиля."
+    )
 
 
 async def _save_session(username: str, cl: Any) -> None:

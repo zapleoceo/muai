@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
+
+DispatcherMode = Literal["live", "paused"]
 
 
 class AgentError(BaseModel):
@@ -21,6 +24,7 @@ class DispatcherCard(BaseModel):
     name: str | None = None
     mode: str = "unknown"
     requested_mode: str | None = None
+    owner_control_available: bool = False
     host: str | None = None
     room_status: str | None = None
     runtime_error: str | None = None

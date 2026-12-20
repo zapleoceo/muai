@@ -1,0 +1,304 @@
+import { api, box, button, empty, errorPanel, h, icon, input, label, number, select, stamp, sub, tool } from "../kit.js";
+import { reconcile } from "../keyed.js";
+
+const path = "studio/broker/requests";
+const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+const interval = 5_000;
+const periods = [["all", "Всё"], ["today", "Сегодня"], ["7d", "7 дней"], ["30d", "30 дней"]];
+const types = { job: "Очередь", direct: "Прямой", agent: "Агент" };
+const statuses = { ok: "Успешно", done: "Готово", pending: "В очереди", running: "В работе",
+  failed: "Ошибка", error: "Ошибка", cancelled: "Отменён" };
+const states = value => statuses[value] || value || "—";
+const shown = value => value ?? "—";
+const duration = value => value == null ? "—" : number(value) + " мс";
+const dollars = new Intl.NumberFormat("ru", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const cost = value => value == null ? "—" : dollars.format(value);
+const tokens = row => row.tokens_in == null && row.tokens_out == null ? null : (row.tokens_in ?? 0) + (row.tokens_out ?? 0);
+const columns = [
+  ["time", "Время", row => stamp(row.created_at)],
+  ["id", "ID запроса", row => row.request_id || row.ref],
+  ["project", "Проект", row => row.project],
+  ["type", "Тип", row => types[row.kind]],
+  ["status", "Статус", row => states(row.state)],
+  ["provider", "Провайдер", row => row.provider],
+  ["model", "Модель", row => row.model_served || row.model],
+  ["latency", "Время ответа", row => duration(row.latency_ms)],
+  ["tokens", "Токены", row => number(tokens(row))],
+  ["cost", "Стоимость", row => cost(row.cost_usd)],
+];
+const field = (caption, name, type = "text", extra = {}) =>
+  label(caption, input("", { name, type, maxLength: 120, ...extra }));
+const pick = (caption, name, options) => {
+  const control = select(options);
+  control.name = name;
+  return label(caption, control);
+};
+const range = (caption, name, step = "1") => box("breq-range",
+  field(caption + " от", name + "_min", "number", { min: 0, step }),
+  field(caption + " до", name + "_max", "number", { min: 0, step }));
+
+function filterFields() {
+  const more = h("details", { class: "breq-more" }, h("summary", {}, "Все фильтры"),
+    box("breq-fields", field("С даты", "from", "date"), field("По дату", "to", "date"),
+      field("Проект", "project_name"), field("Провайдер", "provider_name"), field("Модель", "model_name"),
+      field("Сценарий", "workflow"), field("Возможность", "capability"), field("Метка", "label"),
+      range("Время ответа, мс", "latency"), range("Токены", "tokens"), range("Стоимость, USD", "cost", "any")));
+  return [
+    pick("Период", "range", periods),
+    field("ID запроса", "request_id"),
+    pick("Статус", "status", [["", "Все"], ...["ok", "failed", "pending", "running", "cancelled"].map(k => [k, states(k)])]),
+    pick("Тип", "request_kind", [["", "Все"], ...Object.entries(types)]),
+    more,
+  ];
+}
+
+function detailsView(data) {
+  const summary = data.summary;
+  const job = data.job;
+  const rows = [
+    ["Статус", states(summary.state)], ["Создан", stamp(summary.created_at)], ["Проект", summary.project],
+    ["Тип", types[summary.kind]], ["Сценарий", summary.workflow], ["Возможность", summary.capability],
+    ["Провайдер", summary.provider], ["Модель", summary.model_served || summary.model], ["Стоимость", cost(summary.cost_usd)],
+    ["Время ответа", duration(summary.latency_ms)], ["Время в очереди", duration(summary.wait_ms)],
+    ["Токены вход / выход", number(summary.tokens_in) + " / " + number(summary.tokens_out)],
+  ];
+  if (job) rows.push(["Задание", job.id], ["Повторов", number(job.retry_count)]);
+  return [
+    h("dl", { class: "breq-facts" }, ...rows.flatMap(([key, value]) =>
+      [h("dt", {}, key), h("dd", {}, String(shown(value)))])),
+    h("h3", {}, "Попытки"),
+    ...(data.attempts.length ? data.attempts.map(attempt => box("breq-attempt",
+      h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),
+      sub([states(attempt.status), stamp(attempt.created_at), attempt.error_kind, attempt.http_status].filter(Boolean).join(" · ")),
+      attempt.key_label && sub("Ключ · " + attempt.key_label),
+      sub(cost(attempt.cost_usd) + " · " + duration(attempt.latency_ms)))) : [empty("Попыток ещё нет.")]),
+  ];
+}
+
+export function brokerRequests(root, ctx = {}) {
+  let sort = "time", dir = "desc", page = 0, selected, selectedButton, selectedData = "";
+  let filterZone = zone;
+  let query = new URLSearchParams({ range: "all" });
+  let seq = 0, loading = false, listedAt = 0, detailSeq = 0, detailLoading = false, queueAt = 0;
+  let items = [];
+  const body = h("tbody");
+  const paging = box("breq-paging");
+  const notice = h("p", { class: "breq-notice", role: "status", hidden: true });
+  const queue = box("row wrap breq-status");
+  const utc = h("small", { hidden: true }, "Даты по UTC");
+  const out = h("a", { class: "bo-export", download: "aibroker-requests.csv" }, "CSV");
+  const details = box("breq-details");
+  const title = h("h2", { id: "broker-request-title", tabIndex: -1 });
+  const close = tool("Закрыть карточку", "close", () => closeDetails(true));
+  const drawer = h("aside", { class: "breq-drawer", hidden: true, "aria-labelledby": title.id },
+    box("row between breq-drawer-head", title, close), details);
+  const form = h("form", { class: "breq-form", onsubmit: event => { event.preventDefault(); apply(); } },
+    ...filterFields(), box("row wrap breq-actions",
+      h("button", { class: "primary", type: "submit" }, "Применить"),
+      button("Сбросить", () => reset(), "plain"), utc));
+  const headers = columns.map(([key, name]) => h("th", { scope: "col" },
+    button(name, () => changeSort(key), "breq-sort"), h("span", { "aria-hidden": true })));
+  const emptyRow = h("tr", { hidden: true }, h("td", { colSpan: columns.length }, "Нет запросов по этим фильтрам."));
+  const table = h("table", { class: "breq-table", "aria-label": "Запросы Брокера" },
+    h("thead", {}, h("tr", {}, ...headers)), body, h("tbody", {}, emptyRow));
+  const grid = box("breq-grid", box("breq-list stack",
+    box("row between breq-heading", h("h1", {}, "Запросы"),
+      box("row", tool("Обновить запросы", "refresh", () => refresh(true)), out)),
+    queue, form, notice,
+    h("div", { class: "breq-scroll", tabIndex: 0, role: "region", "aria-label": "Таблица запросов" }, table),
+    paging), drawer);
+  root.replaceChildren(box("br pad", grid));
+
+  function params() {
+    const result = new URLSearchParams(query);
+    result.set("sort", sort);
+    result.set("dir", dir);
+    if (filterZone) result.set("tz", filterZone);
+    out.href = "api/" + path + ".csv?" + result;
+    if (page) result.set("page", page);
+    return result;
+  }
+
+  function apply() {
+    query = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      if (value.trim()) query.set(key, value.trim());
+    }
+    turn(0);
+  }
+
+  function reset() {
+    form.reset();
+    filterZone = zone;
+    utc.hidden = true;
+    sort = "time";
+    dir = "desc";
+    apply();
+  }
+
+  function aim(parameters) {
+    if (!parameters?.requestFilters) return;
+    form.reset();
+    for (const [key, value] of Object.entries(parameters.requestFilters)) {
+      const control = form.elements.namedItem(key);
+      if (control && value) control.value = value;
+    }
+    filterZone = "UTC";
+    utc.hidden = false;
+    form.querySelector("details").open = true;
+    sort = "time";
+    dir = "desc";
+    closeDetails(false);
+    apply();
+  }
+
+  function changeSort(key) {
+    dir = key === sort && dir === "desc" ? "asc" : "desc";
+    sort = key;
+    turn(0);
+  }
+
+  function turn(next) {
+    page = next;
+    headers.forEach((header, index) => {
+      const active = columns[index][0] === sort;
+      header.setAttribute("aria-sort", active ? (dir === "asc" ? "ascending" : "descending") : "none");
+      header.lastElementChild.textContent = active ? (dir === "asc" ? "↑" : "↓") : "";
+    });
+    void refresh(true);
+  }
+
+  function rows() {
+    reconcile(body, items, {
+      key: row => row.ref,
+      sig: row => JSON.stringify([row, selected === row.ref]),
+      create: row => {
+        const cells = columns.map(([key, , value]) => {
+          const text = String(shown(value(row)));
+          return h("td", { title: text }, key === "id"
+            ? h("button", { type: "button", class: "breq-id", "aria-current": row.ref === selected ? "true" : null,
+              onclick: event => openDetails(row, event.currentTarget) }, text)
+            : h("span", { class: key === "status" ? "breq-state" : null,
+              "data-state": key === "status" ? row.state : null }, text));
+        });
+        return h("tr", { class: selected === row.ref ? "selected" : "", onclick: event => {
+          if (!event.target.closest("button")) openDetails(row, event.currentTarget.querySelector("button"));
+        } }, ...cells);
+      },
+    });
+  }
+
+  function openDetails(row, trigger) {
+    selected = row.ref;
+    selectedButton = trigger;
+    selectedData = "";
+    drawer.hidden = false;
+    title.textContent = row.request_id || row.ref;
+    details.replaceChildren(sub("Загрузка…"));
+    rows();
+    title.focus();
+    void refreshDetails(true);
+  }
+
+  function closeDetails(restoreFocus) {
+    ++detailSeq;
+    detailLoading = false;
+    selected = undefined;
+    drawer.hidden = true;
+    rows();
+    if (restoreFocus && selectedButton?.isConnected) selectedButton.focus({ preventScroll: true });
+  }
+
+  drawer.addEventListener("keydown", event => {
+    if (event.key === "Escape") closeDetails(true);
+  });
+
+  async function refreshDetails(force = false) {
+    if (!selected || (detailLoading && !force)) return;
+    const ticket = ++detailSeq;
+    detailLoading = true;
+    try {
+      const data = await api(path + "/" + encodeURIComponent(selected));
+      if (ticket !== detailSeq) return;
+      const signature = JSON.stringify(data);
+      if (signature !== selectedData) {
+        details.replaceChildren(...detailsView(data));
+        selectedData = signature;
+      }
+    } catch (err) {
+      if (ticket === detailSeq && !selectedData) details.replaceChildren(errorPanel(err, () => refreshDetails(true)));
+    } finally {
+      if (ticket === detailSeq) detailLoading = false;
+    }
+  }
+
+  async function refreshQueue() {
+    if (Date.now() - queueAt < 15_000) return;
+    queueAt = Date.now();
+    try {
+      const data = await api(path + "/queue");
+      for (const [status, name] of [["pending", "В очереди"], ["running", "В работе"]]) {
+        let control = queue.querySelector('[data-queue="' + status + '"]');
+        if (!control) {
+          control = button("", () => {
+            form.reset();
+            filterZone = zone;
+            utc.hidden = true;
+            form.elements.namedItem("status").value = status;
+            sort = "time";
+            dir = "desc";
+            apply();
+          }, "plain");
+          control.dataset.queue = status;
+          queue.append(control);
+        }
+        control.textContent = name + " · " + number(data.by_status?.[status] ?? 0);
+      }
+    } catch {
+      // Metrics can recover separately from the request list.
+    }
+  }
+
+  async function refresh(force = false) {
+    void refreshDetails();
+    void refreshQueue();
+    if (loading && !force) return;
+    const cadence = page === 0 && sort === "time" && dir === "desc" ? interval : 20_000;
+    if (!force && Date.now() - listedAt < cadence) return;
+    const ticket = ++seq;
+    loading = true;
+    listedAt = Date.now();
+    if (!items.length && force) { notice.hidden = false; notice.textContent = "Загрузка…"; }
+    try {
+      const data = await api(path + "?" + params());
+      if (ticket !== seq) return;
+      items = data.items;
+      rows();
+      emptyRow.hidden = !!items.length;
+      notice.hidden = true;
+      const signature = String(page) + ":" + String(data.next_page);
+      if (paging.dataset.page !== signature) {
+        paging.dataset.page = signature;
+        paging.replaceChildren(
+          page ? button("С начала", () => turn(0), "plain") : "",
+          page ? button("Предыдущая страница", () => turn(page - 1), "plain") : "",
+          data.next_page != null ? button("Следующая страница", () => turn(data.next_page), "plain") : "");
+      }
+    } catch (err) {
+      if (ticket === seq) {
+        notice.textContent = err.message;
+        notice.hidden = false;
+      }
+    } finally {
+      if (ticket === seq) loading = false;
+    }
+  }
+
+  const timer = setInterval(() => {
+    if (!root.isConnected) clearInterval(timer);
+    else if (!document.hidden && root.getClientRects().length) void refresh();
+  }, interval);
+  if (ctx.params?.requestFilters) aim(ctx.params);
+  else turn(0);
+  return { aim, refresh: ({ keepInput } = {}) => refresh(!keepInput) };
+}

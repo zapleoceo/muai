@@ -3,13 +3,17 @@
  * перерисовка дашборда его не пересоздаёт. Единственная точка подключения: `inboxFeedWidget()`. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
+import { icon } from "../kit.js";
 import { store } from "../store.js";
+import { agentName } from "../ui.js";
 
-const STATE_TEXT = { pending: "ждёт", active: "идёт", done: "готово", skipped: "нет", failed: "сбой" };
+const STATE_TEXT = { pending: "ждёт", active: "идёт", done: "готово", skipped: "нет записи", failed: "сбой" };
+const hourMinute = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 store.define("inboxFeed", {
-  topics: ["inbox_feed"],
+  topics: ["inbox_feed", "inbox", "tasks"],
   keyOf: (row) => String(row.id),
   async load(_params, etag) {
     const data = await api.inboxFeed(etag || "");
@@ -22,18 +26,41 @@ const seconds = (ms) => (ms < 1000 ? `${ms} мс` : `${(ms / 1000).toFixed(1).re
 
 function chip(step) {
   const note = step.ms != null ? seconds(step.ms) : STATE_TEXT[step.state];
-  const node = h("li", { class: "feed-step", "data-state": step.state, "data-step": step.step,
-    title: [step.label, step.detail].filter(Boolean).join(": ") },
-  h("b", {}, step.label), h("small", {}, note));
+  const node = h("li", { class: "feed-step", "data-state": step.state, "data-step": step.step },
+    h("b", {}, step.label), h("small", {}, note),
+    step.detail && h("small", { class: "feed-step-detail" }, step.detail));
   if (step.optional) node.dataset.optional = "";
   return node;
 }
 
-function line(item) {
-  const age = item.received_at ? new Date(`${item.received_at}Z`).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
-  return h("li", { class: "feed-row", "data-status": item.status, "data-sla": item.sla_state ?? "" },
-    h("p", { class: "feed-title", title: item.title }, h("small", {}, [age, item.source].filter(Boolean).join(" · ")), item.title),
+function details(item) {
+  const task = item.task;
+  return h("div", { class: "feed-details" },
+    h("div", { class: "feed-origin" }, item.source,
+      item.received_at && h("time", { dateTime: item.received_at }, "Получено " + when(item.received_at))),
+    item.outcome.reason && item.outcome.reason !== item.outcome.label &&
+      h("span", { class: "feed-reason" }, item.outcome.reason),
+    task && h("div", { class: "feed-task" },
+      h("a", { href: "#task:" + encodeURIComponent(task.room) + ":" + encodeURIComponent(task.id) }, "Открыть карточку"),
+      h("span", {}, task.state, task.holder && " · " + agentName(task.holder), task.reason && " · " + task.reason)),
     h("ol", { class: "feed-steps", "aria-label": "Шаги обработки" }, ...item.steps.map(chip)));
+}
+
+function line(item) {
+  const result = item.outcome;
+  const reason = result.reason && result.reason !== result.label ? result.reason : "";
+  return h("li", { class: "feed-row", "data-status": item.status, "data-sla": item.sla_state ?? "" },
+    h("details", {},
+      h("summary", {},
+        h("span", { class: "feed-summary" },
+          h("strong", { class: "feed-title", title: item.title }, item.title),
+          h("span", { class: "feed-result", title: [result.label, reason].filter(Boolean).join(" · ") },
+            result.label, reason && h("span", { class: "feed-reason" }, " · " + reason)),
+          result.actor && h("span", { class: "feed-author", title: "Выполнил: " + agentName(result.actor) }, agentName(result.actor)),
+          result.at && h("time", { class: "feed-time", dateTime: result.at, title: when(result.at) },
+            hourMinute.format(parseUtc(result.at)))),
+        icon("next", 14)),
+      details(item)));
 }
 
 let widget = null;

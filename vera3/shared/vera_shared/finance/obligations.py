@@ -21,13 +21,25 @@ from vera_shared.timeutil import utc_naive_now
 MANUAL_SELF = "manual:self"
 LIVE = ("active", "paused")
 FEED = ("planned", "due", "overdue", "partly_paid")
-# Обязательство партии, которого коснулись после переноса: правка владельца или агента,
-# привязанная операция, основание. Такие при откате партии остаются.
+# Обязательство партии, которого коснулись после переноса: правка владельца (самого
+# обязательства или его плана), правка агента, привязанная операция, основание. Такие при откате партии остаются.
 _TOUCHED = (
     "SELECT o.id FROM fin_obligations o WHERE o.import_batch = :batch AND o.source = 'migration' AND ("
-    " EXISTS (SELECT 1 FROM fin_plan_items p WHERE p.obligation_id = o.id"
+    " o.owner_fields <> '{}'::jsonb"
+    " OR EXISTS (SELECT 1 FROM fin_plan_items p WHERE p.obligation_id = o.id"
     "  AND (p.generated_by IN ('owner', 'agent') OR p.tx_id IS NOT NULL))"
     " OR EXISTS (SELECT 1 FROM fin_obligation_sources x WHERE x.obligation_id = o.id))")
+# Остаток = сумма минус оплаты. Если владелец сам задал остаток, считаем от его значения:
+# value минус то, что оплачено после правки (оплачено сейчас − paid на момент правки).
+_REMAINING = (
+    "UPDATE fin_obligations o SET updated_at = :now, remaining_amount = GREATEST(CASE"
+    " WHEN o.owner_fields -> 'remaining_amount' IS NOT NULL THEN"
+    "  CAST(o.owner_fields -> 'remaining_amount' ->> 'value' AS numeric)"
+    "  - (paid.total - CAST(o.owner_fields -> 'remaining_amount' ->> 'paid' AS numeric))"
+    " ELSE o.total_amount - paid.total END, 0)"
+    " FROM (SELECT coalesce(sum(paid_amount), 0) AS total FROM fin_plan_items WHERE obligation_id = :id"
+    "  AND status IN ('paid', 'partly_paid')) paid"
+    " WHERE o.id = :id AND (o.total_amount IS NOT NULL OR o.owner_fields -> 'remaining_amount' IS NOT NULL)")
 OWNER_FIELDS = ("due_on", "due_text", "due_latest", "amount", "amount_is_estimate", "status")
 
 
@@ -99,16 +111,19 @@ async def add_source(obligation_id: int, event_id: int, excerpt: str) -> bool:
     return added is not None
 
 
-async def edit_plan_item(item_id: int, changes: dict[str, Any]) -> bool:
-    """Правка владельца: строка помечается owner, и ночной пересчёт её больше не трогает."""
+async def edit_plan_item(item_id: int, changes: dict[str, Any], refs: set[str]) -> bool:
+    """Правка владельца: строка помечается owner, и ночной пересчёт её больше не трогает. Чужой контур — False."""
     unknown = set(changes) - set(OWNER_FIELDS)
     if unknown or not changes:
         raise ValueError(f"правка плана: недопустимые поля {sorted(unknown)}")
     assignments = ", ".join(f"{name} = :{name}" for name in changes)
+    stmt = text(
+        f"UPDATE fin_plan_items SET {assignments}, generated_by = 'owner', updated_at = :now WHERE id = :id"
+        " AND obligation_id IN (SELECT id FROM fin_obligations WHERE scope_ref IN :allowed)"
+    ).bindparams(bindparam("allowed", expanding=True))
     async with get_session() as s:
-        result = await s.execute(text(
-            f"UPDATE fin_plan_items SET {assignments}, generated_by = 'owner', updated_at = :now WHERE id = :id"),
-            {**changes, "id": item_id, "now": utc_naive_now()})
+        result = await s.execute(stmt, {**changes, "id": item_id, "now": utc_naive_now(),
+                                        "allowed": allowed_scope(refs)})
     return result.rowcount == 1
 
 
@@ -122,21 +137,26 @@ async def mark_paid(item_id: int, tx_id: int, paid_amount: Decimal) -> bool:
             {"id": item_id, "tx": tx_id, "paid": paid_amount, "now": utc_naive_now()})
         if obligation is None:
             return False
-        await s.execute(text(
-            "UPDATE fin_obligations o SET updated_at = :now, remaining_amount = GREATEST(o.total_amount -"
-            " (SELECT coalesce(sum(p.paid_amount), 0) FROM fin_plan_items p WHERE p.obligation_id = o.id"
-            "  AND p.status IN ('paid', 'partly_paid')), 0) WHERE o.id = :id AND o.total_amount IS NOT NULL"),
-            {"id": obligation, "now": utc_naive_now()})
+        await s.execute(text(_REMAINING), {"id": obligation, "now": utc_naive_now()})
     return True
 
 
 async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any]]:
+    """Действующие обязательства в контуре со следующим платежом и списком полей, поправленных владельцем."""
     stmt = text(
-        "SELECT id, direction, kind, title, currency, total_amount, remaining_amount, terms, status, source"
-        " FROM fin_obligations WHERE scope_ref IN :allowed AND direction = :direction AND status IN :live"
-        " ORDER BY id").bindparams(bindparam("allowed", expanding=True), bindparam("live", expanding=True))
+        "SELECT o.id, o.direction, o.kind, o.title, o.currency, o.total_amount, o.remaining_amount, o.terms,"
+        " o.status, o.source, jsonb_exists(to_jsonb(o), 'owner_fields') AS can_edit,"
+        " ARRAY(SELECT jsonb_object_keys(to_jsonb(o) -> 'owner_fields') ORDER BY 1) AS edited,"
+        " n.id AS next_id, n.due_on AS next_due_on, n.due_text AS next_due_text, n.amount AS next_amount,"
+        " n.amount_is_estimate AS next_estimate"
+        " FROM fin_obligations o LEFT JOIN LATERAL (SELECT p.id, p.due_on, p.due_text, p.amount, p.amount_is_estimate"
+        "  FROM fin_plan_items p WHERE p.obligation_id = o.id AND p.status IN :open"
+        "  ORDER BY coalesce(p.due_on, p.due_latest), p.id LIMIT 1) n ON true"
+        " WHERE o.scope_ref IN :allowed AND o.direction = :direction AND o.status IN :live ORDER BY o.id"
+    ).bindparams(*(bindparam(name, expanding=True) for name in ("allowed", "live", "open")))
     async with get_session() as s:
-        rows = await s.execute(stmt, {"allowed": allowed_scope(refs), "direction": direction, "live": list(LIVE)})
+        rows = await s.execute(stmt, {"allowed": allowed_scope(refs), "direction": direction, "live": list(LIVE),
+                                      "open": list(FEED)})
         return [dict(r) for r in rows.mappings()]
 
 
