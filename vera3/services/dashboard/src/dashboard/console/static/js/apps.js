@@ -80,7 +80,6 @@ export const APPS = {
       ["tasks", "Задачи", "tasks", tasksView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
-      ["agents-live", "Исполнители", "team", agentsScreenView],
       // ключ `settings` — у прежнего окна «Настройки» с правилами: старые ссылки `#settings` ведут сюда
       ["settings", "Правила", "settings", settingsView],
       ["events", "Журнал правил", "jobs", guardLogView],
@@ -92,7 +91,8 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["department", "Команда", "team"], ["disconnected", "Отключились", "clock"],
+      ["department", "Команда", "team"], ["agents-live", "Исполнители", "exec", agentsScreenView],
+      ["disconnected", "Отключились", "clock"],
       ["people", "Участники", "overview"], ["org", "Проекты", "zones"],
       ["duties", "Роли и дежурства", "links"],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
@@ -105,7 +105,7 @@ export const APPS = {
     render: brokerView,
     sections: [
       ["usage", "Расходы", "broker"], ["broker-admin", "Управление", "settings", brokerAdmin],
-      ["queues", "Очереди", "links", brokerQueues],
+      ["queues", "Цепочки", "links", brokerQueues],
       ["models", "Модели", "zones"], ["assignment", "Назначения", "team"],
       ["jobs", "Запуски", "jobs"], ["pool", "Ключи и лимиты", "settings"],
     ],
