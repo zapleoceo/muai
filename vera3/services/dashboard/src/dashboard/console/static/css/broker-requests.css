@@ -4,6 +4,7 @@
 .breq-heading { flex-wrap:wrap; gap:8px }
 .bo-export { color:var(--br-color); padding:4px 8px }
 .breq-form,.breq-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
+.breq-form { grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.35fr) }
 .breq-form .field { min-width:0 }
 .breq-form input,.breq-form select { width:100%; min-width:0 }
 .breq-more,.breq-actions { grid-column:1 / -1 }
