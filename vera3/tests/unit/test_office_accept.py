@@ -98,7 +98,10 @@ async def test_stalled_delivery_reissues_on_assignment_and_reaches_real_acceptan
     from vera_shared.office.dispatch.accept import office_accept
     from vera_shared.office.registry import probing
     from vera_shared.office.registry.access_probes import PgAccessProbes
-    from vera_shared.office.registry.access_workspaces_service import WorkspaceGrant, register_workspace
+    from vera_shared.office.registry.access_workspaces_service import (
+        WorkspaceGrant,
+        register_workspace,
+    )
     from vera_shared.timeutil import utc_naive_now
 
     monkeypatch.setenv("OFFICE_ROOM", "main")
