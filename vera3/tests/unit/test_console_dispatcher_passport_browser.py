@@ -71,7 +71,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": state,
                                  "counters": {"alive": 1, "busy": 1, "unassigned_cards": 0},
-                                 "managed": [{"id": "sniffer", "name": "SnifferBot", "queue_name": "agent.sniffer"}],
+                                 "managed": [{"id": "sniffer", "name": "SnifferBot", "queue_name": "agent.sniffer"},
+                                             {"id": "otk", "name": "ОТК", "queue_name": "agent.office.qa"}],
                                  "accounts": [{
                                      "label": "Исполнительский аккаунт", "provider": "codex",
                                      "windows": [{"window": "5h", "percent_used": 27,
@@ -179,7 +180,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         dispatcher_node = graph.locator('[data-kind="dispatcher"]')
         assert await dispatcher_node.evaluate("(node) => node.style.getPropertyValue('--map-y')") != "50%"
         await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
-        await expect(graph.locator("[data-kind=group]")).to_have_count(2)
+        await expect(graph.locator("[data-kind=group]")).to_have_count(1)
+        await expect(graph.locator('[data-kind="service"][aria-label="ОТК"]')).to_be_visible()
         for name in ("Вера", "Диспетчер", "Разработка", "ОТК", "SnifferBot"):
             label = graph.get_by_role("button", name=name, exact=True).locator(".am-node-label")
             assert await label.evaluate("""el =>
@@ -212,7 +214,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(selected.get_by_role("list", name="Профили группы")).to_contain_text("Инженер Веры")
         await expect(graph.locator(".am-lines > path[data-selected=true]")).to_have_count(0)
         await graph.get_by_role("button", name="ОТК", exact=True).press("Enter")
-        await expect(selected).to_contain_text("Нет подтверждённых профилей")
+        await expect(selected).to_contain_text("agent.office.qa")
         await graph.get_by_role("button", name="SnifferBot", exact=True).press("Enter")
         await expect(selected).to_contain_text("agent.sniffer")
         await expect(selected).to_contain_text("observed-sniffer-model")

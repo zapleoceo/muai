@@ -17,8 +17,8 @@ const serviceId = name => JSON.stringify(["service", name]);
 const departmentKey = name => name.normalize("NFKC").trim().toLocaleLowerCase("ru");
 const departments = [
   { name: "Разработка", aliases: ["разработка", "группа разработки", "отдел разработки", "development"] },
-  { name: "ОТК", aliases: ["отк", "отдел технического контроля", "контроль качества", "quality assurance", "qa"] },
 ];
+const qaDepartments = new Set(["отк", "отдел технического контроля", "контроль качества", "quality assurance", "qa"]);
 
 function coordinationGroups(profiles) {
   const groups = new Map(departments.map(d => [d.name, []]));
@@ -28,6 +28,7 @@ function coordinationGroups(profiles) {
     const configured = profile.policy?.department?.trim();
     if (!configured) continue;
     const key = departmentKey(configured);
+    if (qaDepartments.has(key)) continue;
     const name = aliases.get(key) || names.get(key) || configured;
     names.set(key, name);
     if (!groups.has(name)) groups.set(name, []);
@@ -50,7 +51,8 @@ function participants(data, people) {
   for (const service of data.managed || []) {
     const id = serviceId(service.id);
     actors.set(id, { id, label: service.name, kind: "service", symbol: "broker",
-      detail: service.description || "Подключённый сервис", service, pinned: service.id === "sniffer" });
+      detail: service.description || "Подключённый сервис", service,
+      pinned: service.id === "sniffer" || service.id === "otk" });
   }
   for (const person of people) {
     const address = person.actor ? identity(person.actor) : null;
