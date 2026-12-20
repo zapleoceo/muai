@@ -102,6 +102,7 @@ export const api = {
   applyCancellations: (revision, shown) => post("api/pending-cancellations/apply", { revision, shown }),
   hubStatus: () => request("api/hub/status"),
   agents: () => request("api/agents"),
+  financier: signal => request("api/finance/financier", {signal}),
   agentActivity: signal => request("api/agents/activity", { signal }),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),

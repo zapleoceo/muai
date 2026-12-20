@@ -441,6 +441,20 @@ async def test_submit_error_body_is_one_line_too(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_required_queue_rejection_never_falls_back_to_capability(monkeypatch):
+    monkeypatch.setenv("AGENT_QUEUES", "off")
+    client = object()
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=client))
+    rejected = bc.BrokerCallFailed("queue absent", 404, {"type": "queue_absent", "stage": "before_job"})
+    post = AsyncMock(side_effect=rejected)
+    monkeypatch.setattr(bc, "_post", post)
+    with pytest.raises(bc.BrokerCallFailed, match="queue absent"):
+        await bc.chat_async_via_broker(messages=[], queue="agent.office", require_queue=True)
+    post.assert_awaited_once()
+    assert post.await_args.args[:3] == (client, "/v1/jobs", {"queue": "agent.office"})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("free_only", [True, False])
 async def test_first_decision_uses_free_chain_without_model_pin(monkeypatch, free_only):
     monkeypatch.setattr(bc, "BROKER_URL", "https://broker.test")

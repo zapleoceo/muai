@@ -9,6 +9,7 @@ import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { agentMap } from "./agents-map.js";
+
 import { snifferChainState } from "./sniffer-overview.js";
 
 const POLL_MS = 15000;
@@ -96,6 +97,21 @@ export function dispatcherCard(d, now, chain = null) {
 }
 
 const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+
+function financierCard(financier, open) {
+  if (!financier) return null;
+  const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
+    : financier.alive === true ? "Работает" : financier.alive === false ? "Пульс устарел" : "Ждёт первого разбора";
+  return h("details", { class: "ag-node", "data-key": "financier" },
+    h("summary", { class: "ag-node-head" }, face("financier"),
+      h("span", { class: "ag-node-copy" }, h("strong", {}, "Финансист"), h("small", {}, state)), icon("next", 14)),
+    h("div", { class: "ag-node-body" }, facts([
+      ["Модель", financier.model || "Нет отчёта"],
+      ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
+      ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
+      ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
+    ]), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы")));
+}
 
 function bar(w) {
   const used = w.percent_used;
@@ -211,6 +227,7 @@ function agentFlow(data, active, old, now, open, reload) {
         routeNode("Брокер", route, "broker", () => open("queues")))),
     h("section", { class: "ag-people", "aria-label": "Исполнители" },
       h("h2", {}, "Исполнители"),
+      financierCard(data.financier, open),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
       active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
       old.length ? h("details", { class: "ag-past", "data-key": "offline" },
@@ -255,6 +272,7 @@ export function agentsView(root, { open, teamData }) {
   };
   const view = liveView(root, async () => {
     const overview = overviewData().catch(() => null);
+    const financier = api.financier(AbortSignal.timeout(1200)).catch(() => null);
     const activity = api.agentActivity?.(AbortSignal.timeout(3500)).catch(() => null);
     if (!sniffer || Date.now() >= sniffer.expires) {
       const unavailable = {status:"unavailable"};
@@ -267,8 +285,8 @@ export function agentsView(root, { open, teamData }) {
       const queues = await api.agentQueueChain(AbortSignal.timeout(1200)).catch(() => null);
       cached = {name, chain:brokerChain(queues, name), expires:Date.now() + CHAIN_TTL_MS};
     }
-    const room = await overview;
-    return {...data, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
+    const [room, finance] = await Promise.all([overview, financier]);
+    return {...data, financier:finance, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {

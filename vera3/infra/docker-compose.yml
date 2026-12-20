@@ -574,9 +574,11 @@ services:
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
       FINANCE_INBOX: "${FINANCE_INBOX:-off}"
+      FINANCIER: "${FINANCIER:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -671,10 +673,15 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
+      BROKER_URL: ${BROKER_URL:-}
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       DB_POOL_SIZE: "2"
       DB_MAX_OVERFLOW: "2"
     healthcheck:
