@@ -279,7 +279,10 @@ async def test_st10_open_question_keeps_blocking_claim_after_start(sqlite_db):
 async def test_st22_two_questions_need_every_ack(sqlite_db):
     tok = (await claim())["fencing_token"]
     q1 = await ask(tok)
-    q2 = await ask(tok)
+    assert await ask(tok) == q1  # Retrying the same question must not create another blocker.
+    q2 = (await questions.ask(room=R, task_id=T, agent="claude", fencing_token=tok,
+                              question="Какой проект выбрать?"))["qid"]
+    assert q2 != q1
     await questions.answer(room=R, task_id=T, qid=q2, text="a2")
     await expire()
     with pytest.raises(tasks.TaskBusy, match="owner_question"):  # q1 open, q2 answered
