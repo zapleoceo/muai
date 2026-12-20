@@ -23,7 +23,7 @@ async def _one(now):
 
 
 async def test_block_note_survives_updates_and_owner_timer(sqlite_db):
-    args = dict(room="main", task_id="example", agent="dot")
+    args = {"room": "main", "task_id": "example", "agent": "dot"}
     result = await tasks.claim(**args, session="developer", lease_seconds=1800)
     args["fencing_token"] = result["fencing_token"]
     await tasks.update(**args, status="blocked", note="Failed access check", responsible="team")
@@ -39,7 +39,7 @@ async def test_block_note_survives_updates_and_owner_timer(sqlite_db):
 
 
 async def test_unaccepted_has_separate_sender_and_recipient(sqlite_db):
-    args = dict(room="main", task_id="example", agent="vera")
+    args = {"room": "main", "task_id": "example", "agent": "vera"}
     result = await tasks.claim(**args, lease_seconds=1800)
     async with get_session() as db:
         await add_message(db, room="main", task_id="example", message_id="dispatch-example",
