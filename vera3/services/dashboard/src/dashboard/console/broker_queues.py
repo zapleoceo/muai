@@ -5,6 +5,7 @@ server, the Broker's own validation is authoritative (its problem list is shown 
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -15,7 +16,8 @@ from dashboard.console import broker_management, session
 from dashboard.console.actions import require_same_origin
 
 router = APIRouter(prefix="/console/api/studio/broker", dependencies=[Depends(session.require_console)])
-_NAME = Path(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+_NAME = Path(pattern=_NAME_PATTERN)
 _UNAVAILABLE = "Цепочки пока недоступны. Попробуйте позже."
 _READ_PENDING = "Просмотр и проверка цепочек ещё не подключены."
 _EDIT_PENDING = "Редактирование цепочек включится после выпуска."
@@ -30,6 +32,7 @@ class _Step(BaseModel):
     model: str | None = Field(default=None, max_length=120)
     tier: Literal["free", "paid"] | None = None
     timeout_ms: int = Field(gt=0, le=3_600_000)
+    follow_latest: bool | None = None
 
 
 class _Draft(BaseModel):
@@ -89,6 +92,13 @@ def _problems(reply: httpx.Response) -> list[str]:
         return []
 
 
+async def queue_detail(name: str) -> Any:
+    """Read one queue through the scoped Broker client."""
+    if not re.fullmatch(_NAME_PATTERN, name):
+        raise HTTPException(404, _ERRORS[404])
+    return await _call("GET", f"/queues/{name}")
+
+
 @router.get("/queues")
 async def queues() -> Any:
     return await _call("GET", "/queues")
@@ -101,7 +111,11 @@ async def queue_stats(name: Annotated[str, _NAME], hours: Annotated[int, Query(g
 
 @router.post("/queues/{name}/versions", dependencies=[Depends(require_same_origin)])
 async def queue_draft(name: Annotated[str, _NAME], body: _Draft) -> Any:
-    return await _call("POST", f"/queues/{name}/versions", json=body.model_dump(), write=True)
+    draft = body.model_dump()
+    for step in draft["steps"]:
+        if step["follow_latest"] is None:
+            del step["follow_latest"]
+    return await _call("POST", f"/queues/{name}/versions", json=draft, write=True)
 
 
 @router.post("/queues/{name}/versions/{version}/check", dependencies=[Depends(require_same_origin)])

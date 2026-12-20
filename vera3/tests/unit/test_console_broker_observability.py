@@ -1,0 +1,56 @@
+"""Check the owner's Broker data routes with an isolated upstream."""
+from __future__ import annotations
+
+import httpx
+import pytest
+from console_kit import client, console_app
+from dashboard.console import broker_management
+
+pytestmark = pytest.mark.asyncio
+BASE = "/console/api/studio/broker"
+
+
+async def test_broker_observability_requires_owner_and_keeps_upstream_paths_fixed(sqlite_db, monkeypatch):
+    seen: list[httpx.Request] = []
+
+    def broker(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert "cookie" not in request.headers
+        if request.url.path == "/management/requests.csv":
+            return httpx.Response(200, text="reference\njob-4\n", headers={"content-type": "text/csv"})
+        return httpx.Response(200, json={"items": []})
+
+    def upstream() -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url="https://aib.invalid", transport=httpx.MockTransport(broker))
+
+    monkeypatch.setattr(broker_management, "_client", upstream)
+    app = console_app()
+    async with client(app, signed_in=False) as guest:
+        assert (await guest.get(BASE + "/requests")).status_code == 401
+    assert seen == []
+    async with client(app) as owner:
+        listed = await owner.get(BASE + "/requests", params={"type": "job", "irrelevant": "ignored"})
+        assert listed.json() == {"items": []}
+        assert dict(seen[-1].url.params) == {"type": "job"}
+        assert (await owner.get(BASE + "/requests/job-4")).status_code == 200
+        assert seen[-1].url.path == "/management/requests/job-4"
+        assert (await owner.get(BASE + "/requests/not-a-reference")).status_code == 422
+        exported = await owner.get(BASE + "/requests.csv", params={"type": "job"})
+        assert exported.text == "reference\njob-4\n"
+        assert exported.headers["content-disposition"] == 'attachment; filename="aibroker-requests.csv"'
+        assert "no-store" in exported.headers["cache-control"]
+        for path in ("/audit", "/holds", "/settings", "/requests/queue"):
+            assert (await owner.get(BASE + path)).status_code == 200
+            assert seen[-1].url.path == "/management" + path
+
+
+async def test_broker_observability_reports_missing_feature_scope_without_upstream_detail(sqlite_db, monkeypatch):
+    def upstream() -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url="https://aib.invalid", transport=httpx.MockTransport(
+            lambda _: httpx.Response(403, json={"detail": "private upstream detail"})))
+
+    monkeypatch.setattr(broker_management, "_client", upstream)
+    async with client(console_app()) as owner:
+        result = await owner.get(BASE + "/audit")
+    assert result.status_code == 403
+    assert result.json()["detail"] == "Этот раздел ещё не подключён к Брокеру."

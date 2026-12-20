@@ -9,7 +9,10 @@ from dashboard.console import (
     actions,
     auth_routes,
     broker_management,
+    broker_observability,
+    broker_projects,
     broker_queues,
+    broker_resources,
     cf_routes,
     connectors,
     direct_login,
@@ -49,6 +52,7 @@ def mount_console(app: FastAPI) -> None:
     app.include_router(moved)
     for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
+                   broker_observability.router, broker_projects.router, broker_resources.router,
                    department.router, documents.router, inbox.router, connectors.router,
                    listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, hub_api.router, *vera_routers):

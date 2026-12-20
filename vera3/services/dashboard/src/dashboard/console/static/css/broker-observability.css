@@ -1,0 +1,15 @@
+.bo-heading { flex-wrap:wrap }
+.bo-filters, .bo-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
+.bo-filters .field { min-width:0 }
+.bo-filters input, .bo-filters select { width:100%; min-width:0 }
+.bo-filters .bo-filter-actions, .bo-filters .bo-more { grid-column:1 / -1 }
+.bo-more .bo-filters { margin-top:8px }
+.bo-row { display:grid; width:100%; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto; gap:12px; text-align:left }
+.bo-row .copy, .bo-metrics { min-width:0; overflow-wrap:anywhere }
+.bo-metrics { display:grid; justify-items:end }
+.bo-export { color:var(--br-color); padding:4px 8px }
+@container(max-width:600px) {
+  .bo-filters, .bo-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bo-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px }
+  .bo-metrics { justify-items:start; grid-column:1 / -1 }
+}

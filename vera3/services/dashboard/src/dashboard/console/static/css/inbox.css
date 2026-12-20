@@ -3,6 +3,14 @@
 .inbox-header, .inbox-search, .inbox-pager, .inbox-meta {
   display:flex; align-items:center; gap:8px; min-width:0 }
 .inbox-header { justify-content:space-between }
+.inbox-route { border:1px solid var(--line); border-radius:10px; background:var(--pane); font-size:13px }
+.inbox-route summary { cursor:pointer; padding:8px 12px }
+.inbox-route-summary { display:inline-flex; align-items:baseline; flex-wrap:wrap; gap:2px 9px }
+.inbox-route-state { color:var(--muted) }
+.inbox-route-state[data-active=true] { color:var(--green) }
+.inbox-route-body { display:grid; gap:7px; justify-items:start; padding:0 12px 10px }
+.inbox-route-body p { margin:0 }
+.inbox-route-steps { margin:0; padding-inline-start:20px }
 .inbox-screen .error:empty, .inbox-pager:empty { display:none }
 .inbox-screen .error button { margin-left:10px }
 .inbox-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px }

@@ -1,0 +1,120 @@
+"""Exercise owner operations in the broker window with synthetic records."""
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+import pytest
+import test_console_browser as shared
+
+served = shared.served
+chromium = shared.chromium
+pytestmark = pytest.mark.asyncio
+
+KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "scopes": ["llm:chat"],
+       "is_active": True, "status": "alive"}
+CATALOGUE = [
+    {"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
+    {"provider": "cerebras", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
+    {"provider": "vivix", "scopes": ["llm:video"], "default_scope": "llm:video",
+     "default_tier": "paid", "routing_status": "credential_only"},
+    {"provider": "elevenlabs", "scopes": ["llm:speech"], "default_scope": "llm:speech", "default_tier": "paid"},
+]
+ACCOUNT = {"provider": "codex-sub", "account_id": "owner", "name": "Fixture Codex", "state": "ok",
+           "model_evidence": {"model_id": "codex-sub/gpt-6.1-terra", "kind": "configured_and_completed",
+                              "verified_at": "2026-12-20T10:00:00Z"}}
+LEGACY_ACCOUNT = {"provider": "claude-sub", "account_id": "owner", "name": "Fixture Claude",
+                  "state": "logged_out"}
+LOGIN = {"id": 4, "state": "awaiting_user", "wants_code": True, "active": True,
+         "auth_url": "https://auth.openai.com/fixture"}
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_provider_and_subscription_actions(served, chromium, sqlite_db, width):
+    page, errors = await shared.open_console(chromium, served, width, "#pool")
+    writes = []
+
+    async def data(route):
+        path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
+        posting = route.request.method == "POST"
+        if posting:
+            writes.append((path, route.request.post_data_json))
+        result = {
+            "providers": {"providers": [
+                {"provider": "gemini", "alive": 1, "total": 1, "keys": [KEY]},
+                {"provider": "cerebras", "alive": 0, "total": 1, "keys": [
+                    {"id": 12, "provider": "cerebras", "label": "Retired fixture", "is_active": False},
+                ]},
+            ], "catalogue": CATALOGUE},
+            "provider-keys/1/test": {"verdict": "alive", "http_status": 200},
+            "subscriptions": {"accounts": [ACCOUNT, LEGACY_ACCOUNT]},
+            "subscriptions/codex-sub/owner/login": LOGIN if posting else {},
+            "subscription-logins/4/code": {"id": 4, "state": "done"},
+        }.get(path, {"ok": True})
+        await route.fulfill(json=result)
+
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.reload()
+    page.set_default_timeout(8000)
+    await page.get_by_text("Архив провайдеров · 1").wait_for()
+    assert not await page.get_by_text("cerebras", exact=True).is_visible()
+    await page.get_by_text("Архив провайдеров · 1").click()
+    await page.get_by_text("cerebras", exact=True).wait_for()
+    await page.get_by_text("Архив провайдеров · 1").click()
+    await page.get_by_text("gemini", exact=True).click()
+    await page.get_by_role("button", name="Fixture key", exact=False).click()
+    await page.get_by_role("button", name="Проверить ключ").click()
+    await page.get_by_text("Работает · HTTP 200").wait_for()
+    await page.get_by_role("button", name="Изменить").click()
+    await page.get_by_label("Название").fill("Fixture edited key")
+    await page.get_by_role("button", name="Сохранить").click()
+    await page.get_by_text("Ключ обновлён").wait_for()
+    assert writes[-1][0] == "provider-keys/1/edit"
+    assert writes[-1][1]["label"] == "Fixture edited key"
+    assert "token" not in writes[-1][1]
+    await page.get_by_role("button", name="Добавить ключ", exact=True).first.click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_label("Провайдер").select_option("vivix")
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    await dialog.get_by_text("Генерация ещё недоступна", exact=False).wait_for()
+    await dialog.get_by_label("Провайдер").select_option("elevenlabs")
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    await dialog.get_by_label("Название").fill("Fixture speech key")
+    await dialog.get_by_label("Ключ API").fill("fixture-secret")
+    await dialog.get_by_role("button", name="Добавить ключ").click()
+    await page.get_by_text("Ключ добавлен").wait_for()
+    assert writes[-1][0] == "provider-keys"
+    assert writes[-1][1]["provider"] == "elevenlabs"
+    assert writes[-1][1]["scopes"] == ["llm:speech"]
+    await page.evaluate("location.hash = 'broker-subscriptions'")
+    codex = page.get_by_role("button", name="Fixture Codex", exact=False)
+    await codex.get_by_text("codex-sub/gpt-6.1-terra · Маршрут проверен", exact=False).wait_for()
+    await page.get_by_role("button", name="Fixture Claude", exact=False).get_by_text("Требуется вход").wait_for()
+    await codex.click()
+    await page.get_by_role("button", name="Войти заново", exact=True).click()
+    assert await page.get_by_role("link", name="Открыть страницу входа").get_attribute("href") == LOGIN["auth_url"]
+    await page.get_by_label("Адрес из браузера после входа").fill("fixture-code")
+    await page.get_by_role("button", name="Передать подтверждение").click()
+    await page.get_by_text("Вход выполнен").wait_for()
+    assert writes[-1] == ("subscription-logins/4/code", {"code": "fixture-code"})
+    assert not errors
+    await page.context.close()
+
+
+async def test_model_card_opens_selected_provider_key_form(served, chromium, sqlite_db):
+    page, errors = await shared.open_console(chromium, served, 375, "#models")
+    model = {"id": "elevenlabs/eleven_multilingual_v2", "name": "Fixture ElevenLabs",
+             "owned_by": "elevenlabs", "billing_type": "api", "capabilities": ["speech"],
+             "price": {"usd_per_kchar": 0.08}}
+    await page.route("**/console/api/studio/models", lambda route: route.fulfill(json=[model]))
+    await page.route("**/console/api/studio/broker/providers",
+                     lambda route: route.fulfill(json={"providers": [], "catalogue": CATALOGUE}))
+    await page.reload()
+    page.set_default_timeout(8000)
+    await page.get_by_role("button", name="Fixture ElevenLabs", exact=False).click()
+    await page.get_by_role("button", name="Ключи провайдера").click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_role("heading", name="Добавить ключ · ElevenLabs").wait_for()
+    assert await dialog.get_by_label("Провайдер").input_value() == "elevenlabs"
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    assert not errors
+    await page.context.close()

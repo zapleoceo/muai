@@ -72,7 +72,7 @@ async def models() -> list[dict[str, Any]]:
                                 "available", "supports_tools", "modalities", "output_modalities",
                                 "intelligence_index", "also_served_by")),
                     "price": fields(price, ("kind", "input_usd_per_mtok", "output_usd_per_mtok",
-                                            "usd_per_minute")) if isinstance(price, dict) else {},
+                                            "usd_per_minute", "usd_per_kchar")) if isinstance(price, dict) else {},
                     "eligible": usable, "chat": cap})
     return out
 

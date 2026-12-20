@@ -26,6 +26,7 @@ function price(m) {
   if (m.billing_type === "subscription") return "Входит в подписку";
   if (m.billing_type === "local") return "Локальный запуск";
   if (p.usd_per_minute != null) return number(p.usd_per_minute)+" $ за минуту";
+  if (p.usd_per_kchar != null) return number(p.usd_per_kchar)+" $ за 1 000 знаков";
   if (p.input_usd_per_mtok == null && p.output_usd_per_mtok == null) return "Цена не указана";
   return number(p.input_usd_per_mtok)+" / "+number(p.output_usd_per_mtok)+" $ за 1 млн · вход / выход";
 }
@@ -45,6 +46,10 @@ function showModel(ctx,m) {
     m.output_modalities?.length > 0 && line("Выход",m.output_modalities.join(", ")),
     box("row wrap",...(m.capabilities||[]).map(c=>span(c,"tag"))),
     m.also_served_by?.length > 0 && box("tile stack",sub("Другие маршруты"),...m.also_served_by.map(id=>h("code",{},id))),
+    m.billing_type === "api" && m.owned_by && button("Ключи провайдера", () => {
+      hide();
+      ctx.open("broker", "pool", { key: m.owned_by, provider: m.owned_by, addKey: true });
+    }, "plain", "lock"),
     m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
       sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }
@@ -165,8 +170,7 @@ async function jobList(ctx) {
     return box("stack", box("tile stack",
       h("h2",{},"В Vera Studio ещё нет запусков"),
       sub("Здесь появятся задания, которые профили Vera Studio отправят в AIbroker. Общая очередь всех проектов здесь недоступна."),
-      sub("Сводка по проектам доступна в разделе «Расходы» после входа в AIbroker."),
-      box("row wrap",button("Открыть расходы",()=>ctx.open("broker","usage"),"plain","broker"),
+      box("row wrap",button("Открыть запросы всех проектов",()=>ctx.open("broker","broker-requests"),"plain","broker"),
         button("Обновить",()=>ctx.reload(),"text","refresh"))));
   }
   const q = input("№, агент или модель",{type:"search","aria-label":"Поиск запусков на странице",value:term});
@@ -203,33 +207,16 @@ async function jobList(ctx) {
       sub("Страница "+cursors.length),data.next_cursor && button("Дальше",()=>{cursors.push(data.next_cursor);ctx.refresh("broker");},"plain","next")));
 }
 
-function poolCard(ctx,pool) {
-  const items = [["alive","Доступны"],["cooldown","На паузе"],["dead","Отключены"]];
-  const limits = () => ctx.open("broker","broker-admin",{key:"projects"});
-  return box("dual",box("stack",box("tile stack",h("h3",{},"Пул ключей · "+number(pool.total)),
-    ...items.map(([k,title])=>box("br-limit "+k,box("row between",span(title),h("b",{},number(pool[k]))),
-      h("progress",{value:pool[k],max:pool.total||1,"aria-label":title}))),
-    h("a",{href:"https://aib.zapleo.com/v1/health",class:"text",target:"_blank",rel:"noopener noreferrer"},
-      "Статус AIbroker",icon("external",15))),button("Настроить нагрузку Веры",()=>ctx.open("vera","processing"),"plain","settings")),
-    box("tile stack",h("h3",{},"Проекты и лимиты"),
-      sub("Дневной и месячный бюджет, число запросов и ограничение на проект."),
-      button("Управление в пульте",limits,"plain","settings")));
-}
-
 export async function brokerView(ctx,current) {
   if (current==="assignment") return assignments(ctx);
   if (current==="usage") return usageView(ctx,chart,operation=>{
     selectedOperation = operation;
     ctx.open("broker","models");
   });
-  const titles = {models:"Каталог моделей",jobs:"Запуски агентов",pool:"Ключи и лимиты"};
+  const titles = {models:"Каталог моделей",jobs:"Запуски агентов"};
   const root = box("pad br", h("h1",{},titles[current]));
   if (current==="jobs") root.append(await jobList(ctx));
   if (current==="models") root.append(modelList(ctx,await ctx.load("studio/models")));
-  if (current==="pool") {
-    try { root.append(poolCard(ctx,await ctx.load("studio/pool"))); }
-    catch(err) { root.append(errorPanel(err,()=>ctx.reload()),button("Управление в пульте",()=>ctx.open("broker","broker-admin",{key:"projects"}),"plain","settings")); }
-  }
   return root;
 }
 
