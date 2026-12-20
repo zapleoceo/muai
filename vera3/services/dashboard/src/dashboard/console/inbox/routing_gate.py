@@ -1,6 +1,8 @@
 """Shared guards for D1, quick processing, batch triage and manual task creation."""
 from __future__ import annotations
 
+import json
+import re
 from hashlib import sha256
 
 from sqlalchemy import select
@@ -16,8 +18,51 @@ from vera_shared.voice_help.attest_state import attestation_for
 from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
 from dashboard.console.studio_team import state as st
 
+_REQUEST = re.compile(
+    r"[?？]|\b(?:прошу|нужно|надо|срочно|должен|требуется|пожалуйста|сдела|проверь|проверить|"
+    r"отправ|пришл|подготов|согласу|реши|напомни|исправ|оплат|перевед|срок|подтверд|"
+    r"urgent|please|action required|deadline|can you|could you|due\b)", re.I)
+
+
+def _important(row: Row) -> bool:
+    return bool((row.get("triage") or {}).get("needs_action") is True
+                or row.get("nature") == "my_intent" or (row.get("importance") or 0) >= 70
+                or row.get("source") in {"voice_command", "manual", "vera_chat"}
+                or any(s.get("type") in {"task", "anomaly", "question"} for s in signals(row)))
+
+
+def _simple(row: Row) -> bool:
+    triage = row.get("triage") or {}
+    meta = row.get("meta") or {}
+    return (row.get("status") == "done" and triage.get("needs_action") is False
+            and not _important(row) and (row.get("importance") or 0) < 50
+            and all(s.get("type") in {"news", "offer", "event"} and not s.get("date") for s in signals(row))
+            and not _REQUEST.search(f"{meta.get('subject') or ''} {row.get('content') or ''}"))
+
+
+def _delivery(row: Row, item: Row, text: str) -> Row:
+    choice = row.get("_project_choice")
+    if not choice or choice.reason != "unknown_project" or item.get("project"):
+        return {}
+    meta = row.get("meta") or {}
+    identity = policy.source_identity(row.get("source") or "", row.get("account") or "", meta)
+    if not _important(row):
+        return {"manual_only": True}
+    if not identity:
+        return {}
+    # Dates and summaries describe individual events. The pending project question
+    # is the same for the same signal types in this topic. Keep all events in UI.
+    types = sorted({str(s.get("type")) for s in signals(row)})
+    key = (identity, meta.get("message_thread_id"), text, types)
+    return {"signal_group": sha256(json.dumps(key).encode()).hexdigest()}
+
 
 def routine(row: Row) -> bool:
+    choice = row.get("_project_choice")
+    if row.get("owner_answer") or (choice and choice.reason == "project_conflict"):
+        return False
+    if choice and choice.reason == "unknown_project" and _simple(row):
+        return True
     meta = row.get("meta") or {}
     triage = row.get("triage") or {}
     return bool((meta.get("bulk") or meta.get("notification") or meta.get("summary") is True
@@ -33,11 +78,15 @@ async def prepare(row: Row) -> Row | None:
     row["_project_choice"] = choice
     row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
     if choice.question or not rules.allowed:
+        if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
+                and not row.get("owner_answer") and not _important(row) and not routine(row)):
+            return {"route": "specialist", "reaction": "verify_after_triage",
+                    "reason": "Ждём признаки первичного разбора"}
         quiet = routine(row)
         return {"route": "memory", "save": True, "review": not quiet, "project": choice.project,
                 "evidence": choice.evidence, "policy": rules.receipt,
                 "question": choice.question or "К какому проекту относится входящее?",
-                "reason": "Рассылка без поручения" if quiet else "Нужно решение владельца"}
+                "reason": "Нет поручения по результату разбора" if quiet else "Нужно решение владельца"}
     return None
 
 
@@ -74,7 +123,7 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
     result: Row = {"review": True, "dispatcher_reaction": "needs_owner",
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
-            db, row["id"], text, project=item.get("project")):
+            db, row["id"], text, project=item.get("project"), **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 

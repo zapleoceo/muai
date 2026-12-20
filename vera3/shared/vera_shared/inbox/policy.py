@@ -113,7 +113,7 @@ class ProjectChoice:
     evidence: list[str]
 
 
-def _identity(source: str, account: str, meta: dict[str, Any]) -> str | None:
+def source_identity(source: str, account: str, meta: dict[str, Any]) -> str | None:
     # Never learn the whole mailbox from one correspondent. No raw identities in the journal.
     chat = meta.get("chat_id")
     if source in {"telegram", "whatsapp"} and chat:
@@ -152,7 +152,7 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
                 verified["chat:" + key] = key
     if source == "gmail" and account.casefold().endswith("@itstep.org"):
         verified["account"] = "itstep"
-    identity = _identity(source, account, meta)
+    identity = source_identity(source, account, meta)
     refs = [(EVENT_KIND, str(row.get("id")))]
     if identity:
         refs.append((SOURCE_KIND, identity))
@@ -196,7 +196,7 @@ async def record_answer(db: AsyncSession, event_id: int, project: str | None, te
     if event is None:
         return None
     docs = [(EVENT_KIND, str(event_id))]
-    if persistent and (identity := _identity(event.source, event.account or "", event.metadata_ or {})):
+    if persistent and (identity := source_identity(event.source, event.account or "", event.metadata_ or {})):
         docs.append((SOURCE_KIND, identity))
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     for kind, ident in docs:

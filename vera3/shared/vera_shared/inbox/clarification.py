@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -28,7 +29,8 @@ def _recent(event: EventRow, since: str | None, now: datetime) -> bool:
 
 
 async def request_clarification(db: AsyncSession, event_id: int, question: str,
-                                project: str | None = None) -> bool:
+                                project: str | None = None, *, signal_group: str | None = None,
+                                manual_only: bool = False) -> bool:
     """Keep the backlog visible without sending historical questions."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
@@ -39,11 +41,24 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
         return existing.body["status"] == "open"
     cutoff = await db.get(Item, ("inbox", "recovery"))
     now = utc_naive_now()
-    recent = _recent(event, cutoff.body.get("since") if cutoff else None, now)
+    recent = not manual_only and _recent(event, cutoff.body.get("since") if cutoff else None, now)
+    related = None
+    if recent and signal_group:
+        # Dispatcher callers hold the cross-process Studio lock. Only coalesce
+        # delivery, never the question row or its event-specific answer.
+        related = await db.scalar(select(Item.id).where(
+            Item.kind == KIND, Item.body["room"].as_string() == office_room(),
+            Item.body["status"].as_string() == "open",
+            Item.body["signal_group"].as_string() == signal_group,
+            Item.body["at"].as_string() >= (now - timedelta(days=1)).isoformat(),
+            Item.body["delivery"].as_string() != "manual",
+        ).order_by(Item.body["at"].as_string()).limit(1))
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
         "at": now.isoformat(), "project": project, "question": redact_view(question.strip())[:3000],
-        "delivery": "pending" if recent else "manual",
+        "delivery": "pending" if recent and not related else "manual",
+        **({"signal_group": signal_group} if signal_group else {}),
+        **({"grouped_with": related} if related else {}),
     }))
     await db.flush()
     return True
