@@ -110,3 +110,14 @@ async def test_invalid_reply_retry_and_changed_route(sqlite_db):
 
     assert await event_review.review_events(CTX, reroute, 2) == (0, 0)
     assert "decision" not in await _body(sqlite_db)
+
+
+async def test_card_counts_only_exact_visible_event_ids(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCIER", "on")
+    await _seed(sqlite_db)
+    async with sqlite_db() as db:
+        for ref in ("081", "81x", "text", "9223372036854775808", "1" * 40):
+            db.add(InboxItemRow(source_kind="event", source_ref=ref, status="decided", reaction="to_finance"))
+    assert await deps_io.inbox_count() == 1
+    await sql(sqlite_db, "UPDATE events SET triage_status='hidden' WHERE id=81")
+    assert await deps_io.inbox_count() == 0

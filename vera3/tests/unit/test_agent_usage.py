@@ -6,7 +6,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import agent_usage as accounting
 from server_dispatcher.queue_client import QueueClient
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -152,3 +152,24 @@ async def test_legacy_unlinked_cost_and_distinct_operations(sqlite_db):
     rows = {r["operation"]: r for r in (await accounting.agent_usage(7, 0))["rows"]}
     assert rows["triage"]["repeats"] == 1 and not rows["inbox-dispatch"]["repeats"]
     assert not any(r["priced"] or r["model"] or r["task"] for r in rows.values())
+
+
+async def test_batch_boundary_preserves_receipts_and_lease(sqlite_db, monkeypatch):
+    now = datetime(2026, 12, 20, 18)
+    monkeypatch.setattr(accounting, "utc_naive_now", lambda: now)
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="cross", title="sample", created_by="test",
+                           updated_at=now, lease_until=now + timedelta(minutes=5)))
+        await db.flush()
+        await db.execute(insert(RoomTaskEventRow), [
+            {"room": "main", "task_id": "cross", "agent": "bot", "kind": "claimed" if i == 0 else "heartbeat",
+             "at": now - timedelta(seconds=2100 - i)} for i in range(2001)
+        ])
+        await db.execute(insert(UsageLogRow), [
+            {"created_at": now, "workflow": "triage", "provider": "api", "model": "test",
+             "capability": "chat", "event_id": i % 2000, "tokens_in": 1} for i in range(2001)
+        ])
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
+    assert rows["office-work"]["work_ms"] == 2100_000
+    assert rows["triage"]["calls"] == 2001
+    assert rows["triage"]["repeats"] == rows["triage"]["repeat_tokens"] == 1
