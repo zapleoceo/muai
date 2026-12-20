@@ -8,29 +8,19 @@ Ship `master` to production (Vera 3 on Hetzner).
 git push origin master
 ```
 
-Push triggers `.github/workflows/deploy.yml`: **docs gate → quality gate
-(secret scan, ruff `E,F,W,I,B,UP,SIM,C4,RET`, vulture, docs name-sync) →
-test gate (per-package coverage floors, diff-cover 75%) → build gate (11
-images) → deploy**. If any gate fails the deploy
-is blocked. Watch the run before declaring success.
+The workflow checks docs, static quality, pytest with coverage and Chromium.
+Pull requests with Docker input changes also build the affected images.
+The VPS builds the production images once and verifies the running services.
+Confirm the workflow reported `deployed-sha:` for the reviewed commit before
+declaring the release complete.
 
-## Manual path — when CI is stuck
+## Manual workflow run
 
 ```bash
-ssh hetzner-root /usr/local/bin/vera3-deploy
+gh workflow run deploy.yml --ref master
 ```
 
-`vera3-deploy` takes **no arguments** and is not per-service. It always:
-
-1. `git fetch + reset --hard origin/master` in `/var/www/muai-checkout`
-2. `rsync -az --delete vera3/ → /var/www/vera3/` (preserves `.env`,
-   `infra/.env`, `*.session`, pycache — replaces everything else)
-3. `docker compose build --quiet && up -d --remove-orphans` in
-   `/var/www/vera3/infra`
-4. polls `vera3-gateway /healthz` for 60s; exits `11` if it never answers
-
-So the manual path still deploys **whatever is on `origin/master`** — it
-cannot ship uncommitted local work.
+The manual run uses the same checks and deploys its verified SHA.
 
 ## Single service, without a full redeploy
 
