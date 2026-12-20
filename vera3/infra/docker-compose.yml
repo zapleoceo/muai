@@ -564,6 +564,8 @@ services:
       INBOX_STORE: "${INBOX_STORE:-kv}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
+      # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
+      FINANCE_READ: "${FINANCE_READ:-kv}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
