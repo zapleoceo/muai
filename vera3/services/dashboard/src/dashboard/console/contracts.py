@@ -101,7 +101,14 @@ class QuestionView(BaseModel):
     answers: list[AnswerView]
 
 
+class HandoffOptions(BaseModel):
+    version: int
+    recipients: list[str]
+
+
 class TaskCard(BaseModel):
+    estimate_hours: float | None = None
+    handoff: HandoffOptions | None = None
     question_close_version: int | None = None
     item: QueueItem
     note: str | None

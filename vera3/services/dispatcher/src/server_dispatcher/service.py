@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.inbox.project_rules import load_project_rules
 
 from server_dispatcher import shadow, shadow_store
 from server_dispatcher.context_client import ContextClient
@@ -44,6 +45,7 @@ def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
                           os.environ.get("DISPATCHER_QUEUE") or DEFAULT_QUEUE,
                           cancel_pending=dispatcher_mode() == "live"),
         owner_rules=load_owner_rules,
+        project_rules=load_project_rules,
     )
 
 

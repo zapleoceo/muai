@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.context_client import ContextResult
@@ -37,7 +38,7 @@ class QueuePort(Protocol):
 
     async def readiness_error(self) -> str | None: ...
 
-    async def ask(self, messages: list[dict[str, str]], deadline_s: float, idem_key: str) -> QueueResult: ...
+    async def ask(self, messages: list[dict[str, str]], _deadline_s: float, idem_key: str, /) -> QueueResult: ...
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class Ports:
     queue: QueuePort
     owner_rules: Callable[[], Awaitable[OwnerRules]]
     clock: Callable[[], datetime] = utc_naive_now
+    project_rules: Callable[[str], Awaitable[str | None]] | None = None
 
 
 @dataclass
@@ -62,7 +64,9 @@ class Decision:
     attempts: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     linked_task: str | None = None
-    usage: dict[str, Any] = field(default_factory=dict)
+    project: str | None = None
+    project_confirmed: bool = False
+    usage: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _attempts(queue: str, result: QueueResult) -> list[dict[str, Any]]:
@@ -92,11 +96,14 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
     return found.context
 
 
-async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False) -> Decision:
+async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
+                 project: str | None = None) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     trace.add("picked", "ok")
-    usage: dict[str, Any] = {}
+    project = inbox_project_key(project)
+    project_confirmed = project is not None
+    usage: list[dict[str, Any]] = []
 
     def done(reaction: str, decided_by: str, breach: str | None = None, **extra: Any) -> Decision:
         ms = trace.elapsed_ms()
@@ -104,7 +111,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         trace.add("decided", "ok", f"{reaction} {state}")
         return Decision(item_id=item.id, reaction=reaction, decided_by=decided_by, decision_ms=ms,
                         sla_state=state, received_at=received, decided_at=ports.clock(),
-                        steps=trace.steps, usage=usage, **extra)
+                        steps=trace.steps, project=project, project_confirmed=project_confirmed,
+                        usage=usage, **extra)
 
     if hit := by_rule(item, ports.clock()):
         trace.add("rule", "ok", hit.rule)
@@ -116,31 +124,50 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     if not has_text(item, context):
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
-    deadline = trace.left_s(MODEL_UNTIL_MS)
-    if not live:
-        deadline = min(QUEUE_DEADLINE_S, deadline)
+    profile = await ports.project_rules(project) if project and ports.project_rules else None
     queue = ports.queue.queue
-    if deadline < MIN_MODEL_S:
-        trace.add("model", "skip", "no_time")
-        return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
-                    rules_version=rules.version)
-    prompt = build_prompt(rules, item, context)
-    result = await ports.queue.ask(prompt.messages(), deadline, f"{idem_prefix}-{item.id}")
-    usage = result.usage
-    attempts = _attempts(queue, result)
-    if result.outcome != "ok":
-        trace.add("model", "fail", result.outcome)
-        breach = "breach_queue" if result.refused or result.outcome == "queue_absent" else "breach_model"
-        return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", breach,
-                    rules_version=rules.version, attempts=attempts)
-    try:
-        verdict = parse_verdict(result.text)
-    except BadVerdict as e:
-        trace.add("model", "fail", f"bad_json:{e}")
-        return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
-                    rules_version=rules.version, attempts=attempts)
-    chosen = (result.route.get("chosen") or {}).get("model")
-    trace.add("model", "ok", chosen)
+    attempts: list[dict[str, Any]] = []
+    idem_key = f"{idem_prefix}-{item.id}"
+    while True:
+        deadline = trace.left_s(MODEL_UNTIL_MS)
+        if not live:
+            deadline = min(QUEUE_DEADLINE_S, deadline)
+        if deadline < MIN_MODEL_S:
+            trace.add("model", "skip", "no_time")
+            return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
+                        rules_version=rules.version, attempts=attempts)
+        if project and profile:
+            trace.add("project_rules", "ok", project)
+        prompt = build_prompt(rules, item, context, project=project, project_rules=profile)
+        result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
+        if result.usage.get("job_id"):
+            usage.append(result.usage)
+        attempts.extend(_attempts(queue, result))
+        if result.outcome != "ok":
+            trace.add("model", "fail", result.outcome)
+            breach = "breach_queue" if result.refused or result.outcome == "queue_absent" else "breach_model"
+            return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", breach,
+                        rules_version=rules.version, attempts=attempts)
+        try:
+            verdict = parse_verdict(result.text)
+        except BadVerdict as e:
+            trace.add("model", "fail", f"bad_json:{e}")
+            return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
+                        rules_version=rules.version, attempts=attempts)
+        trace.add("model", "ok", (result.route.get("chosen") or {}).get("model"))
+        if project:
+            if not project_confirmed and verdict.project not in (None, project):
+                trace.add("project_rules", "fail", "project_conflict")
+                return done("needs_owner", "rule:project_conflict",
+                            rules_version=rules.version, attempts=attempts)
+            break
+        if not verdict.project:
+            break
+        project = verdict.project
+        profile = await ports.project_rules(project) if ports.project_rules else None
+        if not profile:
+            break
+        idem_key = f"{idem_prefix}-{item.id}-project-{project}"
     candidates = (context or {}).get("open_tasks")
     linked = verdict.same_task_id if isinstance(candidates, list) and verdict.same_task_id in candidates else None
     return done(verdict.reaction, _decided_by(queue, result), rules_version=rules.version,

@@ -22,6 +22,50 @@ const KIND = {
   released: "отпущена", waiting: "ждёт",
 };
 
+const hours = (n) => n.toLocaleString("ru-RU", {useGrouping: false, maximumSignificantDigits: 17});
+const effort = (n) => n == null ? "Не задана" : hours(n) + " ч";
+
+function handoff(card, reload) {
+  const options = card.handoff;
+  if (!options) return null;
+  const {room, task_id: id} = card.item;
+  const target = h("select", {required: true}, h("option", {value: ""}, "Выберите исполнителя"),
+    ...options.recipients.map((to) => h("option", {value: to}, agentName(to))));
+  const estimate = h("input", {inputMode: "decimal", required: true, placeholder: "Например, 1,5",
+    value: card.estimate_hours == null ? "" : hours(card.estimate_hours)});
+  const submit = h("button", {type: "submit", class: "primary"}, "Предложить передачу");
+  const error = h("span", {class: "error", role: "alert"});
+  const form = h("form", {class: "form"},
+    h("label", {class: "field"}, h("span", {}, "Кому"), target),
+    h("label", {class: "field"}, h("span", {}, "Оценка работы агента, ч"), estimate), submit, error);
+  form.oninput = () => { error.textContent = ""; };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const raw = estimate.value.trim();
+    const number = Number(raw.replace(",", "."));
+    if (!/^[0-9]+([,.][0-9]+)?$/.test(raw) || !Number.isFinite(number) || number <= 0) {
+      error.textContent = "Укажите положительное число часов, например 1,5";
+      estimate.focus();
+      return;
+    }
+    error.textContent = "";
+    target.disabled = estimate.disabled = submit.disabled = true;
+    try {
+      await api.handoff(room, id, target.value, raw, options.version);
+      invalidate();
+      form.replaceChildren(h("p", {role: "status"}, "Предложение отправлено. Ждём приёма."));
+      await reload();
+    } catch (failure) {
+      error.textContent = failure.message;
+      target.disabled = estimate.disabled = submit.disabled = false;
+    }
+  };
+  return h("details", {"data-key": "handoff", "data-local": JSON.stringify([options, card.estimate_hours])},
+    h("summary", {}, "Передать задачу"),
+    h("p", {class: "muted"}, "Укажите, сколько времени потребуется выбранному агенту. Прогноз не меняет срок задачи. До приёма задача остаётся у PM."), form);
+}
+
 function facts(card) {
   const item = card.item;
   const pairs = [
@@ -30,6 +74,7 @@ function facts(card) {
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Ждём до", card.waiting_until && `${when(card.waiting_until)} ${card.waiting_reason ?? ""}`],
     ["Отвечает", card.responsible],
+    ["Оценка работы агента", effort(card.estimate_hours)],
   ];
   return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
@@ -78,10 +123,30 @@ function question(card, entry, reload) {
     h("p", { class: "question" }, entry.question), form, close);
 }
 
+function handoffDetail({kind, data}) {
+  if (kind === "handoff_offer" && data?.action === "offer") {
+    return h("div", {}, "Получатель — ", agentName(data.to), ". Оценка работы агента — ", effort(data.estimate_hours));
+  }
+  if (kind === "handoff_accept" && data?.estimate_hours != null) {
+    const before = data.previous_estimate_hours;
+    return h("div", {}, "Оценка работы агента — ", before == null ? "" : effort(before) + " → ", effort(data.estimate_hours));
+  }
+  return null;
+}
+
+function eventLabel(event) {
+  if (event.kind === "handoff_offer") {
+    if (event.data?.action === "decline") return "передача отклонена";
+    if (event.data?.action === "cancel") return "предложение отозвано";
+  }
+  return KIND[event.kind] ?? event.kind;
+}
+
 function story(events) {
   const shown = [...events].reverse().filter((e) => STORY.has(e.kind)).slice(0, 30);
   return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { "data-key": e.id, class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
-    h("div", { class: "when" }, `${when(e.at)} · ${KIND[e.kind] ?? e.kind} · ${e.agent ? agentName(e.agent) : "система"}`),
+    h("div", { class: "when" }, `${when(e.at)} · ${eventLabel(e)} · ${e.agent ? agentName(e.agent) : "система"}`),
+    handoffDetail(e),
     e.text ? h("div", { class: "story-text" }, plain(e.text)) : null)));
 }
 
@@ -110,6 +175,7 @@ export function taskView(root, { params }) {
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       source && item.room === "main" && h("a", {href:"#event:"+source[1]}, "Исходное сообщение"),
       facts(card),
+      handoff(card, reload),
       actions(card, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
       service(card))];

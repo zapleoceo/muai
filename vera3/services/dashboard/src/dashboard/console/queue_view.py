@@ -12,7 +12,7 @@ from vera_shared.room.attention import CANCELLED, DONE, NEEDS_OWNER
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import live_repo
+from dashboard.console import live_repo, pm_handoff
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -151,7 +151,7 @@ def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
 
 async def task_card(room: str, task_id: str, now: datetime | None = None) -> TaskCard | None:
     now = now or utc_naive_now()
-    found = await load_detail(room, task_id, now)
+    found = await load_detail(room, task_id, now, recent_story=True)
     if found is None:
         return None
     item, events, questions = found
@@ -162,6 +162,9 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     live = row.lease_holder and row.lease_until and row.lease_until > now
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
+        estimate_hours=row.estimate_hours,
+        handoff=None if owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
+        else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
         item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),
         responsible=_text(row.responsible),

@@ -1,6 +1,7 @@
 """I2: экран «Входящие» — фильтры реакции и «ждёт меня», SLA в шапке, правила диспетчера, действия строки."""
 from __future__ import annotations
 
+import asyncio
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,7 +37,9 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     async def inbox(route):
         request = route.request
         path = urlsplit(request.url).path
-        if path.endswith("/rules/revert"):
+        if path.endswith("/rules/projects"):
+            await route.fulfill(json={"projects": []})
+        elif path.endswith("/rules/revert"):
             reverted.append(True)
             await route.fulfill(json={"text": "Рассылки в шум"})
         elif path.endswith("/rules"):
@@ -105,6 +108,97 @@ async def test_i2_filters_sla_rules_and_actions(served, chromium):
     assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert not problems
     await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_project_rule_editor_keeps_the_selected_scope_on_late_responses(served, chromium, width):
+    context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    rules = {"": "Общие правила", "vera": "Сохранить историю Веры", "veranda": "Платежи в память"}
+    prior = rules["veranda"]
+    wait_read, wait_save, wait_revert = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def inbox(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if url.path.endswith("/rules/projects"):
+            await route.fulfill(json={"projects": [{"key": "vera", "label": "Вера"},
+                                                   {"key": "veranda", "label": "Веранда"}]})
+        elif url.path.endswith("/rules/revert"):
+            key = request.post_data_json["project"]
+            writes.append(("POST", key))
+            await wait_revert.wait()
+            rules[key] = prior
+            await route.fulfill(json={"project": key, "text": rules[key]})
+        elif url.path.endswith("/rules") and request.method == "PUT":
+            key = request.post_data_json["project"]
+            writes.append(("PUT", key))
+            rules[key] = request.post_data_json["text"]
+            await wait_save.wait()
+            await route.fulfill(json={"project": key, "text": rules[key]})
+        elif url.path.endswith("/rules"):
+            key = parse_qs(url.query).get("project", [""])[0]
+            if key == "vera":
+                await wait_read.wait()
+            await route.fulfill(json={"project": key or None, "text": rules[key]})
+        else:
+            await route.fulfill(json={"sources": [], "next": None, "items": [], "owners": {},
+                                      "counts": {}, "sla": SLA, "automation": {"enabled": True}})
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.set_default_timeout(7000)
+    try:
+        await page.goto(f"{served}/console/#inbox")
+        view = browser.view(page, "inbox")
+        await view.get_by_text("Правила диспетчера", exact=True).click()
+        field = view.get_by_label("Правила диспетчера", exact=True)
+        project = view.get_by_label("Область правил")
+        await expect(field).to_have_value(rules[""])
+
+        async with page.expect_request(lambda req: req.url.endswith("/rules?project=vera")):
+            await project.select_option("vera")
+        await expect(field).to_be_disabled()
+        await project.select_option("veranda")
+        await expect(field).to_have_value(prior)
+        async with page.expect_response(lambda resp: resp.url.endswith("/rules?project=vera")) as late_read:
+            wait_read.set()
+        await (await late_read.value).finished()
+        await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        await expect(field).to_have_value(prior)
+
+        await field.fill("Уведомления об оплате сохранять в памяти")
+        async with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/rules")):
+            await view.get_by_role("button", name="Сохранить правила").click()
+        await project.select_option("")
+        await expect(field).to_have_value(rules[""])
+        async with page.expect_response(lambda resp: resp.request.method == "PUT") as late_save:
+            wait_save.set()
+        await (await late_save.value).finished()
+        await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        await expect(field).to_have_value(rules[""])
+
+        await project.select_option("veranda")
+        await expect(field).to_have_value("Уведомления об оплате сохранять в памяти")
+        async with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/rules/revert")):
+            await view.get_by_role("button", name="Вернуть прежние").click()
+        await project.select_option("")
+        await expect(field).to_have_value(rules[""])
+        await project.select_option("veranda")
+        await expect(field).to_be_disabled()
+        wait_revert.set()
+        await expect(field).to_have_value(prior)
+        assert writes == [("PUT", "veranda"), ("POST", "veranda")]
+        await expect(view.get_by_label("Проект", exact=True)).to_have_value("")
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    finally:
+        wait_read.set()
+        wait_save.set()
+        wait_revert.set()
+        await context.close()
 
 
 async def test_i2_draft_and_filter_survive_refresh(served, chromium):

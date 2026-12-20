@@ -162,6 +162,8 @@
 .inbox-reaction { font-size:12px; color:var(--muted) }
 .inbox-reaction[data-reaction=security_alert], .inbox-reaction[data-reaction=needs_owner] { color:var(--red) }
 .inbox-rules textarea { width:100%; box-sizing:border-box }
+.inbox-rule-scope { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px }
+.inbox-rule-scope select { min-width:0; max-width:100% }
 .inbox-rules-actions, .inbox-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px }
 .inbox-actions textarea { width:100%; box-sizing:border-box }
 .inbox-security { color: var(--red); font-weight: 600; }
