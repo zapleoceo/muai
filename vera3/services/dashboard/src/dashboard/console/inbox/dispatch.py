@@ -166,8 +166,10 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
+        now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
-                                                      "task_id": task_id, "at": st.clock(), **facts, **timing})
+                                                      "task_id": task_id, "at": now, **facts, **timing,
+                                                      **({"outcome_at": now} if "at" in timing else {})})
 
 
 async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, automatic: bool = False, executor: str = "acer", summary: str = "",

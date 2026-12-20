@@ -1,20 +1,27 @@
 """K4: лента входящих дашборда — шаги из колонок и попыток, необязательный шаг диспетчера, ручка и тема."""
+from datetime import datetime, timedelta
+
 import pytest
 from console_kit import client, console_app
 from dashboard.console import live_repo, live_topics
-from dashboard.console.inbox import live_feed
+from dashboard.console.inbox import dispatch, live_feed
+from dashboard.console.studio_team import state as studio
+from test_inbox_dispatch import event
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Row
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import attempts as inbox_attempts
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
 
-async def put(**values) -> int:
+async def put(*, original=True, **values) -> int:
     base = {"source_kind": "event", "source": "telegram", "account": "tg", "received_at": utc_naive_now(),
             "status": "new", "steps": [], "summary": "Привет"}
     async with get_session() as s:
+        if original and values.get("source_kind", "event") == "event":
+            s.add(event(int(values["source_ref"]), source=values.get("source", "telegram")))
         row = Row(**{**base, **values})
         s.add(row)
         await s.commit()
@@ -44,6 +51,8 @@ async def test_rule_decision_without_dispatcher(sqlite_db):
     assert states(row) == {"received": "done", "triage": "done", "dispatch": "skipped", "decided": "done"}
     assert row["steps"][3]["ms"] == 420
     assert row["steps"][3]["detail"] == "noise"
+    assert row["outcome"]["label"] == "Действий не требуется"
+    assert row["outcome"]["actor"] is None
 
 
 async def test_deciding_item_with_model_attempt(sqlite_db):
@@ -69,7 +78,54 @@ async def test_newest_first_and_title_fallback(sqlite_db):
     await put(source_ref="5", summary=None, source="gmail", account="a@b", received_at=utc_naive_now())
     await put(source_ref="6", summary="Позже")
     titles = [r["title"] for r in (await live_feed.feed())["items"]]
-    assert titles == ["Позже", "gmail · a@b"]
+    assert titles == ["Позже", "private 5"]
+
+
+async def test_created_task_attributes_creation_and_live_claim_separately(sqlite_db):
+    at = datetime(2026, 12, 19, 8, 6)
+    await put(source_ref="10", summary="Не работает импорт", task_id="vera-inbox-10", status="decided",
+              received_at=at - timedelta(minutes=5), decided_at=at + timedelta(minutes=2), decision="action",
+              decided_by="queue:agent.server-dispatcher@1/1")
+    async with get_session() as s:
+        s.add(RoomTaskRow(room="main", task_id="vera-inbox-10", created_by="office_dashboard",
+                          responsible="Будущий исполнитель", created_at=at))
+    [row] = (await live_feed.feed())["items"]
+    assert row["title"] == "Не работает импорт"
+    assert row["outcome"] == {"label": "Создана задача №10", "reason": None, "actor": "Офис",
+                              "at": "2026-12-19T08:06:00Z"}
+    assert row["task"] == {"id": "vera-inbox-10", "room": "main", "state": "Ещё не взяли",
+                           "holder": None, "reason": None}
+    async with get_session() as s:
+        task = await s.get(RoomTaskRow, ("main", "vera-inbox-10"))
+        task.lease_holder, task.holder_session = "dot", "Реальная сессия"
+        task.lease_until = utc_naive_now() + timedelta(minutes=1)
+    [claimed] = (await live_feed.feed())["items"]
+    assert claimed["task"]["holder"] == "Реальная сессия"
+    assert claimed["outcome"] == row["outcome"]
+
+
+async def test_hidden_source_never_contributes_a_summary(sqlite_db):
+    await put(source_ref="10", summary="Закрытый источник", original=False)
+    await put(source_ref="11", summary="Рабочая переписка", original=False)
+    await put(source_ref="12", summary="Потерянный источник", original=False)
+    await put(source_ref="13", summary="Доступный источник")
+    async with get_session() as s:
+        s.add_all([event(10, status="hidden"), event(11, project="itstep")])
+    [row] = (await live_feed.feed())["items"]
+    assert row["title"] == "Доступный источник"
+
+
+async def test_final_specialist_result_keeps_decision_time_and_sla_separate(sqlite_db, monkeypatch):
+    await put(source_ref="20", status="decided", reaction="no_action", decision="noise",
+              decided_by="kv:receipt", decided_at=datetime(2026, 12, 19, 8, 0), job_state="specialist")
+    initial = "2026-12-19T08:00:00Z"
+    final = "2026-12-19T08:06:00Z"
+    await studio.put("inbox_receipt", "20", {"decision": "pending", "at": initial, "decision_ms": 200})
+    monkeypatch.setattr(studio, "clock", lambda: final)
+    receipt = await dispatch.save_decision(20, "noise", "Рассылка")
+    assert (receipt["at"], receipt["decision_ms"], receipt["outcome_at"]) == (initial, 200, final)
+    [row] = (await live_feed.feed())["items"]
+    assert row["outcome"]["at"] == final
 
 
 async def test_route_requires_login_and_returns_etag(sqlite_db):
