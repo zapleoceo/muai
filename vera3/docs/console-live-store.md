@@ -134,7 +134,9 @@ data: {"topic":"inbox","cursor":"90212"}
 |---|---|---|
 | `tasks` | `GET /console/api/queue?tab=active` и `?tab=done` (поле `cursor`) | `GET /console/api/queue/changes?since=N`: задачи с видимыми событиями после `N` (окно 64 id ниже — поздний коммит), `removed` — `[room, task_id]` пропавших; больше 500 событий — `full` |
 | `inbox` | `GET /console/api/inbox?…` (поле `etag`) | тот же адрес с `since=<etag>` → `{unchanged: true, etag}`; построчная дельта — часть I2 на `inbox_items` |
-| `inbox_feed` | `GET /console/api/inbox/feed` (поле `etag`; шаги из `inbox_items` и `inbox_attempts`, лента дашборда `views/inbox-feed.js`) | `since=<etag>` → `{unchanged: true, etag}`; курсор темы — `max(updated_at)\|max(id)` из `inbox_items` |
+| `inbox_feed` | `GET /console/api/inbox/feed` (краткий результат с автором и временем действия, раскрываемые шаги из `inbox_items` и `inbox_attempts`, лента дашборда `views/inbox-feed.js`) | `since=<etag>` → `{unchanged: true, etag}`. Курсор учитывает изменения `inbox_items` и новые попытки |
+
+Проекция `outcome` связывает автора с моментом конкретного действия. Для новой задачи берутся автор и время её создания, для решения по сообщению — квитанция разбора. Проекция `task_view` показывает приём задачи по живой аренде. Если запись об авторе или времени отсутствует, соответствующее поле остаётся пустым. Поступление, SLA и попытки обработки доступны при раскрытии строки.
 
 Лента входящих (K4): ручка `get_feed` (`inbox/api.py`) отдаёт `live_feed.feed()` — по строке на входящее с шагами `timeline` (получено, разбор, диспетчер, решение); попытки очереди берёт `attempts_for` (`vera_shared/inbox/attempts.py`), курсор темы — `live_repo.inbox_items_version`. Шаг диспетчера необязателен: пока попыток нет, он показан как «нет».
 
