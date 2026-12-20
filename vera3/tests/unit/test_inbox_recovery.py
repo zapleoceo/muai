@@ -181,3 +181,26 @@ async def test_historical_needs_owner_protects_finance_closed_and_open_questions
     assert await recovery.recover_one()
     assert (await st.find(jobs.INPUT, "1"))["tail"]
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "pending"
+
+
+async def test_owner_review_overrides_task_and_missing_confidence_never_assigns(sqlite_db, monkeypatch):
+    await configure()
+    await add(sqlite_db, event(1), event(2))
+    await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": "ops", "review": True}))
+    monkeypatch.setattr(dispatch, "chat_async", AsyncMock(return_value=(
+        '{"items":[{"id":2,"action":"new_task","route":"tech"}]}', {})))
+    await dispatch.process(await repo.events(ident=2))
+    for key in ("1", "2"):
+        receipt = await st.find(repo.RECEIPT, key)
+        assert receipt["clarification"] and not receipt.get("task_id")
+    assert not await st.rows("office_pm")
+
+
+async def test_manual_retry_does_not_steal_a_live_retry_lease(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1))
+    await lease(1, manual_review=True, due=jobs.stamp(utc_naive_now() + timedelta(minutes=1)))
+    with pytest.raises(HTTPException) as exc:
+        await recovery.retry_one(1)
+    assert exc.value.status_code == 409
+    assert (await st.find(jobs.INPUT, "1"))["fence"] == "synthetic"

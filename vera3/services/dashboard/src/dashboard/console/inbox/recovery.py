@@ -40,13 +40,15 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
     if (receipt.get("task_id") or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
             or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"):
         return ""
+    if job.get("fence") and job.get("due", "") > jobs.stamp(utc_naive_now()):
+        return ""
     if (cutoff and received < datetime.fromisoformat(cutoff) and _review(receipt)
             and not receipt.get("clarification") and not job.get("tail") and not job.get("due")):
         return "Вопрос старого диспетчера остался без ответа"
     if receipt and receipt.get("decision") != "pending":
         return ""
     if job.get("manual_review"):
-        return "Повторы исчерпаны. Нужна проверка источника или обработчика"
+        return "Разбор задержан. Проверьте источник или обработчик"
     if job.get("due") or job.get("state") in {"excluded", "existing", "decided"}:
         return ""
     if receipt.get("decision") == "pending" and not job:

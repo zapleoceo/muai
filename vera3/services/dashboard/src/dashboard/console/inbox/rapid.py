@@ -192,7 +192,9 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
             and area_of(prior, load_rules()) == "personal"
             and prior.status in ("open", "in_progress", "blocked")
         ):
-            if _corresponds(prior, ident) or await gate.notify(db, prior, ident):
+            if _corresponds(prior, ident):
+                return prior.task_id
+            if await gate.current(db, row, result) and await gate.notify(db, prior, ident):
                 return prior.task_id
             return None
         if result["route"] == "linked":
@@ -287,7 +289,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
         ):
             jobs.finish(job, "excluded")
             return None
-        route = result["route"]
+        route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
         result["importance"] = (
@@ -362,7 +364,6 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = 15000)
                 "importance": result["importance"],
                 "save": result.get("save") is not False,
                 "fallback": result.get("_failure"),
-
                 **({"dispatcher_by": audit["by"], "dispatcher_reaction": audit["reaction"]} if audit else {}),
                 **({"dispatcher_model_served": audit["served_model"]} if audit and audit.get("served_model") else {}),
                 **({"security": result["security"]} if result.get("security") else {}),

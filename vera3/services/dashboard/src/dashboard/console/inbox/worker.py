@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.policy import load_policy
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
@@ -18,6 +19,7 @@ from dashboard.console.inbox import (
     jobs,
     markers,
     repo,
+    routing_gate as gate,
     security,
     selection,
 )
@@ -81,14 +83,17 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
         if veranda_mail(row):
             facts: Row = {"project": "veranda", "project_rule": "veranda_mail", "save": True, "reaction": "memory"}
             await security.annotate(row, facts, budget=security.HINT_SECONDS)
-            await dispatch.save_decision(ident, "memory", VERANDA_REASON, **facts)
+            await dispatch.save_decision(ident, "memory", VERANDA_REASON, **await gate.stamped(row, facts))
         elif ident in linked:
-            await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
+            await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident],
+                                         **await gate.stamped(row, {}))
         elif markers.own_service_notice(row):
-            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice")
+            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice",
+                                         **await gate.stamped(row, {}))
         elif is_veranda_sepay(row):
             await dispatch.save_decision(ident, "memory", "Veranda · штатное уведомление SePay об оплате",
-                                         reaction="notice", project="veranda")
+                                         reaction="notice", project="veranda",
+                                         policy=(await load_policy("veranda", "dispatcher")).receipt)
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
@@ -96,7 +101,7 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
                     await repo.pending_ci(ident, {**result, "at": st.clock()})
                 waiting += 1
             else:
-                await dispatch.save_decision(ident, **result)
+                await dispatch.save_decision(ident, **await gate.stamped(row, result))
         else:
             # Каждое входящее читает агент-диспетчер и сам решает, что с ним делать.
             rows.append(row)
@@ -133,7 +138,7 @@ async def tick(*, specialists_only: bool = False) -> int:
         if rows:
             # A remembered project or changed rules may split an old thread batch.
             for row in rows:
-                row["_review"] = await dispatch.gate.prepare(row)
+                row["_review"] = await gate.prepare(row)
             version = rows[0]["_policy"].receipt
             rows = [row for row in rows if row["_policy"].receipt == version]
             if cfg.get("job") and (version != cfg.get("job_policy") or cfg.get("ids") != [r["id"] for r in rows]):
