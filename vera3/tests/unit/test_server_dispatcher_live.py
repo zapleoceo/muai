@@ -234,7 +234,7 @@ async def test_live_budget_allows_a_second_provider_after_the_short_shadow_budge
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live_mode", [False, True])
-async def test_pending_job_is_cancelled_only_in_live(monkeypatch, live_mode):
+async def test_pending_job_is_cancelled_only_in_live(sqlite_db, monkeypatch, live_mode):
     calls = []
 
     async def gateway(request):
@@ -252,7 +252,7 @@ async def test_pending_job_is_cancelled_only_in_live(monkeypatch, live_mode):
     monkeypatch.setattr("server_dispatcher.queue_client.poll_job", poll)
     async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
         queue = QueueClient(http, "https://example.test", cancel_pending=live_mode)
-        result = await queue.ask([], 57, "test-job")
+        result = await queue.ask(_agent_input(), 57, "test-job")
     assert result.error_kind == "deadline"
     assert calls == ([("POST", "/v1/jobs"), ("POST", "/v1/jobs/17/cancel")] if live_mode
                      else [("POST", "/v1/jobs")])
@@ -335,3 +335,8 @@ async def test_late_worker_may_only_finish_delegated_work(sqlite_db, monkeypatch
         assert await dispatch.legacy_owns_event(10, "held") is allowed
         await state.put(repo.RECEIPT, "10", {"decision": "memory"})
         assert not await dispatch.legacy_owns_event(10, "held")
+
+
+def _agent_input(text="inbox event"):
+    from server_dispatcher.prompt import GOAL
+    return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]

@@ -90,6 +90,10 @@ async def test_broker_evidence(sqlite_db, monkeypatch, provider, model, decision
         if r.url.path.endswith("/readiness"):
             return httpx.Response(200, json={"ready": True})
         if r.method == "POST":
+            import json
+            request = json.loads(r.content)
+            assert request["labels"]["agent"] == "otk" and "prompt_version" in request["labels"]
+            assert json.loads(request["messages"][-1]["content"])["diff"]
             assert r.url.params["queue"] == "agent.office.qa"
             return httpx.Response(200, json={"job_id": 123})
         return httpx.Response(200, json={"status": "done", "model_served": model,

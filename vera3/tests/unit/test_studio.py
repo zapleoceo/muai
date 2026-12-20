@@ -91,6 +91,8 @@ async def test_broker_scope(sqlite_db, monkeypatch):
         if path == "jobs" and "post" in kwargs:
             assert kwargs["post"]["no_shell"] is True and "tools" not in kwargs["post"]
             assert kwargs["post"]["labels"]["agent"] == "iris"
+            assert kwargs["post"]["labels"]["registry_agent"] == "studio"
+            assert "prompt_version" in kwargs["post"]["labels"]
             assert kwargs["key"].endswith(RUN["request_id"])
             return own
         if path == "usage":

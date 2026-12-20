@@ -319,10 +319,10 @@ def _keyed(responses: list[httpx.Response], seen: list[httpx.Request], key: str 
     (403, {"error": "model_not_allowed"}, "refused_policy"),
     (429, {"error": "request_cap_exhausted", "message": "lifetime allowance"}, "refused_budget")])
 @pytest.mark.asyncio
-async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body, outcome):
+async def test_policy_or_budget_refusal_is_never_retried_elsewhere(sqlite_db, status, body, outcome):
     seen: list[httpx.Request] = []
     async with _keyed([httpx.Response(status, json=body)], seen) as http:
-        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
     assert result.outcome == outcome and result.refused
     assert len(seen) == 1
     assert seen[0].url.params.get("queue") == "agent.office"
@@ -331,24 +331,31 @@ async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body,
 
 
 @pytest.mark.asyncio
-async def test_budget_refusal_from_job_is_final():
+async def test_budget_refusal_from_job_is_final(sqlite_db):
     seen: list[httpx.Request] = []
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "error", "error": "daily budget cap reached"})]
     async with _keyed(responses, seen) as http:
-        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
     assert result.outcome == "refused_budget"
     assert [r.method for r in seen] == ["POST", "GET"]
 
 
 @pytest.mark.asyncio
-async def test_broker_key_on_submit_and_poll():
+async def test_broker_key_on_submit_and_poll(sqlite_db):
+    from vera_shared.llm.agent_registry import save_prompt
+    await save_prompt("dispatcher", "Проверь источник входящего", 0)
     seen: list[httpx.Request] = []
     route = {"queue": "agent.office", "version": 1, "steps": [{"model": "m"}]}
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "route": route})]
     async with _keyed(responses, seen, key="broker-key") as http:
-        result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
+    import json
+    payload = json.loads(seen[0].content)
+    assert payload["labels"]["agent"] == "dispatcher" and payload["labels"]["prompt_version"] == "1"
+    assert payload["messages"][0]["content"] == "Проверь источник входящего"
+    assert payload["messages"][1]["content"] == "inbox event"
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
     assert [(r.method, r.headers["X-Project-Key"]) for r in seen] == [
         ("POST", "broker-key"), ("GET", "broker-key")]
@@ -356,14 +363,14 @@ async def test_broker_key_on_submit_and_poll():
 
 @pytest.mark.parametrize("served_model", [None, "gpt-6.1-terra-2026-12-01"])
 @pytest.mark.asyncio
-async def test_job_selection_survives_missing_route_without_inventing_a_step(served_model):
+async def test_job_selection_survives_missing_route_without_inventing_a_step(sqlite_db, served_model):
     responses = [
         httpx.Response(202, json={"job_id": 9, "status": "pending"}),
         httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "provider": "codex-sub",
                                   "model": "codex-sub/gpt-6.1-terra", "model_served": served_model}),
     ]
     async with _keyed(responses, []) as http:
-        result = await QueueClient(http, "http://broker").ask([], 5.0, "live-7")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 5.0, "live-7")
     decision = await decide(item(), ports(FakeQueue(result), Clock(T0)), idem_prefix="live")
     assert decision.decided_by == "queue:agent.office@?/?"
     assert decision.served_model == served_model
@@ -374,9 +381,9 @@ async def test_job_selection_survives_missing_route_without_inventing_a_step(ser
 
 
 @pytest.mark.asyncio
-async def test_broker_without_key_is_an_error_not_a_decision():
+async def test_broker_without_key_is_an_error_not_a_decision(sqlite_db):
     async with httpx.AsyncClient(transport=_handler([], [], key="k")) as keyless:
-        result = await QueueClient(keyless, "http://broker").ask([], 5.0, "shadow-1")
+        result = await QueueClient(keyless, "http://broker").ask(_agent_input(), 5.0, "shadow-1")
     assert (result.outcome, result.error_kind) == ("error", "http_401")
 
 
@@ -387,9 +394,9 @@ async def test_broker_without_key_is_an_error_not_a_decision():
     [httpx.Response(202, json={"job_id": 9}), httpx.Response(200, text="not json")],
 ])
 @pytest.mark.asyncio
-async def test_broker_bad_response_is_queue_error(responses):
+async def test_broker_bad_response_is_queue_error(sqlite_db, responses):
     async with _keyed(list(responses), []) as http:
-        result = await QueueClient(http, "http://broker").ask([], 2.0, "shadow-1")
+        result = await QueueClient(http, "http://broker").ask(_agent_input(), 2.0, "shadow-1")
     assert (result.outcome, result.error_kind) == ("error", "bad_response")
 
 
@@ -411,13 +418,13 @@ async def test_context_client_deadline_and_errors():
 
 
 @pytest.mark.asyncio
-async def test_no_secrets_or_contents_in_logs(caplog):
+async def test_no_secrets_or_contents_in_logs(sqlite_db, caplog):
     caplog.set_level(logging.DEBUG)
     async with _broker([httpx.Response(500, text=SECRET_TEXT)], []) as http:
         await ContextClient(http, "http://search", "s3cret-key").event(5, 1000)
     async with _keyed([httpx.Response(403, json={"error": SECRET_TEXT})], [], key="broker-key-123") as http:
         result = await QueueClient(http, "http://broker").ask(
-            [{"role": "user", "content": SECRET_TEXT}], 5.0, "shadow-1")
+            _agent_input(SECRET_TEXT), 5.0, "shadow-1")
     assert result.error_kind == "policy"
     for needle in (SECRET_TEXT, "s3cret-key", "broker-key-123"):
         assert needle not in caplog.text
@@ -460,3 +467,8 @@ async def test_owner_rules_change_without_redeploy(sqlite_db, monkeypatch):
         s.add(ConsoleStudioItemRow(kind="inbox", id="rules", body={"text": "С экрана"}))
         await s.commit()
     assert (await load_owner_rules()).text == "С экрана"
+
+
+def _agent_input(text="inbox event"):
+    from server_dispatcher.prompt import GOAL
+    return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
