@@ -149,6 +149,32 @@ async def test_console_status_and_hub_topic(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_personal_connector_switch_preserves_the_secret_and_refreshes_health(sqlite_db):
+    uid = await save_upstream(UpstreamSpec("vera", "memory", url="http://mcp:8000/mcp",
+                                         auth_kind="bearer"), secret=SECRET)
+    await set_health(uid, "ok", tool_count=3)
+    await set_health(uid, "down", "timeout: connection")
+    [before] = await list_upstreams()
+    url = "/console/api/vera/hub/upstream/enabled"
+    body = {"project": "vera", "slug": "memory"}
+    async with client(console_app()) as owner:
+        assert (await owner.post(url, json={**body, "enabled": True})).status_code == 200
+        [unchanged] = await list_upstreams()
+        assert unchanged.health_at == before.health_at and unchanged.health_error == before.health_error
+        assert unchanged.updated_at == before.updated_at
+
+        assert (await owner.post(url, json={**body, "enabled": False})).status_code == 200
+        [disabled] = await list_upstreams()
+        assert (disabled.enabled, disabled.health, disabled.health_error, disabled.health_at) == (False, "unknown", "", None)
+        assert disabled.secret_enc == before.secret_enc and disabled.last_ok_at == before.last_ok_at
+
+        assert (await owner.post(url, json={**body, "enabled": True})).status_code == 200
+        status = (await owner.get("/console/api/hub/status")).json()
+        assert (status["total"], status["pending"], status["ok"]) == (1, 1, 0)
+        assert (await owner.post(url, json={**body, "slug": "missing", "enabled": True})).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_hub_service_serves_the_same_status(sqlite_db):
     await save_category("memory", "Память", 10)
     await save_upstream(UpstreamSpec("vera", "memory", url="http://mcp:8000/mcp",
