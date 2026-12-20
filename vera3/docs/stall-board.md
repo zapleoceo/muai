@@ -76,7 +76,7 @@ release - для него не существовали. На 11.11.2026 так�
 
 ## Карточка в пульте
 
-Страница `/office/hourly` удалена (R3). Кнопки владельца живут в «Задачах» пульта и идут через `console/actions.py` (только сессия пульта и same-origin): `POST /console/api/tasks/{room}/{id}/actions/{continue|snooze|pause|resume|wait_resolve|cancel}`, `…/answer`, `…/close-question`, `…/recover`, `…/start`. Блок «Отмена владельца ожидает записи в Room» и кнопка «Отменить все» оставлены отдельной страницей `/office/hourly/cancellations` (`office_pending_cancel.py`, `POST /office/hourly/apply-cancellations`) до переезда в пульт: карточка `office-redesign-r3-pending-cancellations`.
+Страница `/office/hourly` удалена (R3). Кнопки владельца живут в «Задачах» пульта и идут через `console/actions.py` (только сессия пульта и same-origin): `POST /console/api/tasks/{room}/{id}/actions/{continue|snooze|pause|resume|wait_resolve|cancel}`, `…/answer`, `…/close-question`, `…/recover`, `…/start`. Незавершённые отмены видны на странице `/office/hourly/cancellations` (`office_pending_cancel.py`) со ссылками на карточки. Массовое применение вынесено в `office-redesign-r3-pending-cancellations`, где список должен быть согласован с актуальной ревизией решения до фиксации.
 
 ## Выкладка
 
