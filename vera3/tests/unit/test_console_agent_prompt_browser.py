@@ -99,11 +99,12 @@ async def test_studio_prompt_edit_appears_in_the_profile_and_is_sent_to_broker(s
     try:
         profile = page.locator('[data-key="profile:reporter"]')
         await profile.locator(":scope > summary").click()
-        await expect(profile.get_by_text("Собрать выжимку", exact=True)).to_be_visible()
+        await expect(profile.get_by_text("Зона ответственности: Отчёты\nСобрать выжимку", exact=True)).to_be_visible()
         await profile.get_by_role("button", name="Изменить агента").click()
         editor = page.locator(".win[data-win='team'] .inspector[open]")
         field = editor.get_by_label("Промпт агента")
-        await expect(field).to_have_value("Собрать выжимку")
+        await expect(field).to_have_value("Зона ответственности: Отчёты\nСобрать выжимку")
+        await expect(editor.locator("textarea")).to_have_count(1)
         await field.fill("Собрать выжимку и перечислить источники")
         await expect(editor.get_by_label("Модель Брокера")).to_have_value(MODEL["id"])
         await expect(editor.get_by_label("Активировать агента")).to_be_checked()
@@ -115,6 +116,7 @@ async def test_studio_prompt_edit_appears_in_the_profile_and_is_sent_to_broker(s
 
         async with client(console_app()) as owner:
             saved = (await owner.get(AGENT + "/history")).json()
+            assert saved[0]["persona"] == "Собрать выжимку и перечислить источники"
             assert [definition["version"] for definition in saved] == [2, 1]
             run = await owner.post(AGENT + "/run", json={
                 "prompt": "Собери отчёт", "version": 2, "priority": "batch", "request_id": str(uuid4()),

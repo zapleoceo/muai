@@ -109,6 +109,13 @@ class RoleUpdate(Update):
     project: Literal["vera"]
 
 
+class FullUpdate(RoleUpdate):
+    tool: AgentId
+    expected_tool_version: Version
+    prompt: str = Field(min_length=1, max_length=40002)
+    shared_prefix: Prompt | None = None
+
+
 def _role(item: dict) -> dict:
     return {"project": "vera", **{key: item[key] for key in ("id", "name", "prompt", "version")},
             "tools": [entry("vera", tool) for tool in item["tools"]]}
@@ -122,14 +129,24 @@ async def roles(response: Response) -> dict[str, Any]:
 async def save_role(request: Request, response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     try:
-        body = RoleUpdate.model_validate(await request.json())
+        data = await request.json()
+        if isinstance(data, dict) and "tool" in data:
+            full = FullUpdate.model_validate(data)
+            await agent_registry.save_combined(
+                full.id, full.tool, full.prompt, full.expected_version,
+                full.expected_tool_version, shared_prefix=full.shared_prefix,
+            )
+            await prompt_feedback.note_edit("role_prompt", project="vera", agent=full.tool, text=full.prompt)
+            row = next(r for r in await agent_registry.list_roles() if r["id"] == full.id)
+            return {"item": _role(row)}
+        body = RoleUpdate.model_validate(data)
         saved = await agent_registry.save_role(body.id, body.prompt, body.expected_version)
     except KeyError:
         raise HTTPException(404, "Должность не найдена.") from None
     except RuntimeError:
         raise HTTPException(409, "Правила сотрудника изменились. Загрузите актуальную версию.") from None
     except ValueError:
-        raise HTTPException(422, "Проверьте должность, инструкцию и версию.") from None
+        raise HTTPException(422, "Проверьте длину, переменные шаблона и общую инструкцию должности.") from None
     await prompt_feedback.note_edit("role_prompt", project="vera", agent=body.id, text=body.prompt)
     tools = next(item["tools"] for item in await agent_registry.list_roles() if item["id"] == body.id)
     return {"item": _role({**saved, "tools": tools})}

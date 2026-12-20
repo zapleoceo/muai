@@ -1,4 +1,4 @@
-import { splitAgent } from "./agent-fields.js";
+import { fullPersona } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
 import {h,sub,box,span,button,modal,form,label,input,select,toast,api} from "../kit.js";
 
@@ -16,9 +16,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
   const id=input("iris",{required:true,readOnly:editing,pattern:"[a-z][a-z0-9_\\-]{1,63}",value:a.agent_def_id||"",maxLength:64});
   let manual=editing;id.oninput=()=>manual=true;name.oninput=()=>{if(!manual)id.value=slug(name.value);};
-  const zone=input("Например, аналитика продаж",{required:true,maxLength:100,value:a.zone||""});zone.setAttribute("list","zones");
-  const suggestions=h("datalist",{id:"zones"},...[...new Set([...templates,...(ctx.agents||[]).map(splitAgent)].map(x=>x.zone).filter(Boolean))].map(z=>h("option",{value:z})));
-  const persona=h("textarea",{rows:editing?9:5,required:true,maxLength:19860,value:a.persona||"",
+  const persona=h("textarea",{rows:editing?9:5,required:true,maxLength:20000,value:fullPersona(a),
     placeholder:"Что нужно делать, как проверить результат и в каком виде его вернуть"});
   const model=select([["","Загрузка каталога…"]],"");
   const free=input("ID модели Брокера",{maxLength:64,value:a.model||"",hidden:true});
@@ -38,8 +36,8 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   model.onchange=active.onchange=check;
   const save=async close=>{
     if(loading)throw Error("Дождитесь загрузки каталога");
-    if(!zone.value.trim()||!name.value.trim()||!persona.value.trim())throw Error("Заполните все поля");
-    const row=await api("studio/agents/"+id.value,{name:name.value.trim(),zone:zone.value.trim(),persona:persona.value.trim(),
+    if(!name.value.trim()||!persona.value.trim())throw Error("Заполните все поля");
+    const row=await api("studio/agents/"+id.value,{name:name.value.trim(),persona:persona.value.trim(),
       model:free.hidden?model.value:free.value.trim(),active:active.checked,expected_version:a.version||0});
     if(!close())return;ctx.filter="all";ctx.query="";toast("Сохранена версия "+row.version);
     await ctx.reload({keepInput:stayInList});
@@ -50,11 +48,11 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   template.onchange=()=>{
     const item=templates[template.value];if(!item)return;
     name.value=item.name;id.value=item.agent_def_id;manual=false;
-    zone.value=item.zone;persona.value=item.persona;
+    persona.value=fullPersona(item);
   };
   modal(editing?"Настройки агента":"Новый агент",form(editing?"Сохранить версию":"Создать агента",save,
     !editing&&label("Шаблон",template),box("cols",label("Имя",name),label("ID агента",id,"От 2 символов, латиница")),
-    label("Зона ответственности",zone),suggestions,label("Промпт агента",persona),
+    label("Промпт агента",persona),
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
     editing&&sub("После изменения проверьте и пересохраните процессы этого агента.")));
   function fill(){

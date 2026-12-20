@@ -126,3 +126,32 @@ async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
     assert sent[0]["messages"][1] == messages[1]
     assert sent[1]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\nПроверить основание\nКонтекст"
     assert sent[1]["messages"][1] == messages[1]
+
+
+async def test_full_prompt_replacement_preserves_future_role_changes(sqlite_db):
+    await ar.save_combined("translator", "translate", "Переводи точно.", 0, 0)
+    assert (await ar.get_agent("translate", runtime=True))["prompt"] == "Переводи точно."
+    await ar.save_role("translator", "Роль переводчика.", 1)
+    data = {"messages": [{"role": "user", "content": ar.TEMPLATES["translate"] + "\nInput"}]}
+    rendered = await ar.prepare_payload("translate", data)
+    assert rendered["messages"][0]["content"] == "Роль переводчика.\n\nПереводи точно.\nInput"
+
+
+async def test_full_prompt_shared_prefix_requires_consent_and_both_versions(sqlite_db):
+    text = "Общее правило\n\nИнструкция"
+    with pytest.raises(ValueError):
+        await ar.save_combined("secretary", "dispatcher", text, 0, 0)
+    with pytest.raises(KeyError):
+        await ar.save_combined("translator", "dispatcher", text, 0, 0)
+    with pytest.raises(ValueError):
+        await ar.save_combined("secretary", "triage-batch", text, 0, 0, shared_prefix="Общее правило")
+    assert (await ar.get_agent("dispatcher", runtime=True))["employee_version"] == 0
+    await ar.save_combined("secretary", "dispatcher", text, 0, 0, shared_prefix="Общее правило")
+    assert (await ar.get_agent("dispatcher", runtime=True))["prompt"] == text
+    assert (await ar.get_agent("triage", runtime=True))["prompt"] == "Общее правило\n\n" + ar.TEMPLATES["triage"]
+    for versions in [(1, 0), (0, 1)]:
+        with pytest.raises(RuntimeError):
+            await ar.save_combined("secretary", "dispatcher", text + "!", *versions)
+    await ar.save_combined("secretary", "dispatcher", text + "!", 1, 1)
+    saved = await ar.get_agent("dispatcher", runtime=True)
+    assert (saved["prompt"], saved["employee_version"], saved["tool_version"]) == (text + "!", 1, 2)

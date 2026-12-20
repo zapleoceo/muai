@@ -1,4 +1,5 @@
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
+import { fullPersona } from "./agent-fields.js";
 import { style } from "../apps.js";
 import { h } from "../dom.js";
 import { button, icon, modal, sub, toast } from "../kit.js";
@@ -87,12 +88,12 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     return card;
   });
   for (const a of data.profiles || []) {
-    const prompt = a.persona?.trim();
+    const prompt = fullPersona(a).trim();
     cards.push(agentCard("profile:" + a.agent_def_id, a.name,
       [a.active ? "Включён" : "Черновик", a.zone, a.model].filter(Boolean).join(" · "), [
         rulePanel(a.agent_def_id),
         prompt && h("section", {class:"stack", "data-key":"prompt:" + a.version},
-          h("h3", {}, "Промпт агента"), h("p", {class:"note"}, prompt.length > 400 ? prompt.slice(0, 397) + "…" : prompt)),
+          h("h3", {}, "Промпт агента"), h("p", {class:"note"}, prompt)),
         h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
           button("Изменить агента", () => edit(a), "plain"),
           button("Права и связи", () => ctx.studio.profile(a, "settings"), "plain"),
