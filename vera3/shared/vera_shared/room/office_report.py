@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta, timezone
+from html import escape
 from urllib.parse import quote
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -35,6 +36,7 @@ _NUMBER = r"\d{1,10}(?:[.,]\d{1,9})?"
 _AMOUNT = re.compile(rf"(?:[$€₴₽₫] *{_NUMBER}|{_NUMBER} *(?:USD|EUR|UAH|RUB|VND|[$€₴₽₫]))",
                      re.IGNORECASE | re.ASCII)
 _CODE = re.compile(r"~~~[\s\S]*?(?:~~~|$)|\x60{3}[\s\S]*?(?:\x60{3}|$)")
+_INBOX_TASK = re.compile(r"vera-inbox-([1-9][0-9]*)")
 
 
 def _expense(note: str | None) -> str:
@@ -106,6 +108,39 @@ def _local(at: datetime) -> datetime:
     return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(_OWNER_ZONE)
 
 
+def _card_label(task_id: str) -> str:
+    match = _INBOX_TASK.fullmatch(task_id)
+    return f"№{match[1]}" if match else "Карточка"
+
+
+def _card_link(task_id: str) -> str:
+    return "https://my.zapleo.com/#task:main:" + quote(task_id, safe="")
+
+
+def _card_heading(title: str, task_id: str) -> str:
+    label = _card_label(task_id)
+    if label.startswith("№") and title.endswith(" " + label):
+        title = title.removesuffix(" " + label).rstrip(" ·")
+    return f"{title} · {label} {_card_link(task_id)}"
+
+
+def render_closure_notice(body: str, task_id: str) -> tuple[str, str]:
+    """Make only the verified card label a link. Keep the URL inline for plain fallback."""
+    link = _card_link(task_id)
+    legacy_footer = f"\n\nПодробности в карточке\n{link}"
+    if body.startswith("✅ ") and body.endswith(legacy_footer):
+        header, sep, rest = body.removesuffix(legacy_footer).partition("\n")
+        body = _card_heading(header, task_id) + sep + rest
+
+    header, sep, rest = body.partition("\n")
+    label = _card_label(task_id)
+    stem = header.removesuffix(f" · {label} {link}")
+    if stem == header:
+        return escape(body, quote=False), body
+    html = f'{escape(stem, quote=False)} · <a href="{escape(link)}">{escape(label)}</a>'
+    return html + escape(sep + rest, quote=False), body
+
+
 def closure_report(task: RoomTaskRow, event: RoomTaskEventRow, first: datetime | None) -> str:
     """The closing session can differ from both the creator and the assigned PM."""
     title = _summary(task.title, 150, title=True) or "Задача Офиса"
@@ -122,6 +157,5 @@ def closure_report(task: RoomTaskRow, event: RoomTaskEventRow, first: datetime |
                   f"До закрытия прошло {hours:02}:{minutes:02}:{seconds:02}")
     # usage_log.event_id identifies a memory event, not a Room task event. Do not
     # treat an accidental numeric match or calendar time as a billable expense.
-    link = "https://my.zapleo.com/#task:main:" + quote(task.task_id, safe="")
-    return (f"✅ {title}\n\n{result}\n\n{actor}\n{timing}\n"
-            f"{_expense(event.text)}\n\nПодробности в карточке\n{link}")
+    heading = _card_heading(f"✅ {title}", task.task_id)
+    return f"{heading}\n\n{result}\n\n{actor}\n{timing}\n{_expense(event.text)}"

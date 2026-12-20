@@ -89,6 +89,30 @@ check_containers() (
 # Сверка миграций живёт отдельным скриптом: её же зовёт deploy.sh.
 check_migrations() { bash "$(dirname "$0")/check_migrations.sh"; }
 
+describe_oom() {
+    awk '
+        tolower($0) ~ /out of memory: killed process/ {
+            killed++
+            if (tolower($0) ~ /memory cgroup/) limited++
+        }
+        tolower($0) ~ /oom-kill:/ { diagnostics++ }
+        END {
+            if (killed) {
+                printf "За последний час ядро остановило процессы из-за нехватки памяти (%d).", killed
+                if (limited)
+                    printf " Из-за лимита памяти группы процессов — %d.", limited
+                printf "\nПроверьте перезапуски служб и доступную память.\n"
+            } else if (diagnostics) {
+                print "За последний час ядро зафиксировало нехватку памяти. В журнале пока нет сведений об остановленных процессах."
+            }
+        }'
+}
+
+if [ "${1:-}" = "--check-oom" ]; then
+    describe_oom
+    exit
+fi
+
 if [ "${1:-}" = "--check-migrations" ]; then
     check_migrations
     exit $?
@@ -158,6 +182,16 @@ bump_ok()      { local f="$STATE_DIR/${1}.ok" n=0
                  n=$(( n + 1 )); echo "$n" > "$f"; echo "$n"; }
 clear_ok()     { rm -f "$STATE_DIR/${1}.ok"; }
 
+post_telegram() {
+    local title="$1" msg="$2" text
+    printf -v text '%s\n%s' "$title" "$msg"
+    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+         -d "chat_id=${OWNER_TELEGRAM_ID}" \
+         -d "parse_mode=HTML" \
+         --data-urlencode "text=$text" \
+         -o /dev/null || true
+}
+
 # ─── alert(key, message, [throttle_min], [min_streak]) ──────────────────────
 # Молчит пока провалов подряд меньше min_streak, и пока с прошлого алерта по
 # этому key не прошло throttle минут.
@@ -186,11 +220,7 @@ alert() {
     fi
     echo "$now" > "$state_file"
     logger -t "$LOG_TAG" "ALERT $key: $msg"
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=⚠️ <b>Vera 3 monitor</b>%0A${msg}" \
-         -o /dev/null || true
+    post_telegram "⚠️ <b>Вера</b>" "$msg"
 }
 
 # ─── recover(key) ────────────────────────────────────────────────────────────
@@ -213,11 +243,7 @@ recover() {
     rm -f "$state_file"; clear_ok "$key"
     logger -t "$LOG_TAG" "RECOVER $key: $msg"
     [ -n "$quiet" ] && return
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=✅ <b>Vera 3 recovered</b>%0A${msg}" \
-         -o /dev/null || true
+    post_telegram "✅ <b>Вера · восстановление</b>" "$msg"
 }
 
 # Тестовый вход, как и --check-containers: прогнать последовательность
@@ -476,16 +502,15 @@ fi
 # Отдельно от 3b: убийство уже случилось, память к моменту проверки свободна,
 # и по одному лишь проценту это не видно никогда.
 if command -v journalctl >/dev/null 2>&1; then
-    oom_hits=$(journalctl -k --since '-1h' --no-pager 2>/dev/null \
-                 | grep -ciE 'out of memory: killed process|oom-kill:' || true)
-    if [ "${oom_hits:-0}" -gt 0 ]; then
-        oom_who=$(journalctl -k --since '-1h' --no-pager 2>/dev/null \
-                    | grep -iE 'out of memory: killed process' | tail -3 \
-                    | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-        alert "oom_kill" "OOM-killer сработал ${oom_hits} раз(а) за час:
-<pre>${oom_who}</pre>"
+    if oom_log=$(journalctl -k --since '-1h' --no-pager -o cat 2>/dev/null); then
+        oom_summary=$(describe_oom <<< "$oom_log")
+        if [ -n "$oom_summary" ]; then
+            alert "oom_kill" "$oom_summary"
+        else
+            recover "oom_kill" "За последний час ядро не останавливало процессы из-за нехватки памяти."
+        fi
     else
-        recover "oom_kill" "OOM-kill'ов за последний час нет."
+        logger -t "$LOG_TAG" "OOM check unavailable: cannot read kernel journal"
     fi
 fi
 

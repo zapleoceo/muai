@@ -41,7 +41,7 @@ const note = text => h("p", {class:"muted"}, text);
 function hint(s, guide) {
   if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
   if (s.key === "listener") {
-    if (s.state === "online") return "Клиент на связи. Чтобы увидеть имя ноутбука и отличать его от других устройств, подтвердите установку.";
+    if (s.state === "online") return "Имя устройства появится после подтверждения установки.";
     if (s.state === "silent") return "Больше пяти минут без сигнала. Проверьте сеть и запуск Listener, затем обновите статус.";
     if (s.state === "unlisted" && s.last_received) return "Последние данные Listener получены " +
       new Date(s.last_received).toLocaleString("ru-RU") +
