@@ -13,6 +13,7 @@ from vera_shared.inbox import finance_intake
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxCandidate
 from vera_shared.inbox.finance_source import FinanceSource, enabled, summary
+from vera_shared.inbox.routing import TRANSACTION_RULE
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -71,9 +72,28 @@ async def test_idempotent_never_twice_and_finance_untouched(sqlite_db):
     await _seed(sqlite_db, ROWS)
     before = (await _counts(sqlite_db))[0]
     assert await finance_intake.run_once(SOURCE) == 3
-    assert await finance_intake.run_once(SOURCE) == 0  # курсор ушёл вперёд
+    item = await inbox_repo.get("transaction", "1")
+    assert item.status == "decided" and item.reaction == TRANSACTION_RULE.reaction
+    assert item.decided_by == "rule:transaction" and item.sla_state == "in_time"
+    assert item.decided_at and item.task_id is None and item.summary is None
+    assert [(step["step"], step["state"]) for step in item.steps] == [("dispatch", "done")]
+    assert await finance_intake.run_once(SOURCE) == 0
     await inbox_repo.admit(InboxCandidate(source_kind="transaction", source_ref="1", cursor=1, tx_id=1))  # прямой повтор
+    assert await inbox_repo.get("transaction", "1") == item
     assert await _counts(sqlite_db) == [before, 3]
+
+
+async def test_finance_intake_accepts_a_late_committing_operation_below_existing_ids(sqlite_db):
+    await _seed(sqlite_db, [(3, 3, "card", HOUR, "-5")])
+    assert await finance_intake.run_once(SOURCE) == 1
+    async with sqlite_db() as s:
+        await s.execute(text(
+            "INSERT INTO fin_transactions VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
+            {"at": utc_naive_now() - HOUR})
+        await s.commit()
+    assert await finance_intake.run_once(SOURCE, limit=1) == 1
+    assert (await inbox_repo.get("transaction", "1")).reaction == "to_finance"
+    assert await finance_intake.run_once(SOURCE) == 0
 
 
 async def test_repeat_keeps_dispatcher_decision(sqlite_db):
@@ -82,11 +102,40 @@ async def test_repeat_keeps_dispatcher_decision(sqlite_db):
     item = await inbox_repo.get("transaction", "1")
     async with sqlite_db() as s:
         row = await s.get(InboxItemRow, item.id)
-        row.reaction, row.status = "to_finance", "decided"
+        row.reaction, row.status = "expected", "closed"
         await s.commit()
-    await inbox_repo.admit(InboxCandidate(source_kind="transaction", source_ref="1", cursor=1, tx_id=1, summary="другое"))
+    await inbox_repo.admit(InboxCandidate(source_kind="transaction", source_ref="1", cursor=1, tx_id=1, summary="другое"),
+                           initial_rule=TRANSACTION_RULE)
     again = await inbox_repo.get("transaction", "1")
-    assert (again.reaction, again.status, again.summary) == ("to_finance", "decided", item.summary)
+    assert (again.reaction, again.status, again.summary) == ("expected", "closed", item.summary)
+
+
+async def test_flagged_intake_recovers_older_pending_in_place_but_only_for_current_account(sqlite_db, monkeypatch):
+    await _seed(sqlite_db, ROWS)
+    received = utc_naive_now() - HOUR
+
+    async def legacy(tx_id):
+        return await inbox_repo.admit(InboxCandidate(source_kind="transaction", source_ref=str(tx_id),
+                                                     cursor=tx_id, tx_id=tx_id, source="mono", received_at=received))
+
+    personal_id, revoked_id = await legacy(1), await legacy(2)
+    monkeypatch.setenv("FINANCIER", "off")
+    monkeypatch.setenv("FINANCE_INBOX", "off")
+    assert await finance_worker.tick() == 0
+    assert (await inbox_repo.get("transaction", "1")).status == "new"
+    assert await finance_rows.rows("finance", "", "") == []
+
+    monkeypatch.setenv("FINANCE_INBOX", "on")
+    assert await finance_worker.tick() == 3
+    item = await inbox_repo.get("transaction", "1")
+    revoked = await inbox_repo.get("transaction", "2")
+    assert (item.id, item.received_at, item.reaction, item.sla_state) == (personal_id, received, "to_finance", "late")
+    assert (revoked.id, revoked.status, revoked.reaction) == (revoked_id, "new", None)
+    page = await finance_rows.rows("finance", "", "")
+    assert {i["mark"]["tx_id"] for i in page} == {1, 3, 7}
+    assert all(i["reason"] == "Передано в очередь Финансиста" and i["task"] is None and not i["can_create"] for i in page)
+    assert await finance_worker.tick() == 0
+    assert await inbox_repo.get("transaction", "1") == item
 
 
 async def test_rollback_removes_only_transactions(sqlite_db):

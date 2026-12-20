@@ -11,9 +11,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox.contracts import InboxCandidate, InboxItem
+from vera_shared.inbox.routing import RuleHit, sla_state
 from vera_shared.timeutil import utc_naive_now
 
 STEP_LIMIT = 20
+MAX_DECISION_MS = 2**31 - 1  # inbox_items.decision_ms is a PostgreSQL integer.
 # Запись, начатая раньше, может закоммититься позже соседней: changes() перечитывает
 # это окно до курсора. Транзакции зеркала и шагов короткие (доли секунды).
 LATE_COMMIT = timedelta(seconds=5)
@@ -53,8 +55,26 @@ def _item(row: Item) -> InboxItem:
     )
 
 
-async def admit(candidate: InboxCandidate) -> int:
-    """Идемпотентно: повтор того же источника возвращает уже существующий элемент."""
+def _initial_decision(row: Item, hit: RuleHit) -> None:
+    if row.status != "new" or row.decided_at or row.reaction or row.owner_action_id:
+        return
+    now = utc_naive_now()
+    received = row.received_at or row.occurred_at or now
+    ms = max(0, int((now - received).total_seconds() * 1000))
+    row.status = "decided"
+    row.reaction = hit.reaction
+    row.decided_at = now
+    row.decided_by = f"rule:{hit.rule}"
+    row.decision_ms = min(ms, MAX_DECISION_MS)
+    row.sla_state = sla_state(ms, None)
+    step = {"step": "dispatch", "state": "done", "at": now.isoformat(timespec="milliseconds") + "Z",
+            "ms": ms, "detail": hit.rule}
+    row.steps = [*(row.steps or []), step][-STEP_LIMIT:]
+    row.updated_at = now
+
+
+async def admit(candidate: InboxCandidate, *, initial_rule: RuleHit | None = None) -> int:
+    """Одна запись на источник. Известное решение сохраняется в той же транзакции."""
     values = {
         "source_kind": candidate.source_kind,
         "source_ref": candidate.source_ref,
@@ -77,11 +97,14 @@ async def admit(candidate: InboxCandidate) -> int:
             .values(**values)
             .on_conflict_do_nothing(index_elements=[Item.source_kind, Item.source_ref])
         )
-        ident = await s.scalar(
-            select(Item.id).where(
-                Item.source_kind == candidate.source_kind, Item.source_ref == candidate.source_ref
-            )
-        )
+        match = (Item.source_kind == candidate.source_kind, Item.source_ref == candidate.source_ref)
+        if initial_rule is None:
+            ident = await s.scalar(select(Item.id).where(*match))
+        else:
+            row = await s.scalar(select(Item).where(*match).with_for_update())
+            ident = row.id if row else None
+            if row:
+                _initial_decision(row, initial_rule)
         await s.commit()
     if ident is None:
         raise LookupError(f"inbox item {candidate.source_kind}:{candidate.source_ref} not admitted")
@@ -167,13 +190,6 @@ async def add_step(item_id: int, step: str, state: str, ms: int | None = None) -
         row.steps = [*(row.steps or []), entry][-STEP_LIMIT:]
         row.updated_at = now
         await s.commit()
-
-
-async def last_cursor(source_kind: str) -> int:
-    """Наибольший source_ref числового вида у источника: с него продолжается pull."""
-    async with get_session() as s:
-        refs = await s.scalars(select(Item.source_ref).where(Item.source_kind == source_kind))
-        return max((int(r) for r in refs if r.isdecimal()), default=0)
 
 
 async def forget_kind(source_kind: str) -> int:
