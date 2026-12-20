@@ -10,6 +10,7 @@ import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
+import { accountView } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
@@ -121,7 +122,7 @@ function financierCard(financier, open, saved, inline = false) {
 function bar(w) {
   const used = w.percent_used;
   return h("div", { class: "ag-window", "data-mismatch": w.mismatch ? "1" : null },
-    h("span", {}, w.window), h("progress", { max: 100, value: used, "aria-label": w.window }),
+    h("span", {}, w.window), used != null && h("progress", { max:100, value:Math.max(0,100-used), "aria-label":w.window+" · остаток" }),
     h("small", {}, (used == null ? "Остаток неизвестен" : "Осталось " + Math.max(0, 100 - Math.round(used)) + "% · использовано " + Math.round(used) + "%")
       + (w.resets_at ? " · сброс " + when(w.resets_at) : "")
       + (w.mismatch ? " · сбросы у сессий расходятся" : "")));
@@ -132,10 +133,10 @@ function roster(accounts, people) {
   const current = confirmedExecutors(people);
   const byReference = linkedExecutors(current);
   const registered = new Set(accounts.flatMap(account => account.sessions.map(s => s.reference)));
-  const agents = accounts.flatMap(account => account.sessions.filter(connectedSession).map(s => {
+  const agents = accounts.map(accountView).flatMap(account => account.sessions.filter(connectedSession).map(s => {
     const person = byReference.get(s.reference);
-    const cards = person?.tasks?.length ?? s.cards_in_work;
-    const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;
+    const cards = person?.tasks?.length || (!s.stale && s.cards_in_work) || 0;
+    const status = cards > 0 ? "busy" : s.status;
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       cards_in_work: cards, status,
       room_at: person?.last_seen_at };
@@ -207,12 +208,12 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
-      const g = p.account?.key === null ? null : p.account || null;
+      const g = p.account?.provider && p.account.label && p.account.key!==null ? p.account : { ...p.account };
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(p);
     }
     return h("div", { class: "ag-groups" }, ...Array.from(groups, ([g, members]) =>
-      h("section", { class: "ag-group", "data-key": JSON.stringify([g?.key, g?.provider, g?.label, !!g]) },
+      h("section", { class: "ag-group", "data-key": "group:"+members[0].reference },
         h("h3", {}, [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Аккаунт не подтверждён"),
         g?.limits_source && h("small", { class: "muted" }, SOURCE[g.limits_source] || g.limits_source),
         ...(g?.windows || []).map(bar),
@@ -236,6 +237,28 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
       h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
 }
 
+function developerInfo(person, now, open) {
+  const p=person, account=p.account;
+  const env=[p.runtime,p.machine].filter(Boolean).join(" · ") || "Окружение не указано";
+  const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
+  const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
+  const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
+  const missing=(p.passport_missing || []).map(k=>MISSING[k] || k).join(", ");
+  return h("div",{class:"ag-settings","data-active":"true","data-key":"passport:"+p.reference},
+    h("section",{class:"ag-session am-developer","data-key":p.reference},
+      h("small",{},env),
+      h("h3",{},accountLine || "Аккаунт не подтверждён"),
+      ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
+      account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
+      h("h3",{},"В работе · "+(p.cards_in_work || 0)),
+      ...(p.work || []).map(t=>h("button",{class:"text",type:"button","data-key":JSON.stringify([t.room,t.task_id]),
+        onclick:()=>open("task",{room:t.room,taskId:t.task_id})},t.title || t.task_id)),
+      p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
+      report && h("small",{},report),
+      !p.stale && p.subagents!=null && h("small",{},"Субагенты · "+p.subagents),
+      missing && h("small",{class:"ag-incomplete"},"В паспорте не указано: "+missing)));
+}
+
 function selectedPassport(actor, data, open, choose, actors, items) {
   const d = data.dispatcher;
   const person = actor.person;
@@ -256,7 +279,10 @@ function selectedPassport(actor, data, open, choose, actors, items) {
         ...(service.id === "sniffer" && data.sniffer.last_served_model ? [["Модель ответа", data.sniffer.last_served_model]] : [])]));
   }
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
-  if (person) return h("small", {class:"am-passport"}, person.model || "Модель не сообщена");
+  if (person) return h("div",{class:"am-person am-worker"},face(person.reference),
+    h("div",{},h("h2",{},actor.label),
+      h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
+        .filter(Boolean).join(" · "))));
   return h("div", {class:"am-passport"},
     facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
       [d.model_served ? "Модель ответа" : "Модель выбранной ступени", d.model_served || d.model || "Не подтверждена"]]));
@@ -336,6 +362,7 @@ export function agentsView(root, ctx) {
         (actor, all) => {
           actors = all;
           if (actor?.kind === "coordinator") return null;
+          if (actor?.person) return developerInfo(actor.person,now,open);
           const flow = agentFlow(data, people, now, open, () => view.refresh({keepInput:true}), saved, registry);
           const finance = financierCard(data.financier, open, saved, true);
           if (actor?.role) {
