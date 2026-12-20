@@ -133,9 +133,12 @@ export function brokerQueues(root, ctx) {
   function statsBlock() {
     if (stats === undefined) return box("bq-stats", h("small", {}, "Расход за сутки загружается…"));
     if (stats === null) return box("bq-stats", h("small", {}, "Данные о расходе временно недоступны."));
+    const served = typeof stats.last_served_model === "string" ? stats.last_served_model.trim() : "";
     return box("bq-stats",
+      h("small", {}, served ? "Последняя подтверждённая модель за сутки — " + served :
+        "За сутки нет подтверждённых данных о модели ответа."),
       h("small", {}, `За сутки: ${number(stats.jobs)} заданий, расход ${usd(stats.spend_usd)}`),
-      ...stats.answered.map(a => h("small", {}, `${a.step} — ${a.count} (${percent(a.share)})`)));
+      ...stats.answered.map(a => h("small", {}, `Выбранный шаг ${a.step} — ${a.count} (${percent(a.share)})`)));
   }
   function stepsForm(queue) {
     const existing = Boolean(queue);

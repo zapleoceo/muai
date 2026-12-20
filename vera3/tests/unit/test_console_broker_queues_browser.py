@@ -60,7 +60,8 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
             await route.fulfill(status=503, json={"detail": "unavailable"})
             return
         elif path.endswith("/stats"):
-            body = {"jobs": 0, "spend_usd": 0, "answered": []}
+            body = {"jobs": 1, "spend_usd": 0, "last_served_model": "confirmed-model",
+                    "answered": [{"step": "provider/alias", "count": 1, "share": 1}]}
         else:
             body = {}
         await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
@@ -75,6 +76,8 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
     await view.get_by_role("heading", name="Цепочки", exact=True).wait_for()
     await view.get_by_text("agent.t").first.click()
     await view.get_by_role("button", name=SAVE).wait_for()
+    await view.get_by_text("Последняя подтверждённая модель за сутки — confirmed-model", exact=True).wait_for()
+    await view.get_by_text("Выбранный шаг provider/alias", exact=False).wait_for()
     assert await view.locator(REVISION_CONTROLS).count() == 0
     assert await view.get_by_text(re.compile(r"История версий|Черновик|нет активной версии")).count() == 0
 
@@ -146,6 +149,7 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
         await view.get_by_label(f"Таймаут шага {i}, с").fill(str(step["timeout_ms"] // 1000))
     await view.get_by_role("button", name=SAVE).click()
     await view.get_by_text(SAVED, exact=True).wait_for()
+    await view.get_by_text("За сутки нет подтверждённых данных о модели ответа.", exact=True).wait_for()
     assert [path for path, _ in changes] == [f"broker/queues/{name}/save"]
     assert_save(changes[0][1], None, **{
         "capability": "chat:smart", "steps": steps, "deadline_ms": 55000,
