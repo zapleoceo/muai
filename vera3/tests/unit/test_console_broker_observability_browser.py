@@ -12,7 +12,7 @@ pytestmark = pytest.mark.asyncio
 
 ROW = {"ref": "job-4", "request_id": "job-4", "state": "ok", "project": "vera",
        "provider": "codex-sub", "model": "test-model", "kind": "job",
-       "created_at": "2026-12-10T10:00:00", "cost_usd": 0}
+       "created_at": "2026-12-10T10:00:00", "cost_usd": 0, "capability": "embedding"}
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -58,6 +58,7 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     drawer = page.get_by_role("complementary", name="job-4")
     await drawer.get_by_text("confirmed-model").wait_for()
     await drawer.get_by_text("Фоновое задание", exact=True).wait_for()
+    await drawer.get_by_text("Векторизация", exact=True).wait_for()
     assert await table.is_visible()
     assert await drawer.evaluate("""element => {
       const cell = Number.parseFloat(getComputedStyle(element.parentElement).gridTemplateColumns.split(' ').at(-1));
@@ -71,12 +72,18 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
         await page.set_viewport_size({"width": 700, "height": 840})
         await page.wait_for_function("""() => {
           const drawer = document.querySelector('.breq-drawer');
-          return !drawer.hidden && Math.abs(drawer.getBoundingClientRect().width - drawer.parentElement.clientWidth) < 2;
+          const area = drawer.closest('.content').getBoundingClientRect();
+          const heading = drawer.querySelector('h2').getBoundingClientRect();
+          return !drawer.hidden && Math.abs(drawer.getBoundingClientRect().width - drawer.parentElement.clientWidth) < 2
+            && heading.top >= area.top - 2 && heading.bottom < area.bottom;
         }""")
         await drawer.get_by_text("confirmed-model").wait_for()
         await shared.shot(page, "700-broker-request-details-after-resize")
     await page.get_by_role("button", name="Закрыть карточку").click()
     assert await drawer.is_hidden()
+    assert await table.get_by_role("button", name="job-4", exact=True).evaluate(
+        "element => element === document.activeElement"
+    )
     assert await page.locator("[data-section=broker-audit],[data-section=broker-holds],"
                               "[data-section=broker-settings],[data-section=jobs]").count() == 0
     assert not errors

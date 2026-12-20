@@ -1,4 +1,4 @@
-.breq-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start }
+.breq-grid { --breq-details-stacked:0; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start }
 .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(300px,30%) }
 .breq-list { min-width:0 }
 .breq-heading { flex-wrap:wrap; gap:8px }
@@ -51,6 +51,7 @@
 .breq-mode-hint { display:block; margin-top:3px; color:var(--muted) }
 .breq-attempt { display:grid; gap:3px; padding:7px 0; border-bottom:1px solid var(--separator) }
 @container(max-width:710px) {
+  .breq-grid { --breq-details-stacked:1 }
   .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) }
   .breq-drawer { grid-row:1; position:static; max-height:none }
   .breq-form,.breq-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
