@@ -21,7 +21,16 @@ from dashboard.console.finance import scope
 from dashboard.console.inbox import repo
 from dashboard.console.inbox.live_outcome import outcome, task_view
 from dashboard.console.inbox.media_source import display
-from dashboard.console.inbox.policy import CHANNELS, NAMES, SYSTEM, Row, channel, describe_preview, visible, work
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    NAMES,
+    SYSTEM,
+    Row,
+    channel,
+    describe_preview,
+    visible,
+    work,
+)
 from dashboard.event_text import one_line
 
 LIMIT = 30
