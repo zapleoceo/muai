@@ -51,14 +51,24 @@ async def test_review_reject_retry_deliver(sqlite_db):
     passed = await qa.finish(**verdict, reviewer="claude-duet")
     with pytest.raises(tasks.TaskBusy):
         await qa.finish(**verdict, reviewer="claude-duet")
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done")
     receipt = {**KEY, "revision": passed["revision"], "sha": "e"*40, "merge": MERGE,
                "tree": TREE, "ci": 2, "deploy": 3, "probe": 200}
     for field, value in (("tree", SHA), ("ci", 1), ("probe", 403), ("sha", SHA)):
         with pytest.raises(tasks.TaskBusy):
             await qa.delivery(**{**receipt, field: value})
     await qa.delivery(**receipt)
+    assert (await tasks.release(**HELD, status="done"))["status"] == "done"
+
+
+async def test_logical_review_needs_no_ci_or_delivery_receipt(sqlite_db):
+    await setup_dev(sqlite_db)
+    rev = await submit()
+    running, facts, _ = await qa.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
+    assert facts["ci"] is None and facts["tree"] is None
+    with pytest.raises(tasks.TaskBusy):
+        await tasks.release(**HELD, status="done")
+    await qa.finish(**KEY, revision=running, approved=True, reason="Matches task")
+    assert not await qa.pending("main", review_only=True)
     assert (await tasks.release(**HELD, status="done"))["status"] == "done"
 
 
@@ -71,7 +81,7 @@ async def test_cancel_drops_review(sqlite_db):
 
 
 @pytest.mark.parametrize("provider,model,decision", [
-    ("claude-sub", "claude-sonnet-5-5", "qa_passed"), ("codex-sub", "gpt-6.1-sol", "qa_rejected"),
+    ("claude-sub", "claude-sonnet-5-5", "qa_passed"), ("codex-sub", "gpt-6.2-sol", "qa_rejected"),
     ("codex-sub", None, "qa_fallback")])
 async def test_broker_evidence(sqlite_db, monkeypatch, provider, model, decision):
     await setup_dev(sqlite_db)

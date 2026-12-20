@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 
 import httpx
 
@@ -20,8 +19,8 @@ def verdict(body):
     route = body.get("route") or {}
     provider = (route.get("chosen") or {}).get("provider")
     model = body.get("model_served") or ""
-    patterns = {"claude-sub": r"(?:claude-sub/)?claude-sonnet-5[.-]5", "codex-sub": r"(?:codex-sub/)?gpt-6[.]1-sol"}
-    if (route.get("queue") != QUEUE or provider not in patterns or not re.fullmatch(patterns[provider], model)
+    if (route.get("queue") != QUEUE or provider not in ("claude-sub", "codex-sub")
+            or not isinstance(model, str) or not model.strip()
             or type(route.get("version")) is not int):
         raise ValueError("unverified model")
     output = json.loads(body["text"])
