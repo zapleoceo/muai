@@ -9,6 +9,7 @@ from vera_shared.room import qa
 from vera_shared.room.qa_broker import check
 
 from vera_mcp.auth import client_of
+from vera_mcp.qa_worker import wake_review
 from vera_mcp.room_common import Ident, Instance, Room, _room
 
 Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
@@ -19,8 +20,10 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Lit
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
-    return await qa.submit(room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
-                           repo=repo, pr=pr, sha=sha, instance=instance)
+    result = await qa.submit(room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token,
+                             repo=repo, pr=pr, sha=sha, instance=instance)
+    wake_review()
+    return result
 
 
 async def room_task_qa_verdict(task_id: Ident, revision: Positive, approved: Annotated[bool, Field(strict=True)],
