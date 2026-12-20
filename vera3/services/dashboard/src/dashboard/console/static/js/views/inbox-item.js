@@ -78,8 +78,10 @@ export function inboxItem(row, source, actions) {
   const task = row.task;
   const secondary = status?.tone === "work" ? task.progress : "";
   const next = status?.next || row.reason || (row.text !== title ? row.text : "");
-  const time = task?.progress_at || row.at;
+  const number = row.event_number;
+  const time = row.at;
   const summary = h("summary", {},
+    h("span", {class:"inbox-number"}, number ? "№" + number : "—"),
     h("span", {class:"inbox-main"},
       h("strong", {class:"inbox-subject", title}, title),
       h("span", {class:"inbox-meta"}, h("b", {}, source), row.project && h("span", {}, row.project))),
@@ -99,7 +101,7 @@ export function inboxItem(row, source, actions) {
       h("span", {class:"inbox-next", title:next || undefined}, next || "—"),
       secondary && secondary !== next && h("span", {class:"inbox-progress", title:secondary}, secondary)),
     h("span", {class:"inbox-clock"},
-      time && h("time", {dateTime:time, title:(task?.progress_at ? "Обновлено " : "Получено ") + when(time)}, when(time)),
+      time && h("time", {dateTime:time, title:"Дата входящего или карточки " + when(time)}, when(time)),
       task?.checkpoint && status.tone !== "done"
         && h("time", {dateTime:task.checkpoint, class:"inbox-checkpoint"}, "Контроль " + when(task.checkpoint))),
     icon("next", 14));
@@ -118,12 +120,17 @@ export function inboxItem(row, source, actions) {
     try { await actions.markExpected(row.id); }
     catch (err) { error.textContent = err.message; expect.disabled = false; }
   }}, "Это ожидаемо");
+  const origin = row.origin;
+  const originInfo = origin && h("p", {class:"inbox-origin"},
+    "Источник: " + (origin.channel === row.source ? source : actions.sourceTitle(origin.channel)),
+    origin.party && " · " + origin.party,
+    origin.url && h("a", {href:origin.url, target:"_blank", rel:"noopener noreferrer"}, "Открыть переписку"));
   const message = h("div", {class:"inbox-message"}, row.text && row.text !== row.title && note(row.text));
   const tools = row.source !== "office" && /^[1-9][0-9]*$/.test(row.id) ? ownerActions(row) : null;
   const detail = h("div", {class:"inbox-body"}, row.title && row.source!=="office" && h("h3", {}, row.title),
-    row.source!=="office" && message, path(row),
-    /^[1-9][0-9]*$/.test(row.id) && row.decision !== "work" &&
-      h("a", {href:"#event:"+row.id}, "Открыть сообщение"),
+    row.source!=="office" && message, originInfo, path(row),
+    /^[1-9][0-9]*$/.test(number || row.id) && row.decision !== "work" && (origin || row.source !== "office") &&
+      h("a", {href:"#event:"+(number || row.id)}, "Открыть сообщение"),
     row.mark?.tx_id && h("a", {class:"button", "data-action":"transaction", href:"#finance"}, "Транзакция"),
     row.task ? h("button", {type:"button", onclick:() => actions.open(row.task)}, "Открыть карточку", icon("next", 15))
       : row.can_create && create,

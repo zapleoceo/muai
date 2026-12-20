@@ -182,3 +182,53 @@ async def test_i2_refresh_keeps_filter_focus_and_scroll(served, chromium):
     assert await view.get_by_role("button", name="Ждёт меня").get_attribute("aria-pressed") == "true"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
     await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_i2_find_open_number_source_and_project(served, chromium, width):
+    context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                                "url": served}])
+    request_seen = []
+    incoming = {
+        **row("office:main:vera-inbox-627542", "assign", False),
+        "source": "office", "event_number": "627542", "project": "veranda",
+        "origin": {"channel": "telegram", "party": "Alex · Cafe", "url": "https://t.me/PublicExample/17"},
+        "task": {"task_id": "vera-inbox-627542", "room": "main", "group": "unclaimed", "state": "unassigned",
+                 "state_label": "Никто не взял", "next": "Найти контакты"},
+    }
+
+    async def inbox(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        request_seen.append(query)
+        await route.fulfill(json={
+            "sources": [{"id": "telegram", "title": "Telegram"}], "projects": ["veranda", "other"], "next": None,
+            "items": [incoming], "owners": {},
+            "counts": {"pending": 0, "action": 0, "memory": 0, "noise": 0, "work": 0,
+                       "open": 1, "unclaimed": 1, "working": 0, "waiting": 0, "stuck": 0},
+            "sla": SLA, "automation": {"enabled": True, "detail": ""},
+        })
+
+    await context.route(re.compile(r"/console/api/inbox"), inbox)
+    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    page = await context.new_page()
+    page.set_default_timeout(7000)
+    await page.goto(f"{served}/console/#inbox")
+    view = browser.view(page, "inbox")
+    card = view.locator(".inbox-item")
+    await expect(card.get_by_text("№627542")).to_be_visible()
+    async with page.expect_response(lambda r: parse_qs(urlsplit(r.url).query).get("q") == ["№627542"]):
+        await view.get_by_role("searchbox").fill("№627542")
+    assert request_seen[-1]["decision"] == ["open"]
+    async with page.expect_response(lambda r: "oldest=1" in r.url):
+        await view.get_by_label("Сортировка по дате").select_option("1")
+    async with page.expect_response(lambda r: "project=veranda" in r.url):
+        await view.get_by_label("Проект").select_option("veranda")
+    async with page.expect_response(lambda r: "decision=unclaimed" in r.url):
+        await view.get_by_role("button", name=re.compile("Без исполнителя")).click()
+    await card.locator("summary").click()
+    await expect(card.get_by_text("Источник: Telegram · Alex · Cafe")).to_be_visible()
+    await expect(card.get_by_role("link", name="Открыть переписку")).to_have_attribute("href", "https://t.me/PublicExample/17")
+    await expect(card.get_by_role("link", name="Открыть сообщение")).to_have_attribute("href", "#event:627542")
+    assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await context.close()

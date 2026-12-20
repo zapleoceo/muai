@@ -1,6 +1,7 @@
 """Одна временная шкала. Курсор (UTC, ключ) переживает новые события и одинаковые секунды."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -20,7 +21,7 @@ from dashboard.console.inbox.policy import (
     Row,
     channel,
     classify,
-    preview,
+    describe_preview,
     visible,
 )
 from dashboard.console.inbox.sources import tiles
@@ -74,6 +75,34 @@ def _group(state: str, delivery: bool) -> str:
 
 def _key(item: Row) -> str:
     return f"{item['at']}|{item['id']}"
+
+
+def _number(text: str) -> int | None:
+    found = re.fullmatch(r"(?:№\s*|#|vera-inbox-)?([1-9][0-9]{0,18})", text)
+    value = int(found[1]) if found else 0
+    return value if 0 < value < 2**63 else None
+
+
+def _origin(row: Row, party: str) -> Row:
+    meta = row["meta"] or {}
+    url = None
+    if row["source"] == "telegram":
+        username = str(meta.get("chat_username") or "")
+        message = str(meta.get("msg_id") or "")
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username) and re.fullmatch(r"[1-9][0-9]{0,18}", message):
+            url = f"https://t.me/{username}/{message}"
+    return {"channel": channel(row["source"]), "party": display(party), "url": url, "at": _iso(row["at"])}
+
+
+def _same_project(row: Row, project: str) -> bool:
+    return not project or (row["project"] or "-") == project
+
+
+def _in_page(row: Row, before: str, scanned: str | None, oldest: bool) -> bool:
+    key = _key(row)
+    if oldest:
+        return (not before or key > before) and (not scanned or key < scanned)
+    return (not before or key < before) and (not scanned or key > scanned)
 
 
 def _iso(at: datetime) -> str:
@@ -132,7 +161,9 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
                 if at >= now - timedelta(days=1):
                     count["office"] += 1
                     count["action"] += 1
+            number = _number(key.removeprefix("vera-inbox-")) if key.startswith("vera-inbox-") else None
             rows.append({"id": f"office:{item.room}:{key}", "at": _iso(at), "source": "office",
+                         "event_number": str(number) if number is not None else None,
                          "title": item.title, "text": item.progress_text or item.next_step or "",
                          "decision": "action", "importance": None, "project": item.project,
                          "topics": [], "context": [], "reason": decisions.get(key, item.state_label),
@@ -141,17 +172,20 @@ async def _office(now: datetime, count: Counter, last: dict) -> tuple[list, dict
 
 
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
-                    wa: str | None = None, reaction: str = "", waiting: bool = False) -> tuple[list, str | None]:
+                    wa: str | None = None, reaction: str = "", waiting: bool = False, *,
+                    oldest: bool = False, project: str = "") -> tuple[list, str | None]:
     bound = _cursor(before)
     if source == "office" or decision in ("unclaimed", "stuck"):
         return [], None
     streams = {"vera": VERA, "system": SYSTEM}.get(source, (source,) if source else CHANNELS + SYSTEM)
     history = decision == "history"
     out = []
-    start = (bound[0] if bound else utc_naive_now()) - timedelta(days=7)
+    ident = _number(q)
+    start = (bound[0] if bound and not oldest else utc_naive_now()) - timedelta(days=7)
     for _ in range(4):
-        page = await repo.events(since=None if history else start, before=bound, sources=streams, term=q, limit=175,
-                                 pending_only=decision == "pending", wa=wa)
+        page = await repo.events(since=None if history or ident else start, before=bound, sources=streams,
+                                 term="" if ident else q, ident=ident, limit=175,
+                                 pending_only=decision == "pending", wa=wa, oldest=oldest, project=project)
         found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
             bound = (row["at"], row["id"])
@@ -165,9 +199,10 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
             label, reason = classify(row, chats)
             if decision and not history and decision != label:
                 continue
-            title, body = preview(row)
+            title, body, party = describe_preview(row)
             topics = (row["triage"] or {}).get("topics") or []
             out.append({"id": f"{row['id']:019}", "at": _iso(row["at"]), "source": channel(row["source"]),
+                        "event_number": str(row["id"]), "origin": _origin(row, party),
                         **({"account_label": display(str((row["meta"] or {}).get("whatsapp_label") or "Основной")[:40])}
                            if row["source"] == "whatsapp" else {}),
                         "title": display(title), "text": display(body), "decision": label, "importance": row["importance"],
@@ -180,7 +215,7 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                 return out, None
         if len(page) < 175:
             # Ограничиваем и редкие фильтры, иначе поиск одного статуса читает весь архив.
-            if not history and await repo.earlier(start):
+            if not history and not oldest and not ident and await repo.earlier(start):
                 return out, f"{_iso(start)}|0000000000000000000"
             return out, None
     return out, f"{_iso(bound[0])}|{bound[1]:019}"
@@ -214,13 +249,16 @@ async def _enrich(items: list, lookup: dict) -> None:
 
 
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
-                wa: str | None = None, reaction: str = "", waiting: bool = False) -> Row:
+                wa: str | None = None, reaction: str = "", waiting: bool = False, *,
+                oldest: bool = False, project: str = "") -> Row:
     now = utc_naive_now()
     chats = await repo.work_chats()
     counts = Counter(dict.fromkeys((*DECISIONS, *TASK_FILTERS), 0))
     last = {}
+    projects = set()
     for row in await repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM):
         if visible(row):
+            projects.add(row["project"] or "-")
             name = channel(row["source"])
             last.setdefault(name, row["at"])
             counts[name] += 1
@@ -228,7 +266,19 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     office, lookup = await _office(now, counts, last)
     owners = Counter(m["task"]["holder"] or m["task"]["responsible"] or ""
                      for m in office if m["task"]["group"] and decision in ("open", m["task"]["group"]))
-    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(source, decision, q, before, chats, wa, reaction, waiting)
+    projects.update(row["project"] or "-" for row in office if row["task"]["group"])
+    if project:
+        projects.add(project)
+    ident = _number(q)
+    original_matches: set[str] = set()
+    if decision in TASK_FILTERS and q and not ident:
+        ids = [int(row["event_number"]) for row in office
+               if row["task"]["group"] and row["event_number"] and _same_project(row, project)]
+        if ids:
+            originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
+            original_matches = {str(row["id"]) for row in originals if visible(row)}
+    items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
+        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, project=project)
     await close_expected(items)
     if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
         for m in office:
@@ -240,26 +290,34 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
                     continue
             if not source and decision in ("", "action") and task["task_id"].startswith("vera-inbox-"):
                 continue
-            if (not before or _key(m) < before) and (not scanned or _key(m) > scanned) and q.casefold() in (m["title"] + " " + m["text"]).casefold():
+            matches = (m["event_number"] == str(ident) if ident else
+                       m["event_number"] in original_matches or q.casefold() in f'{m["title"]} {m["text"]}'.casefold())
+            if matches and _same_project(m, project) and _in_page(m, before, scanned, oldest):
                 items.append(m)
     money = [m for m in await finance_rows.rows(source, decision, q) if decision not in TASK_FILTERS] if not owner else []
     for m in money:  # как строки Офиса: в границах страницы и просмотренного окна, чтобы курсор считался по всем
-        if (not before or _key(m) < before) and (not scanned or _key(m) > scanned):
+        if not ident and _same_project(m, project) and _in_page(m, before, scanned, oldest):
             items.append(m)
         if m["at"] >= _iso(now - timedelta(days=1)):
             moment = datetime.fromisoformat(m["at"].removesuffix("Z"))
             last["finance"] = max(last.get("finance", moment), moment)
             counts["finance"] += 1
-    items.sort(key=_key, reverse=True)
+    items.sort(key=_key, reverse=not oldest)
     cursor = _key(items[PAGE - 1]) if len(items) > PAGE else scanned
     items = items[:PAGE]
     await _enrich(items, lookup)
+    linked = {int(m["event_number"]): m for m in items if m["source"] == "office" and m["event_number"]}
+    if linked:
+        for raw in await repo.events(ids=list(linked), sources=CHANNELS + SYSTEM):
+            if visible(raw):
+                party = describe_preview(raw)[2]
+                linked[raw["id"]]["origin"] = _origin(raw, party)
     config = await st.find("inbox", "config") or {}
     sources = await tiles(last, counts)
     if "finance" in last:
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
-    return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources,
+    return {"items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
             "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": await marks.sla_summary(),
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

@@ -23,7 +23,8 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     before: str = Query("", max_length=512), owner: str = Query("", max_length=256),
                     wa: str | None = Query(None, pattern=whatsapp.SLOT),
                     since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
-                    waiting: bool = False) -> dict:
+                    waiting: bool = False, oldest: bool = False,
+                    project: str = Query("", max_length=128)) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in (*NAMES, "finance")) or decision not in ("", *feed.DECISIONS, *feed.TASK_FILTERS, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
@@ -31,7 +32,8 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
         raise HTTPException(422, "Выберите WhatsApp")
     if reaction and reaction not in marks.REACTIONS:
         raise HTTPException(422, "Неизвестная реакция")
-    page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting)
+    page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
+                            oldest=oldest, project=project)
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 
