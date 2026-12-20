@@ -27,6 +27,7 @@ from dashboard.console.inbox import (
     delivery,
     dispatch,
     jobs,
+    markers,
     payments,
     repo,
     security,
@@ -99,6 +100,8 @@ async def _routing() -> Row:
 
 
 async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
+    if markers.own_service_notice(row):
+        return {"route": "memory", "reaction": "notice"}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):

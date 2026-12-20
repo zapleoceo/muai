@@ -11,7 +11,7 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, dispatch, repo, selection
+from dashboard.console.inbox import ci, context, dispatch, markers, repo, selection
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -57,6 +57,8 @@ async def _candidates(cfg: Row, chats: set[str], *, specialists_only: bool = Fal
         ident = row["id"]
         if ident in linked:
             await dispatch.save_decision(ident, "action", "Уже есть карточка источника", linked[ident])
+        elif markers.own_service_notice(row):
+            await dispatch.save_decision(ident, "memory", "Служебное уведомление Веры", reaction="notice")
         elif ci.ci_notice(row):
             result = await ci.ci_result(row)
             if result["decision"] == "pending":
