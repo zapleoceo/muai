@@ -62,7 +62,7 @@ const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin",
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
 const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
 const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
-const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions");
+const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");

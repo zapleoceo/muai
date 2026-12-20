@@ -100,6 +100,55 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.context.close()
 
 
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_subscription_cards_group_only_matching_provider_accounts(served, chromium, sqlite_db, width):
+    page, errors = await shared.open_console(chromium, served, width, "#broker-subscriptions")
+    mail = "subscription@example.test"
+    codex = {**ACCOUNT, "email": mail}
+    active = {**LEGACY_ACCOUNT, "account_id": "claude-2", "name": "Claude connected", "email": mail, "state": "ok"}
+    old = {**LEGACY_ACCOUNT, "email": mail.upper()}
+    requests = []
+
+    async def data(route):
+        path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
+        requests.append((route.request.method, path))
+        if path == "subscriptions":
+            result = {"accounts": [old, codex, active, codex]}
+        elif path == "subscriptions/claude-sub/owner/login" and route.request.method == "POST":
+            result = {"id": 7, "state": "requested", "active": True}
+        elif path == "subscription-logins/7/cancel":
+            result = {"id": 7, "state": "cancelled", "active": False}
+        else:
+            result = {}
+        await route.fulfill(json=result)
+
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.reload()
+    page.set_default_timeout(8000)
+    cards = page.locator(".bs-card")
+    claude = cards.filter(has_text="Claude connected")
+    await claude.wait_for()
+    assert await cards.count() == 2
+    await claude.click()
+    settings = page.get_by_role("complementary", name="Настройки подписки")
+    profile = settings.get_by_label("Профиль входа")
+    assert await profile.input_value() == "claude-2"
+    if width == 1280:
+        assert (await settings.bounding_box())["x"] > (await claude.bounding_box())["x"]
+    else:
+        assert not await claude.is_visible()
+    await profile.select_option("owner")
+    await settings.get_by_role("button", name="Войти", exact=True).click()
+    await settings.get_by_role("button", name="Отменить вход").click()
+    await settings.get_by_text("Вход отменён").wait_for()
+    assert ("POST", "subscriptions/claude-sub/owner/login") in requests
+    assert ("POST", "subscription-logins/7/cancel") in requests
+    await settings.get_by_role("button", name="Закрыть настройки").click()
+    await claude.wait_for()
+    assert not errors
+    await page.context.close()
+
+
 async def test_model_card_opens_selected_provider_key_form(served, chromium, sqlite_db):
     page, errors = await shared.open_console(chromium, served, 375, "#models")
     model = {"id": "elevenlabs/eleven_multilingual_v2", "name": "Fixture ElevenLabs",
