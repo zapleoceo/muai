@@ -22,6 +22,12 @@ LATE_COMMIT = timedelta(seconds=5)
 Cursor = tuple[datetime, int]
 
 
+def event_task_links():
+    """Unique event reference and its current card. No messages or source accounts."""
+    return select(Item.source_ref, Item.task_id).where(
+        Item.source_kind == "event", Item.task_id.is_not(None)).subquery()
+
+
 def _item(row: Item) -> InboxItem:
     receipt = row.kv_receipt if isinstance(row.kv_receipt, dict) else {}
     reaction = row.reaction

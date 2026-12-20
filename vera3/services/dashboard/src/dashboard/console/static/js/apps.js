@@ -49,6 +49,7 @@ const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsVi
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const settingsView = lazy(() => import("./views/settings.js"), "settingsView");
+const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", "agents-screen");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
@@ -95,6 +96,7 @@ export const APPS = {
     render: teamView,
     sections: [
       ["agents-live", "Агенты", "team", agentsScreenView],
+      ["agent-usage", "Расходы агентов", "jobs", agentUsageView],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
       ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],

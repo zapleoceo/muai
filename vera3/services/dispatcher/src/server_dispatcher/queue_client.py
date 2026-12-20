@@ -27,6 +27,7 @@ from vera_shared.llm.broker_errors import (
 )
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
+from vera_shared.llm.usage_receipts import usage_fields
 
 DEFAULT_QUEUE = "agent.office"
 MAX_TOKENS = 400
@@ -45,6 +46,8 @@ class QueueResult:
     text: str = ""
     error_kind: str | None = None
     route: dict[str, Any] = field(default_factory=dict)
+
+    usage: dict[str, Any] = field(default_factory=dict)
 
     @property
     def refused(self) -> bool:
@@ -169,15 +172,16 @@ class QueueClient:
             return QueueResult("error", spent(), error_kind="bad_response")
         if not isinstance(data, dict):
             return QueueResult("error", spent(), error_kind="bad_response")
-        return self._done(data, spent())
+        return self._done(data, spent(), job["job_id"])
 
     @staticmethod
-    def _done(data: dict[str, Any], ms: int) -> QueueResult:
+    def _done(data: dict[str, Any], ms: int, job_id: int | None = None) -> QueueResult:
         meta = data.get("result_meta")
         route = data.get("route") or (meta.get("route") if isinstance(meta, dict) else None) or {}
         text = data.get("text") or data.get("result_text") or ""
         return QueueResult("ok", ms, text=text if isinstance(text, str) else "",
-                           route=route if isinstance(route, dict) else {})
+                           route=route if isinstance(route, dict) else {},
+                           usage={**usage_fields(data), "job_id": data.get("job_id") or job_id})
 
 
 def _json_object(r: httpx.Response) -> dict[str, Any] | None:

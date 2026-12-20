@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from dashboard.console import deps, live, session
 from dashboard.console.activity import ActivityView, activity_view
+from dashboard.console.agent_usage import agent_usage
 from dashboard.console.agents_contracts import AgentsScreen
 from dashboard.console.agents_screen import agents_screen
 from dashboard.console.areas import Area
@@ -99,6 +100,12 @@ async def get_sites(
         return await analytics.report(host, days)
     except AnalyticsError as e:
         raise HTTPException(502, str(e)) from e
+
+
+@api.get("/agent-usage")
+async def get_agent_usage(days: Annotated[int, Query(ge=1, le=30)] = 7,
+                          offset_minutes: Annotated[int, Query(ge=-720, le=840)] = 0):
+    return await agent_usage(days, offset_minutes)
 
 
 @api.get("/agents", response_model=AgentsScreen)
