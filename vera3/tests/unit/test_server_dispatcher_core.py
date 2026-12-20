@@ -65,7 +65,7 @@ class FakeContext:
 
 
 class FakeQueue:
-    queue = "agent.server-dispatcher"
+    queue = "agent.office"
 
     def __init__(self, result: QueueResult) -> None:
         self.result, self.calls = result, []
@@ -84,7 +84,7 @@ def ports(queue: FakeQueue, clock: Clock, context: FakeContext | None = None) ->
 
 
 def ok_result(text: str = OK_VERDICT) -> QueueResult:
-    route = {"queue": "agent.server-dispatcher", "version": 3,
+    route = {"queue": "agent.office", "version": 3,
              "steps": [{"provider": "groq", "model": "m1", "ms": 900, "outcome": "timeout"},
                        {"provider": "openai", "model": "m2", "ms": 700, "outcome": "ok"}],
              "chosen": {"provider": "openai", "model": "m2"}}
@@ -158,7 +158,7 @@ async def test_decision_through_queue_records_steps():
     queue = FakeQueue(ok_result())
     d = await decide(item(), ports(queue, clock, context), idem_prefix="shadow")
     assert (d.reaction, d.sla_state, d.decided_by) == ("reply_needed", "in_time",
-                                                       "queue:agent.server-dispatcher@3/2")
+                                                       "queue:agent.office@3/2")
     assert context.calls == [1600]
     assert [s["step"] for s in d.steps] == ["picked", "rule", "owner_rules", "context", "model", "decided"]
     assert [a["model"] for a in d.attempts] == ["m1", "m2"]
@@ -231,7 +231,7 @@ async def test_policy_or_budget_refusal_is_never_retried_elsewhere(status, body,
         result = await QueueClient(http, "http://broker").ask([], 5.0, "shadow-1")
     assert result.outcome == outcome and result.refused
     assert len(seen) == 1
-    assert seen[0].url.params.get("queue") == "agent.server-dispatcher"
+    assert seen[0].url.params.get("queue") == "agent.office"
     assert "capability" not in seen[0].url.params
     assert seen[0].headers["Idempotency-Key"] == "shadow-1"
 
@@ -250,7 +250,7 @@ async def test_budget_refusal_from_job_is_final():
 @pytest.mark.asyncio
 async def test_broker_key_on_submit_and_poll():
     seen: list[httpx.Request] = []
-    route = {"queue": "agent.server-dispatcher", "version": 1, "steps": [{"model": "m"}]}
+    route = {"queue": "agent.office", "version": 1, "steps": [{"model": "m"}]}
     responses = [httpx.Response(202, json={"job_id": 9, "status": "pending"}),
                  httpx.Response(200, json={"status": "done", "text": OK_VERDICT, "route": route})]
     async with _keyed(responses, seen, key="broker-key") as http:
