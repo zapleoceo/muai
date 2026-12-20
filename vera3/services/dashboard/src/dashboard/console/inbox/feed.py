@@ -12,6 +12,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.financier.event_queue import event_results
 from dashboard.console.inbox import ci, clarifications, finance_rows, marks, repo
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
@@ -247,11 +248,14 @@ async def _enrich(items: list, lookup: dict) -> None:
         m["key"] = linked.get(int(m["id"]), m["key"])
     indexed, context, tasks = await repo.details(ids, [m["key"] for m in messages])
     found = await marks.marks(ids)
+    results = await event_results([i for i, mark in found.items() if mark.get("reaction") == "to_finance"])
     for m, ident in zip(messages, ids, strict=True):
         key = m.pop("key")
         m["id"] = str(ident)
         m["context"] = context.get(ident, [])
         mark = _mark(found.get(ident), m.pop("_project_mail", False))
+        if mark and mark.get("reaction") == "to_finance" and ident in results:
+            m["reason"] = results[ident]
         m["mark"] = mark
         m["waits"] = marks.waits_for_owner(mark)
         m["memory"] = "Сохранено в Вере" + (" · есть поисковый индекс" if ident in indexed else "")

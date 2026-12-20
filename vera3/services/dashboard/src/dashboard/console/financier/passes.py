@@ -14,6 +14,7 @@ from dashboard.console.financier import (
     deps_io,
     deps_ledger,
     deps_plan,
+    event_review,
     runs,
     suggestions,
 )
@@ -74,7 +75,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
     """Подтвердить обработанные входящие в журнале Финансиста, включая восстановленные до курсора."""
     cursor = await runs.last_value("daily", "inbox_cursor")
     handled = 0
-    for item in await deps_io.finance_inbox(cursor, INBOX_LIMIT):
+    for item in await deps_io.finance_inbox(cursor, INBOX_LIMIT, refs=ctx.refs):
         cursor = max(cursor, item["id"])
         tx_id = item["tx_id"]
         subject, print_ = f"inbox:{item['id']}", suggestions.fingerprint(tx_id, item.get("summary"))
@@ -82,10 +83,9 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
             continue
         if tx_id not in done:
             one = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-            if isinstance(one, Unavailable):
+            if isinstance(one, Unavailable) or not one:
                 continue
-            if one:
-                done[tx_id] = await _review(one[0], ctx, ask)
+            done[tx_id] = await _review(one[0], ctx, ask)
         if tx_id in done and done[tx_id] is None:
             await suggestions.remember(subject, print_, "error")
             continue
@@ -111,10 +111,12 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
             blocked = blocked or not await _gave_up(tx["id"])
         if not blocked:
             cursor = tx["id"]
+    events, errors = await event_review.review_events(ctx, ask, INBOX_LIMIT) if ask else (0, 0)
     handled, inbox_cursor = await _inbox(ctx, ask, done)
     results = [r for r in done.values() if r is not None]
-    failed = len(done) - len(results)
-    summary = {**_tally(results, missing, failed), "inbox": handled, "cursor": cursor, "inbox_cursor": inbox_cursor}
+    failed = len(done) - len(results) + errors
+    summary = {**_tally(results, missing, failed), "inbox": handled + events, "events": events,
+                "cursor": cursor, "inbox_cursor": inbox_cursor}
     return await _finish("daily", started, summary, missing)
 
 

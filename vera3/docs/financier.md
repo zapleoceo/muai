@@ -13,7 +13,7 @@
 
 **Финансист только предлагает.** Денежных фактов он сам не пишет: не закрывает платёж плана, не
 связывает чек с операцией (`fin_tx_links`), не пишет объяснение (`fin_explanations`), не заводит
-обязательство и не меняет Входящие. Всё найденное — строки `financier_suggestions`; применяет владелец.
+обязательство и не меняет Входящие. Предложения по проводкам хранятся в `financier_suggestions`. Их применяет владелец.
 Автозакрытие появится, только когда у обеих сторон будет независимый подтверждённый идентификатор
 операции (как автосвязь чеков в D3), отдельной поставкой.
 
@@ -31,6 +31,66 @@
 Compose передаёт флаг в `dashboard` и `finance`, а `finance` использует существующие `BROKER_URL` и
 `BROKER_PROJECT_KEY`. Перед включением нужны применённая 108, доступный `agent.office` и запущенный сервис
 `finance` в штатном режиме `FINANCE_SYNC=service`.
+
+## Финансовые события без проводки
+
+`event_review.review_events` читает через `event_queue.handoffs` подтверждённые передачи
+`event / to_finance`. Поручение в Room уже имеет исполнителя. Для таких строк отдельный
+вопрос не создаётся. Почта Веранды и SePay исключены по идентификаторам источника
+(`is_sepay_sender`, `sepay_sender_sql`), включая подбор и чтение чеков.
+
+Финансист получает правила проекта и роли `finance` через `load_policy`. Для личных
+проводок проект — `personal`. Для события без проекта нужен ответ владельца.
+Разбор опирается на суммы из `event_money`, ответ владельца и доступную проводку,
+если она уже есть. Сырой текст события и выдержки чеков в запрос не попадают.
+Указанная, но недоступная проводка остаётся без отметки о завершении.
+
+В `console_studio_items` (084) по ключу `finance_event_result / event_id` хранится одно
+решение «Учесть», «Исключить» или «Уточнить» с причиной, проектом, источником и версиями
+правил. Запись и постановка вопроса проходят в одной транзакции после повторной проверки
+маршрута. `decisions` и `event_results` читают решения для обеих лент Входящих.
+Поздний чек, сумма, подтверждённый ответ или смена правил запускают пересмотр.
+Повтор той же квитанции не вызывает модель повторно.
+
+## Порядок включения и откат
+
+1. Дождаться штатной выкладки и занять блокировку развёртывания. Сверить
+   `git rev-parse HEAD refs/vera3/deployed` с выпускаемым коммитом, проверить резервную
+   копию БД, версии 084, 090–092, 094, 095, 098 и 101 в `schema_migrations`.
+   Из корня репозитория с выключенными F5 и F8 выполнить последовательно
+
+   ```sh
+   bash vera3/scripts/apply_migration.sh vera3/infra/migrations/106_fin_explanations.sql &&
+   bash vera3/scripts/apply_migration.sh vera3/infra/migrations/108_financier_runs.sql
+   docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT version FROM schema_migrations WHERE version IN ('106_fin_explanations','108_financier_runs')"
+   docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT to_regclass('fin_explanations'),to_regclass('fin_explain_rules'),to_regclass('financier_runs'),to_regclass('financier_suggestions'),to_regclass('financier_seen')"
+   ```
+
+2. При любой ошибке, отсутствии версии или таблицы остановиться. До переключения проверить
+   сверку F1, контур счетов и доступность очереди `agent.office`. Запуск службы также
+   включает синхронизацию и загрузку истории Bybit. Из `vera3/infra` подготовить
+   `docker compose --profile finance build finance`. Сохранить предыдущие параметры
+   защищённым способом, сохранить другие профили и адрес проекта в окружении.
+3. Установить `FINANCE_SYNC=service`, пересоздать только пульт
+   (`docker compose up -d --no-deps dashboard`), проверить значение внутри контейнера
+   через `docker exec vera3-dashboard printenv FINANCE_SYNC`. Затем добавить `finance`
+   к `COMPOSE_PROFILES` и выполнить `docker compose up -d --no-deps finance`.
+   Подтвердить единственный цикл синхронизации и здоровье службы через
+   `docker compose ps dashboard finance`. Проверить сверку сумм и отсутствие дублей.
+4. Включить сначала `FINANCE_EXPLAIN=on`, затем `FINANCIER=on`. После каждого изменения
+   выполнить `docker compose up -d --no-deps dashboard finance` и проверить результат.
+   Последним включить `FINANCE_INBOX=on` в пульте, пересоздать только `dashboard`.
+   Проверить журнал без содержимого событий, карточку агента и обе ленты. Убедиться,
+   что новая передача даёт один результат, повтор не создаёт второго вопроса.
+
+   ```sh
+   docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT kind,status,finished_at,summary->>'failed' FROM financier_runs ORDER BY id DESC LIMIT 5"
+   docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT body->>'decision',count(*) FROM console_studio_items WHERE kind='finance_event_result' GROUP BY 1"
+   ```
+
+5. При регрессии остановить службу командой `docker compose --profile finance stop finance`,
+   вернуть исходные флаги и список профилей, пересоздать пульт и проверить возобновление
+   прежнего режима синхронизации. Сохранить новые таблицы и журнал для разбора.
 
 ## Зависимости за адаптерами (только чтение)
 
