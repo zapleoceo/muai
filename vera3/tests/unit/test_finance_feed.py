@@ -1,10 +1,12 @@
 """F6: лента транзакций и разбор неизвестных — фильтры, личный контур, разбор в одно действие, флаг."""
 from datetime import timedelta
+from hashlib import sha256
 
 import pytest
-from dashboard.console.finance import feed_api, scope
+from dashboard.console.finance import bybit, bybit_setup, feed_api, scope
 from fastapi import HTTPException
 from sqlalchemy import text
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.finance import feed
 from vera_shared.timeutil import utc_naive_now
 
@@ -144,3 +146,32 @@ async def test_api_on(monkeypatch, sqlite_db):
     with pytest.raises(HTTPException) as err:
         await feed_api.classify(2, feed_api.Classify(explanation="снова"))
     assert err.value.status_code == 409
+
+
+async def test_feed_uses_saved_bybit_context_and_drops_the_revoked_account(monkeypatch, sqlite_db):
+    for method in ("API_KEY", "API_SECRET", "PRIVATE_KEY_B64", "PRIVATE_KEY_FILE"):
+        monkeypatch.delenv(f"VERA_BYBIT_{method}", raising=False)
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    saved = ("fixture-key", "fixture-pem")
+
+    async def read_saved():
+        return saved
+
+    monkeypatch.setattr(bybit_setup, "_read", read_saved)
+    await seed(sqlite_db, ROWS)
+    key = sha256(saved[0].encode()).hexdigest()
+    async with sqlite_db() as s:
+        s.add(ConsoleStudioItemRow(kind="finance_mono", id="self", body={"accounts": {"k1": {}}}))
+        await s.execute(text("UPDATE fin_accounts SET provider_ref = :ref WHERE id = 3"), {"ref": "bybit:" + key})
+
+    async def read_page():
+        return await feed_api.get_feed(account=0, sign="", status="", before="", limit=50)
+
+    first = await read_page()
+    assert {i["source"] for i in first["accounts"]} == {"mono", "bybit"}
+    assert 7 in {i["id"] for i in first["items"]}
+    assert not bybit.configured()  # the saved secret is scoped to the read
+    saved = None
+    second = await read_page()
+    assert {i["source"] for i in second["accounts"]} == {"mono"}
+    assert 7 not in {i["id"] for i in second["items"]}
