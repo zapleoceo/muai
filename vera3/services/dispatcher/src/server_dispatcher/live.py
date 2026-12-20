@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid, selection
+from dashboard.console.inbox import dispatch, jobs, rapid
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.project_sources import known_inbox_project
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
-from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
@@ -59,7 +59,9 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
     linked = None
-    if decision.project == "itstep" and decision.project_confirmed:
+    if reaction == "needs_owner":
+        route = "memory"
+    elif decision.project == "itstep" and decision.project_confirmed:
         route = "work"
     elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
         route, reaction = "memory", "needs_owner"
@@ -74,20 +76,17 @@ def _route(decision: Decision) -> Row:
     else:
         route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
                  "to_finance": "finance"}.get(reaction, "memory")
-    return {"route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+    question = None
+    if reaction == "needs_owner":
+        question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
+                    else (verdict.question if verdict else None) or "Как поступить с этим сообщением?")
+    return {"question": question, "policy": decision.policy.receipt if decision.policy else None,
+            "route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
+                            "confidence": verdict.confidence if verdict else None,
                             "reaction": reaction, "attempts": decision.attempts,
                             "served_model": decision.served_model}}
-
-
-def _project(row: Row) -> str | None:
-    project = known_inbox_project(row)
-    if project in (None, "personal"):
-        named = selection.project_for(None, (row.get("content") or "")[:1000])
-        if named != "Office":
-            return inbox_project_key(named)
-    return project
 
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
@@ -115,14 +114,26 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
                 item = await repo.get("event", str(row["id"]))
                 if item is None:
                     raise LookupError("inbox_item_missing")
-                decision = await decide(item, ports, idem_prefix="d1-live", live=True, project=_project(row))
+                choice = row.get("_project_choice") or await resolve_project(row)
+                if choice.question:
+                    return {"route": "memory", "review": True, "save": True, "question": choice.question,
+                            "project": choice.project, "evidence": choice.evidence}
+                policy = await load_policy(choice.project, "dispatcher")
+                answer = row.get("owner_answer")
+                prefix = "d1-live"
+                if answer or row.get("_renew_budget"):
+                    revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
+                                ticket.get("rechecks"), policy.receipt)
+                    prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
+                decision = await decide(item, ports, idem_prefix=prefix, live=True, project=choice.project,
+                                        policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")))
         except Exception as exc:
             fault = type(exc).__name__
             raise
         if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
             fault = "queue_absent"
         usage = decision.usage
-        return _route(decision)
+        return {**_route(decision), "evidence": choice.evidence}
 
     try:
         async with asyncio.timeout(TARGET_S + 1):

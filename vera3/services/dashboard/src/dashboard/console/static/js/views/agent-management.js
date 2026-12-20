@@ -35,6 +35,10 @@ export function dispatcherRules() {
   return h("div", {class:"ag-rules", "data-local":"dispatcher-rules"}, inboxRulesEditor());
 }
 
+function rulePanel(id) {
+  return h("div", {class:"ag-rules", "data-local":"rules:" + id}, inboxRulesEditor(id));
+}
+
 function hubActions(hub, reload) {
   return h("div", {class:"toolbar", "data-key":JSON.stringify([hub.id, hub.enabled, hub.allow, hub.token_prefix])},
     button("Права и подключение", () => agentForm(hub, reload), "plain"),
@@ -67,6 +71,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance) {
     return agentCard("managed:" + a.id, a.name, detail.filter(Boolean).join(" · "), [
       sniffer && h("div", {class:"sniffer-inline", "data-local":"sniffer"}),
       a.id === "finance" && finance,
+      a.id === "finance" && rulePanel(a.id),
       hub && hubActions(hub, reload),
       a.queue_name && queueEditor(a.queue_name, saved),
     ], sniffer && (async root => {
@@ -79,6 +84,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance) {
   for (const a of data.profiles || []) {
     cards.push(agentCard("profile:" + a.agent_def_id, a.name,
       [a.active ? "Включён" : "Черновик", a.zone, a.model].filter(Boolean).join(" · "), [
+        rulePanel(a.agent_def_id),
         h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
           button("Изменить агента", () => edit(a), "plain"),
           button("Права и связи", () => ctx.studio.profile(a, "settings"), "plain"),

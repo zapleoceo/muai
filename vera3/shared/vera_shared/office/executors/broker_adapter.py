@@ -34,6 +34,7 @@ from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
+from vera_shared.inbox.policy import load_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
 from vera_shared.room.task_errors import StaleLease
@@ -146,10 +147,14 @@ class BrokerExecutor:
         w, h = self.worker, self._held()
         run = ActiveRun(task.room, task.task_id, fencing, run_id=0)
         try:
+            policy = await load_policy(task.project, w.principal)
+            if not policy.allowed:
+                await release_run(h, run, "open", "checkpoint: project or agent rules unavailable")
+                return "policy_unavailable"
             run.run_id = await self._broker.submit(BrokerRunRequest(
                 capability=w.capability, account_id=w.account_id,
                 project_key=project_key_or_none(task.project) or "",
-                task_id=task.task_id, prompt=task_prompt(task),
+                task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
                 idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}"))
         except BrokerRefused as exc:
             await release_run(h, run, "open", f"checkpoint: broker refused the run ({exc.code})")
