@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
 from dashboard.console.department import worker
@@ -54,6 +55,7 @@ async def due() -> None:
 async def poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") == "done":
+        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"))
         await engine.advance(row)
     elif result.get("status") in ("cancelled", "error"):
         await engine.transition(row, "failed", "Задание остановлено или завершилось ошибкой")

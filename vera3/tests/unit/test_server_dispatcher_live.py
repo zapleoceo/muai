@@ -89,7 +89,11 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     pending = [ticket]
     reserve = AsyncMock(side_effect=lambda _: pending.pop() if pending else None)
     monkeypatch.setattr(live.jobs, "reserve", reserve)
-    queue = FakeQueue(ok_result())
+    answer = ok_result()
+    answer.usage.update({"job_id": 321, "tokens_in": 76})
+    queue = FakeQueue(answer)
+    capture = AsyncMock()
+    monkeypatch.setattr(live, "save_receipt", capture)
 
     async def put(kind, key, body):
         if body.get("last_item_id") == 7:
@@ -101,7 +105,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
         verdict = await agent({"id": 501}, 6)
         assert verdict["route"] == "reply"
         assert verdict["_dispatcher"]["attempts"][-1]["model"] == "m2"
-        return rapid.DispatcherReceipt(7, "ready")
+        return rapid.DispatcherReceipt(7, "ready", "test-card")
 
     writes = AsyncMock(side_effect=put)
     monkeypatch.setattr(live.studio, "put", writes)
@@ -111,6 +115,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
         await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
     reserve.assert_awaited_with(jobs.INPUT)
     assert queue.calls[0][2] == "d1-live-7"
+    capture.assert_awaited_once_with("server-dispatcher", 321, answer.usage, agent="D1", item=7, task_id="test-card")
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
     assert payload["mode"] == "live" and payload["queue"] == "agent.office"
     assert payload["last_item_id"] == 7 and payload["last_result_at"] and payload["room_status"] == "ready"
