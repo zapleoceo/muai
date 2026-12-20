@@ -53,6 +53,12 @@ async def _read(path: str, request: Request, allowed: frozenset[str] = frozenset
     return payload
 
 
+@router.get("/overview")
+async def broker_overview(request: Request, response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await _read("/overview", request, frozenset({"period"}))
+
+
 @router.get("/requests")
 async def request_list(request: Request) -> dict[str, Any]:
     return await _read("/requests", request, _REQUEST_FILTERS)

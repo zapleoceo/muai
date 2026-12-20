@@ -1,5 +1,6 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников и детали отдельных запусков. */
 import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast} from "../kit.js";
+import {brokerOverview} from "./broker-overview.js";
 import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 
@@ -140,10 +141,20 @@ export async function jobCard(ctx,id,attempt,row){
 
 export async function brokerView(ctx,current) {
   if (current==="assignment") return assignments(ctx);
-  if (current==="usage") return usageView(ctx,chart,operation=>{
-    selectedOperation = operation;
-    ctx.open("broker","models");
-  });
+  if (current==="usage") {
+    const report = box("br-report", sub("Загрузка расходов…"));
+    const monitor = brokerOverview(ctx);
+    const root = box("br-home", monitor.node, report);
+    // Event handlers and async results belong to this exact subtree on a quiet Studio refresh.
+    root.renderKey = Symbol("broker-overview");
+    const refresh = () => usageView(ctx, chart, operation => {
+      selectedOperation = operation;
+      ctx.open("broker","models");
+    }).then(node => report.replaceChildren(node)).catch(err => report.replaceChildren(errorPanel(err, refresh)));
+    const expenses = refresh();
+    if (document.querySelector(".br-home")) await Promise.all([monitor.ready, expenses]);
+    return root;
+  }
   return box("pad br", h("h1",{},"Каталог моделей"), modelList(ctx, await ctx.load("studio/models")));
 }
 

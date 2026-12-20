@@ -1,0 +1,43 @@
+.bm { font-variant-numeric:tabular-nums }
+.bm-body,.bm-track,.bm-model,.bm-group,.bm-card,.bm-name,.bm-stat,.bm-key,.bm-legend { display:grid; min-width:0 }
+.bm-body { gap:14px }
+.bm-body[aria-busy=true] { opacity:.55 }
+.bm-name,.bm-stat { gap:4px }
+.bm-track,.bm-card,.bm-legend { gap:8px }
+.bm-group,.bm-model { gap:12px }
+.bm-card strong,.bm-stat strong,.bm-queue strong { font-size:clamp(17px,2.5cqw,25px); font-weight:650; letter-spacing:-.035em }
+.bm-traffic,.bm-columns,.bm-queue,.bm-attempts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px }
+.bm-columns { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
+.bm-queue { grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px }
+.bm-queue button { display:grid; gap:5px; padding:8px 3px; text-align:center; background:var(--pane); border-radius:10px }
+.bm-track small { font-size:11px }
+.bm-track small:nth-child(2) { color:var(--ink); text-align:center }
+.bm-plot svg { display:block; width:100%; height:clamp(65px,9cqw,112px); cursor:crosshair }
+.bm-plot .bm-focus rect:first-child { fill:var(--ink); fill-opacity:.1 }
+.bm-line { display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left; border-top:1px solid var(--line); padding-top:10px }
+.bm-line .bm-name:last-child { text-align:right }
+.bm-line:hover b,.bm-queue button:hover strong { color:var(--accent) }
+.bm-key { grid-template-columns:10px 1fr; align-items:center; gap:6px }
+.bm-key span { overflow-wrap:anywhere }
+.bm-legend { font-size:13px }
+@container(min-width:1080px) {
+  .bm-attempts { grid-template-columns:repeat(6,minmax(0,1fr)) }
+}
+@container(max-width:840px) {
+  .bm-traffic { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bm-traffic .bm-card:first-child { grid-column:1/-1 }
+  .bm-queue { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@container(max-width:650px) {
+  .bm-traffic,.bm-columns { grid-template-columns:minmax(0,1fr) }
+  .bm-attempts { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bm-queue { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  .bm .bm-card { padding:10px 13px; gap:4px }
+  .bm-plot svg { height:45px }
+  .bm .bm-track { gap:3px }
+  .bm .bm-caption button { min-height:30px; padding-block:2px }
+  .bm .bm-card strong { font-size:18px }
+  .content .pad.bm { gap:7px }
+  .bm-body,.bm-traffic { gap:9px }
+  .bm-queue small { font-size:11px }
+}
