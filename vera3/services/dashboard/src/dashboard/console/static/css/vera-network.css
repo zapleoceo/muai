@@ -128,3 +128,21 @@
   .vera-net-viewport { min-height: 250px; height: min(47dvh, 430px); }
   .vera-net-filters { gap: 5px; }
 }
+
+.vera-net-page :is(.vera-net-map, .vera-net-panel) {
+  background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine);
+}
+.vera-net-page .vera-net-matches { background: var(--glass, var(--surface)); backdrop-filter: var(--glass-blur); }
+.vera-net-page .vera-net-title { overflow-wrap: anywhere; }
+.vera-net-page .vera-net-filters > select { min-width: 0; }
+@container (max-width: 560px) {
+  .vera-net-page .vera-net-filters {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  }
+  .vera-net-filters > :is(.vera-net-search, select:last-of-type, button) { grid-column: 1 / -1; }
+  .vera-net-page .vera-net-filters select { width: 100%; font-size: 14px; padding-inline: 8px 22px; }
+  .vera-net-page .vera-net-actions .tool { min-width: 40px; min-height: 40px; }
+  .vera-net-page .vera-net-controls { gap: 4px; }
+  .vera-net-page .vera-net-viewport { height: clamp(248px, 42dvh, 375px); }
+  .vera-net-page .vera-net-header { margin-bottom: 0; }
+}

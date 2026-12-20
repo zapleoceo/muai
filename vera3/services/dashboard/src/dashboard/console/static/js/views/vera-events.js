@@ -51,7 +51,7 @@ export function eventsView(root, { open } = {}) {
   const reload = () => { clearTimeout(timer); timer = setTimeout(() => load(), 250); };
   source.onchange = status.onchange = () => load();
   text.oninput = reload;
-  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "События"),
+  root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "События"),
     box("toolbar", source, status, text), note, list, more));
   load();
   return { refresh: ({ keepInput = true } = {}) => {
