@@ -1,4 +1,4 @@
-/** Брокер → Очереди (B2): таблица очередей, редактор шагов, проверка, включение, откат. */
+/** Брокер → Цепочки. */
 import { api, box, button, h, icon, number, usd } from "../kit.js";
 
 const base = "studio/broker/queues";
@@ -12,13 +12,13 @@ const stepText = s => s.provider + (s.model ? "/" + s.model : "") + " " + s.time
 const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
 
 export function brokerQueues(root) {
-  let queues = [], current = null, stats = null, checks = {}, busy = false;
+  let queues = [], current = null, stats, checks = {}, busy = false;
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
   const list = box("bq-list"), detail = box("bq-detail");
   root.replaceChildren(box("bq-wrap",
-    box("bq-bar", icon("links", 19), h("h2", {}, "Очереди Брокера"),
+    box("bq-bar", icon("links", 19), h("h2", {}, "Цепочки Брокера"),
       button("Обновить", () => load(), "bq-reload", "refresh"),
-      button("Новая очередь", () => newQueue(), "bq-new", "plus")),
+      button("Новая цепочка", () => newQueue(), "bq-new", "plus")),
     status, box("bq-body", list, detail)));
 
   function say(text, error = false) {
@@ -41,46 +41,51 @@ export function brokerQueues(root) {
     }));
   }
   async function load(keep = current?.name) {
-    await run("Загружаем очереди…", async () => {
+    await run("Загружаем цепочки…", async () => {
       queues = await api(base);
       say("");
-      busy = false;
-      renderList();
-      if (keep && queues.some(q => q.name === keep)) await select(keep);
+      if (keep && queues.some(q => q.name === keep)) void select(keep);
+      else renderList();
     });
   }
   async function select(name) {
     current = queues.find(q => q.name === name) || null;
-    stats = null;
     renderList();
+    await loadStats(current);
+  }
+  async function loadStats(chain) {
+    stats = undefined;
     renderDetail();
-    if (!current) return;
-    try { stats = await api(`${base}/${enc(name)}/stats`); } catch { stats = null; }
-    renderDetail();
+    if (!chain) return;
+    const result = await api(`${base}/${enc(chain.name)}/stats`).catch(() => null);
+    if (current !== chain) return;
+    stats = result;
+    detail.querySelector(".bq-stats")?.replaceWith(statsBlock());
   }
   function apply(updated, text) {
     queues = queues.some(q => q.name === updated.name)
       ? queues.map(q => q.name === updated.name ? updated : q) : [...queues, updated];
     current = updated;
     renderList();
-    renderDetail();
+    void loadStats(updated);
     say(text);
   }
 
   function renderDetail() {
-    if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите очередь или создайте новую."));
+    if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите цепочку или создайте новую."));
     const q = current;
     const canRollback = q.rollback_to != null;
     detail.replaceChildren(
       box("bq-head", h("h3", {}, q.name), h("small", {}, q.kind),
         button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
       q.kind === "system" ? box("bq-locked", h("small", {},
-        "Системная очередь: ею идёт обычный чат всех проектов, поэтому здесь её можно только смотреть. Откатить можно, если она уже была включена.")) : null,
+        "Системная цепочка для обычного чата всех проектов. Если её версию уже меняли, можно сделать откат.")) : null,
       statsBlock(), versionsBlock(q), q.kind === "system" ? null : editor(q));
     detail.querySelector(".bq-rollback").disabled = !canRollback;
   }
   function statsBlock() {
-    if (!stats) return box("bq-stats", h("small", {}, "Расход за сутки загружается…"));
+    if (stats === undefined) return box("bq-stats", h("small", {}, "Расход за сутки загружается…"));
+    if (stats === null) return box("bq-stats", h("small", {}, "Данные о расходе временно недоступны."));
     return box("bq-stats",
       h("small", {}, `За сутки: ${number(stats.jobs)} заданий, расход ${usd(stats.spend_usd)}`),
       ...stats.answered.map(a => h("small", {}, `${a.step} — ${a.count} (${percent(a.share)})`)));
@@ -114,14 +119,14 @@ export function brokerQueues(root) {
     say("");
   });
   const activate = (q, v) => {
-    if (!window.confirm(`Включить версию ${v.version} очереди «${q.name}»? Новые задания пойдут по ней сразу.`)) return;
+    if (!window.confirm(`Включить версию ${v.version} цепочки «${q.name}»? Новые задания пойдут по ней сразу.`)) return;
     return run("Включаем…", async () => apply(await api(url(q, v, "activate"), { op: opId() }), `Версия ${v.version} включена`));
   };
   const rollback = q => {
     const target = q.rollback_to === 0 ? (q.kind === "system" ? "встроенную цепочку" : "выключенное состояние") : "версию " + q.rollback_to;
-    if (!window.confirm(`Откатить очередь «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
+    if (!window.confirm(`Откатить цепочку «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
     return run("Откатываем…", async () => apply(await api(`${base}/${enc(q.name)}/rollback`,
-      { expected_current: q.active_version, to: q.rollback_to, op: opId() }), "Очередь откатена"));
+      { expected_current: q.active_version, to: q.rollback_to, op: opId() }), "Цепочка откатена"));
   };
 
   function editor(q) {
@@ -131,7 +136,7 @@ export function brokerQueues(root) {
   }
   function stepsForm(name, source, existing) {
     const steps = (source?.steps?.length ? source.steps : [{ provider: "", timeout_ms: 8000 }]).map(s => ({ ...s }));
-    const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя очереди" });
+    const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
       ...["agent", "request_type"].map(k => h("option", { value: k }, k)));
     const cap = h("select", { "aria-label": "Тип запроса" }, ...CAPABILITIES.map(c => h("option", { value: c }, c)));
@@ -159,7 +164,7 @@ export function brokerQueues(root) {
     const save = async event => {
       event.preventDefault();
       const target = existing ? name : nameInput.value.trim();
-      if (!target) return say("Укажите имя очереди", true);
+      if (!target) return say("Укажите имя цепочки", true);
       const body = {
         capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || 8000 })),
         deadline_ms: Math.round(Number(deadline.value) * 1000), json_required: json.checked,
@@ -174,7 +179,7 @@ export function brokerQueues(root) {
       });
     };
     return h("form", { class: "bq-edit", onsubmit: save },
-      h("h4", {}, existing ? "Новая версия" : "Новая очередь"),
+      h("h4", {}, existing ? "Новая версия" : "Новая цепочка"),
       existing ? null : box("bq-edit-top", h("label", {}, "Имя", nameInput), h("label", {}, "Тип", kindSelect)),
       box("bq-edit-top", h("label", {}, "Запрос", cap), h("label", {}, "Дедлайн, с", deadline),
         h("label", {}, "Параллельность", conc)),

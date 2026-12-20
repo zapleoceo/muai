@@ -1,4 +1,4 @@
-"""Брокер → Очереди (B2) в браузере: список, закрытая системная очередь, статическая проверка."""
+"""Broker chain management in the owner console."""
 from __future__ import annotations
 
 import json
@@ -42,6 +42,9 @@ async def test_queues_view_locks_system_queue_and_checks_statically(served, chro
         calls.append((request.method, path))
         if path == "broker/queues":
             body = QUEUES
+        elif path == "broker/queues/chat-fast/stats":
+            await route.fulfill(status=503, json={"detail": "unavailable"})
+            return
         elif path.endswith("/stats"):
             body = {"jobs": 0, "spend_usd": 0, "answered": []}
         elif path.endswith("/check"):
@@ -58,7 +61,7 @@ async def test_queues_view_locks_system_queue_and_checks_statically(served, chro
     page.on("pageerror", lambda e: errors.append(str(e)))
     await page.goto(f"{served}/console/#queues")
     view = page.locator("[data-view=broker-queues], .bq-wrap").first
-    await view.wait_for()
+    await view.get_by_role("heading", name="Цепочки Брокера").wait_for()
     await view.get_by_text("agent.t").first.click()
     await view.locator(".bq-activate").first.wait_for()           # a draft can be switched on
     await view.locator(".bq-check").first.click()
@@ -66,7 +69,8 @@ async def test_queues_view_locks_system_queue_and_checks_statically(served, chro
     assert ("POST", "broker/queues/agent.t/versions/1/check") in calls
 
     await view.get_by_text("chat-fast").first.click()
-    await view.get_by_text("Системная очередь").wait_for()
+    await view.get_by_text("Системная цепочка").wait_for()
+    await view.get_by_text("Данные о расходе временно недоступны.").wait_for()
     assert await view.locator(".bq-activate").count() == 0        # no «Включить» for a system queue
     assert await view.locator("form").count() == 0               # editor is not offered
     assert not any(m == "POST" and "activate" in p for m, p in calls)
@@ -102,6 +106,8 @@ async def test_office_queue_draft_activation_and_first_rollback(served, chromium
             changes.append((path, request.post_data_json))
         if path == "broker/queues":
             body = [queue()] if saved else []
+        elif path.endswith("/stats"):
+            body = {"jobs": 0, "spend_usd": 0, "answered": []}
         elif path.endswith("/versions"):
             saved = True
             body = queue()
@@ -125,8 +131,8 @@ async def test_office_queue_draft_activation_and_first_rollback(served, chromium
     page.on("dialog", accept_fixture_dialog)
     await page.goto(f"{served}/console/#queues")
     view = page.locator(".bq-wrap").first
-    await view.get_by_role("button", name="Новая очередь").click()
-    await view.get_by_label("Имя очереди").fill(name)
+    await view.get_by_role("button", name="Новая цепочка").click()
+    await view.get_by_label("Имя цепочки").fill(name)
     await view.get_by_label("Тип запроса").select_option("chat:smart")
     await view.get_by_label("Дедлайн, с").fill("55")
     for i, step in enumerate(steps):
@@ -150,7 +156,7 @@ async def test_office_queue_draft_activation_and_first_rollback(served, chromium
     await view.locator(".bq-activate").click()
     await view.get_by_text("Версия 1 включена").wait_for()
     await view.locator(".bq-rollback").click()
-    await view.get_by_text("Очередь откатена").wait_for()
+    await view.get_by_text("Цепочка откатена").wait_for()
     assert "выключенное состояние" in confirmations[-1]
     assert changes[-1][1]["expected_current"] == 1 and changes[-1][1]["to"] == 0
     assert await view.get_by_text("нет активной версии").count() == 1
