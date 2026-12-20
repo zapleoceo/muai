@@ -15,17 +15,6 @@ export function snifferChainState(chain) {
   }[chain.status] ?? "Проверяем цепочку Брокера…";
 }
 
-export function chainCard(chain, open) {
-  const configured = chain.status === "configured";
-  return box("sn-chain",
-    box("sn-chain-state", h("strong", {}, snifferChainState(chain)),
-      chain.name ? note(chain.name) : null,
-      chain.jobs_24h == null ? null : note("Заданий за 24 ч · " + count(chain.jobs_24h)),
-      configured ? note(chain.last_served_model ? "Подтверждённая модель · " + chain.last_served_model :
-        "Брокер пока не подтвердил модель") : null),
-    configured ? button("Открыть в Брокере", () => open("queues", { name: chain.name }), "plain") : null);
-}
-
 export function overview(data, filters) {
   const stats = data.stats ?? {};
   const totals = data.request_totals ?? {};

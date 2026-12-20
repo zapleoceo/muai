@@ -23,11 +23,17 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     context = await chromium.new_context(viewport={"width": width, "height": 900}, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     writes = []
+    reads = []
 
     async def api(route):
         path = route.request.url.split("/api/sniffer/", 1)[1]
         if route.request.method == "POST":
             writes.append((path, route.request.post_data_json))
+        else:
+            reads.append(path)
+            if path == "session" and reads.count("session") == 1:
+                await route.fulfill(status=502, content_type="text/html", body="Bad Gateway")
+                return
         responses = {
             "overview": {"stats": {"users": 1}, "requests": [ROW], "users": [USER], "session": {"is_active": True}},
             "chain": {"status": "configured", "name": "agent.sniffer", "active": True,
@@ -54,7 +60,9 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     await page.goto(f"{served}/console/#sniffer:request:41")
     panel = page.locator("[data-view=sniffer]")
     await panel.get_by_role("heading", name="Запрос №41").wait_for()
-    await panel.get_by_text("Подтверждённая модель · confirmed-provider-model").wait_for()
+    assert await panel.get_by_role("button", name="Открыть в Брокере").is_visible()
+    assert await panel.get_by_text("Цепочка активна").count() == 0
+    assert "chain" not in reads
     assert page.url.endswith("#sniffer:request:41")
     assert await panel.get_by_text("Синий велосипед <img src=x>").is_visible()
     assert await panel.locator("img[src=x]").count() == 0
@@ -75,6 +83,7 @@ async def test_sniffer_mobile_bookmarks_filter_retry_and_telegram(served, chromi
     await page.wait_for_url("**/#agents-live")
     panel = page.locator('[data-key="managed:sniffer"]')
     await panel.get_by_role("button", name="Получить код").click()
+    assert reads.count("session") >= 2
     await panel.get_by_role("textbox", name="Код из Telegram").fill("01234")
     await panel.get_by_role("button", name="Подтвердить").click()
     await panel.get_by_text("Сессия Telegram обновлена.").wait_for()

@@ -3,13 +3,14 @@ import { api } from "../api.js";
 import { style } from "../apps.js";
 import { box, button, h } from "../kit.js";
 import { filterMap, href, note } from "./sniffer-kit.js";
-import { chainCard, overview, requestDetail, userDetail } from "./sniffer-overview.js";
+import { overview, requestDetail, userDetail } from "./sniffer-overview.js";
 import { inventory } from "./sniffer-inventory.js";
 import { sessionPanel } from "./sniffer-session.js";
 import { searchSettings } from "./sniffer-settings.js";
 
 const TABS = [["overview", "Обзор"], ["database", "База"], ["session", "Сессия Telegram"]];
 const DETAIL = new Set(["request", "user"]);
+const QUEUE = "agent.sniffer";
 
 /** Встроенная сессия в «Агентах». Цепочка управляется общей карточкой агента. */
 export function snifferSettings(root, ctx) {
@@ -71,25 +72,17 @@ export function snifferView(root, ctx) {
   const tabs = h("nav", { class: "sn-tabs", "aria-label": "Разделы SnifferBot" });
   const status = h("p", { class: "sn-note", role: "status", hidden: true });
   const content = box("sn-content");
-  const chain = box("sn-connection");
+  const broker = button("Открыть в Брокере", () => ctx.open("queues", { name: QUEUE }), "plain");
   const filters = filterMap();
   const pending = new Map();
   let target = {};
   let controller;
-  let chainLoaded = false;
-
-  root.replaceChildren(h("div", { class: "page sniffer" }, h("h2", {}, "SnifferBot"), tabs, chain, status, content));
+  root.replaceChildren(h("div", { class: "page sniffer" }, h("h2", {}, "SnifferBot"),
+    box("sn-toolbar", tabs, broker), status, content));
 
   function say(message) {
     status.hidden = !message;
     status.textContent = message ?? "";
-  }
-
-  async function loadChain() {
-    if (chainLoaded) return;
-    chainLoaded = true;
-    const display = await api.sniffer("chain").catch(() => ({ status: "unavailable" }));
-    chain.replaceChildren(chainCard(display, ctx.open));
   }
 
   function renderTabs(page) {
@@ -150,16 +143,11 @@ export function snifferView(root, ctx) {
     }
   }
 
-  void loadChain();
   void go(ctx.params);
   return {
     aim: params => go(params),
     refresh: ({ keepInput } = {}) => {
-      if (!keepInput) {
-        chainLoaded = false;
-        void loadChain();
-        return go(target);
-      }
+      if (!keepInput) return go(target);
     },
   };
 }

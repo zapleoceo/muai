@@ -1,7 +1,13 @@
 /** Единственный вход в API очереди. Типы ответов — `console/contracts.py`. */
 
-async function request(path, options) {
-  const response = await fetch(path, { credentials: "same-origin", ...options });
+async function request(path, options, badGatewayDelays = []) {
+  const fetchOptions = { credentials: "same-origin", ...options };
+  let response = await fetch(path, fetchOptions);
+  for (const delay of badGatewayDelays) {
+    if (response.status !== 502) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    response = await fetch(path, fetchOptions);
+  }
   if (response.status === 401) {
     location.reload();
     throw new Error("Сессия закончилась");
@@ -97,7 +103,8 @@ export const api = {
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
-  sniffer: (part, signal) => request("api/sniffer/" + part, { signal, cache: "no-store", redirect: "error" }),
+  sniffer: (part, signal) => request("api/sniffer/" + part,
+    { signal, cache: "no-store", redirect: "error" }, [2000, 4000, 8000]),
   snifferRetry: (key, op) => post("api/sniffer/reject-retry", { key, request_id: op }),
   snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
   snifferSessionVerify: (flowId, code, password) =>
