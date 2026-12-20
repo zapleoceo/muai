@@ -18,7 +18,10 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.inbox import history_scope, jobs, recovery, repo, revisit_match
 from dashboard.console.inbox.policy import describe_preview
 
-GUIDE = ("Сопоставь это обращение с примером из той же переписки. Это отдельная проверка. "
+GUIDE = ("Перечитай открытый вопрос current_question с учётом явных правил владельца и проекта. "
+         "Пример или examples из той же переписки служат только контекстом. Если примеров нет, "
+         "решай по текущему входящему. При противоречиях уточни один конкретный вопрос без "
+         "контактов и секретов, не повторяя уже известное. Это отдельная проверка. "
          "Ответ к примеру относится только к нему. Не переноси решение, поручение или разрешение. "
          "Оцени текущий контекст самостоятельно. При сомнении оставь вопрос владельцу.")
 
@@ -43,7 +46,8 @@ def preview(row, question, chats):
 def _protected(*bodies):
     return any(history_scope.protected_facts(body) or body.get("state") in ("paused", "snoozed", "deferred")
                or any(body.get(k) for k in ("snoozed_until", "snooze_until", "deferred_until", "owner_paused",
-                                             "paused", "deferred", "task_id", "pm_preparing", "manual_review"))
+                                             "paused", "deferred", "task_id", "pm_preparing", "manual_review",
+                                             "manual_decision", "owner_resolved", "manual_override", "manual_retry"))
                for body in bodies)
 
 
@@ -58,10 +62,10 @@ async def _event(db, ident, *, lock=False):
             "receipt": receipt.body if receipt else {}}
 
 
-async def _scope(db, event, question, chats):
+async def _scope(db, event, question, chats, *, independent=False):
     if not event or _protected(question, event["receipt"], event["meta"], event["triage"]):
         return None
-    if not revisit_match.eligible(event, {**question, "answer": None}, chats):
+    if not revisit_match.eligible(event, {**question, "answer": None}, chats, independent=independent):
         return None
     if event["receipt"].get("decision") == "action" or event["receipt"].get("review") is False:
         return None
@@ -127,8 +131,6 @@ async def _enqueue(db, left, body, project, chats):
     signature = sha256(" ".join(body["answer"].casefold().split()).encode()).hexdigest()
     count = 0
     for candidate, meta, triage, content in await db.execute(query):
-        ident = candidate["event_id"]
-        key = str(ident)
         previous = candidate.get("revisit") or {}
         if (candidate.get("answer") or previous.get("state") == "queued" or previous.get("key") == signature
                 or _protected(candidate)):
@@ -137,27 +139,43 @@ async def _enqueue(db, left, body, project, chats):
                "meta": meta, "triage": triage, "content": content}
         if not revisit_match.matches(left, body, row, candidate):
             continue
-        # The same lock order as an owner reply. Concurrent replies skip each other.
-        job = await db.get(Item, (jobs.INPUT, key))
-        if job:
-            job = await db.get(Item, (jobs.INPUT, key), with_for_update={"skip_locked": True}, populate_existing=True)
-            if not job or job.body.get("fence") or job.body.get("due") or _protected(job.body):
-                continue
-        row = await _event(db, ident, lock=True)
-        if not row:
+        locked = await _lock_target(db, candidate)
+        if not locked:
             continue
-        item = await db.get(Item, (KIND, key), with_for_update={"skip_locked": True}, populate_existing=True)
-        if (not item or item.body != candidate or not revisit_match.matches(left, body, row, candidate)
+        job, row, item = locked
+        if (not revisit_match.matches(left, body, row, candidate)
                 or await _scope(db, row, candidate, chats) != project):
             continue
-        if not job:
-            job = Item(kind=jobs.INPUT, id=key, body={"id": key, "at": stamp})
-            db.add(job)
         marker = {"source": left["id"], "project": project, "key": signature}
-        job.body = {**job.body, "state": "queued", "due": stamp, "revisit": marker}
-        item.body = {**candidate, "revisit": {**marker, "state": "queued"}, "delivery": "manual"}
+        _queue(db, item, job, marker, stamp)
         count += 1
     return count
+
+
+async def _lock_target(db, candidate):
+    # Same order as an owner reply. Skip concurrent replies and leased input jobs.
+    ident = candidate["event_id"]
+    key = str(ident)
+    job = await db.get(Item, (jobs.INPUT, key))
+    if job:
+        job = await db.get(Item, (jobs.INPUT, key), with_for_update={"skip_locked": True}, populate_existing=True)
+        if not job or job.body.get("fence") or job.body.get("due") or _protected(job.body):
+            return None
+    row = await _event(db, ident, lock=True)
+    if not row:
+        return None
+    item = await db.get(Item, (KIND, key), with_for_update={"skip_locked": True}, populate_existing=True)
+    if not item or item.body != candidate:
+        return None
+    return job, row, item
+
+
+def _queue(db, item, job, marker, stamp):
+    if not job:
+        job = Item(kind=jobs.INPUT, id=item.id, body={"id": item.id, "at": stamp})
+        db.add(job)
+    job.body = {**job.body, "state": "queued", "due": stamp, "revisit": marker}
+    item.body = {**item.body, "revisit": {**marker, "state": "queued"}, "delivery": "manual"}
 
 
 async def _context(db, ticket):
@@ -187,7 +205,11 @@ async def prepare(ticket, row):
     async with get_session() as db:
         if not await jobs.held(db, jobs.INPUT, ticket):
             return False
-        example = await _context(db, ticket)
+        if ticket["revisit"].get("batch"):
+            from dashboard.console.inbox.reread import current
+            example = await current(db, ticket)
+        else:
+            example = await _context(db, ticket)
         if not example:
             return False
         row["_renew_budget"] = True
