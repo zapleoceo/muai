@@ -9,7 +9,7 @@ valid_target() {
 }
 
 deploy_checkout() {
-    local target="$1" deployed previous
+    local target="$1" deployed previous dirty_file build_base=""
     if ! previous=$(git rev-parse --verify --quiet "$DEPLOYED_REF^{commit}"); then
         echo "Initialize $DEPLOYED_REF from the verified production checkout." >&2
         return 19
@@ -24,14 +24,22 @@ deploy_checkout() {
         echo "Commit $target does not contain the last healthy release $previous." >&2
         return 14
     fi
-    git reset --hard --quiet "$target"
-    VERA3_DEPLOY_LOCK_HELD=1 bash vera3/infra/deploy.sh || return $?
+    dirty_file=$(git rev-parse --git-path vera3-deploy-dirty) || return $?
+    if [[ ! -e "$dirty_file" && "$(git rev-parse HEAD)" == "$previous" ]]; then
+        build_base="$previous"
+    fi
+    # A killed deploy can leave image tags changed even if HEAD equals the healthy ref.
+    : >"$dirty_file" || return $?
+    git reset --hard --quiet "$target" || return $?
+    VERA3_BUILD_BASE="$build_base" VERA3_DEPLOY_LOCK_HELD=1 \
+        bash vera3/infra/deploy.sh || return $?
     deployed=$(git rev-parse HEAD)
     if [[ "$deployed" != "$target" ]]; then
         echo "Verified checkout differs from $target." >&2
         return 18
     fi
-    git update-ref "$DEPLOYED_REF" "$deployed" "$previous"
+    git update-ref "$DEPLOYED_REF" "$deployed" "$previous" || return $?
+    rm -f -- "$dirty_file" || return $?
     echo "deployed-sha: $deployed"
 }
 

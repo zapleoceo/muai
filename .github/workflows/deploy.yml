@@ -18,10 +18,12 @@ on:
     branches: [master]
     paths:
       - 'vera3/**'
+      - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   pull_request:
     paths:
       - 'vera3/**'
+      - '!vera3/docs/**/*.md'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
