@@ -12,7 +12,12 @@ from dashboard.console.areas import load_rules
 from dashboard.console.contracts import QueueChanges
 from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, done_projects, queue_item
-from dashboard.tasks_service import classify, completed_count, load_items, load_recent_done
+from dashboard.tasks_service import (
+    classify,
+    completed_count,
+    load_items,
+    load_recent_done,
+)
 
 # Больше событий — клиенту дешевле перечитать очередь целиком (`full`).
 MAX_EVENTS = 500

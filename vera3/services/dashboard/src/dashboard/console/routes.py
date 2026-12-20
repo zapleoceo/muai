@@ -27,7 +27,12 @@ from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.ports import ExecutorRegistry, GuardStore
 from dashboard.console.queue_changes import queue_changes
-from dashboard.console.queue_view import board_view, completed_view, queue_view, task_card
+from dashboard.console.queue_view import (
+    board_view,
+    completed_view,
+    queue_view,
+    task_card,
+)
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
