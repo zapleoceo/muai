@@ -101,7 +101,10 @@ async def test_done_requires_explicit_permit_and_retires_previous_automatic_repo
     results = await asyncio.gather(w.send_next_notice(send, cut), w.send_next_notice(send, cut))
     assert sorted(results) == [False, True]
     send.assert_awaited_once()
+    number = await db.fetchval("SELECT min(id) FROM room_task_events WHERE task_id='sample' AND room='main'")
+    assert f'<a href="https://my.zapleo.com/#task:main:sample">№{number}</a>' in send.await_args.args[0]
     for part in send.await_args.args:
+        assert "Карточка задачи" not in part
         assert "https://my.zapleo.com/#task:main:sample" in part and "Виправлено" in part
         assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in part
         assert "Відкрити" not in part and "невідомо" not in part

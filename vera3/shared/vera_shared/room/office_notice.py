@@ -9,6 +9,7 @@ from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.office_source import task_original_link
+from vera_shared.room.task_number import task_number
 
 
 def _report(result: str, authored: str | None) -> str:
@@ -61,7 +62,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str, str | None] | None:
+async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str, str | None, int] | None:
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
@@ -92,7 +93,8 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str,
         if row is None:
             return None
         original = await task_original_link(db, "main", row[3], row[4])
-        return row[0], row[1], row[2], row[3], original
+        number = await task_number(db, "main", row[3])
+        return row[0], row[1], row[2], row[3], original, number or row[0]
 
 
 async def settle_notice(event_id: int, state: str, receipt: int | None = None) -> None:

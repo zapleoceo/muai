@@ -1,6 +1,8 @@
 """Real Room transactions and synthetic Telegram messages. No Telegram network calls."""
 from __future__ import annotations
 
+import re
+from html import unescape
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -37,7 +39,9 @@ async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db
     assert retry["qid"] == info["qid"]
     sender = AsyncMock(return_value=113)
     assert await office.send_next(sender, OWNER, BOT)
-    plain = sender.await_args.args[1]
+    html, plain = sender.await_args.args
+    assert '<a href="https://my.zapleo.com/#task:main:plan%3A1">№' in html
+    assert "Карточка задачи" not in html
     assert len(plain) < 450 and "Выберите вариант." in plain and "Какой подходит?" in plain
     assert plain.endswith("https://my.zapleo.com/#task:main:plan%3A1")
     async with get_session() as db:
@@ -241,3 +245,13 @@ async def test_free_message_saves_reply_chain_and_bot_role(monkeypatch):
     user, vera = (c.kwargs["json"]["metadata"] for c in post.await_args_list)
     assert user["private"] and user["role"] == "user" and user["reply_to_msg_id"] == 103
     assert vera["role"] == "vera" and vera["reply_to_msg_id"] == 501
+
+
+async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
+    await ask()
+    send = AsyncMock(side_effect=TimeoutError)
+    assert await office.send_next(send, OWNER, BOT)
+    message = reply()
+    message.reply_to_message.text = unescape(re.sub(r"</?a(?: [^>]+)?>", "", send.await_args.args[0]))
+    assert await office.handle_reply(message, OWNER, BOT)
+    assert (await questions.questions_of("main", "order"))[0]["status"] == "answered"

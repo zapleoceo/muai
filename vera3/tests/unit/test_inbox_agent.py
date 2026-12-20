@@ -130,7 +130,9 @@ async def test_own_service_notice_requires_sender_and_complete_template(monkeypa
              "Исполнитель — Тест\nВремя начала не записано\nНет данных об учтённых затратах по задаче.")
     linked = ("✅ Тест · №10\n\nВсё готово.\n\nИсполнитель — Тест\nНачало работы — 10:00\n"
               "До закрытия прошло 00:01:00\nЗатраты по отчёту исполнителя — 1 USD")
-    for body in (_report(), "✅ План проверен\n\nКарточка задачи · Исходное сообщение", plain, linked, _draft(), _draft("Ответ на твой вопрос")):
+    for body in ("✅ План проверен\n\n№64677", "✅ План проверен\n\n№64677 · Исходное сообщение",
+                 "Вопрос Офиса №3 · Календарь\n\nВыбрать дату?\n\n№123",
+                 _report(), "✅ План проверен\n\nКарточка задачи · Исходное сообщение", plain, linked, _draft(), _draft("Ответ на твой вопрос")):
         row = {"source": "telegram", "content": body, "meta": meta}
         assert markers.own_service_notice(row)
         assert not markers.own_service_notice({**row, "source": "gmail"})

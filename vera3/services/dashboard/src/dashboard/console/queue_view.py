@@ -21,9 +21,10 @@ from vera_shared.room.attention import (
     WAITING,
 )
 from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import live_repo, pm_handoff
+from dashboard.console import live_repo, pm_handoff, task_effort
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -241,10 +242,13 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     row = item.row
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
+        number = await task_number(s, room, task_id)
+        effort = await task_effort.task_effort(s, room, task_id, now)
     notes = await janitor_notes([(room, task_id)], now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
+        task_number=number, **effort,
         estimate_hours=row.estimate_hours,
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),

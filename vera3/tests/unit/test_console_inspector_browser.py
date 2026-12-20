@@ -17,9 +17,19 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         }))
         app = browser.window(page, "office")
         board = app.locator(".board")
+        async def measured(route):
+            response = await route.fetch()
+            data = await response.json()
+            await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
+                                      "work_seconds": 3720, "tokens": 0})
+
+        await page.route("**/api/tasks/main/T-held", measured)
         trigger = board.locator(".kcard[data-task='T-held']")
         await trigger.press("Enter")
-        dialog = app.get_by_role("dialog", name="Задача T-held")
+        dialog = app.get_by_role("dialog", name="Задача №64677")
+        await dialog.get_by_text("Acer Demo", exact=True).wait_for()
+        await dialog.get_by_text("1 ч 2 мин", exact=True).wait_for()
+        assert await dialog.locator("dt:has-text(\"Токены по квитанциям\") + dd").inner_text() == "0"
         draft = dialog.get_by_label("Ответ", exact=True)
         await draft.fill("Согласовать")
         await browser.shot(page, f"inspect-{width}")

@@ -120,6 +120,10 @@ class HandoffOptions(BaseModel):
 
 
 class TaskCard(BaseModel):
+    task_number: int | None = None
+    performers: list[str] = []
+    work_seconds: int | None = None
+    tokens: int | None = None
     estimate_hours: float | None = None
     handoff: HandoffOptions | None = None
     question_close_version: int | None = None
