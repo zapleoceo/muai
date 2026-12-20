@@ -108,7 +108,7 @@ _VOICE_KINDS = ("voice", "audio")
 
 
 async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[dict]:
-    """Claim media_pending whose retry window is due.
+    """Claim Telegram media_pending whose retry window is due.
 
     media_next_retry_at lives in metadata (jsonb) — NULL means never tried.
     Filtering by it means a failed event with a future retry time is SKIPPED,
@@ -137,7 +137,7 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
             )
             WHERE id IN (
                 SELECT id FROM events
-                WHERE triage_status = 'media_pending'
+                WHERE source = 'telegram' AND triage_status = 'media_pending'
                   AND (
                     metadata->>'media_next_retry_at' IS NULL
                     OR (metadata->>'media_next_retry_at')::timestamp < NOW()

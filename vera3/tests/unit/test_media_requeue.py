@@ -78,6 +78,27 @@ def _wire(mp, requeue, sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_measure_only_counts_media_eligible_for_telegram_worker(sqlite_db, requeue, monkeypatch):
+    _wire(monkeypatch, requeue, sqlite_db)
+    for source, chat in (("telegram", 201), ("whatsapp", 202)):
+        await _event(sqlite_db, source=source, chat_id=chat, chat_kind="private",
+                     media_kind="image", status="done", recognition="failed")
+    assert await requeue.measure(min_own=5, dry_run=True) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_foreign_pending_does_not_use_telegram_capacity(sqlite_db, requeue, monkeypatch):
+    _wire(monkeypatch, requeue, sqlite_db)
+    monkeypatch.setattr(requeue, "TARGET", 1)
+    await _event(sqlite_db, source="whatsapp", chat_id=102, media_kind="image",
+                 chat_kind="private", status="media_pending")
+    await _event(sqlite_db, chat_id=103, media_kind="photo", chat_kind="private", status="done")
+    assert await requeue.top_up(min_own=5, dry_run=False) == (0, 1, 0)
+    assert await _status(sqlite_db, "tg:102:image:media_pending:") == ("media_pending", None)
+    assert await _status(sqlite_db, "tg:103:photo:done:") == ("media_pending", None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["sweep", "revisit", "top_up"])
 async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monkeypatch, step):
     """A private WhatsApp image must never enter the Telegram retry loop."""

@@ -154,7 +154,7 @@ async def revisit(min_own: int, dry_run: bool) -> int:
 async def top_up(min_own: int, dry_run: bool) -> tuple[int, int, int]:
     """Шаг 3: долить очередь из восстановимых провалов. (было, добавлено, остаток)."""
     pending = (await _rows(
-        "SELECT COUNT(*) AS n FROM events WHERE triage_status='media_pending'"
+        "SELECT COUNT(*) AS n FROM events WHERE source='telegram' AND triage_status='media_pending'"
     ))[0]["n"]
     need = TARGET - pending
     if need <= 0:
@@ -249,7 +249,7 @@ async def measure(min_own: int, dry_run: bool) -> tuple[int, int]:
                metadata->>'media_kind' AS media_kind,
                COUNT(*) AS n
         FROM events
-        WHERE metadata->>'media_kind' IS NOT NULL
+        WHERE source = 'telegram' AND metadata->>'media_kind' IS NOT NULL
         GROUP BY 1, 2, 3
     """)
     total = 0
