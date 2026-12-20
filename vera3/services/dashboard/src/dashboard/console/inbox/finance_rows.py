@@ -7,7 +7,7 @@ from vera_shared.inbox.finance_intake import KIND
 from vera_shared.inbox.finance_source import SOURCE_LABELS, shown, visible
 from vera_shared.inbox.routing import TRANSACTION_RULE
 
-from dashboard.console.finance import scope
+from dashboard.console.finance import inbox_results, scope
 
 LIMIT = 100
 
@@ -30,6 +30,11 @@ async def rows(source: str, decision: str, q: str) -> list[dict]:
     if not shown() or source not in ("", "finance") or decision not in ("", "action"):
         return []
     items = await repo.recent(kind=KIND, limit=LIMIT)
-    live = await visible([i.tx_id for i in items if i.tx_id], await scope.confirmed_refs())  # вне личного контура — строка не показывается
+    refs = await scope.confirmed_refs()
+    live = await visible([i.tx_id for i in items if i.tx_id], refs)
+    results = await inbox_results.results(items, live, refs)
     found = [row(i, live[i.tx_id]) for i in items if i.tx_id in live]
-    return [r for r in found if q.casefold() in (r["title"] + " " + r["text"]).casefold()]
+    for entry in found:
+        if result := results.get(entry["mark"]["item_id"]):
+            entry["reason"] = result
+    return [r for r in found if q.casefold() in " ".join((r["title"], r["text"], r["reason"])).casefold()]
