@@ -131,6 +131,7 @@ async def test_obligations_api_from_tables_to_owner_screen(pg_schema_reset, monk
         # Пульт читает секреты при импорте; в интеграционном прогоне их задаём сами (как test_inbox_items_pg).
         monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", os.environ.get("TELEGRAM_BOT_TOKEN") or "1:test")
+        monkeypatch.setenv("OWNER_TELEGRAM_ID", "1")
         from dashboard.console import actions
         from dashboard.console.finance import obligations_api, scope
 
