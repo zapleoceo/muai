@@ -72,7 +72,7 @@
 .desktop .desk-toolbar .all-tasks { font-size:16px; font-weight:640; color:var(--ink); padding:1px 5px; }
 .desktop .desk-toolbar .all-tasks:hover { color:var(--accent); }
 .desktop .ov .desk-toolbar button { min-height:31px; padding-block:3px; }
-.lane-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px; }
+.lane-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; }
 .lane { --lane:var(--s1); padding:5px 6px; min-width:0; }
 .lane+.lane { border-inline-start:1px solid var(--line); }
 .lane[data-lane=work] { --lane:var(--accent); }

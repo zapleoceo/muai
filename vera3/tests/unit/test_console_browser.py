@@ -605,7 +605,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     board = view(page, "tasks").locator(".board")
     await board.wait_for()
     assert await board.locator("[data-column]").evaluate_all(
-        "cols => cols.map(c => c.dataset.column)") == ["me", "new", "work", "stuck", "done"]
+        "cols => cols.map(c => c.dataset.column)") == ["me", "new", "work", "waiting", "stuck", "done"]
     assert await board.locator("[data-column='me'] [data-task='T-held']").count() == 1
     assert await board.locator("[data-column='new'] [data-task='T-free']").count() == 1
     assert await board.locator("[data-column='me'] .count").inner_text() == "1"

@@ -7,7 +7,7 @@ import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
-const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", stuck:"Проблемы", done:"Готово" };
+const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
 const created = item => item.created_at ? parseUtc(item.created_at).getTime() : NaN;
 function oldestFirst(a, b) {
