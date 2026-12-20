@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.review_guard import review_condition, under_review
@@ -143,6 +144,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             if required_ref and not any(
                     r.get("ref") == required_ref
                     for r in row.refs or []):
+                continue
+            if await pm_models.refusal(s, row, now, agent, session, identity):
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)

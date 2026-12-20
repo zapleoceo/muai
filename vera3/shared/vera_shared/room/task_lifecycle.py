@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
@@ -65,6 +66,10 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if not own_live and (refusal := await check_new_lease(
                     s, row, now, agent=agent, via="claim")) is not None:
                 raise TaskBusy(refusal.message)
+            new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
+                           or session and session != row.holder_session)
+            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+                raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
             previous_until = row.lease_until

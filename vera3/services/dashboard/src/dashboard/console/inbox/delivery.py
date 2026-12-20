@@ -12,6 +12,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_models
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
@@ -133,6 +134,37 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
     )
 
 
+async def _reroute(db, item, task, now, policy) -> bool | None:
+    """A changed passport or an unanswered offer must not lift PM requirements."""
+    models = policy["models"]
+    details = item.body
+    known = await selection.declared_models(db, now)
+    valid = pm_models.family(known.get(task.responsible, "")) in models
+    expired = details.get("deadline") and datetime.fromisoformat(details["deadline"]) <= now
+    if valid and not expired and details["state"] != "waiting_model":
+        return None
+    target, principal, _ = await selection.select_executor(
+        task.project, "tech", policy["title"] + " " + policy["goal"],
+        models=models, skip_task=task.task_id,
+        exclude=[task.responsible] if expired and valid and not details.get("profile_lost") else [])
+    if not principal or pm_models.family(known.get(target, "")) not in models:
+        if not valid:
+            await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+        jobs.finish(item, "waiting_model", reason=pm_models.waiting(models), profile_lost=not valid, due=now + timedelta(seconds=15))
+        return task.auto_pickup and is_canary(task.project)
+    await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+    attempt = details.get("attempt", 0) + 3
+    task.responsible = target
+    task.updated_at = now
+    task.next_checkpoint_at = now + ACK
+    pm = await db.get(Item, ("office_pm", task.task_id))
+    pm.body = {**policy, "responsible": target, "executor_model": known[target]}
+    await issue(db, task, attempt)
+    item.body = {k: v for k, v in item.body.items() if k not in ("reason", "profile_lost")}
+    await _record_sent(db, item, task, now, attempt)
+    return False
+
+
 async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
     details = item.body
     origin = datetime.fromisoformat(details["at"])
@@ -151,6 +183,11 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
     if not await _safe(db, task):
         jobs.finish(item, "protected")
         return False
+    policy = await pm_models.policy_for(db, task)
+    if policy and not policy.get("manual"):
+        rerouted = await _reroute(db, item, task, now, policy)
+        if rerouted is not None:
+            return rerouted
     previous_target = details.get("target")
     target_changed = previous_target != task.responsible and (
         previous_target is not None or details.get("escalated_at")

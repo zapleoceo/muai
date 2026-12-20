@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
 from vera_shared.office.dispatch.schedule import LAST_ROUND, ROUND_OFFSETS_S, due_at
@@ -129,6 +130,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
         returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
+        ranked = await pm_models.eligible(s, row, now, ranked)
         eligible = [e for e in ranked if e not in returned]
         if not eligible or not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
             return 0
@@ -156,6 +158,7 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
     # A running executor's heartbeat alone does not make it a new recipient.
     tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
+    ranked = await pm_models.eligible(s, task, now, ranked)
     target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False
