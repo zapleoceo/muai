@@ -15,7 +15,7 @@ SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp"}
 @pytest.mark.parametrize(("paths", "expected"), [
     ([], []),
     (["vera3/docs/deploy-ops.md", "vera3/tests/unit/test_health.py"], []),
-    (["vera3/infra/deploy_entrypoint.sh", "vera3/scripts/ci_docker_services.py"], []),
+    (["vera3/infra/deploy_entrypoint.sh", "vera3/scripts/ci_docker_services.py", "vera3/scripts/ci_install.sh"], []),
     (["vera3/services/gateway/src/gateway/main.py"], ["gateway"]),
     (["vera3/services/dashboard/src/dashboard/console/static/js/api.js"], ["dashboard", "dispatcher"]),
     (["vera3/services/ingestor-whatsapp/package-lock.json"], ["ingestor-whatsapp"]),

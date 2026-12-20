@@ -16,6 +16,7 @@ NON_IMAGE_PATHS = (
 NON_IMAGE_FILES = {
     "vera3/infra/deploy_entrypoint.sh",
     "vera3/scripts/ci_docker_services.py",
+    "vera3/scripts/ci_install.sh",
 }
 
 
