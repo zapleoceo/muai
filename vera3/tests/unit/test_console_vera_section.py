@@ -212,7 +212,7 @@ async def test_no_secrets_in_approvals_events_search_and_slack(sqlite_db, caplog
                       AsyncMock(return_value=[memory])):
             texts = (await owner.get(f"{PREFIX}/approvals")).text
         with patch("dashboard.console.vera.events.load_events_page", AsyncMock(return_value=page)), \
-                patch("dashboard.console.vera.events.get_stats", AsyncMock(return_value={"sources_all": []})):
+                patch("dashboard.console.vera.events.get_event_sources", AsyncMock(return_value=[])):
             texts += (await owner.get(f"{PREFIX}/events")).text
         with patch("dashboard.console.vera.events.load_event_card", AsyncMock(return_value=(row, {}))):
             texts += (await owner.get(f"{PREFIX}/events/1")).text
@@ -230,7 +230,7 @@ async def test_missing_data_empty_database_gives_empty_screens_not_errors(sqlite
     empty_page = EventsPage(rows=[], has_more=False, timed_out=False)
     async with client(console_app()) as owner:
         with patch("dashboard.console.vera.events.load_events_page", AsyncMock(return_value=empty_page)), \
-                patch("dashboard.console.vera.events.get_stats", AsyncMock(side_effect=OSError("down"))):
+                patch("dashboard.console.vera.events.get_event_sources", AsyncMock(side_effect=OSError("down"))):
             events = await owner.get(f"{PREFIX}/events")
         assert events.status_code == 200
         assert events.json()["items"] == [] and events.json()["sources"] == []
@@ -373,3 +373,30 @@ async def test_no_secrets_connection_errors_are_generic(sqlite_db, monkeypatch):
     assert [r.status_code for r in replies] == [502, 400]
     for reply in replies:
         assert PLANTED["host"] not in reply.text and PLANTED["slack"] not in reply.text and TOKEN not in reply.text
+
+
+async def test_events_filters_query_only_sources_and_reuse_counts(sqlite_db, monkeypatch):
+    from dashboard import stats
+    from dashboard.console.vera.events import _filters
+    from sqlalchemy import event
+    from vera_shared.db.models import EventRow
+
+    monkeypatch.setattr(stats, "_event_sources_cache", {"value": None, "mono": 0.0})
+    async with sqlite_db() as db:
+        engine = db.get_bind()
+        for n, source in enumerate(("telegram", "gmail", "telegram")):
+            db.add(EventRow(source=source, source_event_id=str(n), occurred_at=datetime(2026, 1, 1),
+                            received_at=datetime(2026, 1, 1)))
+    calls = []
+
+    def capture(connection, cursor, statement, parameters, context, many):
+        calls.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        first = await _filters()
+        assert [(r["key"], r["count"]) for r in first["sources"]] == [("telegram", 2), ("gmail", 1)]
+        assert await _filters() == first
+        assert len(calls) == 1 and "from events group by source" in calls[0]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)

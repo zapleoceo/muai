@@ -77,6 +77,23 @@ async def _serve_cached(cache: dict, lock: asyncio.Lock, compute, force: bool):
         return cache["value"]
 
 
+_event_sources_cache: dict[str, Any] = {"value": None, "mono": 0.0}
+_event_sources_lock = asyncio.Lock()
+
+
+async def _event_source_totals() -> list[tuple[str, int]]:
+    async with get_session() as session:
+        rows = await session.execute(text(
+            "SELECT source, COUNT(*) AS total FROM events GROUP BY source ORDER BY total DESC, source"
+        ))
+        return [(source, total) for source, total in rows]
+
+
+async def get_event_sources() -> list[tuple[str, int]]:
+    """The event picker needs only counts, independently of the progress dashboard."""
+    return await _serve_cached(_event_sources_cache, _event_sources_lock, _event_source_totals, False)
+
+
 async def get_stats(force: bool = False) -> dict[str, Any]:
     return await _serve_cached(_cache, _stats_lock, _compute_stats, force)
 
