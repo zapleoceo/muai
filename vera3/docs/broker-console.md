@@ -15,6 +15,10 @@
 «Провайдеры» показывает состояние ключей и их квоты. `providers`,
 `add_provider_key`, `edit_provider_key`, `test_provider_key` и `delete_provider_key`
 используют область `providers:manage`. Текущее значение ключа не выдаётся интерфейсу.
+Форма берёт рекомендованный тариф и разрешение из каталога. Провайдеры с
+`routing_status: credential_only` принимают ключ и допускают проверку, а Пульт
+показывает состояние генерации. Глубокая ссылка из карточки модели открывает форму
+соответствующего провайдера.
 
 «Подписки» показывает состояние учётных записей Codex и Claude. `subscriptions`,
 `subscription_login`, `start_subscription_login`, `submit_subscription_code`

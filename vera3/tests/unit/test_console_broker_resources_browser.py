@@ -12,7 +12,12 @@ pytestmark = pytest.mark.asyncio
 
 KEY = {"id": 1, "provider": "gemini", "label": "Fixture key", "tier": "free", "scopes": ["llm:chat"],
        "is_active": True, "status": "alive"}
-CATALOGUE = [{"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"}]
+CATALOGUE = [
+    {"provider": "gemini", "scopes": ["llm:chat"], "default_scope": "llm:chat"},
+    {"provider": "vivix", "scopes": ["llm:video"], "default_scope": "llm:video",
+     "default_tier": "paid", "routing_status": "credential_only"},
+    {"provider": "elevenlabs", "scopes": ["llm:speech"], "default_scope": "llm:speech", "default_tier": "paid"},
+]
 ACCOUNT = {"provider": "codex-sub", "account_id": "owner", "name": "Fixture Codex", "state": "ok",
            "model_evidence": {"model_id": "codex-sub/gpt-6.1-terra", "kind": "configured_and_completed",
                               "verified_at": "2026-12-20T10:00:00Z"}}
@@ -45,6 +50,7 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(8000)
+    await page.get_by_text("gemini", exact=True).click()
     await page.get_by_role("button", name="Fixture key", exact=False).click()
     await page.get_by_role("button", name="Проверить ключ").click()
     await page.get_by_text("Работает · HTTP 200").wait_for()
@@ -55,6 +61,20 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     assert writes[-1][0] == "provider-keys/1/edit"
     assert writes[-1][1]["label"] == "Fixture edited key"
     assert "token" not in writes[-1][1]
+    await page.get_by_role("button", name="Добавить ключ", exact=True).first.click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_label("Провайдер").select_option("vivix")
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    await dialog.get_by_text("Генерация ещё недоступна", exact=False).wait_for()
+    await dialog.get_by_label("Провайдер").select_option("elevenlabs")
+    assert await dialog.get_by_label("Тариф ключа").input_value() == "paid"
+    await dialog.get_by_label("Название").fill("Fixture speech key")
+    await dialog.get_by_label("Ключ API").fill("fixture-secret")
+    await dialog.get_by_role("button", name="Добавить ключ").click()
+    await page.get_by_text("Ключ добавлен").wait_for()
+    assert writes[-1][0] == "provider-keys"
+    assert writes[-1][1]["provider"] == "elevenlabs"
+    assert writes[-1][1]["scopes"] == ["llm:speech"]
     await page.evaluate("location.hash = 'broker-subscriptions'")
     codex = page.get_by_role("button", name="Fixture Codex", exact=False)
     await codex.get_by_text("codex-sub/gpt-6.1-terra · Маршрут проверен", exact=False).wait_for()

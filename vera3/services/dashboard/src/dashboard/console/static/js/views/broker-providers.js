@@ -2,6 +2,7 @@ import { api, box, button, empty, errorPanel, form, h, input, label, modal, numb
   select, span, stamp, sub, toast, usd } from "../kit.js";
 
 const base = "studio/broker/";
+const providerName = name => ({ vivix: "VivixAI", elevenlabs: "ElevenLabs" })[name] ?? name;
 const status = {
   alive: "Работает", cooling: "Пауза", dead: "Ошибка", disabled: "Выключен",
   ok: "Работает", inactive: "Выключен", exhausted: "Квота исчерпана",
@@ -16,10 +17,11 @@ const limitFields = [
 ];
 
 function keyForm(catalogue, key, refresh, chosenProvider) {
-  const provider = select(catalogue.map(row => [row.provider, row.provider]), key?.provider ?? chosenProvider);
+  const provider = select(catalogue.map(row => [row.provider, providerName(row.provider)]), key?.provider ?? chosenProvider);
   const name = input("", { required: true, maxLength: 100, value: key?.label ?? "" });
   const token = input("", { type: "password", required: !key, maxLength: 8192, autocomplete: "new-password" });
-  const tier = select(tiers, key?.tier ?? "free");
+  const tier = select(tiers);
+  const route = h("p", { class: "muted", hidden: true });
   const reserve = h("input", { type: "checkbox", checked: key?.is_reserve ?? false });
   const active = h("input", { type: "checkbox", checked: key?.is_active ?? true });
   const account = input("", { maxLength: 64, pattern: "[A-Za-z0-9_\\-]+", value: key?.account_id ?? "" });
@@ -29,6 +31,9 @@ function keyForm(catalogue, key, refresh, chosenProvider) {
   })]);
   function scopeOptions() {
     const row = catalogue.find(item => item.provider === provider.value);
+    tier.value = key?.tier ?? row?.default_tier ?? "free";
+    route.hidden = row?.routing_status !== "credential_only";
+    route.textContent = route.hidden ? "" : "Для этого провайдера доступны сохранение и проверка ключа. Генерация ещё недоступна.";
     const checked = key?.scopes ?? (row ? [row.default_scope] : []);
     scopes.replaceChildren(...(row?.scopes ?? []).map(scope =>
       h("label", { class: "row start" },
@@ -52,7 +57,7 @@ function keyForm(catalogue, key, refresh, chosenProvider) {
     token.value = "";
     if (close()) toast(key ? "Ключ обновлён" : "Ключ добавлен");
     await refresh();
-  }, key ? sub(key.provider) : label("Провайдер", provider), label("Название", name),
+  }, key ? sub(providerName(key.provider)) : label("Провайдер", provider), route, label("Название", name),
     label(key ? "Новый ключ" : "Ключ API", token, key ? "Оставьте пустым, чтобы сохранить текущий ключ." : ""),
     label("Тариф ключа", tier), label("Аккаунт", account),
     h("label", { class: "row start" }, reserve, "Резервный ключ"),
@@ -64,6 +69,7 @@ function keyForm(catalogue, key, refresh, chosenProvider) {
 function keyDetails(catalogue, key, refresh) {
   const path = base + "provider-keys/" + key.id;
   const result = h("p", { role: "status" });
+  const entitled = box("stack");
   const probe = button("Проверить ключ", async () => {
     probe.disabled = true;
     result.textContent = "Проверяем…";
@@ -71,6 +77,7 @@ function keyDetails(catalogue, key, refresh) {
       const data = await api(path + "/test", {});
       result.textContent = (status[data.verdict] ?? data.verdict) +
         (data.http_status ? " · HTTP " + data.http_status : "");
+      entitled.replaceChildren(...(data.entitled_models ?? []).map(model => h("code", {}, model)));
       await refresh();
     } catch (err) {
       result.textContent = err.message;
@@ -79,7 +86,7 @@ function keyDetails(catalogue, key, refresh) {
     }
   }, "plain", "check");
   modal(key.label, box("stack",
-    sub([key.provider, status[key.status] ?? key.status, key.account_id].filter(Boolean).join(" · ")),
+    sub([providerName(key.provider), status[key.status] ?? key.status, key.account_id].filter(Boolean).join(" · ")),
     sub("Последнее использование · " + stamp(key.last_used_at)),
     box("row wrap", h("span", {}, "Сегодня " + number(key.daily_used) + " запросов"),
       h("span", {}, "Потрачено " + usd(key.daily_cost_used_usd))),
@@ -93,43 +100,72 @@ function keyDetails(catalogue, key, refresh) {
         await api(path + "/delete", {});
         if (close()) toast("Ключ удалён");
         await refresh();
-      }, sub(key.label + " · " + key.provider))), "plain danger")), result));
+      }, sub(key.label + " · " + providerName(key.provider)))), "plain danger")), result, entitled));
 }
 
-export function brokerProviders(root) {
+export function brokerProviders(root, ctx) {
   let revision = 0;
+  let catalogue = null;
+  let requested = ctx?.params?.addKey ? ctx.params.provider : null;
   const list = box("stack");
   const add = button("Добавить ключ", null, "plain", "plus");
   add.disabled = true;
   root.replaceChildren(box("br pad stack", box("row between wrap", h("h2", {}, "Провайдеры"),
     box("row wrap", add, button("Обновить", () => load(), "plain", "refresh"))), list));
 
+  function openKeyForm(provider) {
+    modal(provider ? "Добавить ключ · " + providerName(provider) : "Добавить ключ",
+      keyForm(catalogue, null, load, provider));
+  }
+
+  function openRequested() {
+    if (!requested || !catalogue || !root.closest(".win.front:not([hidden])") || root.closest("[hidden]")) return;
+    const provider = requested;
+    requested = null;
+    if (catalogue.some(row => row.provider === provider)) openKeyForm(provider);
+    else toast("Брокер пока не принимает ключи " + providerName(provider));
+  }
+
   async function load() {
     const current = ++revision;
     add.disabled = true;
     list.replaceChildren(sub("Загрузка…"));
     try {
-      const { catalogue, providers } = await api(base + "providers");
+      const { catalogue: models, providers } = await api(base + "providers");
       if (current !== revision) return;
-      add.onclick = () => modal("Добавить ключ", keyForm(catalogue, null, load));
+      const installed = new Map(providers.map(row => [row.provider, row]));
+      catalogue = models.map(row => ({ ...row, default_tier: row.default_tier ??
+        (installed.get(row.provider)?.paid ? "paid" : "free") }));
+      add.onclick = () => openKeyForm();
       add.disabled = !catalogue.length;
-      list.replaceChildren(...(providers.length ? providers.map(provider => {
+      const visible = [...providers, ...catalogue.filter(row => !installed.has(row.provider))
+        .map(row => ({ provider: row.provider, keys: [], alive: 0, total: 0 }))];
+      list.replaceChildren(...(visible.length ? visible.map(provider => {
         const keys = provider.keys;
-        return h("details", { class: "tile", open: providers.length === 1 },
-          h("summary", {}, h("b", {}, provider.provider),
-            span(" · " + number(provider.alive) + " из " + number(provider.total) + " ключей работают"),
+        return h("details", { class: "tile", open: visible.length === 1 || provider.provider === requested },
+          h("summary", {}, h("b", {}, providerName(provider.provider)),
+            span(keys.length ? " · " + number(provider.alive) + " из " + number(provider.total) + " ключей работают" : " · без ключей"),
             provider.errs_1h > 0 && span(" · ошибок за час " + number(provider.errs_1h))),
           box("stack", ...(keys.length ? keys.map(key => h("button", {
             type: "button", class: "record", onclick: () => keyDetails(catalogue, key, load),
           }, h("b", {}, key.label), span(status[key.status] ?? key.status, "tag"),
           key.is_reserve && sub("Резерв"))) : [sub("Ключей нет.")]),
           catalogue.some(item => item.provider === provider.provider) && button("Добавить ключ",
-            () => modal("Добавить ключ", keyForm(catalogue, null, load, provider.provider)), "plain", "plus")));
+            () => openKeyForm(provider.provider), "plain", "plus")));
       }) : [empty("Провайдеров пока нет.")]));
+      openRequested();
     } catch (err) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
     }
   }
   load();
-  return { refresh: ({ keepInput } = {}) => { if (!keepInput) return load(); } };
+  return {
+    refresh: ({ keepInput } = {}) => { if (!keepInput) return load(); },
+    aim: ({ provider, addKey } = {}) => {
+      if (addKey && provider) {
+        requested = provider;
+        openRequested();
+      }
+    },
+  };
 }
