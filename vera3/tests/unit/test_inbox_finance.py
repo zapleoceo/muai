@@ -201,3 +201,23 @@ async def test_feed_end_to_end_tiles_counts_and_filters(sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCE_INBOX", "both")
     broken = await feed.inbox("", "", "", "")  # неверный флаг не ломает ленту
     assert broken["items"] and not any(t["id"] == "finance" for t in broken["sources"])
+
+
+async def test_feed_finance_rows_match_reaction_and_waiting_filters(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_INBOX", "on")
+    await _seed(sqlite_db, ROWS)
+    await finance_intake.run_once(SOURCE)
+    outcomes = (("1", "reply_needed", "decided"), ("3", "reply_needed", "closed"), ("7", "to_finance", "decided"))
+    for ref, reaction, status in outcomes:
+        item = await inbox_repo.get("transaction", ref)
+        async with sqlite_db() as s:
+            row = await s.get(InboxItemRow, item.id)
+            row.reaction, row.status = reaction, status
+            await s.commit()
+
+    reaction = await feed.inbox("finance", "", "", "", reaction="reply_needed")
+    assert {m["mark"]["tx_id"]: m["waits"] for m in reaction["items"]} == {1: True, 3: False}
+    waiting = await feed.inbox("", "", "", "", waiting=True)
+    assert [m["mark"]["tx_id"] for m in waiting["items"]] == [1]
+    combined = await feed.inbox("finance", "", "", "", reaction="to_finance", waiting=True)
+    assert combined["items"] == []

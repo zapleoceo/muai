@@ -106,7 +106,7 @@ def _sender(who: str, venue: str) -> str:
     return who
 
 
-def preview(row: Row) -> tuple[str, str]:
+def describe_preview(row: Row) -> tuple[str, str, str]:
     # Заголовок ингестора («Author: … From: … Chat: …») в ленте не показываем: только кто, где и текст.
     parsed = parse_content(redact_view(row["content"] or "")[:2400])
     line = describe(parsed, row["meta"] or {})
@@ -115,4 +115,9 @@ def preview(row: Row) -> tuple[str, str]:
     lead = _sender(line.who, line.venue) if parsed.headers else ""
     text = redact_view(summary).strip() or one_line(body, 145)
     title = f"{lead}: {text}" if lead and text else lead or text
-    return title[:145] or NAMES[channel(row["source"])], body
+    return title[:145] or NAMES[channel(row["source"])], body, lead
+
+
+def preview(row: Row) -> tuple[str, str]:
+    title, body, _party = describe_preview(row)
+    return title, body
