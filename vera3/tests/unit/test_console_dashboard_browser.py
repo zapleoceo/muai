@@ -92,7 +92,9 @@ async def test_dashboard_tiles_limits_and_honest_stuck(served, chromium, sqlite_
     assert await lane.locator(".lane-head b").inner_text() == "1"
     assert "проверить прогресс 1" in await lane.locator(".lane-note").inner_text()
     assert await lane.locator("[data-key='[\"main\",\"T-waiting\"]']").count() == 0
-    assert "ждут срока 1" in await lane.locator(".lane-note").inner_text()
+    waiting = summary.locator("[data-lane=waiting]")
+    assert await waiting.locator(".lane-head b").inner_text() == "1"
+    assert await waiting.get_by_text("Ждёт срока", exact=True).count() == 1
     assert problems == []
 
 

@@ -12,6 +12,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.janitor.notes import janitor_notes
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
+    BLOCKED,
     CANCELLED,
     DONE,
     LEASE_EXPIRED,
@@ -70,19 +71,20 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
                     account=row.holder_account, lease_until=row.lease_until) if live else None
-    # У задачи без аренды тоже может быть действующий срок ожидания.
-    until = row.waiting_until if row.status not in (DONE, CANCELLED) and item.attention.state in (
-        UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
+    state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
     # Older clients recorded a decision request as wait(owner). It has a dedicated
     # wait_resolve action and must not trigger a second Telegram message.
     legacy = (row.status not in (DONE, CANCELLED) and row.waiting_decision_owner == "owner"
               and row.waiting_until is not None and bool(row.waiting_reason))
-    asks = (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
+    asks = (state == NEEDS_OWNER or legacy) and item.voice_delivery is None
+    if (state == BLOCKED and not asks and not item.attention.owner_paused
+            and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
+        state, label, since = WAITING, "ждёт до срока", row.waiting_until
+    until = row.waiting_until if state in (UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
-        priority=row.priority, state=item.attention.state,
-        state_label=item.attention.label_ru, state_since=item.attention.since,
+        priority=row.priority, state=state, state_label=label, state_since=since,
         waiting_until=until, wait_elapsed=not asks and not item.attention.owner_paused and until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
         asks_owner=asks, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,

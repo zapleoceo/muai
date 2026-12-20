@@ -30,6 +30,7 @@ from dashboard.console.contracts import (
     SlaView,
     TaskCard,
 )
+from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
 from dashboard.console.employee_tasks import assign_employee
 from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
@@ -73,6 +74,11 @@ async def console_index(request: Request) -> HTMLResponse:
 @api.get("/activity", response_model=ActivityView)
 async def get_activity() -> ActivityView:
     return await activity_view()
+
+
+@api.get("/desktop/gantt", response_model=DesktopGantt)
+async def get_desktop_gantt(period: Period = "day") -> DesktopGantt:
+    return await desktop_gantt(period)
 
 
 @api.get("/queue", response_model=QueueView)
