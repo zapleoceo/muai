@@ -4,7 +4,7 @@ import { snifferRoute } from "./sniffer-route.js";
 const storageKey = "office.returnCard";
 const sections = new Set(["#broker-admin", "#pool", "#models", "#usage", "#summary",
   "#queues", "#broker-requests", "#broker-subscriptions",
-  "#tasks", "#inbox", "#connectors", "#processing", "#approvals", "#hub"]);
+  "#family-tree", "#tasks", "#inbox", "#connectors", "#processing", "#approvals", "#hub"]);
 const canReturn = hash => sections.has(hash) ||
   (hash.startsWith("#") && snifferRoute(hash.slice(1)) != null) ||
   /^#(?:event:[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
