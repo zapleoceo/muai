@@ -24,7 +24,7 @@ async def room_task_handoff(
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
     estimate_hours: Annotated[StrictFloat | str | None, Field(
-        description="Оценка работы в часах, например 1,5. Пропустите, чтобы сохранить прежнюю.")] = None,
+        description="Оценка работы агента, ч. Прогноз для выбранного агента, например 1,5. Пропустите, чтобы сохранить прежнюю.")] = None,
 ) -> dict[str, Any]:
     """Предложить задачу агенту to. Аренда остаётся у тебя, пока он не примет (room_task_handoff_accept); ему уйдёт сообщение в комнате. Отозвать — room_task_handoff_decline с cancel=true. Offer a task to another agent; the lease stays yours until accepted."""
     task = await handoff.offer(room=_room(room), task_id=task_id, agent=client_of(ctx),

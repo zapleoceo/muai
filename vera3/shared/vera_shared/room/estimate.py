@@ -22,5 +22,8 @@ def hours(value: float | str) -> float:
     return result
 
 
-def label(value: float) -> str:
-    return str(value).removesuffix(".0").replace(".", ",")
+def label(value: float | None) -> str:
+    if value is None:
+        return ""
+    amount = str(value).removesuffix(".0").replace(".", ",")
+    return f"\nОценка работы агента — {amount} ч (прогноз)."

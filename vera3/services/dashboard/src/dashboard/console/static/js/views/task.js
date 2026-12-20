@@ -37,7 +37,7 @@ function handoff(card, reload) {
   const error = h("span", {class: "error", role: "alert"});
   const form = h("form", {class: "form"},
     h("label", {class: "field"}, h("span", {}, "Кому"), target),
-    h("label", {class: "field"}, h("span", {}, "Оценка, ч"), estimate), submit, error);
+    h("label", {class: "field"}, h("span", {}, "Оценка работы агента, ч"), estimate), submit, error);
   form.oninput = () => { error.textContent = ""; };
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -63,7 +63,7 @@ function handoff(card, reload) {
   };
   return h("details", {"data-key": "handoff", "data-local": JSON.stringify([options, card.estimate_hours])},
     h("summary", {}, "Передать задачу"),
-    h("p", {class: "muted"}, "Оценка работы не меняет срок. До приёма задача остаётся у PM."), form);
+    h("p", {class: "muted"}, "Укажите, сколько времени потребуется выбранному агенту. Прогноз не меняет срок задачи. До приёма задача остаётся у PM."), form);
 }
 
 function facts(card) {
@@ -74,7 +74,7 @@ function facts(card) {
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Ждём до", card.waiting_until && `${when(card.waiting_until)} ${card.waiting_reason ?? ""}`],
     ["Отвечает", card.responsible],
-    ["Оценка работы", effort(card.estimate_hours)],
+    ["Оценка работы агента", effort(card.estimate_hours)],
   ];
   return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
@@ -125,11 +125,11 @@ function question(card, entry, reload) {
 
 function handoffDetail({kind, data}) {
   if (kind === "handoff_offer" && data?.action === "offer") {
-    return h("div", {}, "Получатель — ", agentName(data.to), ". Оценка — ", effort(data.estimate_hours));
+    return h("div", {}, "Получатель — ", agentName(data.to), ". Оценка работы агента — ", effort(data.estimate_hours));
   }
   if (kind === "handoff_accept" && data?.estimate_hours != null) {
     const before = data.previous_estimate_hours;
-    return h("div", {}, "Оценка работы — ", before == null ? "" : effort(before) + " → ", effort(data.estimate_hours));
+    return h("div", {}, "Оценка работы агента — ", before == null ? "" : effort(before) + " → ", effort(data.estimate_hours));
   }
   return null;
 }

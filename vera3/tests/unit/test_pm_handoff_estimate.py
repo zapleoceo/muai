@@ -37,9 +37,13 @@ async def test_console_proposes_then_recipient_confirms(sqlite_db):
         assert event["data"]["estimate_hours"] == 1.5 and event["data"]["initiated_by"] == "owner"
         inbox, _ = await messages.inbox(agent="claude", room="main", consumer="default",
                                         limit=10, since_id=None)
-        assert "1,5 ч" in inbox[-1]["body"]
+        forecast = "Оценка работы агента — 1,5 ч (прогноз)."
+        assert forecast in inbox[-1]["body"]
         accepted = await handoff.accept(**KEY, agent="claude", offer_id=inbox[-1]["message_id"])
         assert accepted["estimate_hours"] == 1.5 and accepted["fencing_token"] == 2
+        replies, _ = await messages.inbox(agent="dot", room="main", consumer="default",
+                                          limit=10, since_id=None)
+        assert forecast in replies[-1]["body"]
         current = (await c.get(CARD)).json()
         assert current["estimate_hours"] == 1.5 and current["item"]["holder"]["agent"] == "claude"
         assert current["item"]["priority"] == original["priority"]

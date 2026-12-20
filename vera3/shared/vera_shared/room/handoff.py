@@ -97,8 +97,7 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
                            fencing_token=fencing_token, text=note,
                            data=data)
         body = f"Передаю задачу {task_id}" + (f": {note}" if note else "")
-        if proposed is not None:
-            body += f"\nОценка работы — {estimate.label(proposed)} ч"
+        body += estimate.label(proposed)
         await add_message(s, room=room, message_id=offer_id,
                           from_agent=agent, to_agent=to_agent, task_id=task_id,
                           body=body, status="request")
@@ -149,7 +148,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
             await add_message(s, room=room, message_id=f"accepted-{uuid.uuid4().hex}",
                               from_agent=agent, to_agent=recipient, task_id=task_id,
                               in_reply_to=current, status="info",
-                              body=f"Задачу {task_id} принял {agent}{detail}. Аренда №{row.fencing_token}.")
+                              body=f"Задачу {task_id} принял {agent}{detail}. Аренда №{row.fencing_token}."
+                                   + estimate.label(row.estimate_hours))
         await s.refresh(row)
         return {**task_dict(row), "offer_id": current}
 
