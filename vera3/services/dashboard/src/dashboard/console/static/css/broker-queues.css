@@ -16,17 +16,6 @@
 .bq-heading { flex: 1 1 auto; overflow-wrap: anywhere; }
 .bq-head h3 { margin: 0; }
 .bq-stats { display: grid; gap: 2px; margin: 8px 0; }
-.bq-history { margin-top: 8px; }
-.bq-versions { margin-top: 6px; }
-.bq-version { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; display: grid; gap: 4px; }
-.bq-current-draft { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; margin: 8px 0; }
-.bq-current-draft .bq-check-result, .bq-current-draft .bq-problems { flex-basis: 100%; }
-.bq-vhead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.bq-badge { font-size: 12px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); }
-.bq-active { border-color: var(--green); color: var(--green); }
-.bq-problems small { display: block; color: var(--red, #c0392b); }
-.bq-check-result { display: grid; gap: 2px; }
-.bq-actions { display: flex; gap: 8px; }
 .bq-edit { display: grid; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .bq-edit h4 { margin: 0; }
 .bq-edit label { display: grid; gap: 3px; min-width: 0; font-size: 13px; }
@@ -35,14 +24,11 @@
 .bq-edit-steps { display: grid; gap: 7px; }
 .bq-edit-step { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 6px; align-items: center; padding: 4px; border-radius: 8px; outline: 1px solid var(--line); }
-.bq-edit-step > .bq-model-picker { display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  min-height: 40px; min-width: 0; padding: 5px 10px; text-align: left; white-space: normal; }
-.bq-model-copy { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.bq-model-copy small, .bq-help { color: var(--muted); }
-.bq-model-picker > svg { flex: none; }
+.bq-edit-step > .bq-model-picker { appearance: auto; min-height: 40px; padding: 5px 10px; }
+.bq-help { color: var(--muted); }
 .bq-manual-step { padding: 5px 0; }
 .bq-parameters { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
-.bq-history > summary, .bq-parameters > summary, .bq-manual > summary { cursor: pointer; padding-block: 3px; }
+.bq-parameters > summary, .bq-manual > summary { cursor: pointer; padding-block: 3px; }
 .bq-fields, .bq-timeouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 7px; margin: 6px 0; }
 .bq-timeouts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }

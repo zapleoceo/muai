@@ -1,6 +1,6 @@
 /** Брокер → Цепочки. */
 import { api, box, button, h, icon, number, usd } from "../kit.js";
-import { pickStepModel } from "./broker-step-model.js";
+import { stepModelSelect } from "./broker-step-model.js";
 import { stepHandle } from "./broker-step-order.js";
 
 const base = "studio/broker/queues";
@@ -8,7 +8,6 @@ const enc = encodeURIComponent;
 const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
   "structured", "prefilter", "translate", "vision", "video"];
 const VIDEO_TIMEOUT_MS = 420_000;
-const STATUS = { active: "включена", draft: "черновик", retired: "снята", builtin: "встроенная" };
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
 const NAMES = { "chat-fast": "Быстрые ответы", "chat-smart": "Сложные запросы", "agent.office": "Диспетчер Офиса",
   "agent.triage": "Разбор входящих", "agent.media-vision": "Распознавание изображений",
@@ -25,6 +24,7 @@ const requestName = name => Object.hasOwn(REQUEST_NAMES, name) ? REQUEST_NAMES[n
 const modelName = s => s.model?.startsWith(s.provider + "/") ? s.model : [s.provider, s.model].filter(Boolean).join(" / ");
 const stepText = s => modelName(s) + (s.tier === "free" ? " · бесплатно" : s.tier === "paid" ? " · платно" : "")
   + " · " + s.timeout_ms / 1000 + " с" + (s.follow_latest ? " · автообновление" : "");
+const activeSettings = q => q.versions.find(v => v.version === q.active_version);
 const archived = q => q.kind !== "system" && q.active_version == null &&
   q.versions.length > 0 && q.versions.every(v => v.status === "retired");
 const editable = q => q.kind !== "system" || q.editable === true;
@@ -41,10 +41,8 @@ function setModelTier(step, model) {
   else delete step.tier;
 }
 
-const opId = () => crypto.randomUUID().replaceAll("-", "");   // one id per click
-
 export function brokerQueues(root, ctx) {
-  let queues = [], current = null, stats, checks = {}, busy = false;
+  let queues = [], current = null, stats, busy = false;
   let showArchive = false, requested = ctx?.params?.name || null;
   const status = h("div", { class: "bq-status", role: "status", "aria-live": "polite" });
   const list = box("bq-list"), detail = box("bq-detail");
@@ -69,11 +67,11 @@ export function brokerQueues(root, ctx) {
     const archivedCount = queues.filter(archived).length;
     const visible = showArchive ? queues : queues.filter(q => !archived(q));
     list.replaceChildren(...visible.map(q => {
-      const active = q.versions.find(v => v.version === q.active_version);
+      const active = activeSettings(q);
       return h("button", { type: "button", class: "bq-row" + (current?.name === q.name ? " bq-on" : ""),
         onclick: () => select(q.name) },
         h("strong", {}, queueName(q.name)),
-        h("small", {}, active ? requestName(active.capability) + " · v" + active.version : "нет активной версии"));
+        h("small", {}, active ? requestName(active.capability) : "Выключена"));
     }));
     if (archivedCount) list.append(button(showArchive ? "Скрыть архив" : "Архив · " + archivedCount, () => {
       showArchive = !showArchive;
@@ -122,19 +120,15 @@ export function brokerQueues(root, ctx) {
   function renderDetail() {
     if (!current) return void detail.replaceChildren(box("bq-empty", "Выберите цепочку или создайте новую."));
     const q = current;
-    const canRollback = q.rollback_to != null;
-    const active = q.versions.find(v => v.version === q.active_version);
-    const oldHistory = detail.querySelector(".bq-history");
+    const active = activeSettings(q);
     detail.replaceChildren(...[
       box("bq-head", box("bq-heading", h("h3", {}, queueName(q.name)), queueName(q.name) !== q.name && h("small", {}, q.name)),
-        h("small", {}, KIND[q.kind] || q.kind),
-        button("Откатить", () => rollback(q), "bq-rollback", "refresh")),
+        h("small", {}, KIND[q.kind] || q.kind)),
       q.kind === "system" ? box("bq-locked", h("small", {},
         "Системная цепочка для обычного чата всех проектов.")) : null,
-      editable(q) ? editor(q) : active && box("bq-steps", active.steps.map(step => stepText(step)).join(" → ")),
-      statsBlock(), versionSummary(q, oldHistory?.dataset.queue === q.name && oldHistory.open),
+      editable(q) ? stepsForm(q) : active && box("bq-steps", active.steps.map(step => stepText(step)).join(" → ")),
+      statsBlock(),
     ].filter(Boolean));
-    detail.querySelector(".bq-rollback").disabled = !canRollback;
   }
   function statsBlock() {
     if (stats === undefined) return box("bq-stats", h("small", {}, "Расход за сутки загружается…"));
@@ -143,61 +137,10 @@ export function brokerQueues(root, ctx) {
       h("small", {}, `За сутки: ${number(stats.jobs)} заданий, расход ${usd(stats.spend_usd)}`),
       ...stats.answered.map(a => h("small", {}, `${a.step} — ${a.count} (${percent(a.share)})`)));
   }
-  function versionSummary(q, historyOpen) {
-    const versions = [...q.versions].reverse();
-    const draft = versions.find(v => v.status === "draft");
-    return box("bq-version-summary",
-      draft && box("bq-current-draft", h("b", {}, "Черновик v" + draft.version),
-        versionActions(q, draft), versionCheck(q, draft)),
-      h("details", { class: "bq-history", open: historyOpen || false, "data-queue": q.name },
-        h("summary", {}, "История версий"),
-        box("bq-versions", ...versions.map(v => box("bq-version",
-        box("bq-vhead", h("strong", {}, "v" + v.version), h("span", { class: "bq-badge bq-" + v.status }, STATUS[v.status] || v.status),
-          h("small", {}, `${requestName(v.capability)} · дедлайн ${v.deadline_ms / 1000} с`)),
-        h("div", { class: "bq-steps" }, v.steps.map((s, i) => `${i + 1}. ${stepText(s)}`).join("  ·  ")),
-        v.note ? h("small", {}, v.note) : null,
-        v.problems.length ? box("bq-problems", ...v.problems.map(p => h("small", {}, p))) : null,
-        v === draft ? null : versionCheck(q, v),
-        v.version === 0 || v === draft ? null : versionActions(q, v))))));
-  }
-  function versionActions(q, v) {
-    return box("bq-actions", button("Проверить", () => check(q, v), "bq-check", "check"),
-      v.status === "active" || !editable(q) ? null : button("Включить", () => activate(q, v), "bq-activate", "play"));
-  }
-  function versionCheck(q, v) {
-    const result = checks[q.name + ":" + v.version];
-    return result ? checkResult(result) : null;
-  }
-  function checkResult(result) {
-    if (result.problems.length) return box("bq-problems", ...result.problems.map(p => h("small", {}, p)));
-    return box("bq-check-result", h("strong", {}, "Правила соблюдены, запросы к поставщикам не отправлялись"),
-      ...result.steps.map(s => h("small", {},
-        `${s.step}. ${modelName(s)} · ${Math.round(s.timeout_ms / 1000)} с`)));
-  }
-  const url = (q, v, action) => `${base}/${enc(q.name)}/versions/${v.version}/${action}`;
-  const check = (q, v) => run("Проверяем правила…", async () => {
-    checks[q.name + ":" + v.version] = await api(url(q, v, "check"), {});
-    if (current === q) detail.querySelector(".bq-version-summary")?.replaceWith(
-      versionSummary(q, detail.querySelector(".bq-history")?.open));
-    say("");
-  });
-  const activate = (q, v) => {
-    if (!window.confirm(`Включить версию ${v.version} цепочки «${q.name}»? Новые задания пойдут по ней сразу.`)) return;
-    return run("Включаем…", async () => apply(await api(url(q, v, "activate"), { op: opId() }), `Версия ${v.version} включена`));
-  };
-  const rollback = q => {
-    const target = q.rollback_to === 0 ? (q.kind === "system" ? "встроенную цепочку" : "выключенное состояние") : "версию " + q.rollback_to;
-    if (!window.confirm(`Откатить цепочку «${q.name}» с версии ${q.active_version} на ${target}?`)) return;
-    return run("Откатываем…", async () => apply(await api(`${base}/${enc(q.name)}/rollback`,
-      { expected_current: q.active_version, to: q.rollback_to, op: opId() }), "Цепочка откатена"));
-  };
-
-  function editor(q) {
-    const source = q.versions.find(v => v.version === q.active_version && v.version > 0)
-      || [...q.versions].reverse().find(v => v.version > 0) || q.versions[0] || null;
-    return stepsForm(q.name, source, true, q.kind === "system");
-  }
-  function stepsForm(name, source, existing, system = false) {
+  function stepsForm(queue) {
+    const existing = Boolean(queue);
+    const system = queue?.kind === "system";
+    const source = queue && (activeSettings(queue) ?? queue.versions.at(-1));
     const sourceIsVideo = source?.capability === "video";
     const initialSteps = source?.steps?.map(step => ({ ...step })) || [];
     const otherDraft = {
@@ -212,7 +155,6 @@ export function brokerQueues(root, ctx) {
       kind: "request_type",
     };
     let draft = sourceIsVideo ? videoDraft : otherDraft;
-    const selectedModels = new WeakMap();
     const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
       ...["agent", "request_type"].map(k => h("option", { value: k }, KIND[k])));
@@ -233,7 +175,6 @@ export function brokerQueues(root, ctx) {
       h("option", { value: "personal_ok" }, "Личные данные разрешены"),
       h("option", { value: "no_personal" }, "Без личных данных"));
     personal.value = source?.data_policy || "personal_ok";
-    const note = h("input", { "aria-label": "Заметка", placeholder: "Что меняем", maxlength: "2000" });
     const rows = box("bq-edit-steps");
     const timeouts = box("bq-timeouts");
     const manualSteps = box("bq-manual-steps");
@@ -263,53 +204,39 @@ export function brokerQueues(root, ctx) {
       add.disabled = video || steps.length >= (system ? 20 : 6);
       const manualRows = [];
       rows.replaceChildren(...steps.map((s, i) => {
-        const pick = h("button", { type: "button", class: "bq-model-picker" });
-        function displayModel() {
-          const model = selectedModels.get(s);
-          const title = model?.name || s.model?.split("/").at(-1) || (!video && s.provider ? "Модель по умолчанию" : "");
-          const billing = billingType(model || {});
-          const tier = billing === "local" ? "Локальная" : billing === "subscription" || subscription(s.provider)
-            ? "Подписка" : s.tier === "free" ? "Бесплатно" : s.tier === "paid" ? "Платный ключ" : "Авто";
-          pick.setAttribute("aria-label", title ? "Выбрать модель: " + title : "Выбрать модель");
-          pick.replaceChildren(box("bq-model-copy", h("b", {}, title || "Выбрать модель"),
-            (title || video) && h("small", {}, [s.provider, tier, s.follow_latest && "Обновляется"].filter(Boolean).join(" · "))),
-          icon("search", 15));
-        }
-        pick.onclick = () => pickStepModel(cap.value, s, model => {
+        const pick = stepModelSelect(cap.value, s, i, model => {
           if (s.provider !== model.owned_by) delete s.follow_latest;
           s.provider = model.owned_by;
           s.model = model.id;
           if (video) s.tier = "paid";
-          else setModelTier(s, model);
-          selectedModels.set(s, model);
-          drawSteps();
-          rows.children[i].querySelector(".bq-model-picker")?.focus({ preventScroll: true });
+          else {
+            setModelTier(s, model);
+            provider.value = s.provider;
+            modelId.value = s.model;
+            updateFollow();
+          }
         });
-        if (video) {
-          displayModel();
-          return box("bq-edit-step bq-edit-video", pick);
-        }
+        if (video) return box("bq-edit-step bq-edit-video", pick.control);
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
           onchange: event => {
             if (event.target.checked) s.follow_latest = true;
             else delete s.follow_latest;
-            displayModel();
           } });
         const follow = h("label", { class: "bq-check-label bq-follow", hidden: !subscription(s.provider) },
           followInput, "Автообновление в рамках семейства");
+        function updateFollow() {
+          followInput.checked = Boolean(s.follow_latest);
+          follow.hidden = !subscription(s.provider);
+        }
         function applyManual() {
-          selectedModels.delete(s);
           const owner = provider.value.trim();
-          if (s.provider !== owner) {
-            followInput.checked = false;
-            delete s.follow_latest;
-          }
+          if (s.provider !== owner) delete s.follow_latest;
           s.provider = owner;
           if (modelId.value.trim()) s.model = modelId.value.trim();
           else delete s.model;
           setModelTier(s, { id: s.model, owned_by: owner });
-          follow.hidden = !subscription(owner);
-          displayModel();
+          updateFollow();
+          pick.update();
         }
         const provider = h("input", { value: s.provider, placeholder: "gemini", "aria-label": "Поставщик",
           oninput: applyManual });
@@ -317,9 +244,8 @@ export function brokerQueues(root, ctx) {
           "aria-label": "ID модели", oninput: applyManual });
         manualRows.push(box("bq-manual-step", h("b", {}, "Шаг " + (i + 1)),
           box("bq-fields", h("label", {}, "Поставщик", provider), h("label", {}, "ID модели", modelId)), follow));
-        displayModel();
         return box("bq-edit-step", stepHandle(i, rows, move),
-          pick, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
+          pick.control, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
             "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); } },
           icon("close", 16)));
       }));
@@ -355,10 +281,13 @@ export function brokerQueues(root, ctx) {
       drawCapability();
     };
     drawCapability();
+    let lastSave;
     const save = async event => {
       event.preventDefault();
-      const target = existing ? name : nameInput.value.trim();
+      if (busy) return;
+      const target = existing ? queue.name : nameInput.value.trim();
       if (!target) return say("Укажите имя цепочки", true);
+      if (!existing && queues.some(chain => chain.name === target)) return say("Цепочка с таким именем уже есть.", true);
       const { steps } = draft;
       const video = draft === videoDraft;
       if (video && !steps[0].model) return say("Выберите модель Gemini для генерации видео.", true);
@@ -366,6 +295,7 @@ export function brokerQueues(root, ctx) {
       if (video && steps[0].timeout_ms > deadlineMs) return say("Таймаут шага должен укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
       const body = {
+        expected_current: queue?.active_version ?? null,
         capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || 8000 })),
         deadline_ms: deadlineMs,
         ...(!video ? {
@@ -374,16 +304,23 @@ export function brokerQueues(root, ctx) {
           ...(conc.value ? { max_concurrency: Number(conc.value) } : {}),
           ...(budget.value !== "" ? { budget_usd_day: budget.valueAsNumber } : {}),
         } : {}),
-        ...(note.value.trim() ? { note: note.value.trim() } : {}),
         ...(!existing ? { kind: kindSelect.value } : {}),
       };
-      await run("Сохраняем черновик…", async () => {
-        const saved = await api(`${base}/${enc(target)}/versions`, body);
-        apply(saved, "Черновик сохранён. Проверьте его и включите.");
-      });
+      const fingerprint = JSON.stringify([target, body]);
+      if (lastSave?.fingerprint !== fingerprint) lastSave = { fingerprint, op: crypto.randomUUID().replaceAll("-", "") };
+      saveButton.disabled = true;
+      try {
+        await run("Проверяем и сохраняем цепочку…", async () => {
+          const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
+          apply(saved, "Цепочка сохранена и включена");
+        });
+      } finally {
+        saveButton.disabled = false;
+      }
     };
+    const saveButton = h("button", { type: "submit", class: "bq-save" }, icon("check"), "Сохранить цепочку");
     return h("form", { class: "bq-edit", onsubmit: save },
-      h("h4", {}, existing ? "Новая версия" : "Новая цепочка"),
+      existing ? null : h("h4", {}, "Новая цепочка"),
       existing ? null : box("bq-edit-top", h("label", {}, "Имя", nameInput), h("label", {}, "Тип", kindSelect)),
       box("bq-edit-top", h("label", {}, "Тип запроса", cap)),
       rows,
@@ -394,13 +331,13 @@ export function brokerQueues(root, ctx) {
         stepHelp,
         timeouts,
         manual,
-        box("bq-fields", formatField, policyField, h("label", {}, "Заметка", note))),
-      h("button", { type: "submit", class: "bq-save" }, icon("check"), "Сохранить черновик"));
+        box("bq-fields", formatField, policyField)),
+      saveButton);
   }
   function newQueue() {
     current = null;
     renderList();
-    detail.replaceChildren(stepsForm("", null, false));
+    detail.replaceChildren(stepsForm());
   }
   load();
   return {
