@@ -90,6 +90,35 @@ async def test_inbox_items_once_and_inbox_not_written(sqlite_db, monkeypatch):
     assert await sql(sqlite_db, "SELECT status, reason FROM inbox_items WHERE id = 5") == [("decided", None)]
 
 
+async def test_inbox_retries_restored_transaction_below_cursor(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch)
+    await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, steps)"
+                         " VALUES (1, 'transaction', 'tx:1', 'new', NULL, 1, '[]'),"
+                         " (6, 'transaction', 'tx:2', 'decided', 'to_finance', 2, '[]')")
+    assert (await passes.daily_pass(CTX))["inbox_cursor"] == 6
+    baseline = await _kinds(sqlite_db)
+    await sql(sqlite_db, "UPDATE inbox_items SET status='decided', reaction='to_finance' WHERE id=1")
+
+    real = review.review_tx
+    attempts = []
+
+    async def flaky(tx, ctx, ask=None):
+        attempts.append(tx["id"])
+        if len(attempts) == 1:
+            raise RuntimeError("fixture")
+        return await real(tx, ctx, ask)
+
+    monkeypatch.setattr(passes, "review_tx", flaky)
+    failed = await passes.daily_pass(CTX)
+    assert failed["inbox"] == 0 and failed["inbox_cursor"] == 6
+    assert (await suggestions.seen("inbox:1"))["outcome"] == "error"
+    retried = await passes.daily_pass(CTX)
+    assert retried["inbox"] == 1 and retried["inbox_cursor"] == 6
+    assert (await suggestions.seen("inbox:1"))["outcome"] == "done"
+    assert (await passes.daily_pass(CTX))["inbox"] == 0
+    assert attempts == [1, 1] and await _kinds(sqlite_db) == baseline
+
+
 async def test_nightly_rebuilds_plan_and_leaves_summary(sqlite_db, monkeypatch):
     f7 = await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
     summary = await passes.nightly_pass(CTX)

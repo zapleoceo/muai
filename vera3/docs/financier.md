@@ -39,7 +39,7 @@
 | F5 шаг 1 (#312) | правила объяснений `explain_rules.explain` | `deps_plan.rule_explanation`: правило владельца первым, затем подтверждённый перевод |
 | F5 шаг 2 (#322, 106) | правила владельца `fin_explain_rules`, готовые объяснения `fin_explanations` | `deps_plan.owner_rules`; без шага 2 — правил нет, объяснение по правилу не находится |
 | H2 (104, feat/h2-*) | широкий промпт `agent_runtime.prompt` | `deps.prompt_runtime`; без H2 `agent.build_messages` держит тот же порядок блоков |
-| D1 | финансовые входящие `reaction=to_finance` | `deps_io.finance_inbox` (по курсору id), `inbox_count`; `inbox_items` — копия KV, Финансист её не пишет |
+| D1 | финансовые входящие `reaction=to_finance` | `deps_io.finance_inbox` (по курсору и журналу `financier_seen`), `inbox_count`; Финансист не меняет `inbox_items` |
 
 Общие помощники: `deps.has_table`, `module`, `naive`, `rows`. Личный контур — `refs` из
 `dashboard.console.finance.scope.confirmed_refs`; чужие счета не читаются.
@@ -98,8 +98,9 @@
 направление, валюта, сумма — точная или ±15% у оценки, окно ±7 дней; `matching.direction`) → кандидат
 чека (ровно одно событие) → модель, если операция осталась неизвестной. `review.tx_print` — отпечаток операции.
 
-- `passes.daily_pass` — новые операции после курсора (`runs.last_value`) и входящие `to_finance` по своему
-  курсору (`inbox_cursor`), каждое один раз.
+- `passes.daily_pass` — новые операции после курсора (`runs.last_value`) и входящие `to_finance`.
+  `inbox_cursor` продолжает расти, а восстановленное входящее с меньшим ID и связанной операцией
+  остаётся доступным до отметки в `financier_seen`. Ошибки разбора повторяются в пределах существующего лимита.
 - `passes.nightly_pass` — операции за сутки, пересборка плана по каждому обязательству (F7), прогноз на
   30 дней в USD, короткая сводка.
 - `service.tick` / `service.loop` — дневной разбор каждые 5 минут, ночной раз в сутки в тихий час.

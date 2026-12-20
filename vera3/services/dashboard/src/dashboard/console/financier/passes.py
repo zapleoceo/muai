@@ -65,17 +65,24 @@ async def _finish(kind: str, started: Any, summary: dict[str, Any], missing: set
 
 
 async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple[int, int]:
-    """Входящие to_finance по своему курсору, каждое — один раз на один вход. Само входящее не пишется."""
+    """Подтвердить обработанные входящие в журнале Финансиста, включая восстановленные до курсора."""
     cursor = await runs.last_value("daily", "inbox_cursor")
     handled = 0
     for item in await deps_io.finance_inbox(cursor, INBOX_LIMIT):
-        cursor = item["id"]
-        subject, print_ = f"inbox:{item['id']}", suggestions.fingerprint(item.get("tx_id"), item.get("summary"))
-        if item.get("tx_id") is None or suggestions.settled(await suggestions.seen(subject), print_):
+        cursor = max(cursor, item["id"])
+        tx_id = item["tx_id"]
+        subject, print_ = f"inbox:{item['id']}", suggestions.fingerprint(tx_id, item.get("summary"))
+        if tx_id is None or suggestions.settled(await suggestions.seen(subject), print_):
             continue
-        if item["tx_id"] not in done:
-            one = await deps_ledger.transactions(ctx.refs, tx_id=item["tx_id"], limit=1)
-            done[item["tx_id"]] = None if isinstance(one, Unavailable) or not one else await _review(one[0], ctx, ask)
+        if tx_id not in done:
+            one = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+            if isinstance(one, Unavailable):
+                continue
+            if one:
+                done[tx_id] = await _review(one[0], ctx, ask)
+        if tx_id in done and done[tx_id] is None:
+            await suggestions.remember(subject, print_, "error")
+            continue
         await suggestions.remember(subject, print_, "done")
         handled += 1
     return handled, cursor

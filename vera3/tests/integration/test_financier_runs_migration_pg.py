@@ -6,11 +6,14 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import asyncpg
 import pytest
 import pytest_asyncio
+from dashboard.console.financier import deps, deps_io, suggestions
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 
@@ -75,6 +78,35 @@ async def test_108_rollback_drops_empty_table(db):
     assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", f"{schema}_rb")
     await _apply(conn, schema)  # снова после отката
     assert await _exists(conn, f"{schema}.financier_suggestions")
+
+
+@pytest.mark.asyncio
+async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
+    conn, schema = db
+    await conn.execute(
+        "CREATE TABLE inbox_items(id bigint PRIMARY KEY, tx_id bigint, summary text, status text, reaction text);"
+        "INSERT INTO inbox_items VALUES (1,101,NULL,'decided','to_finance'),(3,103,NULL,'decided','to_finance')")
+    url = _url().replace("postgresql://", "postgresql+asyncpg://", 1)
+    engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+
+    @asynccontextmanager
+    async def session():
+        async with factory.begin() as db_session:
+            yield db_session
+
+    monkeypatch.setattr(deps, "get_session", session)
+    monkeypatch.setattr(deps_io, "get_session", session)
+    try:
+        assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
+        await _apply(conn, schema)
+        assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [1, 3]
+        await conn.execute(
+            "INSERT INTO financier_seen VALUES ('inbox:1', 'fixture', $1, 'error', now())",
+            suggestions.MAX_ATTEMPTS)
+        assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
+    finally:
+        await engine.dispose()
 
 
 SUGGEST = ("INSERT INTO financier_suggestions (kind, key, tx_id, target_id, created_at) VALUES ($1, $2, $3, $4, now())"
