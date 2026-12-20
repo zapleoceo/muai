@@ -3,6 +3,7 @@ import { layoutFamilyGraph } from "./family-graph-layout.js";
 
 const STEP = 1.3;
 const MAX_ZOOM = 2;
+const READABLE_ZOOM = .75;
 const MARGIN = 18;
 const edgeType = kind => ({ spouse: "partner", sibling: "sibling", partner: "partner", parent: "parent" })[kind] || "other";
 const edgeLabels = {
@@ -119,6 +120,10 @@ export function createFamilyGraph({ people, relations, selectedId, onPick }) {
     const left = x + bounds.x * scale, top = y + bounds.y * scale;
     const right = left + bounds.width * scale, bottom = top + bounds.height * scale;
     if (left >= 0 && right <= width && top >= 0 && bottom <= height) return;
+    center(bounds);
+  }
+
+  function center(bounds) {
     x = width / 2 - (bounds.x + bounds.width / 2) * scale;
     y = height / 2 - (bounds.y + bounds.height / 2) * scale;
     fitted = false;
@@ -139,10 +144,17 @@ export function createFamilyGraph({ people, relations, selectedId, onPick }) {
   const resize = new ResizeObserver(() => {
     const nextWidth = viewport.clientWidth, nextHeight = viewport.clientHeight;
     if (!nextWidth || !nextHeight || (nextWidth === width && nextHeight === height)) return;
+    const initialSize = !width;
     x += (nextWidth - width) / 2;
     y += (nextHeight - height) / 2;
     width = nextWidth;
     height = nextHeight;
+    const active = nodes.get(currentId);
+    if (initialSize && active && fitScale() < READABLE_ZOOM) {
+      scale = READABLE_ZOOM;
+      center(active.bounds);
+      return;
+    }
     if (fitted) fit();
     else draw();
   });
