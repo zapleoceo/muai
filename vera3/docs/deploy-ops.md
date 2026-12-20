@@ -5,7 +5,8 @@
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 runs the release pipeline. The `docs` and `quality` gates precede the backend
 and Chromium tests. Pull requests check affected Docker images. The VPS
-builds the production images and verifies the running stack.
+builds the production images and verifies the running stack. Markdown-only
+edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
@@ -50,10 +51,13 @@ builds the production images and verifies the running stack.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
    Dashboard changes also test the Dispatcher image, which copies Dashboard
-   sources. Shared and unknown inputs, Dockerfile changes, and an unavailable
-   comparison base check all known images. Docs and test changes alone skip
-   early image builds. The production release builds with Compose once on the
-   VPS, then verifies the running images and service health.
+   sources. Shared changes affect every Python image. Unknown inputs,
+   Dockerfile changes, and an unavailable comparison base check all known
+   images. Docs, tests, and CI or deploy scripts skip image builds.
+   Production uses the same planner with the last healthy Git commit and
+   builds the affected Compose services once on the VPS. Finance uses the
+   Dashboard Dockerfile and builds when that image changes and its profile
+   is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
    `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
@@ -106,7 +110,9 @@ The wrapper does:
 `deploy.sh` делает:
 
 1. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
-2. `docker compose build && up -d --remove-orphans` в `/var/www/vera3/infra`.
+2. Сборку образов затронутых сервисов, затем `docker compose up -d --remove-orphans`
+   в `/var/www/vera3/infra`. Если база не подтверждена, Compose собирает все
+   включённые сервисы.
 3. **Проверку каждого сервиса** (см. ниже), иначе выход 12.
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
@@ -216,8 +222,9 @@ up` упал на конфликте имени контейнера (`vera3-bra
 Обёртка хранится в `vera3/infra/deploy_entrypoint.sh`. Она принимает через
 `SSH_ORIGINAL_COMMAND` полный SHA коммита. Под действующим замком проверяет,
 что он входит в `origin/master` и включает последнюю здоровую версию из
-локального `refs/vera3/deployed`. После успешного smoke обёртка атомарно
-обновляет ссылку через `git update-ref` и подтверждает точный SHA. После сбоя
+локального `refs/vera3/deployed`. До смены checkout обёртка ставит флаг
+`vera3-deploy-dirty` в Git. После успешной проверки обёртка атомарно обновляет
+ссылку через `git update-ref`, снимает флаг и подтверждает точный SHA. После сбоя
 ссылка всё ещё указывает на последнюю здоровую версию, с которой можно
 повторить штатную выкладку.
 

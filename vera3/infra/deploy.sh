@@ -94,10 +94,36 @@ sync_tree() {
 }
 
 
+build_plan() {
+    if [ -z "${VERA3_BUILD_BASE:-}" ]; then
+        printf '%s\n' '*'
+        return
+    fi
+    local head
+    head=$(git -C "$CHECKOUT_DIR" rev-parse HEAD) || return $?
+    python3 "$CHECKOUT_DIR/vera3/scripts/ci_docker_services.py" \
+        "$VERA3_BUILD_BASE" "$head" --format compose
+}
+
+
 build_and_up() {
+    local plan="$1" enabled service
+    local -a images=()
     cd "$TARGET_DIR/infra"
     echo "--- compose build ---"
-    docker compose build --quiet
+    if [[ "$plan" == '*' ]]; then
+        docker compose build --quiet
+    elif [[ -n "$plan" ]]; then
+        enabled=$(docker compose config --services) || return $?
+        while IFS= read -r service; do
+            if grep -Fxq -- "$service" <<< "$enabled"; then
+                images+=("$service")
+            fi
+        done <<< "$plan"
+        if (("${#images[@]}")); then
+            docker compose build --quiet "${images[@]}"
+        fi
+    fi
     echo "--- compose up ---"
     docker compose up -d --remove-orphans
 }
@@ -225,8 +251,13 @@ collect_garbage() {
 main() {
     take_lock
     if [ "$VERIFY_ONLY" -eq 0 ]; then
+        local plan
+        if ! plan=$(build_plan); then
+            echo "Не удалось определить список образов. Собираем всё."
+            plan='*'
+        fi
         sync_tree
-        build_and_up
+        build_and_up "$plan"
         sleep "$SETTLE_S"
     fi
 
