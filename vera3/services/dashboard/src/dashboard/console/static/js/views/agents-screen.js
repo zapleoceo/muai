@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
 import { face, icon } from "../kit.js";
 import { patchChildren } from "../patch.js";
-import { linkedExecutors } from "../shell/accounts.js";
+import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
 import { overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
@@ -129,11 +129,10 @@ function bar(w) {
 
 function roster(accounts, people) {
   // Recent Room activity alone does not prove that the session still owns a live instance.
-  const current = people.filter(p => p.online === true && p.confirmed === true && p.registration_reference);
+  const current = confirmedExecutors(people);
   const byReference = linkedExecutors(current);
   const registered = new Set(accounts.flatMap(account => account.sessions.map(s => s.reference)));
-  const agents = accounts.flatMap(account => account.sessions.filter(s=>s.alive === true &&
-    !["disabled","offline","sleeping","expired","reconnect"].includes(s.status)).map(s => {
+  const agents = accounts.flatMap(account => account.sessions.filter(connectedSession).map(s => {
     const person = byReference.get(s.reference);
     const cards = person?.tasks?.length ?? s.cards_in_work;
     const status = cards > 0 ? "busy" : s.status === "busy" && s.stale ? "stale" : s.status;

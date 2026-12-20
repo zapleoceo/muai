@@ -7,7 +7,7 @@ import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { duration, when } from "../format.js";
 import { homeView } from "../views/home.js";
-import { accountHeader, accountOf, linkedExecutors } from "./accounts.js";
+import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
@@ -49,12 +49,8 @@ const STATE = {
 };
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
-const online = (r, now) => ["ready","busy"].includes(r.status)
-  && (now - stamp(r.last_seen_at)) <= 15 * 60 * 1000
-  && (now - stamp(r.last_seen_at)) >= 0;
-
 function executorGroups(entries, generatedAt, openExecutor, people) {
-  const linked = linkedExecutors(people);
+  const linked = linkedExecutors(confirmedExecutors(people));
   const now = generatedAt ? stamp(generatedAt) : new Date();
   const groups = new Map();
   for (const r of entries) {
@@ -67,14 +63,11 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
     Number(!a.account) - Number(!b.account) || (a.account?.key || "").localeCompare(b.account?.key || "", "ru"));
   return sorted.map(([key, {account, members}]) => h("section", {class:"desk-account", "data-key":key},
     ...accountHeader(account, members),
-    ...members.sort((a,b) => Number(online(b, now)) - Number(online(a, now))
-      || a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
+    ...members.sort((a,b) => a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
-        const active = online(r, now);
         const tasks = linked.get(r.reference)?.tasks || [];
-        const state = !active && ["ready","busy"].includes(r.status) ? "Давно не было сигнала"
-          : STATE[r.status] || "Нет статуса";
-        return h("button", {type:"button", "data-key":r.reference, "data-state":active ? "online" : r.status,
+        const state = STATE[r.status] || "Нет статуса";
+        return h("button", {type:"button", "data-key":r.reference, "data-state":"online",
           class:"desk-executor", onclick:() => openExecutor(r)},
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
@@ -171,12 +164,11 @@ export function widgets(ctx, open) {
     });
   }
   function roster(data) {
-    const entries = data.registrations || [];
-    const now = data.generated_at ? stamp(data.generated_at) : new Date();
-    const ready = entries.filter(r => accountOf(r) && online(r, now)).length;
-    people.set(String(ready), "На связи · из " + entries.length + " регистраций");
+    const entries = [...new Map((data.registrations || []).filter(connectedSession)
+      .map(r => [r.reference, r])).values()];
+    people.set(String(entries.length), "На связи");
     const nodes = executorGroups(entries, data.generated_at, ctx.openExecutor, data.executors);
-    patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Нет регистраций")], true);
+    patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
   async function changed() {
     if (!visible()) return;
