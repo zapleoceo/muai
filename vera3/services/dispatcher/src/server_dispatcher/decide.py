@@ -29,7 +29,7 @@ MIN_MODEL_S = 0.5
 
 
 class ContextPort(Protocol):
-    async def event(self, event_id: int, budget_ms: int) -> ContextResult: ...
+    async def event(self, _event_id: int, budget_ms: int, /) -> ContextResult: ...
 
 
 class QueuePort(Protocol):
