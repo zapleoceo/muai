@@ -1,9 +1,10 @@
 ﻿/** A map of observed Room events. Membership and connectivity use independent evidence. */
 import { h } from "../dom.js";
-import { when } from "../format.js";
+import { duration, when } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { participants, orderedNodes, veraId } from "./agents-participants.js";
 import { accountGeometry, accountMap } from "./agent-accounts.js";
+import { presenceClock } from "./agent-presence.js";
 
 function layout(stage) {
   const nodes = [...stage.querySelectorAll(".am-node")];
@@ -168,7 +169,7 @@ function nodeButton(actor, selected, choose, centerId) {
       .filter(Boolean).join(" · "),
     onclick:() => choose(actor.id) },
   h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 25 : 19),
-    size != null && h("small", { class:"am-size" }, String(size))),
+    size != null && h("small", { class:"am-size" }, String(size)), presenceClock(actor.person)),
   h("span", { class:"am-node-label" }, actor.label));
 }
 
@@ -227,6 +228,8 @@ export function agentMap(data, people, selected, choose, open, passport, control
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
           connections(routes, nodes, selected, group), ...(development ? accountMap(nodes,make) : nodes.map(make)))),
       h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
+        group && data.pulse_interval_s && data.pulse_ttl_s && h("small", {},
+          "Сигнал каждые " + duration(data.pulse_interval_s) + " · вне сети через " + duration(data.pulse_ttl_s)),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
     h("div", { class:"am-panel", "data-focus":current?.kind },
       current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },

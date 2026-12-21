@@ -162,7 +162,7 @@ async def test_malformed_self_report_does_not_break(sqlite_db):
     assert row["cards_in_work"] == 0 and row["subagents"] == 0
 
 
-async def test_lost_pulse_means_not_alive_after_60_seconds(sqlite_db):
+async def test_lost_pulse_means_not_alive_after_three_minutes(sqlite_db):
     issued = await _session("A", "ok@example.invalid")
 
     async def age(seconds):
@@ -175,11 +175,13 @@ async def test_lost_pulse_means_not_alive_after_60_seconds(sqlite_db):
             await s.commit()
         return (await _get()).json()
 
-    assert (await age(50))["accounts"][0]["sessions"][0]["alive"] is True
-    body = await age(70)
-    assert body["accounts"][0]["sessions"][0]["alive"] is False
+    session = (await age(170))["accounts"][0]["sessions"][0]
+    assert session["alive"] is True and session["active_until"]
+    body = await age(181)
+    session = body["accounts"][0]["sessions"][0]
+    assert session["alive"] is False and session["active_until"] is None
     assert body["counters"]["alive"] == 0 and body["counters"]["busy"] == 0
-    assert body["pulse_ttl_s"] == 60
+    assert body["pulse_ttl_s"] == 180
 
 
 async def test_report_older_than_30_minutes_is_stale(sqlite_db):

@@ -8,7 +8,7 @@
 
     OFFICE_EXECUTOR_ACCOUNT — публичное имя принципала этого подключения в Офисе.
     python vera3/scripts/office_executor_client.py once --projects Vera,SIM
-    python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interval 60
+    python vera3/scripts/office_executor_client.py run --projects Vera,SIM --interval 30
 """
 from __future__ import annotations
 
@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-file", type=Path, default=STATE_FILE)
     parser.add_argument("--machine", default=platform.node() or "unknown")
     parser.add_argument("--max-parallel", type=int, default=1)
-    parser.add_argument("--interval", type=float, default=60.0)
+    parser.add_argument("--interval", type=float, default=30.0)
     args = parser.parse_args(argv)
     try:
         with StateFile(args.state_file) as state:

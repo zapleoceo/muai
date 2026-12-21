@@ -63,6 +63,52 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 
 
 @pytest.mark.asyncio
+async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, chromium):
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                               "url": served}])
+    agent = {"reference": "sol-test", "label": "Codex Sol", "model": "gpt-6.2-sol",
+             "status": "instance_only", "alive": True, "active_until": "2026-12-20T03:20:06"}
+
+    async def agents(route):
+        await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": BASE,
+                                  "pulse_interval_s": 30, "pulse_ttl_s": 180,
+                                  "counters": {"unassigned_cards": 0}, "accounts": [{"sessions": [agent]}]})
+
+    await context.route(re.compile(r"/console/api/agents$"), agents)
+    page = await context.new_page()
+    await page.clock.install()
+    try:
+        await page.goto(f"{served}/console/#agents-live")
+        graph = page.get_by_role("region", name="Карта связей")
+        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
+        node = graph.locator('.am-node[aria-label="Codex Sol"]')
+        ring = node.locator(".am-pulse")
+        await expect(ring).to_be_visible()
+        await expect(ring).to_have_attribute("data-soon", "true")
+        await node.press("Enter")
+        detail = graph.locator(".am-pulse-detail")
+        await expect(detail).to_contain_text("До потери связи: 0:")
+        before = await detail.text_content()
+        await page.clock.run_for(2000)
+        await expect(detail).not_to_have_text(before)
+        await page.clock.run_for(5000)
+        await expect(node).to_have_count(0)
+        await expect(graph.get_by_label("Участник карты").locator("option").filter(has_text="Codex Sol")).to_have_count(0)
+
+        agent["active_until"] = "2026-12-20T03:23:00"
+        await page.get_by_role("region", name="Агенты", exact=True).get_by_role(
+            "button", name="Обновить раздел").click()
+        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
+        await expect(ring).to_have_attribute("data-soon", "false")
+        await node.press("Enter")
+        await expect(detail).to_contain_text("До потери связи:")
+        await browser.shot(page, "agents-presence-1280")
+    finally:
+        await context.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 1280])
 async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 800 if width == 1280 else 830}, reduced_motion="reduce")

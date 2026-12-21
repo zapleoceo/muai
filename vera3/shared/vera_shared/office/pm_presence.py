@@ -1,15 +1,26 @@
 """Server-owned presence state for a single authenticated Room connection."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 KEY = "_pm_presence"
-PULSE_TTL_S = 60
+PULSE_INTERVAL_S = 30
+PULSE_TTL_S = 180
 EXCLUDED = {"disabled", "offline", "sleeping", "expired", "reconnect", "archived"}
 
 
+def active_until(status: str, seen: datetime, now: datetime,
+                 ready_until: datetime | None = None) -> datetime | None:
+    if status in EXCLUDED or seen > now:
+        return None
+    deadline = seen + timedelta(seconds=PULSE_TTL_S)
+    if status == "ready" and ready_until is not None:
+        deadline = min(deadline, ready_until)
+    return deadline if now < deadline else None
+
+
 def connected(status: str, seen: datetime, now: datetime) -> bool:
-    return status not in EXCLUDED and 0 <= (now - seen).total_seconds() <= PULSE_TTL_S
+    return active_until(status, seen, now) is not None
 
 
 def detached(info: dict, epoch: int, seen: datetime) -> bool:

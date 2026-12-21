@@ -14,6 +14,7 @@ import { connectorAccess } from "./agent-connectors.js";
 import { accountView } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
+import { presenceClock, presenceDeadline } from "./agent-presence.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
 const POLL_MS = 15000;
@@ -129,7 +130,7 @@ function bar(w) {
       + (w.mismatch ? " · сбросы у сессий расходятся" : "")));
 }
 
-function roster(accounts, people) {
+function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt}) {
   // Recent Room activity alone does not prove that the session still owns a live instance.
   const current = confirmedExecutors(people);
   const byReference = linkedExecutors(current);
@@ -138,10 +139,11 @@ function roster(accounts, people) {
     const person = byReference.get(s.reference);
     const cards = person?.tasks?.length || (!s.stale && s.cards_in_work) || 0;
     const status = cards > 0 ? "busy" : s.status;
+    const pulseDeadline = presenceDeadline(s.active_until, generated_at, pulseReceivedAt);
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
-      cards_in_work: cards, status,
+      cards_in_work: cards, status, pulseDeadline, pulseWindow: pulse_ttl_s * 1000,
       room_at: person?.last_seen_at };
-  }));
+  })).filter(s => s.pulseDeadline == null || s.pulseDeadline > performance.now());
   const roomOnly = current.filter(p => !registered.has(p.registration_reference) &&
     byReference.get(p.registration_reference) === p);
   return [...agents, ...roomOnly.map(p => ({
@@ -283,7 +285,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
   if (person) return h("div",{class:"am-person am-worker"},face(person.reference),
     h("div",{},h("h2",{},actor.label),
       h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
-        .filter(Boolean).join(" · "))));
+        .filter(Boolean).join(" · ")), presenceClock(person, true)));
   return h("div", {class:"am-passport"},
     facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
       [d.model_served ? "Модель ответа" : "Модель выбранной ступени", d.model_served || d.model || "Не подтверждена"]]));
@@ -292,7 +294,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
 export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
-  let latest;
+  let latest, expiryTimer;
   const redraw = () => {
     if (latest && root.isConnected) patchChildren(root, draw(latest.data, latest.reload));
   };
@@ -337,6 +339,7 @@ export function agentsView(root, ctx) {
         expires: Date.now() + CHAIN_TTL_MS};
     }
     const data = await api.agents();
+    const pulseReceivedAt = performance.now();
     const name = data.dispatcher.queue_name;
     if (name && (cached?.name !== name || Date.now() >= cached.expires)) {
       const queues = await api.agentQueueChain(AbortSignal.timeout(1200)).catch(() => null);
@@ -344,14 +347,17 @@ export function agentsView(root, ctx) {
     }
     const room = await overview;
     await positions;
-    return {...data, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
+    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
     latest = { data, reload };
     if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
     const now = parseUtc(data.generated_at);
-    const people = roster(data.accounts, data.people);
+    const people = roster(data);
+    const deadline = Math.min(...people.map(person => person.pulseDeadline ?? Infinity));
+    clearTimeout(expiryTimer);
+    if (Number.isFinite(deadline)) expiryTimer = setTimeout(redraw, Math.max(1, deadline - performance.now()));
     const directory = mapData(data, registry);
     directory.roles = staff.items();
     const present = { ...data.counters, alive: people.length, busy: people.filter(p => p.status === "busy").length };
@@ -385,7 +391,7 @@ export function agentsView(root, ctx) {
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
         }))];
   }
-  // Пульс гаснет за минуту: экран перечитывается чаще, пока он на странице.
+  // Следующий опрос приносит новые сигналы. Локальный таймер снимает просроченные сессии между опросами.
   const timer = setInterval(() => {
     for (const [node, control] of mounted) {
       if (!node.isConnected) { control?.destroy?.(); mounted.delete(node); }
