@@ -90,6 +90,15 @@ async def recent_runs() -> list[Row]:
     return sorted(merged.values(), key=lambda r: (r.get("at") or "", r["id"]), reverse=True)
 
 
+async def scheduled_duty_runs(duties: list[str]) -> dict[str, Row]:
+    async with _use() as s:
+        rows = await repo.department_runs(s, duties)
+    return {key: {"id": row["id"], "state": row["state"], "started_at": row.get("started_at") or next(
+        (entry["at"] for entry in row["trace"] if entry["stage"] == "agent" and entry["message"].startswith("Запрос №")),
+        None,
+    )} for key, row in rows.items()}
+
+
 async def put(kind: str, key: str, body: Row) -> Row:
     data = {**body, "id": key}
     async with _use() as s:

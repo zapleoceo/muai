@@ -115,19 +115,25 @@ async def test_revoke_while_model_runs(broker):
 
 async def test_plan_targets_only_its_agent_and_fires_once(broker):
     fake, _ = broker
-    for i, agent in enumerate(["staff-iris", "staff-atlas"]):
+    for i, (agent, audience) in enumerate([("staff-iris", "shared"), ("staff-atlas", "dot")]):
         key = f"t{i}"
-        data = {**DUTY, "source": "schedule", "kind": "daily", "time": "12:30", "agent": agent}
+        data = {**DUTY, "source": "schedule", "kind": "daily", "time": "12:30", "agent": agent,
+                "audience": audience}
         d = await api.save_duty(key, api.Duty(**data))
         assert datetime.fromisoformat(d["next"]).hour == 5
         before = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
         await st.put(routing.DUTY, key, {**d, "next": before})
+        saved = await api.save_duty(key, api.Duty(**{**data, "rev": d["rev"]}))
+        assert saved["next"] == before and saved["audience"] == audience
     await scheduler.tick(schedule=False)
     assert not fake.calls
     await scheduler.tick(schedule=True)
     await scheduler.tick(schedule=True)
     assert sorted(a["agent_def_id"] for a, _ in fake.calls) == ["staff-atlas", "staff-iris"]
     assert len(await st.rows(routing.EVENT)) == 2
+    receipts = await st.scheduled_duty_runs(["t0", "t1"])
+    assert receipts.keys() == {"t0", "t1"}
+    assert all(r["started_at"] for r in receipts.values())
 
 
 async def test_stop_and_manual(broker):

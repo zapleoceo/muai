@@ -122,15 +122,22 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
             row.machine = (report.profile.hardware or {}).get("name") or row.machine
         if room_only:
             ident.last_seen_at = at
-        schedule(ident, at)
+        schedule(ident, at, reported=True)
         apply_profile(row, report.profile)
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None
         row.work, row.last_seen_at = report.work, at
-        repo.add_report(s, row.executor_id, at, _snapshot(row))
+        private_report = repo.add_report(s, row.executor_id, at, _snapshot(row))
         await repo.prune_reports(s, row.executor_id, at - REPORT_RETENTION)
-        out = {"executor_id": row.executor_id, "epoch": ident.epoch,
+        info = ident.client_info or {}
+        out: dict[str, Any] = {"executor_id": row.executor_id, "epoch": ident.epoch,
                "limits_measured_at": row.limits_measured_at.isoformat()
                if row.limits_measured_at else None}
+        if room_only:
+            await s.flush()
+            out["passport_receipt"] = {
+                "recorded": True, "report_id": private_report.id, "recorded_at": now.isoformat(),
+                "rules_version": info.get("rules_version") if info.get("rules_epoch") == ident.epoch else None,
+            }
         await s.commit()
     return out

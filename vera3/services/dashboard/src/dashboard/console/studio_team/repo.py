@@ -54,6 +54,21 @@ async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,
     return list((await s.execute(query)).scalars())
 
 
+async def department_runs(s: AsyncSession, duties: list[str]) -> dict[str, dict[str, Any]]:
+    if not duties:
+        return {}
+    body = Item.body
+    duty = body["duty"].as_string()
+    ranked = select(
+        duty.label("duty"), body.label("receipt"),
+        func.row_number().over(
+            partition_by=duty, order_by=(body["created"].as_string().desc(), Item.id.desc()),
+        ).label("rank"),
+    ).where(Item.kind == "dep_event", body["source"].as_string() == "schedule",
+            body["jobs"][0].as_string().is_not(None), duty.in_(duties)).subquery()
+    return dict((await s.execute(select(ranked.c.duty, ranked.c.receipt).where(ranked.c.rank == 1))).all())
+
+
 async def studio_usage(s: AsyncSession) -> tuple[set[str], set[str]]:
     # Include older activity outside the bounded UI history. Never fetch prompts or results.
     async def keys(kind: str, name: str) -> set[str]:

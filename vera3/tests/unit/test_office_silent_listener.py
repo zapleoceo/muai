@@ -5,9 +5,11 @@ import pytest
 from dashboard.console.inbox import selection
 from sqlalchemy import func, select
 from test_room_passport_poll import ctx
+from vera_mcp.office_passport_types import ModelClaim
 from vera_mcp.room_enrollment import room_rules_ack
 from vera_mcp.room_inbox_wait import room_inbox_wait
 from vera_mcp.room_instance_tools import room_executor_register
+from vera_mcp.room_passport import room_executor_report
 from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.office.pm_presence import LISTENER, listening_at
 from vera_shared.room import passport_poll as poll
@@ -28,6 +30,8 @@ async def _register(monkeypatch, *, acknowledge=True, session=SESSION):
     if acknowledge:
         ack = await room_rules_ack(ctx(), handle, rules["version"], rules["sha256"])
         assert ack["ok"]
+        report = await room_executor_report(ctx(), handle, model=ModelClaim(declared=MODEL))
+        assert report["passport_receipt"]["recorded"]
     return handle
 
 

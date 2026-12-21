@@ -116,6 +116,33 @@ async def test_room_report_is_not_admission(sqlite_db):
         assert (await probing.office_wait("dot", resumed["instance"]))["passport_incomplete"]
 
 
+async def test_startup_requests_a_private_receipt_in_each_epoch(sqlite_db):
+    with writing_as(AGENT):
+        issued = await room_instance_tools.room_executor_register(ctx(), model="Test 2", session="startup")
+        rules = office_rules.snapshot()
+        for epoch in (1, 2):
+            instance = issued["instance"]
+            ack = await room_instance_tools.room_rules_ack(ctx(), instance, rules["version"], rules["sha256"])
+            assert ack["passport_request"]["tool"] == "room_executor_report"
+            request = await room_inbox_wait.room_inbox_wait(ctx(), instance=instance, timeout_s=1)
+            assert not request["messages"] and request["passport_request"]
+            result = await room_passport.room_executor_report(
+                ctx(), instance, model=ModelClaim(declared="Test 2", effort="high"),
+                hardware=Hardware(name="Asus", os="Windows"),
+            )
+            receipt = result["passport_receipt"]
+            assert receipt["recorded"] and receipt["rules_version"] == rules["version"]
+            assert receipt["report_id"] and result["epoch"] == epoch
+            assert not await poll.request_due("dot", instance)
+            async with sqlite_db() as db:
+                report = await db.get(OfficeExecutorReportRow, receipt["report_id"])
+                assert report.executor_id == issued["instance_id"]
+                assert await db.scalar(select(func.count()).select_from(RoomMessageRow)) == 0
+            if epoch == 1:
+                issued = await room_instance_tools.room_executor_register(
+                    ctx(), model="Test 2", session="startup", resume=instance)
+
+
 async def test_background_wakes_active_polls_once(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock

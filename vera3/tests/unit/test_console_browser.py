@@ -1118,6 +1118,11 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
 async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner):
     team = json.loads(json.dumps(STUDIO["team"]))
     team["plans"][0].update(trigger="daily", enabled=True, next="2026-12-14T02:00:00Z")
+    team["schedules"] = [{"id": "individual", "title": "Проверка расписания Дуэта",
+                          "agent": team["agents"][0]["agent_def_id"], "time": "09:00", "enabled": False,
+                          "audience": "claude-duet", "last_run": {"started_at": "2026-12-14T02:00:00Z", "state": "done"}}]
+    team["duty_rules"] = [{"id": "shared-rule", "title": "Общее правило проверки",
+                           "agent": team["agents"][0]["agent_def_id"], "enabled": True, "audience": "shared"}]
     if planner is not None:
         team["scheduler_enabled"] = planner
     page, problems = await open_console(chromium, served, 1280)
@@ -1125,15 +1130,20 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
         status=200, content_type="application/json", body=json.dumps(team)))
     await go(page, "team", "schedule")
     content = window(page, "team").locator(".content")
-    await content.get_by_role("heading", name="Расписание").wait_for()
+    await content.get_by_role("heading", name="Расписания и правила").wait_for()
+    duet = content.get_by_role("region", name="Дуэт")
+    await content.get_by_role("region", name="Общие").get_by_text("Общее правило проверки").wait_for()
+    await duet.get_by_text("Проверка расписания Дуэта").wait_for()
+    await duet.get_by_text("На паузе", exact=True).wait_for()
+    await duet.get_by_text(re.compile(r"Последний запуск.*Готово")).wait_for()
     off = content.get_by_text("Плановые запуски на этом сервере выключены")
     if planner:
-        await content.get_by_text("Следующий ·").wait_for()
+        await content.get_by_text("Следующий запуск ·").wait_for()
         assert await off.count() == 0
     else:
         await off.wait_for()
-        assert await content.get_by_text("Следующий ·").count() == 0
-        await content.get_by_role("button", name="Настроить").click()
+        assert await content.get_by_text("Следующий запуск ·").count() == 0
+        await content.get_by_role("button", name="Настроить", exact=True).click()
         await window(page, "team").locator(".inspector").get_by_text(
             "Плановые запуски на этом сервере выключены").wait_for()
         await page.keyboard.press("Escape")
@@ -1338,7 +1348,8 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await row.click()
     await page.wait_for_url("**/#task:main:shared", timeout=5000)
     await page.keyboard.press("Escape")
-    for section in ("flows", "schedule", "approvals", "log", "access", "policy"):
+    assert await window(page, "team").locator("aside [data-section='schedule']").count() == 1
+    for section in ("flows", "approvals", "log", "access", "policy"):
         assert not await window(page, "team").locator(f"aside [data-section='{section}']").count()
     # Старые ссылки и шаблоны доступны и без включённых профилей.
     for section in ("flows", "schedule", "approvals", "log", "access", "assignment"):
@@ -2056,7 +2067,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
-        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage"]
+        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage", "schedule"]
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-activity")
     await content.locator(".ag-card").first.scroll_into_view_if_needed()

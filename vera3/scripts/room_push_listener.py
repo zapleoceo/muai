@@ -158,7 +158,10 @@ def run_poll(url: str, token: str, after: int | None, timeout: float, to: str | 
     if result is not None:
         for message in result["messages"]:
             print(format_message({"payload": {"message": message}}))
-        print(f"latest={result['messages'][-1]['id']}")
+        if result["messages"]:
+            print(f"latest={result['messages'][-1]['id']}")
+        if result.get("passport_request"):
+            print(json.dumps({"passport_request": result["passport_request"]}, ensure_ascii=False))
     return code
 
 

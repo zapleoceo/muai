@@ -31,7 +31,8 @@ async def _send(row: st.Row) -> None:
     job = await decision.submit(row)
     async with st.atomic():
         if await _current(row):
-            await routing.record(row, "running", "agent", f"Запрос №{job}", jobs=[*row["jobs"], job])
+            await routing.record(row, "running", "agent", f"Запрос №{job}", jobs=[*row["jobs"], job],
+                                 started_at=row.get("started_at") or st.clock())
 
 
 async def _execute(row: st.Row, actions: list[st.Row]) -> None:

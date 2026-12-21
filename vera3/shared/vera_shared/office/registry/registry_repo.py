@@ -28,8 +28,10 @@ def add_event(s: AsyncSession, executor_id: str, kind: str, at: datetime,
     s.add(OfficeExecutorEventRow(executor_id=executor_id, kind=kind, at=at, data=data or {}))
 
 
-def add_report(s: AsyncSession, executor_id: str, at: datetime, body: dict[str, Any]) -> None:
-    s.add(OfficeExecutorReportRow(executor_id=executor_id, at=at, body=body))
+def add_report(s: AsyncSession, executor_id: str, at: datetime, body: dict[str, Any]) -> OfficeExecutorReportRow:
+    row = OfficeExecutorReportRow(executor_id=executor_id, at=at, body=body)
+    s.add(row)
+    return row
 
 
 async def prune_reports(s: AsyncSession, executor_id: str, before: datetime) -> None:
