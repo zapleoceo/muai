@@ -78,6 +78,12 @@ function generationGroups(ids, parents, peers) {
       if (!indegree.get(child)) ready.push(child);
     }
   }
+  // Align short ancestor chains with the nearest child, even if the other
+  // parent has more known generations. Keep every parent above every child.
+  for (const group of ready.reverse()) {
+    const next = children.get(group);
+    if (next.size) depth.set(group, Math.min(...[...next].map(child => depth.get(child))) - 1);
+  }
   return { groupOf, members, depth };
 }
 

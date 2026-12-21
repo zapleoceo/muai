@@ -87,6 +87,42 @@ async def test_family_full_graph_and_editor(chromium, served, width):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [375, 1280])
+async def test_large_family_branch_and_overview(chromium, served, width):
+    people = [await family.save("people", {"name": f"Участник {i}"}, actor="fixture") for i in range(14)]
+    for a, b in [(0, 1), (1, 3), (2, 3), *((3, i) for i in range(4, 14))]:
+        data = {"from_id": people[a]["id"], "to_id": people[b]["id"], "kind": "parent"}
+        await family.save("relations", data, actor="fixture")
+    page, problems = await open_console(chromium, served, width)
+    try:
+        await page.evaluate("location.hash='family-tree'")
+        panel = window(page, "vera").locator(".ft-page")
+        branch = panel.get_by_role("region", name="Ближайшие родственники")
+        await branch.locator(".ft-anchor").wait_for(timeout=5000)
+        assert await branch.locator(".ft-relative").count() == 12
+        assert await branch.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert await branch.locator(".ft-children button").evaluate_all(
+            "cards => new Set(cards.map(card => card.offsetTop)).size > 1"
+        )
+        await branch.get_by_role("button", name="Участник 1", exact=True).click()
+        assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
+        await panel.get_by_role("button", name="Всё дерево", exact=True).click()
+        graph = panel.get_by_role("region", name="Схема семейного дерева")
+        await graph.wait_for()
+        assert await graph.locator(".ft-graph-node").count() == 14
+        assert await graph.locator(".ft-edge").count() == 13
+        positions = await graph.locator(".ft-graph-node").evaluate_all(
+            "nodes => Object.fromEntries(nodes.map(n => [n.title, n.offsetTop]))"
+        )
+        assert positions["Участник 1"] == positions["Участник 2"] < positions["Участник 3"]
+        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
+        assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
+        assert not problems
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
 async def test_family_union_branches_and_gender_legend(chromium, served, width):
     people = {}
     for n, gender in enumerate(("male", "female", "female", "male", "female", "unknown", "unknown", "unknown")):

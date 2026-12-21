@@ -38,11 +38,16 @@ function initialPerson(people, relations) {
 }
 
 export function familyView(root) {
-  let data, focus, graph, graphKey, sequence = 0;
+  let data, focus, graph, graphKey, branchMode, sequence = 0;
   let people = new Map(), sources = new Map(), searchMatches = [];
   const counts = h("small", { role: "status" });
   const notice = h("small", { role: "status", class: "ft-notice" });
-  const diagram = box("ft-diagram");
+  const branch = h("section", { class: "ft-branch", "aria-label": "Ближайшие родственники" });
+  const canvas = box("ft-canvas");
+  const near = button("Ближайшие", () => setMode(true), "plain");
+  const all = button("Всё дерево", () => setMode(false), "plain");
+  const modes = box("ft-modes", near, all);
+  const diagram = box("ft-diagram", modes, branch, canvas);
   const profile = h("aside", { class: "ft-profile", "aria-label": "Карточка человека" });
   const layout = box("ft-split", diagram, profile);
   const search = input("Имя или место", {
@@ -62,6 +67,7 @@ export function familyView(root) {
     focus = id;
     hideSearch();
     graph?.select(id, { reveal });
+    if (branchMode) renderBranch();
     renderProfile();
     if (showProfile && layout.clientWidth < 760) profile.scrollIntoView({ block: "nearest" });
   }
@@ -123,12 +129,63 @@ export function familyView(root) {
         tool("Изменить связь", "edit", () => edit("relations", edge))), evidence(edge))));
   }
 
+  function setMode(local) {
+    branchMode = local;
+    branch.hidden = !local;
+    canvas.hidden = local;
+    near.setAttribute("aria-pressed", String(local));
+    all.setAttribute("aria-pressed", String(!local));
+    if (local) renderBranch();
+    else requestAnimationFrame(() => { if (!branchMode) graph?.fit(); });
+  }
+
+  function renderBranch() {
+    const groups = { parents: [], partners: [], children: [], siblings: [], others: [] };
+    for (const edge of data.relations) {
+      const outgoing = edge.from_id === focus;
+      if (!outgoing && edge.to_id !== focus) continue;
+      const person = people.get(outgoing ? edge.to_id : edge.from_id);
+      if (!person) continue;
+      const group = edge.kind === "parent" ? (outgoing ? "children" : "parents") :
+        edge.kind === "sibling" ? "siblings" : labels[edge.kind] ? "partners" : "others";
+      groups[group].push({ person, edge });
+    }
+    const cards = (items, heading) => items.length ? box(items === groups.children ? "ft-tier ft-children" : "ft-tier",
+      h("strong", { class: "ft-tier-title" }, heading),
+      box("ft-tier-list", ...items.map(({ person, edge }) => {
+        const uncertain = /гипотез|предполож|требует сверки|неизвестно, место/i.test(edge.confidence || "");
+        const card = h("button", {
+          type: "button", class: "ft-relative", title: edge.confidence || person.name,
+          onclick: () => {
+            selectPerson(person.id);
+            branch.querySelector(".ft-anchor").focus({ preventScroll: true });
+          }
+        }, h("strong", {}, person.name));
+        const info = uncertain ? "Требует проверки" : [person.birth, person.death].filter(Boolean).join(" — ");
+        if (info) card.append(sub(info));
+        return card;
+      }))) : null;
+    const selected = people.get(focus);
+    branch.replaceChildren(
+      cards(groups.parents, "Родители"),
+      box("ft-tier ft-center", h("strong", { class: "ft-anchor", tabIndex: -1 }, selected.name)),
+      cards(groups.children, "Дети"),
+      cards(groups.partners, "Супруги и партнёры"),
+      cards(groups.siblings, "Братья и сёстры"),
+      cards(groups.others, "Другие связи")
+    );
+    if (branch.childElementCount === 1) branch.append(sub("Связей пока нет. Выберите человека в поиске или откройте всё дерево."));
+    branch.scrollTop = 0;
+  }
+
   function renderGraph() {
     if (!people.size) {
       graph?.dispose();
       graph = null;
       graphKey = "";
-      diagram.replaceChildren(box("ft-empty", h("h2", {}, "Добавьте первого человека")));
+      modes.hidden = branch.hidden = true;
+      canvas.hidden = false;
+      canvas.replaceChildren(box("ft-empty", h("h2", {}, "Добавьте первого человека")));
       renderProfile();
       return;
     }
@@ -143,10 +200,12 @@ export function familyView(root) {
         people: data.people, relations: data.relations, selectedId: focus,
         onPick: id => selectPerson(id, { showProfile: true })
       });
-      diagram.replaceChildren(graph.element);
+      canvas.replaceChildren(graph.element);
+      modes.hidden = false;
       graphKey = key;
     }
     graph.select(focus);
+    setMode(branchMode ?? people.size > 12);
     renderProfile();
   }
 
