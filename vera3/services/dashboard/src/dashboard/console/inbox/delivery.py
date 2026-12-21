@@ -12,7 +12,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
@@ -81,7 +81,8 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
     return True
 
 
-async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
+async def _accepted(db: AsyncSession, task: Task, now: datetime,
+                    *, recipient: str | None = None) -> Row | None:
     if not task.lease_holder or not task.lease_until or task.lease_until <= now:
         return None
     if machine := await device_route.requested_machine(db, task):
@@ -125,14 +126,14 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
     if target and (task.holder_session or task.lease_holder) == target:
         policy = await pm_models.policy_for(db, task)
         principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
-                     and policy.get("responsible") == target else PRINCIPALS.get(target, target))
+                     and policy.get("responsible") == target else recipient or PRINCIPALS.get(target, target))
         if task.lease_holder == principal or (target == "DOT" and task.lease_holder == "dot"):
             return {"via": "lease"}
     return None
 
 
 async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int,
-                       *, recipient: str | None = None) -> None:
+                       *, recipient: str | None = None, verify_access: bool = False) -> None:
     deadline = now + ACK
     if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
         task.next_checkpoint_at = deadline
@@ -145,6 +146,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
     jobs.finish(
         item, "sent", target=task.responsible, due=now + CHECK,
         recipient=recipient or PRINCIPALS.get(task.responsible),
+        verify_access=verify_access,
         sent_at=jobs.stamp(now), attempt=attempt,
         delivery_ms=jobs.elapsed(datetime.fromisoformat(item.body["at"]), now),
         deadline=jobs.stamp(deadline),
@@ -253,7 +255,7 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
     return False
 
 
-async def _retry_automatic(db, item, task, now) -> bool:
+async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool:
     """Move an unanswered system assignment to a different available executor."""
     if not task.auto_pickup or not task.project or await pm_models.owner_assigned(db, task):
         return False
@@ -265,8 +267,18 @@ async def _retry_automatic(db, item, task, now) -> bool:
     else:
         unanswered = details["unanswered"]
     goal = " ".join(part for part in (task.title, task.next_action) if part)
-    target, recipient, _ = await selection.select_executor(
-        task.project, selection.direct_role(goal), goal, exclude=unanswered, skip_task=task.task_id)
+    role = selection.direct_role(goal)
+    routes = {}
+    if (server_routing and task.project == "Vera" and role in {"tech", "research"}
+            and await pm_access.configured(db, task.project)):
+        routes = await selection.pm_routes(db, now, task.project, goal,
+                                          access_required=True, skip_task=task.task_id)
+    selected = next((name for name in routes if name not in unanswered), None)
+    if selected:
+        target, recipient = selected, routes[selected].principal
+    else:
+        target, recipient, _ = await selection.select_executor(
+            task.project, role, goal, exclude=unanswered, skip_task=task.task_id)
     item.body = {**details, "unanswered": unanswered}
     if not recipient or target == selection.PM:
         return False
@@ -276,7 +288,7 @@ async def _retry_automatic(db, item, task, now) -> bool:
     task.updated_at = now
     task.next_checkpoint_at = now + ACK
     await issue(db, task, attempt, recipient=recipient)
-    await _record_sent(db, item, task, now, attempt, recipient=recipient)
+    await _record_sent(db, item, task, now, attempt, recipient=recipient, verify_access=bool(selected))
     return True
 
 
@@ -300,7 +312,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     if task.status in ("done", "cancelled"):
         jobs.finish(item, task.status)
         return False
-    if proof := await _accepted(db, task, now):
+    recipient = details.get("recipient") if details.get("target") == task.responsible else None
+    if proof := await _accepted(db, task, now, recipient=recipient):
         jobs.finish(
             item,
             "accepted",
@@ -326,7 +339,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     server_routing = (server_dispatcher and not policy and task.auto_pickup
                       and not await pm_models.owner_assigned(db, task))
     if server_routing and (not task.responsible or task.responsible in DISPATCHERS):
-        if await _retry_automatic(db, item, task, now):
+        if await _retry_automatic(db, item, task, now, server_routing=True):
             return False
         return await _wait_with_server(db, item, task, now)
     previous_target = details.get("target")
@@ -359,16 +372,16 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
             return False
         task.responsible = selection.PM
     if details.get("escalated_at"):
-        if not policy and await _retry_automatic(db, item, task, now):
+        if not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
             return False
         if server_routing:
             return await _wait_with_server(db, item, task, now)
         state = "escalated" if details["state"] == "offered" else details["state"]
         jobs.finish(item, state, due=now + timedelta(seconds=30))
         return task.auto_pickup and is_canary(task.project)
-    if task.responsible not in PRINCIPALS:
+    if task.responsible not in PRINCIPALS and not (recipient and details.get("sent_at")):
         if server_routing:
-            if await _retry_automatic(db, item, task, now):
+            if await _retry_automatic(db, item, task, now, server_routing=True):
                 return False
             return await _wait_with_server(db, item, task, now)
         # No guessing an account from a label. Alert the dispatcher once.
@@ -397,7 +410,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
-    elif not policy and await _retry_automatic(db, item, task, now):
+    elif not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
         return False
     elif server_routing:
         return await _wait_with_server(db, item, task, now)
