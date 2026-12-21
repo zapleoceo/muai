@@ -96,6 +96,8 @@ async def test_large_family_branch_and_overview(chromium, served, width):
     try:
         await page.evaluate("location.hash='family-tree'")
         panel = window(page, "vera").locator(".ft-page")
+        await panel.get_by_role("region", name="Схема семейного дерева").wait_for()
+        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
         branch = panel.get_by_role("region", name="Ближайшие родственники")
         await branch.locator(".ft-anchor").wait_for(timeout=5000)
         assert await branch.locator(".ft-relative").count() == 12
@@ -106,10 +108,13 @@ async def test_large_family_branch_and_overview(chromium, served, width):
         await branch.get_by_role("button", name="Участник 1", exact=True).click()
         assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
         await panel.get_by_role("button", name="Всё дерево", exact=True).click()
-        directory = panel.get_by_role("list", name="Все люди в семейном дереве")
-        await directory.wait_for()
-        assert await directory.get_by_role("button").count() == 14
-        await directory.get_by_role("button", name="Участник 1", exact=True).click()
+        graph = panel.get_by_role("region", name="Схема семейного дерева")
+        await graph.wait_for()
+        assert await graph.locator(".ft-graph-node").count() == 14
+        assert await graph.locator(".ft-edge").count() == 13
+        await panel.get_by_role("button", name="Все типы связей").click()
+        assert await panel.get_by_role("button", name="Все типы связей").get_attribute("aria-pressed") == "true"
+        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
         assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
         assert not problems
     finally:

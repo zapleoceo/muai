@@ -172,8 +172,11 @@
 
 .ft-portrait { width: 40px; height: 40px; object-fit: cover; border-radius: 50%; flex: none; }
 .ft-relative .ft-portrait, .ft-anchor .ft-portrait { display: block; margin: 0 auto 5px; }
-.ft-directory { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 8px; list-style: none; padding: 0; }
-.ft-directory button { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; text-align: left; }
-.ft-directory-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .ft-portrait-fallback::before { content: attr(data-initials); }
-.ft-directory .ft-initials { flex: none; }
+
+.ft-split.ft-overview { grid-template-columns: minmax(0, 1fr); }
+.ft-overview .ft-graph-viewport { block-size: clamp(360px, 68dvh, 850px); }
+.ft-edge.ft-edge-muted { opacity: .48; }
+.ft-edge.ft-edge-filtered { display: none; }
+.ft-graph-node .ft-portrait { width: 27px; height: 27px; }
+.ft-graph-node .ft-portrait-fallback { display: none; }
