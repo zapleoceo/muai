@@ -142,7 +142,7 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
     const pulseDeadline = presenceDeadline(s.active_until, generated_at, pulseReceivedAt);
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       cards_in_work: cards, status, pulseDeadline, pulseWindow: s.next_sync_at && stale_after_s
-        ? stale_after_s * 1000 + parseUtc(s.active_until) - parseUtc(s.next_sync_at) : pulse_ttl_s * 1000,
+        ? stale_after_s * 1000 + (parseUtc(s.active_until) - parseUtc(s.next_sync_at)) : pulse_ttl_s * 1000,
       room_at: person?.last_seen_at };
   })).filter(s => s.pulseDeadline == null || s.pulseDeadline > performance.now());
   const roomOnly = current.filter(p => !registered.has(p.registration_reference) &&
@@ -295,7 +295,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
     h("div",{},h("h2",{},actor.label),
       h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
         .filter(Boolean).join(" · ")),
-      person.next_sync_at && h("small", {}, "Плановый отчёт · " + when(person.next_sync_at)),
+      person.next_sync_at && h("div", {}, h("small", {}, "Плановый отчёт · " + when(person.next_sync_at))),
       presenceClock(person, true)));
   return h("div", {class:"am-passport"},
     facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],

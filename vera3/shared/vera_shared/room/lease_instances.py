@@ -68,10 +68,16 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
                                 i.client_info["executor_model"].as_string().is_not(None)))
     matches = [ident for ident, name in await s.execute(query) if " ".join(name.casefold().split()) == key]
     if matches:
-        for row in await s.scalars(select(i).where(i.instance_id.in_(matches))):
+        scheduled = (select(i, Reg.status, Reg.last_seen_at)
+                     .outerjoin(Reg, (Reg.executor_id == i.instance_id) & (Reg.epoch == i.epoch)
+                                & (Reg.principal == i.principal)).where(i.instance_id.in_(matches)))
+        for row, status, registered_at in await s.execute(scheduled):
+            if status in ("offline", "sleeping", "disabled", "archived"):
+                continue
             info = row.client_info or {}
-            due = sync_due(info, row.epoch, row.last_seen_at)
-            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, row.last_seen_at):
+            seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
+            due = sync_due(info, row.epoch, seen)
+            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen):
                 raise RegistrationConflict("executor name already bound to a live instance")
     if matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)):
         raise RegistrationConflict("executor name already bound to a live instance")
