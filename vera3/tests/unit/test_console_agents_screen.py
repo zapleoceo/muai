@@ -39,7 +39,7 @@ def _ctx(principal: str) -> SimpleNamespace:
 
 
 async def _session(label, email, *, reset=RESET, provider="anthropic", work=1):
-    issued = await register_instance(principal="claude", label=label)
+    issued = await register_instance(principal="claude", label=label, session=f"office-{label}")
     await tools.office_hello(
         _ctx("claude"), issued["instance"], "claude-code", "acer", account="claude",
         registration_version=3, model=ModelClaim(declared="opus-5.5", effort="high"),
@@ -102,6 +102,7 @@ async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
     assert len(first["sessions"]) == 2 and first["windows"][0]["percent_used"] == 74
     assert first["windows"][0]["mismatch"] is False
     s = max(first["sessions"], key=lambda x: x["cards_in_work"])
+    assert s["session_name"] == "office-A"
     assert (s["model"], s["effort"], s["machine"], s["cards_in_work"], s["subagents"]) == (
         "opus-5.5", "high", "acer", 2, 4)
     assert s["passport_complete"] is True and s["stale"] is False and s["alive"] is True

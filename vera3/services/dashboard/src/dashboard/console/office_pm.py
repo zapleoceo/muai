@@ -268,8 +268,9 @@ async def _publish(row: dict, target: str) -> None:
             await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                                source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                    "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
-        task.next_checkpoint_at = utc_naive_now() + delivery.ACK
-        await delivery.issue(db, task, 0, recipient=routes[target].principal)
+        now = utc_naive_now()
+        task.next_checkpoint_at = now + delivery.ACK
+        await delivery.issue_initial_pm(db, task, routes[target].principal, now)
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:

@@ -104,6 +104,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
                 label=display_text(label) or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident),
+                session_name=display_text((info or {}).get("session")),
                 principal=display_text(principal) or "Не указано",
                 account=display_text(principal) if checked else None,
                 runtime=display_text(reg.runtime) if current else None,

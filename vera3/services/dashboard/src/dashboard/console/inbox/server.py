@@ -38,7 +38,7 @@ async def _listen(wake: asyncio.Event) -> None:
         await asyncio.sleep(2)
 
 
-async def run_one(kind: str) -> bool:
+async def run_one(kind: str, *, server_dispatcher: bool = False) -> bool:
     ticket = await jobs.reserve(kind)
     if not ticket:
         return False
@@ -50,7 +50,7 @@ async def run_one(kind: str) -> bool:
                 else:
                     await rapid.process_event(ticket)
             else:
-                await delivery.deliver(ticket)
+                await delivery.deliver(ticket, server_dispatcher=server_dispatcher)
     except Exception as exc:
         await jobs.retry(kind, ticket, exc)
         log.warning("inbox job retry: %s", type(exc).__name__)
@@ -62,8 +62,12 @@ async def _worker(kind: str, wake: asyncio.Event) -> None:
         try:
             wake.clear()
             cfg = await st.find("inbox", "config")
-            if (cfg and cfg.get("enabled") and cfg.get("fast_dispatch")
-                    and not (kind == jobs.INPUT and await live_dispatcher.active())):
+            if cfg and cfg.get("enabled") and cfg.get("fast_dispatch"):
+                owned = (await live_dispatcher.active() if kind == jobs.INPUT
+                         else await live_dispatcher.owns_delivery())
+            else:
+                owned = True
+            if not owned:
                 for _ in range(8):
                     if not await run_one(kind):
                         break

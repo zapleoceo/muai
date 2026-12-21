@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_fields import validate_open_fields
+from vera_shared.room.task_fields import ASSIGNED, validate_open_fields
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
 
@@ -65,5 +65,7 @@ async def open_in_session(
         if winner is None:
             raise RuntimeError("concurrent task disappeared, retry the transaction")
         return task_dict(winner), False
-    await record_event(db, room=room, task_id=task_id, kind="created", agent=agent, text=title)
+    explicit = {"assigned_to": row.responsible} if row.waiting_reason == ASSIGNED else None
+    await record_event(db, room=room, task_id=task_id, kind="created", agent=agent, text=title,
+                       data=explicit)
     return task_dict(row), True

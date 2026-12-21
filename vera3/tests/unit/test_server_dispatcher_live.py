@@ -30,6 +30,7 @@ from vera_shared.office.task_intake import route_for
 @pytest.fixture
 def owner_control(monkeypatch):
     monkeypatch.setattr(live_dispatcher, "read_control", AsyncMock(return_value={}))
+    monkeypatch.setattr(live.server, "run_one", AsyncMock(return_value=False))
 
 
 @pytest.mark.parametrize("mode,status,age,active", [
@@ -114,10 +115,11 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     async with asyncio.timeout(5):
         await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
     reserve.assert_awaited_with(jobs.INPUT)
+    live.server.run_one.assert_awaited_with(jobs.DELIVERY, server_dispatcher=True)
     assert queue.calls[0][2] == "d1-live-7"
     capture.assert_awaited_once_with("server-dispatcher", 321, answer.usage, agent="D1", item=7, task_id="test-card")
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
-    assert payload["mode"] == "live" and payload["queue"] == "agent.office"
+    assert payload["mode"] == "live" and payload["queue"] == "agent.office" and payload["delivery_queue"]
     assert payload["last_item_id"] == 7 and payload["last_result_at"] and payload["room_status"] == "ready"
     assert live_dispatcher.is_fresh(payload, live.utc_naive_now())
     assert pulse_file.exists()
@@ -174,6 +176,7 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(owner_control, 
     async with asyncio.timeout(5):
         await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse")
     reserve.assert_not_awaited()
+    live.server.run_one.assert_not_awaited()
     assert not queue.calls
 
 

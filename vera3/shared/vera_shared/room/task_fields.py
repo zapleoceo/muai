@@ -6,6 +6,7 @@ from typing import Any
 
 from vera_shared.room.task_refs import validate_refs
 
+ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 MAX_DEPENDS_ON = 20
 PROJECT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
@@ -64,8 +65,10 @@ def validate_open_fields(task_id: str, *, project: str | None, priority: int | N
     if require_assignment:
         missing = [name for name, value in (("project", project), ("responsible", responsible),
                                             ("next_action", next_action)) if not (value or "").strip()]
-        if auto_pickup is not True and not reason:
-            missing.append("auto_pickup=true or waiting_reason")
+        if auto_pickup is None:
+            auto_pickup = not reason
+        if not auto_pickup and not reason:
+            missing.append("waiting_reason")
         if missing:
             raise IncompleteTask("task_incomplete: provide " + ", ".join(missing))
         if reason and auto_pickup:

@@ -9,7 +9,7 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import dispatch, jobs, rapid
+from dashboard.console.inbox import dispatch, jobs, rapid, server
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
@@ -96,7 +96,7 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
     paused = error == OWNER_PAUSED
     await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, {
         "mode": "live", "queue": ports.queue.queue, "status": "paused" if paused else "error" if error else "ok",
-        "control_version": live_dispatcher.CONTROL_VERSION,
+        "control_version": live_dispatcher.CONTROL_VERSION, "delivery_queue": True,
         "host": os.getenv("DISPATCHER_HOST", "Vera 3 / vera3-dispatcher"), "target_s": TARGET_S,
         "checked_at": utc_naive_now().isoformat(),
         "last_result_at": last_result.isoformat() if last_result else None,
@@ -213,6 +213,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         if not ticket:
                             break
                         processing.add(asyncio.create_task(_handle(ports, ticket)))
+                    if not stop.is_set():
+                        await server.run_one(jobs.DELIVERY, server_dispatcher=True)
 
                 now = utc_naive_now()
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:

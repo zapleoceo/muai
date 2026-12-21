@@ -79,3 +79,10 @@ async def read_state(db: AsyncSession | None = None) -> dict[str, Any]:
 
 async def active() -> bool:
     return configured_live() and (await read_state())["active"]
+
+
+async def owns_delivery() -> bool:
+    if not configured_live():
+        return False
+    state = await read_state()
+    return state["active"] and state.get("delivery_queue") is True

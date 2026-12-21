@@ -81,6 +81,7 @@ class RegisteredExecutor(BaseModel):
     activity: list[TimelinePoint] = []
     configured_model: str | None = None
     label: str
+    session_name: str | None = None
     principal: str
     account: str | None
     runtime: str | None

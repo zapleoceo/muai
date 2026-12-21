@@ -14,6 +14,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.task_fields import ASSIGNED
 
 CLASSES = {
     "simple": ("terra", "haiku"),
@@ -77,7 +78,15 @@ async def policy_for(db, task) -> dict | None:
             isinstance(ref, dict) and ref.get("ref") == "office_pm:" + task.task_id
             for ref in task.refs or []):
         return None
-    # Explicit manual assignment, recorded under the human credential, outranks automatic selection.
+    if await owner_assigned(db, task):
+        return {**item.body, "manual": task.responsible}
+    return item.body
+
+
+async def owner_assigned(db, task) -> bool:
+    """Identify a human assignment without using the coordinator label as authorization."""
+    if not task.responsible:
+        return False
     last = await db.scalar(select(Event).where(
         Event.room == task.room, Event.task_id == task.task_id, Event.kind == "metadata_updated",
         Event.data["after"]["responsible"].as_string().is_not(None)
@@ -85,8 +94,13 @@ async def policy_for(db, task) -> dict | None:
     if (last and last.source_kind == "human"
             and task.responsible == last.data["after"]["responsible"]
             and last.data.get("before", {}).get("responsible") != task.responsible):
-        return {**item.body, "manual": task.responsible}
-    return item.body
+        return True
+    if task.waiting_reason == ASSIGNED:
+        return True
+    initial = await db.scalar(select(Event.data["assigned_to"].as_string()).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.kind == "created"
+    ).order_by(Event.id).limit(1))
+    return initial == task.responsible
 
 
 def waiting() -> str:

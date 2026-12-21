@@ -64,6 +64,7 @@ async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, t
                           body: str, client_task_id: str,
                           image_indexes: list[int] | None = None, *,
                           priority: int | None = None, assignee: str | None = None,
+                          suggested: str | None = None,
                           refs: list[dict[str, str]] | None = None) -> None:
     """Единственное место записи карточки приёма. Origin сюда не передаётся."""
     from vera_shared.office.task_intake import route_for  # цикл: task_intake зовёт create_task
@@ -77,7 +78,7 @@ async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, t
                 "room_task_image, indexes " + ", ".join(map(str, image_indexes)) + ".")
     route = route_for(assignee)
     pickup = not dashboard_upload and route.auto_pickup
-    receiver = DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else route.responsible
+    receiver = DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else assignee or suggested or route.responsible
     manual = ("Ожидается приём вложения адресатом" if dashboard_upload
               else route.waiting_reason)
     await open_task(
@@ -88,7 +89,7 @@ async def _open_room_task(principal: OfficePrincipal, room: str, task_id: str, t
                      else clean[:NEXT_ACTION_MAX]),
         refs=[{"kind": "source", "ref": f"office:{principal.name}:{client_task_id}"},
               *(refs or [])])
-    if assignee:  # назначенному исполнителю адресную просьбу шлёт вызывающий (request_pickup)
+    if assignee or suggested:  # адресную просьбу отправляет вызывающий (request_pickup)
         return
     await post_message(room=room, message_id=task_id, from_agent=principal.name,
                        to_agent=DASHBOARD_UPLOAD_RECEIVER if dashboard_upload else None,
@@ -120,6 +121,7 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
                       attachments: list[dict[str, Any]] | None = None, *,
                       task_id: str | None = None, priority: int | None = None,
                       assignee: str | None = None,
+                      suggested: str | None = None,
                       refs: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Не вызывать из каналов напрямую: вход — `task_intake.submit`.
 
@@ -143,7 +145,7 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
             else:
                 await _open_room_task(principal, room, existing["task_id"], title, body,
                                       client_task_id, priority=priority, assignee=assignee,
-                                      refs=refs)
+                                      suggested=suggested, refs=refs)
                 existing["status"] = "open"
         return existing
     task_id = task_id or f"{TASK_PREFIX}{uuid.uuid4()}"
@@ -165,7 +167,7 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
                 "status": "pending_media", "revision": 0, "created": True}
     try:
         await _open_room_task(principal, room, task_id, title, body, client_task_id,
-                              priority=priority, assignee=assignee, refs=refs)
+                              priority=priority, assignee=assignee, suggested=suggested, refs=refs)
     except Exception:
         async with get_session() as s:
             await repo.drop_origin(s, room, task_id)

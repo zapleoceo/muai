@@ -69,7 +69,7 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
                 OfficePrincipal(name="office_dashboard", project=body.project), key=task_id,
                 title=title, body=goal, origin={"channel": "console"},
                 result_recipient={"channel": "console"}, task_id=task_id,
-                priority=body.priority, assignee=target)
+                priority=body.priority, suggested=target)
         except IntakeConflict as exc:
             raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь") from exc
         created = made["created"]

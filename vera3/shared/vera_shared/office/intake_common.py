@@ -35,8 +35,8 @@ def office_room() -> str:
 
 
 def auto_pickup() -> bool:
-    """Задачи приёма не берутся автоматически, пока флаг не включён."""
-    return os.environ.get("OFFICE_AUTO_PICKUP", "0").lower() in ("1", "true", "yes")
+    """Обычные задачи доступны для подбора, флаг позволяет приостановить его."""
+    return os.environ.get("OFFICE_AUTO_PICKUP", "1").lower() in ("1", "true", "yes")
 
 
 async def own_task(principal: OfficePrincipal, room: str, task_id: str,

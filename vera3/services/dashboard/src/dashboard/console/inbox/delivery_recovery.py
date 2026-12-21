@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.intake_common import office_room
+from vera_shared.office import pm_models
+from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office.intake_common import auto_pickup, office_room
+from vera_shared.office.task_intake import MANUAL
 from vera_shared.room.review_guard import review_condition
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
@@ -29,7 +33,13 @@ async def _resume(room: str, task_id: str, event_id: int) -> bool:
         key = (jobs.DELIVERY, str(event_id))
         job = await db.get(Item, key, with_for_update=True)
         task = await db.get(Task, (room, task_id), with_for_update={"skip_locked": True})
-        if not task or not task.auto_pickup or area_of(task, load_rules()) != PERSONAL:
+        if not task or area_of(task, load_rules()) != PERSONAL:
+            return False
+        legacy_default = (auto_pickup() and not task.auto_pickup and task.waiting_reason == MANUAL
+                          and task.owner is None and task.responsible in DISPATCHERS
+                          and any(ref.get("kind") == "source" and str(ref.get("ref")).startswith("office:")
+                                  for ref in task.refs or [] if isinstance(ref, dict)))
+        if not (task.auto_pickup or legacy_default) or await pm_models.owner_assigned(db, task):
             return False
         if history_scope.protected_facts({"project": task.project}):
             return False
@@ -47,8 +57,13 @@ async def _resume(room: str, task_id: str, event_id: int) -> bool:
             if (body.get("state") not in RETURNED or body.get("due") or body.get("fence")
                     or (body.get("room"), body.get("task")) != (room, task_id)):
                 return False
-        if not await delivery._safe(db, task):
+        if not await delivery._safe(db, task, known_intake_wait=legacy_default):
             return False
+        if legacy_default:
+            task.auto_pickup, task.waiting_reason = True, None
+            await record_event(db, room=room, task_id=task.task_id, kind="metadata_updated",
+                               agent="office_dashboard", source_kind="service",
+                               data={"source": "intake_default", "auto_pickup": True})
         if not job:
             job = Item(kind=key[0], id=key[1], body={})
             db.add(job)
@@ -66,12 +81,16 @@ async def recover_deliveries(after: str = "") -> str:
     created = select(func.min(Event.id)).where(
         Event.room == Task.room, Event.task_id == Task.task_id, Event.kind == "created",
     ).correlate(Task).scalar_subquery()
+    eligible = Task.auto_pickup.is_(True)
+    if auto_pickup():
+        eligible = or_(eligible, and_(Task.auto_pickup.is_(False), Task.waiting_reason == MANUAL,
+                                     Task.owner.is_(None), Task.responsible.in_(DISPATCHERS)))
     async with get_session() as db:
         rows = (await db.execute(
             select(Task.task_id, created).outerjoin(
                 Item, (Item.kind == jobs.DELIVERY) & (Item.id == cast(created, String))
             ).where(Task.room == room, Task.task_id > after, Task.status == "open",
-                    Task.auto_pickup.is_(True), Task.lease_holder.is_(None),
+                    eligible, Task.lease_holder.is_(None),
                     Task.waiting_until.is_(None), Task.pending_handoff_to.is_(None),
                     Task.recovery_hold.is_(False), ~review_condition(), created.is_not(None),
                     or_(Item.id.is_(None), Item.body["state"].as_string().in_(RETURNED)))

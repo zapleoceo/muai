@@ -50,7 +50,7 @@ async def room_task_open(
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     waiting_reason: Annotated[str | None, Field(max_length=4000)] = None,
 ) -> dict[str, Any]:
-    """Завести задачу без захвата. Для новой нужны project, responsible, next_action и auto_pickup=true либо waiting_reason при выключенном подборе. Повтор task_id возвращает карточку без изменений."""
+    """Завести задачу без захвата. Для новой нужны project, responsible и next_action. Автоподбор включён, если не передана причина ожидания. Для явного назначения укажи auto_pickup=false и waiting_reason. Повтор task_id возвращает карточку без изменений."""
     try:
         task, created = await tasks.open_task(
             room=_room(room), task_id=task_id, agent=client_of(ctx), title=title, paths=paths,
