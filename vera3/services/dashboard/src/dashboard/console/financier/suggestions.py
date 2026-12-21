@@ -59,6 +59,33 @@ async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
     return result.rowcount == 1
 
 
+async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
+    """Keep one open question per transaction and preserve owner decisions."""
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
+    async with get_session() as s:
+        stmt = _insert(s).values(kind="question", key=str(tx_id), tx_id=tx_id, payload=payload,
+                                 status="open", created_at=utc_naive_now())
+        result = await s.execute(stmt.on_conflict_do_update(
+            index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload},
+            where=suggestions_table.c.status == "open"))
+        await s.commit()
+        return bool(result.rowcount)
+
+
+async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
+    if not event_ids or not await has_table("financier_seen"):
+        return
+    async with get_session() as s:
+        factory = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
+        stmt = factory(seen_table).values([
+            {"subject": f"receipt:{tx_id}:{event_id}", "fingerprint": print_, "outcome": "done",
+             "updated_at": utc_naive_now()} for event_id in sorted(event_ids)
+        ])
+        await s.execute(stmt.on_conflict_do_nothing(index_elements=["subject"]))
+        await s.commit()
+
+
 async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL

@@ -71,7 +71,8 @@ async def financier_card(now: datetime) -> FinancierCard:
     if nightly:
         card.last_nightly_at = nightly["finished_at"]
         s = nightly["summary"] or {}
-        card.nightly = {k: s.get(k) for k in ("suggested", "created", "unknown", "rebuilt", "text", "missing")}
+        card.nightly = {k: s.get(k) for k in ("suggested", "created", "unknown", "rebuilt", "text", "missing",
+                                             "forecast_30d")}
     card.errors = [FinancierError(at=r["finished_at"], kind=r["kind"], error_kind=r["error_kind"])
                    for r in found if r["status"] == "error"][:ERRORS]
     return card

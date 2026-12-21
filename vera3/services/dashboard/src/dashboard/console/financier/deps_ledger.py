@@ -1,20 +1,24 @@
 """Адаптеры к F1 (094): проводки личного контура, остатки, курс. Только чтение."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
+from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.inbox.finance_source import POSTINGS
+from vera_shared.projects.source_identity import veranda_mail_pattern
 
 from dashboard.console.financier.deps import (
     Unavailable,
     has_table,
     module,
+    personal_event_sql,
     rows,
 )
+from dashboard.console.financier.suggestions import MAX_ATTEMPTS
 
 # --- F1: операции, остатки, связи (094 на master) ---------------------------------------------
 
@@ -48,6 +52,33 @@ async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | N
     stmt = text(sql + " ORDER BY t.id LIMIT :limit").columns(at=DateTime(timezone=True)).bindparams(*binds)
     async with get_session() as s:
         return rows(await s.execute(stmt, params))
+
+
+async def transactions_with_new_receipts(refs: set[str], since: date, limit: int) -> list[int]:
+    """Find reviewed postings with confirmed Vera receipts that have yet to be reviewed."""
+    if not refs or not all([await has_table(name) for name in (
+        "fin_transactions", "financier_seen", "fin_tx_links", "events", "event_money",
+    )]):
+        return []
+    async with get_session() as s:
+        stmt = text(
+            "SELECT DISTINCT t.id FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+            " JOIN fin_tx_links l ON l.tx_id = t.id AND l.kind = 'receipt'"
+            " JOIN events e ON e.id = l.event_id"
+            " JOIN financier_seen reviewed ON reviewed.subject = 'tx:' || CAST(t.id AS TEXT)"
+            " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds AND t.day >= :since"
+            " AND reviewed.outcome = 'done'"
+            f" AND {not_hidden_sql('e')} AND {personal_event_sql(s)}"
+            " AND NOT EXISTS (SELECT 1 FROM financier_seen known WHERE"
+            " known.subject = 'receipt:' || CAST(t.id AS TEXT) || ':' || CAST(l.event_id AS TEXT))"
+            " AND NOT EXISTS (SELECT 1 FROM financier_seen retry WHERE"
+            " retry.subject = 'retry:tx:' || CAST(t.id AS TEXT) AND retry.attempts >= :attempts)"
+            " ORDER BY t.id LIMIT :limit"
+        ).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
+        return list((await s.execute(stmt, {
+            "refs": sorted(refs), "kinds": list(POSTINGS), "since": since, "limit": limit,
+            "attempts": MAX_ATTEMPTS, "veranda_mail_pattern": veranda_mail_pattern(),
+        })).scalars())
 
 
 async def balances(refs: set[str]) -> list[dict[str, Any]] | Unavailable:

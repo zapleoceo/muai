@@ -27,7 +27,8 @@ LEDGER_DDL = (
     " PRIMARY KEY (account_id, day))",
     "CREATE TABLE fin_tx_links (tx_id INTEGER, event_id INTEGER, kind TEXT, confidence REAL, decided_by TEXT,"
     " PRIMARY KEY (tx_id, event_id))",
-    "CREATE TABLE events (id INTEGER PRIMARY KEY, triage_status TEXT, source TEXT, account TEXT, metadata TEXT)",
+    "CREATE TABLE events (id INTEGER PRIMARY KEY, triage_status TEXT, source TEXT, account TEXT, metadata TEXT,"
+    " project TEXT DEFAULT 'personal')",
     "CREATE TABLE event_money (id INTEGER PRIMARY KEY, event_id INTEGER, amount NUMERIC, currency TEXT,"
     " occurred_at TIMESTAMP, origin TEXT, excerpt TEXT)",
 )
