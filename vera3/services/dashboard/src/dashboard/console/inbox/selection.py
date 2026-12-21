@@ -117,7 +117,7 @@ class _Route:
     model: str
 
 
-async def pm_routes(db, now, project, goal, models, *, access_required, skip_task=None, manual=None):
+async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None):
     """Use live bindings only. Grant-backed routes can extend the fixed watcher directory."""
     from dashboard.console.inbox.delivery import PRINCIPALS
 
@@ -153,12 +153,11 @@ async def pm_routes(db, now, project, goal, models, *, access_required, skip_tas
     duplicates = Counter(label.casefold() for _, label, _ in profiles.values())
     ranked = []
     for ident, (principal, label, model) in profiles.items():
-        family = pm_models.family(model)
         at = seen.get((label, principal))
         if (not at or ident in declined or duplicates[label.casefold()] != 1
                 or not re.fullmatch(r"[\w.-]{1,128}", label)
                 or label in {PM, "PM_Astra_Cloud"} or label in PRINCIPALS and PRINCIPALS[label] != principal
-                or (label != manual if manual else family not in models)):
+                or manual and label != manual):
             continue
         if label not in fixed and not manual:
             if not configured or label in PRINCIPALS:
@@ -176,22 +175,23 @@ async def pm_routes(db, now, project, goal, models, *, access_required, skip_tas
         if load >= slots or not await pm_access.can_execute(
                 db, project, ident, now, trusted=access_required):
             continue
-        quality = (label not in specialists, 0 if manual else models.index(family))
+        quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
         ranked.append((quality, price, load / slots, now - at, label, _Route(principal, model)))
     return {label: route for *_, label, route in sorted(ranked)}
 
 
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
-                          models=None, exclude=(), skip_task=None, access_required=None) -> tuple[str, str | None, str]:
-    if models and access_required is not None:
+                          require_profile=False, exclude=(), skip_task=None,
+                          access_required=None) -> tuple[str, str | None, str]:
+    if access_required is not None:
         async with get_session() as db:
-            routes = await pm_routes(db, utc_naive_now(), project, goal, models,
+            routes = await pm_routes(db, utc_naive_now(), project, goal,
                                      access_required=access_required, skip_task=skip_task)
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю, доступу и загрузке"
-        return PM, None, "Нет свободной сессии с нужной моделью и доступом"
+        return PM, None, "Нет свободной сессии с нужным доступом"
     active, load = await presence(utc_naive_now(), skip_task=skip_task)
     candidates = [s for s, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
     if role in ("reply", "finance", "personal"):
@@ -202,14 +202,12 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         candidates.append(LABELS[hint])
     elif role in ("tech", "research"):
         candidates.append("DOT" if role == "tech" else "PM_Astra_Cloud")
-    if models:
+    if require_profile:
         from dashboard.console.inbox.delivery import PRINCIPALS
         async with get_session() as db:
             known = await declared_models(db, utc_naive_now())
         candidates = [s for s in candidates if s not in exclude and s in known
-                      and active.get(s.casefold()) == PRINCIPALS.get(s)
-                      and pm_models.family(known[s]) in models]
-        candidates.sort(key=lambda s: models.index(pm_models.family(known[s])))
+                      and active.get(s.casefold()) == PRINCIPALS.get(s)]
     for label in candidates:
         key = label.casefold()
         if key in active and not load[key]:

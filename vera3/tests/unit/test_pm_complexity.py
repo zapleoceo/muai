@@ -17,12 +17,12 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
-from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lifecycle import TaskBusy, claim
+from vera_shared.room.task_lifecycle import claim
 from vera_shared.timeutil import utc_naive_now
 
 TERRA = "codex-sub/gpt-6.1-terra"
 ASTRA = "gpt-6.3-astra"
+SOL = "gpt-6.2-sol"
 SONNET = "claude-sonnet-5-5"
 SIMPLE = {**dict.fromkeys(pm.FIELDS, "Проверить иконку"), "complexity": "simple",
           "model": "terra", "qa_required": False, "decision_reason": "Только цвет иконки"}
@@ -57,52 +57,39 @@ def test_ordinary_and_ambiguous():
 
 
 @pytest.mark.asyncio
-async def test_ready_retry_no_second_call_and_redelivery(sqlite_db, monkeypatch):
+async def test_recommended_astra_can_be_assigned_to_and_claimed_by_sol(sqlite_db, monkeypatch):
     broker = subscription(monkeypatch, registered=False)
-    broker.return_value = json.dumps(SIMPLE), {}
-    await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", ASTRA))
+    recommendation = dict(SIMPLE, complexity="complex", model="astra", qa_required=True)
+    broker.return_value = json.dumps(recommendation), {}
     key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
                            goal="Поменять цвет иконки", trusted=True, priority=0)
     assert await pm.tick()
     wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "retry" and "Terra" in wait["reason"] and wait["executor_model"] is None
-    await add(sqlite_db, here("Acer_Vera"), _profile("Acer_Vera", TERRA))
+    assert wait["state"] == "retry" and pm_models.waiting() in wait["reason"]
+    await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SOL))
     await retry(key)
     ready = await st.require(pm.KIND, key)
-    assert ready["executor_model"] == TERRA and ready["priority"] == 0 and broker.await_count == 1
+    assert ready["state"] == "ready" and ready["executor_model"] == SOL
+    assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0
+    assert broker.await_count == 1
     async with sqlite_db() as db:
         task = await db.get(pm.Task, ("main", key))
-        assert task.responsible == "Acer_Vera" and not task.priority
-        assert "qa_required" not in await db.scalars(select(Event.kind))
-        assert await pm_models.eligible(db, task, utc_naive_now(), ("Acer_Panel", "Acer_Vera")) == ("Acer_Vera",)
-    with pytest.raises(TaskBusy, match="room_executor_register"):
-        await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)
-    async with sqlite_db() as db:
-        profile = await db.get(Instance, "Acer_Vera")
+        assert task.responsible == "Acer_Panel" and task.priority == 0
+        assert "Рекомендация по модели: Astra / Opus" in task.next_action
+        assert "qa_required" in await db.scalars(select(Event.kind))
+        now = utc_naive_now()
+        assert await pm_models.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
+        profile = await db.get(Instance, "Acer_Panel")
         profile.client_info = {**profile.client_info, "executor_model": SONNET}
         await db.flush()
-        task = await db.get(pm.Task, ("main", key))
-        now = utc_naive_now()
         item = Item(kind="inbox_delivery", id=key, body={"state": "sent", "target": task.responsible,
-                                                       "at": now.isoformat(), "deadline": now.isoformat()})
+                    "at": now.isoformat(), "deadline": (now + timedelta(seconds=30)).isoformat(), "attempt": 0})
         assert not await delivery._advance(db, item, task, now)
-        assert item.body["state"] == "waiting_model"
-        db.add(item)
-    await add(sqlite_db, here("DOT", "codex"), _profile("DOT", "claude-haiku-5-5", "codex"))
-    async with sqlite_db() as db:
-        task = await db.get(pm.Task, ("main", key))
-        item = await db.get(Item, ("inbox_delivery", key))
-        await delivery._advance(db, item, task, utc_naive_now())
-        assert task.responsible == "DOT" and item.body["state"] == "sent"
-        task.responsible = "Acer_Panel"
-        await record_event(db, room="main", task_id=key, kind="metadata_updated", agent="owner",
-                           source_kind="human", data={"before": {"responsible": "DOT"},
-                                                      "after": {"responsible": "Acer_Panel"}})
-        await db.flush()
-        assert not await pm_models.refusal(db, task, utc_naive_now(), "dot", "Acer_Panel", None)
-        assert await pm_models.refusal(db, task, utc_naive_now(), "codex", "DOT", None)
-        task.responsible = "DOT"
-    await claim(room="main", task_id=key, agent="codex", session="DOT", lease_seconds=300)
+        assert item.body["state"] == "sent" and item.body["attempt"] == 0
+        assert task.responsible == "Acer_Panel"
+        profile.client_info = {**profile.client_info, "executor_model": SOL}
+    lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)
+    assert lease["fencing_token"] == 1
 
 
 @pytest.mark.asyncio

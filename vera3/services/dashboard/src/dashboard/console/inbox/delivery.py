@@ -140,15 +140,14 @@ async def _deliver_pm(db, item, task, now, policy):
     """Recheck project access and presence under the task lock before every new delivery."""
     details = item.body
     routes = await selection.pm_routes(
-        db, now, task.project, policy["title"] + " " + policy["goal"], policy["models"],
+        db, now, task.project, policy["title"] + " " + policy["goal"],
         access_required=policy["access_required"], skip_task=task.task_id, manual=policy.get("manual"))
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     expired = set(details.get("unanswered", ()))
     current = routes.get(target)
     unchanged = (current and policy.get("responsible") == target
-                 and current.principal == policy.get("executor_principal")
-                 and current.model == policy.get("executor_model"))
+                 and current.principal == policy.get("executor_principal"))
     if unchanged and deadline and now >= deadline and details["state"] != "waiting_model":
         expired.add(target)
     # A fresh arrival after a period offline can be tried again.
@@ -164,7 +163,7 @@ async def _deliver_pm(db, item, task, now, policy):
         return False
     replacement = next((label for label in routes if label not in expired), None)
     if not replacement:
-        reason = (pm_models.waiting(policy["models"]) if not policy.get("manual")
+        reason = (pm_models.waiting() if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
@@ -188,21 +187,20 @@ async def _deliver_pm(db, item, task, now, policy):
 
 async def _reroute(db, item, task, now, policy) -> bool | None:
     """A changed passport or an unanswered offer must not lift PM requirements."""
-    models = policy["models"]
     details = item.body
     known = await selection.declared_models(db, now)
-    valid = pm_models.family(known.get(task.responsible, "")) in models
+    valid = task.responsible in known
     expired = details.get("deadline") and datetime.fromisoformat(details["deadline"]) <= now
     if valid and not expired and details["state"] != "waiting_model":
         return None
     target, principal, _ = await selection.select_executor(
         task.project, "tech", policy["title"] + " " + policy["goal"],
-        models=models, skip_task=task.task_id,
+        require_profile=True, skip_task=task.task_id,
         exclude=[task.responsible] if expired and valid and not details.get("profile_lost") else [])
-    if not principal or pm_models.family(known.get(target, "")) not in models:
+    if not principal or target not in known:
         if not valid:
             await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
-        jobs.finish(item, "waiting_model", reason=pm_models.waiting(models), profile_lost=not valid, due=now + timedelta(seconds=15))
+        jobs.finish(item, "waiting_model", reason=pm_models.waiting(), profile_lost=not valid, due=now + timedelta(seconds=15))
         return task.auto_pickup and is_canary(task.project)
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
