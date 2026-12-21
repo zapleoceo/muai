@@ -9,7 +9,6 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.pm_presence import connected
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -141,7 +140,7 @@ async def overview() -> Overview:
                            responsible=redact_view(r.responsible))
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned)
-    alive = {r.reference for r in registered if connected(r.status, r.last_seen_at, now)}
+    alive = {r.reference: r for r in registered if r.alive}
     for person in people:
         person.name = names.get(overview_repo.name_key(person.agent, person.session))
         env = environments.get(actor(person.agent, person.session))
@@ -153,6 +152,10 @@ async def overview() -> Overview:
         if ref and ref in alive and (not env or env[2] == ref):
             person.registration_reference = ref
             person.confirmed = True
+            if alive[ref].next_sync_at:
+                person.online = True
+                if person.state == "offline":
+                    person.state = "online"
     await populate_timeline(registered, sessions, now)
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),

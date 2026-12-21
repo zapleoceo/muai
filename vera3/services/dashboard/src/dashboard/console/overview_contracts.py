@@ -79,6 +79,8 @@ class RegisteredExecutor(BaseModel):
     reference: str
     alive: bool = False
     activity: list[TimelinePoint] = []
+    next_sync_at: datetime | None = None
+    presence_until: datetime | None = None
     configured_model: str | None = None
     label: str
     session_name: str | None = None

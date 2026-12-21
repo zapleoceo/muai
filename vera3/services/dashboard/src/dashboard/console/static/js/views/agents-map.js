@@ -229,7 +229,7 @@ export function agentMap(data, people, selected, choose, open, passport, control
           connections(routes, nodes, selected, group), ...(development ? accountMap(nodes,make) : nodes.map(make)))),
       h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
         group && data.pulse_interval_s && data.pulse_ttl_s && h("small", {},
-          "Сигнал каждые " + duration(data.pulse_interval_s) + " · вне сети через " + duration(data.pulse_ttl_s)),
+          "Без плана ждём сигнал " + duration(data.pulse_ttl_s) + ". После отчёта — до следующего срока и ещё 2 минуты."),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
     h("div", { class:"am-panel", "data-focus":current?.kind },
       current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },
