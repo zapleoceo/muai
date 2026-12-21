@@ -5,6 +5,16 @@ import { createFamilyGraph } from "./family-graph.js";
 
 const labels = { spouse: "Супруг(а)", partner: "Партнёр", sibling: "Брат / сестра" };
 const initials = name => name.trim().split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
+function portrait(person) {
+  const embedded = person.notes?.match(/^Фото профиля: (data:image\/jpeg;base64,[A-Za-z0-9+/=]+)$/m)?.[1];
+  const path = embedded || person.notes?.match(/(?:^|\s)(\/_blob\/[a-f0-9]{32})(?=\s|$)/i)?.[1];
+  const fallback = h("span", { class: "ft-initials ft-portrait-fallback", "aria-hidden": "true", "data-initials": initials(person.name) });
+  if (!path) return fallback;
+  const image = h("img", { class: "ft-portrait", src: path, alt: "", loading: "lazy" });
+  image.addEventListener("error", () => image.replaceWith(fallback), { once: true });
+  return image;
+}
+
 const searchKey = value => value.toLocaleLowerCase("ru-RU").replaceAll("ё", "е");
 const byline = row => row.actor && sub([row.actor, stamp(row.updated_at)].join(" · "));
 
@@ -91,7 +101,7 @@ export function familyView(root) {
     const linked = (row.source_ids || []).map(id => sources.get(id)).filter(Boolean);
     return box("ft-facts",
       row.confidence && h("span", { class: "ft-confidence" }, "Достоверность · " + row.confidence),
-      row.notes && box("ft-copy", row.notes),
+      row.notes && box("ft-copy", row.notes.replace(/^Фото профиля: data:image\/jpeg;base64,[A-Za-z0-9+/=]+\n?/gm, "").trim()),
       row.questions && box("ft-copy", h("strong", {}, "Открытые вопросы"), h("div", {}, row.questions)),
       ...linked.map(source => sourceCard(source, edit)));
   }
@@ -117,7 +127,7 @@ export function familyView(root) {
       return { edge, person: people.get(direct ? edge.to_id : edge.from_id), name };
     }).filter(link => link.person);
     profile.replaceChildren(
-      box("ft-identity", box("ft-initials", initials(person.name)), h("h2", {}, person.name)),
+      box("ft-identity", portrait(person), h("h2", {}, person.name)),
       button("Изменить", () => edit("people", person), "plain ft-edit", "edit"),
       personFacts(person),
       evidence(person),
@@ -136,7 +146,25 @@ export function familyView(root) {
     near.setAttribute("aria-pressed", String(local));
     all.setAttribute("aria-pressed", String(!local));
     if (local) renderBranch();
+    else if (people.size > 12) renderDirectory();
     else requestAnimationFrame(() => { if (!branchMode) graph?.fit(); });
+  }
+
+  function renderDirectory() {
+    const list = h("ul", { class: "ft-directory", "aria-label": "Все люди в семейном дереве" });
+    const sorted = [...people.values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+    for (const person of sorted) {
+      list.append(h("li", {}, h("button", {
+        type: "button",
+        onclick: () => {
+          selectPerson(person.id);
+          setMode(true);
+          branch.querySelector(".ft-anchor").focus();
+        }
+      }, portrait(person), box("ft-directory-name", h("strong", {}, person.name),
+        [person.birth, person.death].filter(Boolean).join(" — ")))));
+    }
+    canvas.replaceChildren(list);
   }
 
   function renderBranch() {
@@ -160,7 +188,7 @@ export function familyView(root) {
             selectPerson(person.id);
             branch.querySelector(".ft-anchor").focus({ preventScroll: true });
           }
-        }, h("strong", {}, person.name));
+        }, portrait(person), h("strong", {}, person.name));
         const info = uncertain ? "Требует проверки" : [person.birth, person.death].filter(Boolean).join(" — ");
         if (info) card.append(sub(info));
         return card;
@@ -168,7 +196,7 @@ export function familyView(root) {
     const selected = people.get(focus);
     branch.replaceChildren(
       cards(groups.parents, "Родители"),
-      box("ft-tier ft-center", h("strong", { class: "ft-anchor", tabIndex: -1 }, selected.name)),
+      box("ft-tier ft-center", h("strong", { class: "ft-anchor", tabIndex: -1 }, portrait(selected), selected.name)),
       cards(groups.children, "Дети"),
       cards(groups.partners, "Супруги и партнёры"),
       cards(groups.siblings, "Братья и сёстры"),
@@ -196,15 +224,15 @@ export function familyView(root) {
     ]);
     if (key !== graphKey) {
       graph?.dispose();
-      graph = createFamilyGraph({
+      graph = people.size > 12 ? null : createFamilyGraph({
         people: data.people, relations: data.relations, selectedId: focus,
         onPick: id => selectPerson(id, { showProfile: true })
       });
-      canvas.replaceChildren(graph.element);
+      if (graph) canvas.replaceChildren(graph.element);
       modes.hidden = false;
       graphKey = key;
     }
-    graph.select(focus);
+    graph?.select(focus);
     setMode(branchMode ?? people.size > 12);
     renderProfile();
   }
