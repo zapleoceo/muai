@@ -8,6 +8,8 @@ export {toolPanel} from "./department-library.js";
 import {eventName} from "./event-names.js";
 const person = (data, id) => data.agents.find(a => a.agent_def_id === id);
 const factory = (data, id) => data.factories.find(f => f.id === id)?.title || id;
+const audiences = [["shared", "Общие"], ["dot", "DOT"], ["claude-duet", "Дуэт"]];
+const audienceName = id => audiences.find(([key]) => key === id)?.[1] || "Общие";
 const trigger = (data, row) => row.source === "schedule"
   ? "Ежедневно · " + row.time + " UTC+7" : factory(data, row.source) + " · " + eventName(row.kind);
 
@@ -40,7 +42,7 @@ function duties(ctx, data, id) {
       return box("tile stack",
         box("row wrap between", box("row", icon(scheduled ? "clock" : "links"), h("h3", {}, d.title)),
           span(reason || "Включена", reason ? (d.enabled ? "tag warn" : "tag") : "tag ok")),
-        box("dept-route", span(trigger(data, d)), !id && icon("next", 14),
+        box("dept-route", span(trigger(data, d) + " · " + audienceName(d.audience)), !id && icon("next", 14),
           !id && box("row", face(d.agent), h("b", {}, a?.name || d.agent))),
         Object.keys(d.match || {}).length > 0 && box("note", JSON.stringify(d.match)),
         box("row between wrap", sub("Приоритет " + d.priority +
@@ -89,6 +91,7 @@ function editDuty(ctx, data, fixed, row = {}) {
   const agent = select([["","Выберите агента"], ...data.agents.map(a =>
     [a.agent_def_id, a.name + (a.active ? "" : " · черновик")])], fixed || row.agent);
   agent.required = true;
+  const audience = select(audiences, row.audience || "shared");
   const priority = input("", {type:"number", min:0, max:1000, required:true, value:row.priority ?? 100});
   const prompt = h("textarea", {required:true, rows:5, maxLength:20000, value:row.prompt || "", placeholder:"Что сделать и какой результат вернуть"});
   const enabled = h("input", {type:"checkbox", checked:row.enabled ?? true});
@@ -108,11 +111,11 @@ function editDuty(ctx, data, fixed, row = {}) {
     if (!conditions || typeof conditions !== "object" || Array.isArray(conditions)) throw Error("Условия должны быть объектом JSON.");
     await api("department/duties/" + encodeURIComponent(id), {
       match:conditions,
-      rev:row.rev ?? 0, title:title.value.trim(), agent:fixed || agent.value,
+      rev:row.rev ?? 0, title:title.value.trim(), agent:fixed || agent.value, audience:audience.value,
       priority:Number(priority.value), prompt:prompt.value, enabled:enabled.checked, ...fields.values()
     });
     if (close()) { toast("Обязанность сохранена"); await ctx.reload(); }
-  }, label("Название", title), fields.node,
+  }, label("Название", title), fields.node, label("Набор расписаний и правил", audience),
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
   label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));

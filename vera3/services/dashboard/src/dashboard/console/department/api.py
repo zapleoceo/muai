@@ -28,6 +28,7 @@ class Duty(plans.Form):
     source: str
     kind: Kind
     enabled: bool
+    audience: Literal["shared", "dot", "claude-duet"] | None = None
     match: st.Row = Field(default_factory=dict)
     priority: int = Field(ge=0, le=1000)
     prompt: Prompt
@@ -90,12 +91,17 @@ async def save_duty(key: Key, body: Duty) -> st.Row:
             raise HTTPException(422, "Фильтр данных применим только к входящим событиям")
         if body.kind != "daily" or not body.time:
             raise HTTPException(422, "Укажите время ежедневного запуска")
-        data["next"] = plans.next_time({**data, "trigger": "daily"})
     else:
         _factory(body.source)
         data.update(time=None, next=None)
     async with st.atomic():
         await plans.current(body.agent)
+        previous = await st.find(routing.DUTY, key)
+        if body.audience is None:
+            data["audience"] = previous.get("audience", "shared") if previous else "shared"
+        if body.source == "schedule":
+            same_schedule = previous and all(previous.get(k) == data[k] for k in ("source", "time", "enabled"))
+            data["next"] = previous.get("next") if same_schedule else plans.next_time({**data, "trigger": "daily"})
         if body.enabled and body.kind in listener.events().get(body.source, []) and not any(
             d["enabled"] and (d["source"], d["kind"]) == (body.source, body.kind)
             for d in await st.rows(routing.DUTY)

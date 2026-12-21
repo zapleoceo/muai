@@ -1100,6 +1100,9 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
 async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner):
     team = json.loads(json.dumps(STUDIO["team"]))
     team["plans"][0].update(trigger="daily", enabled=True, next="2026-12-14T02:00:00Z")
+    team["schedules"] = [{"id": "individual", "title": "Проверка расписания Дуэта",
+                          "agent": team["agents"][0]["agent_def_id"], "time": "09:00", "enabled": False,
+                          "audience": "claude-duet", "last_run": {"started_at": "2026-12-14T02:00:00Z", "state": "done"}}]
     if planner is not None:
         team["scheduler_enabled"] = planner
     page, problems = await open_console(chromium, served, 1280)
@@ -1107,15 +1110,19 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
         status=200, content_type="application/json", body=json.dumps(team)))
     await go(page, "team", "schedule")
     content = window(page, "team").locator(".content")
-    await content.get_by_role("heading", name="Расписание").wait_for()
+    await content.get_by_role("heading", name="Расписания и правила").wait_for()
+    duet = content.get_by_role("region", name="Дуэт")
+    await duet.get_by_text("Проверка расписания Дуэта").wait_for()
+    await duet.get_by_text("На паузе", exact=True).wait_for()
+    await duet.get_by_text(re.compile(r"Последний запуск.*Готово")).wait_for()
     off = content.get_by_text("Плановые запуски на этом сервере выключены")
     if planner:
-        await content.get_by_text("Следующий ·").wait_for()
+        await content.get_by_text("Следующий запуск ·").wait_for()
         assert await off.count() == 0
     else:
         await off.wait_for()
-        assert await content.get_by_text("Следующий ·").count() == 0
-        await content.get_by_role("button", name="Настроить").click()
+        assert await content.get_by_text("Следующий запуск ·").count() == 0
+        await content.get_by_role("button", name="Настроить", exact=True).click()
         await window(page, "team").locator(".inspector").get_by_text(
             "Плановые запуски на этом сервере выключены").wait_for()
         await page.keyboard.press("Escape")

@@ -65,6 +65,15 @@ def test_returns_first_batch_and_keeps_after_fixed() -> None:
     assert clock.sleeps == []
 
 
+def test_delivers_private_startup_request_without_room_messages() -> None:
+    clock, calls = Clock(), []
+    response = {"messages": [], "passport_request": {"tool": "room_executor_report"}}
+    code, result = rp.poll(URL, "t", 5, 60, instance="mine", rules_path=Path("unused"),
+                           call=_script([response], clock, calls), sleep=clock.sleep, clock=clock)
+    assert code == rp.EXIT_OK and result == response
+    assert len(calls) == 1 and calls[0]["after_id"] == 5
+
+
 def test_network_drops_and_overload_are_retried_with_backoff() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [urllib.error.URLError("reset"), ConnectionResetError(), _http(429),

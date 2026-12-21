@@ -46,9 +46,14 @@ def is_executor(principal: str) -> bool:
     }
 
 
-def schedule(row: Client, now: datetime) -> None:
-    row.client_info = {**row.client_info, KEY: {
-        "epoch": row.epoch, "due": (now + INTERVAL).isoformat(), "pending": False}}
+def schedule(row: Client, now: datetime, *, reported: bool = False) -> None:
+    info = row.client_info or {}
+    previous = info.get(KEY)
+    already_reported = (isinstance(previous, dict) and previous.get("epoch") == row.epoch
+                        and previous.get("reported") is True)
+    row.client_info = {**info, KEY: {
+        "epoch": row.epoch, "due": (now + INTERVAL).isoformat(), "pending": False,
+        "reported": reported or already_reported}}
 
 
 async def listener_pulse(principal: str, instance: str, room: str, session: str) -> None:
@@ -75,15 +80,18 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
     async with get_session() as db:
         row = await verified_for_update(db, principal, instance)
         now = utc_naive_now()
-        info = (row.client_info or {}).get(KEY)
+        client_info = row.client_info or {}
+        info = client_info.get(KEY)
         due = (not isinstance(info, dict) or info.get("epoch") != row.epoch
                or info.get("pending") or info["due"] <= now.isoformat())
+        startup = (client_info.get("rules_epoch") == row.epoch
+                   and (not isinstance(info, dict) or info.get("epoch") != row.epoch or not info.get("reported")))
         if due:
             schedule(row, now)
         if due or row.last_seen_at <= now - timedelta(seconds=PULSE_INTERVAL_S):
             row.last_seen_at = now
             await db.commit()
-        if not due:
+        if not (due or startup):
             return {}
         return {"passport_request": {"tool": "room_executor_report", "interval_s": 1800,
                                      "text": QUESTION, "fields": FIELDS}}

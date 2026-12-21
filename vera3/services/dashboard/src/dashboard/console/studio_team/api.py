@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import Field
 from vera_shared import control
+from vera_shared.room import office_rules
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
@@ -55,11 +56,14 @@ async def directory() -> st.Row:
 @router.get("/team")
 async def team() -> st.Row:
     data = await directory()
+    scheduled = [d for d in data["duties"] if d["source"] == "schedule"]
+    receipts = await st.scheduled_duty_runs([d["id"] for d in scheduled])
     return {
         "local_agents": [BudgetAgent.profile()],
         "agents": [{**a, "used": await st.used_today(a["agent_def_id"])} for a in data["agents"]],
-        "schedules": [{k: v for k, v in d.items() if k != "prompt"}
-                      for d in data["duties"] if d["source"] == "schedule"],
+        "schedules": [{**{k: v for k, v in d.items() if k != "prompt"}, "last_run": receipts.get(d["id"])}
+                      for d in scheduled],
+        "office_rules": {"version": office_rules.VERSION, "text": office_rules.TEXT},
         "plans": data["plans"],
         "templates": data["templates"],
         "runs": await st.recent_runs(),

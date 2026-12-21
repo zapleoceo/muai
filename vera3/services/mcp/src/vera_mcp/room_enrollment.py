@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room.lease_instances import instance_profile, register_instance
-from vera_shared.room.passport_poll import after_write
+from vera_shared.room.passport_poll import FIELDS, INTERVAL, QUESTION, after_write
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
@@ -63,8 +63,14 @@ async def room_rules_ack(
     """Подтверди прочтение актуальных правил только для своего instance. Не меняет курсор сообщений."""
     if version != office_rules.VERSION or sha256 != office_rules.DIGEST:
         return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot()}
-    await instance_profile(client_of(ctx), instance, acknowledgement=(version, sha256))
-    return {"ok": True, "rules_outdated": False, "version": version}
+    principal = client_of(ctx)
+    before = await instance_profile(principal, instance)
+    await instance_profile(principal, instance, acknowledgement=(version, sha256))
+    result: dict[str, Any] = {"ok": True, "rules_outdated": False, "version": version}
+    if before.get("rules_epoch") != before.get("epoch"):
+        result["passport_request"] = {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
+                                      "text": QUESTION, "fields": FIELDS}
+    return result
 
 
 async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str, Any]]:

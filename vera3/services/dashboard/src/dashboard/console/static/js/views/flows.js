@@ -8,7 +8,10 @@ const name=(ctx,k)=>person(ctx,k)?.name||k;
 const live=r=>["running","queued","sending"].includes(r.state);
 const state=r=>span(states[r.state],"tag "+(r.state==="done"?"ok":r.state==="failed"||r.state==="review"?"warn":""));
 const schedule=p=>p.trigger==="manual"?"Вручную":p.trigger==="hourly"?"Каждый час в :"+p.time.slice(-2):(p.trigger==="weekly"?week[p.weekday]:triggers[p.trigger])+" · "+p.time;
-const next=p=>!p.next?"":new Date(p.next).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Ho_Chi_Minh"});
+const scheduledTime=value=>!value?"—":new Date(value).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Ho_Chi_Minh"});
+const next=p=>scheduledTime(p.next);
+const audiences=[["shared","Общие"],["dot","DOT"],["claude-duet","Дуэт"]];
+const scheduleStates={...states,unmatched:"Без исполнителя",executing:"Выполняется"};
 // общий планировщик сервера может быть выключен: тогда расписание хранится, но само не запускается
 const planned=ctx=>ctx.team?.scheduler_enabled===true;
 const PLANNER_OFF="Плановые запуски на этом сервере выключены: расписание сохранится, но само не запустится. Запуск вручную работает.";
@@ -131,14 +134,41 @@ export function flowView(ctx,k,data){
   const add=ctx.agents.length?button("Новый процесс",()=>editFlow(ctx),"primary","plus"):button("К агентам",()=>ctx.open("people"),"plain","team");
   if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
     ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Нет настроенных процессов."));
-  const daily=(data.schedules||[]).map(d=>box("tile row between wrap",
-    box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
-      sub(!d.enabled?"Выключено":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий · "+next(d):"Планировщик выключен")),
-    button("Обязанности",()=>ctx.open("duties"),"text","links")));
-  if(k==="schedule"&&!daily.length&&!data.plans.length)return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),empty(NO_SCHEDULE));
-  if(k==="schedule")return box("pad",box("row between wrap",h("h1",{},"Расписание"),add),sub("Хошимин · UTC+7. Автозапуск включается в настройках процесса."),!planned(ctx)&&box("note",PLANNER_OFF),
-    ...daily,...data.plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),sub(!p.enabled?"Выключено":planned(ctx)?"Следующий · "+next(p):"Ждёт включения планировщика"),p.last_skip&&sub("Ожидание предыдущего запуска · "+stamp(p.last_skip))),
-      p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),button("Настроить",()=>editFlow(ctx,p),"plain","edit"))),!daily.length&&!data.plans.length&&empty(NO_SCHEDULE));
+  if(k==="schedule"){
+    const daily=data.schedules||[];
+    const dutyLine=d=>box("tile row between wrap",
+      box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
+        sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+next(d):"Планировщик выключен"),
+        sub(d.last_run?"Последний запуск · "+scheduledTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
+    const groups=audiences.map(([key,title])=>{
+      const duties=daily.filter(d=>(d.audience||"shared")===key);
+      return h("section",{class:"stack","aria-label":title},h("h2",{},title),...duties.map(dutyLine),
+        !duties.length&&sub("Нет настроенных расписаний"));
+    });
+    const plans=data.plans;
+    const last=new Map();
+    for(const run of data.runs||[]){
+      const first=run.events?.find(event=>event.state==="running");
+      if(run.trigger==="schedule"&&first&&!last.has(run.plan))last.set(run.plan,{started_at:first.at,state:run.state});
+    }
+    return box("pad stack",box("row between wrap",h("h1",{},"Расписания и правила"),add),
+      sub("Время запусков · Хошимин, UTC+7"),!planned(ctx)&&box("note",PLANNER_OFF),
+      box("row wrap",button("Настроить расписания и правила",()=>ctx.open("duties"),"plain","links")),
+      data.office_rules&&h("details",{class:"tile"},h("summary",{},"Общая памятка Офиса · версия "+data.office_rules.version),
+        ...data.office_rules.text.split("\n").filter(Boolean).map(line=>h("p",{},line))),
+      ...groups,plans.length>0&&h("section",{class:"stack","aria-label":"Процессы Studio"},h("h2",{},"Процессы Studio"),
+        ...plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>{
+          const ran=last.get(p.id);
+          return box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),
+            sub(p.steps.map(step=>name(ctx,step.agent)).join(" → ")),
+            sub(p.trigger==="manual"?"Ручной запуск":!p.enabled?"На паузе":planned(ctx)?"Следующий запуск · "+next(p):"Планировщик выключен"),
+            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Запусков ещё не было"),
+            p.last_skip&&sub("Ожидание предыдущего запуска · "+scheduledTime(p.last_skip))),
+          p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),
+          button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
+        })),
+      !daily.length&&!plans.length&&empty(NO_SCHEDULE));
+  }
   if(k==="approvals"){
     const rows=data.runs.filter(r=>r.state==="review");
     return box("pad",h("h1",{},"Согласования"),...rows.map(r=>runLine(ctx,r)),!rows.length&&empty("Здесь появятся передачи между этапами процессов Vera Studio, которые ждут вашего подтверждения. Сейчас таких нет."));
