@@ -43,6 +43,17 @@
   border-radius:13px; background:linear-gradient(155deg,#343944,#1b1f27 58%,#22262e);
   box-shadow:inset 0 1px #ffffff26,inset 0 -1px #ffffff05,0 4px 9px #0005;
 }
+.am-node-icon > .am-pulse {
+  position:absolute; inset:auto -3px -3px auto; width:13px; height:13px;
+  border-radius:50%; border:1px solid var(--elevated);
+  background:conic-gradient(var(--pulse-color) var(--pulse-fill,1turn),var(--line-strong) 0);
+  display:grid; place-items:center; --pulse-color:var(--green);
+}
+.am-node-icon > .am-pulse[data-soon=true] { --pulse-color:var(--amber,#ecc36a); }
+.am-node-icon > .am-pulse::before {
+  content:""; width:7px; height:7px; border-radius:50%; background:var(--elevated);
+}
+.am-pulse-detail { display:block; font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); }
 .am-orbit .am-node[data-kind=group] .am-node-icon { color:var(--accent); }
 .am-orbit .am-node[data-center=true] { transform:translate(-50%,-24px); }
 .am-orbit .am-node[data-center=true] .am-node-icon {

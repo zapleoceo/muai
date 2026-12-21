@@ -73,13 +73,14 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
         reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
             if not stale and isinstance(work, list) else set()
         cards += len(leases - reported)
-    alive = pm_presence.connected(r.status, r.last_seen_at, now)
+    active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until)
+    alive = active_until is not None
     status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
     missing = missing_passport(r, reported_at is not None)
     return AgentSession(
         reference=r.reference, label=r.label, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
-        status=status, alive=alive,
+        status=status, alive=alive, active_until=active_until,
         reported_at=reported_at,
         stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
         passport_missing=missing)
@@ -258,7 +259,8 @@ async def agents_screen() -> AgentsScreen:
         total=len(sessions), alive=sum(x.alive for x in sessions),
         busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
         unassigned_cards=cards)
-    return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S, stale_after_s=STALE_AFTER_S,
+    return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S,
+                        pulse_interval_s=pm_presence.PULSE_INTERVAL_S, stale_after_s=STALE_AFTER_S,
                         counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())
 
 

@@ -9,6 +9,7 @@ from dashboard.console.financier import agent, passes, suggestions
 from dashboard.console.financier.tools import Ctx
 from financier_support import (
     F5_DDL,
+    NOW,
     PLAN_DDL,
     PLAN_ITEM,
     REFS,
@@ -54,6 +55,7 @@ async def _scene(db, monkeypatch):
 
 async def test_only_linked_receipts_reach_broker(sqlite_db, monkeypatch):
     await _scene(sqlite_db, monkeypatch)
+    monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
     script = [{"tool": "vera.event", "args": {"event_id": STRANGER}}, {"tool": "vera.receipts", "args": {}},
               {"tool": "tx.search", "args": {"days": 3}}, {"tool": "obligation.find", "args": {}},
               {"tool": "tx.get", "args": {}}, {"done": {"summary": "ok"}}]

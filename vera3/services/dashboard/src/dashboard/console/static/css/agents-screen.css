@@ -92,7 +92,7 @@
 .am-node[data-kind=coordinator] .am-node-label { font-size:13px; }
 .am-node[data-kind=group] .am-node-icon { border-radius:var(--radius-control); background:var(--pane); }
 .am-node[data-kind=service] .am-node-icon { border-style:dashed; }
-.am-node[data-live=true] .am-node-icon::after {
+.am-node[data-live=true] .am-node-icon:not(:has(.am-pulse))::after {
   content:""; position:absolute; inset:auto 0 0 auto; width:10px; height:10px; border:2px solid var(--elevated);
   border-radius:50%; background:var(--green);
 }

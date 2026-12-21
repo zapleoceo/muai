@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
+from vera_shared.office.pm_presence import PULSE_INTERVAL_S
 from vera_shared.room.lease_instances import StaleInstance, verified_for_update
 from vera_shared.room.source_kind import AGENT, current_source_kind
 from vera_shared.timeutil import utc_naive_now
@@ -20,16 +21,21 @@ QUESTION = (
     "Обновите, пожалуйста, свой паспорт. Какая модель сейчас работает? "
     "На каком компьютере вы запущены (Acer, Asus или другое устройство)? "
     "Сколько осталось по каждому лимиту, когда он обновится и на какое время верны данные? "
-    "Самостоятельно определите email подписки текущей сессии через штатный профиль клиента (в Codex — account/read). Не спрашивайте владельца и не читайте файлы авторизации. Если известен, обязательно "
+    "Самостоятельно определите email подписки текущей сессии через штатный профиль клиента "
+    "(в Codex — account/read). Не спрашивайте владельца и не читайте файлы авторизации. "
+    "Если известен, обязательно "
     "укажите его в приватном паспорте. Имя подключения Офиса (principal) для этого не подходит. "
-    "Неизвестный адрес не угадывайте. Не публикуйте email в Room. Не передавайте пароли, ключи, токены или cookies."
+    "Неизвестный адрес не угадывайте. Не публикуйте email в Room. "
+    "Не передавайте пароли, ключи, токены или cookies."
 )
 FIELDS = {
     "model.declared": "Модель", "hardware.name": "Компьютер",
-    "provider_account.label": "Email текущей подписки, если известен. Если нет — provider_account=null.",
+    "provider_account.label": ("Email текущей подписки, если известен. "
+                               "Если нет — provider_account=null."),
     "provider_account.provider": "Провайдер этой подписки, если известен.",
     "work": "Текущие task_id и число subagents по каждой задаче.",
-    "limits": "7d и week — одно недельное окно week. Окна лимитов, время сброса и замера. percent_used — 100 минус остаток в процентах.",
+    "limits": ("7d и week — одно недельное окно week. Окна лимитов, время сброса и замера. "
+               "percent_used — 100 минус остаток в процентах."),
     "limits_source": "Если лимиты неизвестны, передайте unknown и null в limits.",
 }
 
@@ -56,7 +62,7 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
                or info.get("pending") or info["due"] <= now.isoformat())
         if due:
             schedule(row, now)
-        if due or row.last_seen_at <= now - timedelta(seconds=30):
+        if due or row.last_seen_at <= now - timedelta(seconds=PULSE_INTERVAL_S):
             row.last_seen_at = now
             await db.commit()
         if not due:
