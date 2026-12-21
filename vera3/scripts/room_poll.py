@@ -63,7 +63,7 @@ def poll(url: str, token: str, after: int | None, timeout: float, to: str | None
             print(f"poll: {type(e).__name__}, retry", file=sys.stderr)
         else:
             failures = 0
-            if result.get("messages") or result.get("passport_request"):
+            if result.get("messages") or result.get("passport_request") or result.get("work_hint"):
                 return EXIT_OK, result
             continue
         sleep(min(BACKOFF_S[min(failures, len(BACKOFF_S)) - 1], max(0.0, deadline - clock())))

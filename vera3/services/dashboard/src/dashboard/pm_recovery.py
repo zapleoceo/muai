@@ -9,7 +9,9 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_models
 from vera_shared.office.dispatch.offers_repo import withdraw_open
+from vera_shared.office.intake_common import auto_pickup
 from vera_shared.room.attention import Attention
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.single_executor import single_executor_mode
@@ -33,15 +35,40 @@ async def _dependency_block(db: AsyncSession, row: Task) -> bool:
     return any(reason == f"depends_on={key}" for key in row.depends_on)
 
 
+async def _scheduled_return(db, row):
+    """An unattended developer timer must belong to this exact work cycle."""
+    if (row.status != "in_progress" or row.owner or row.lease_holder or row.pending_handoff_to
+            or not row.holder_session or row.holder_session != row.responsible
+            or row.waiting_decision_owner or not auto_pickup()
+            or (row.project or "").casefold() not in {"office", "vera", "muai", "academy"}
+            or await pm_models.owner_assigned(db, row) or await pm_models.policy_for(db, row)):
+        return False
+    events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)
+    wait = await db.scalar(events.where(Event.kind == "waiting").order_by(Event.id.desc()).limit(1))
+    seconds = (wait.data or {}).get("until_seconds") if wait else None
+    if (not isinstance(seconds, int) or not 60 <= seconds <= 604800
+            or wait.session != row.holder_session or wait.fencing_token != row.fencing_token
+            or wait.text != row.waiting_reason
+            or abs((row.waiting_until - wait.at).total_seconds() - seconds) > 5):
+        return False
+    for event in await db.scalars(events):
+        data = event.data or {}
+        if (event.source_kind == "human" or data.get("auto_pickup") is False
+                or (data.get("after") or {}).get("auto_pickup") is False
+                or event.id > wait.id and event.kind in {"wait_resolved", "metadata_updated", "heartbeat"}):
+            return False
+    return True
+
+
 async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
                   disconnected: bool = False) -> str | None:
-    """Only resolve a proven blocker. Never assign a lease or enable auto-pickup."""
+    """Only resolve a proven blocker. A return to the pool never grants a lease."""
     if (label.owner_paused or label.state not in {"lease_expired", "blocked", "unassigned"}
             or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
             or single_executor_mode() != "off" or _unconfirmed_voice(row.refs)
             or (row.lease_holder and (not row.lease_until or row.lease_until > now))
             or (row.waiting_until and row.waiting_until > now)
-            or (row.next_checkpoint_at and row.next_checkpoint_at > now)):
+            or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until)):
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)
     if row.status == "blocked":
@@ -64,6 +91,9 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
             Offer.state == "sent", Offer.expires_at > now).limit(1)):
         return None
     previous = row.lease_holder
+    if expired and not row.auto_pickup and await _scheduled_return(db, row):
+        row.auto_pickup = True
+        reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
     clear_holder_wait(row)
     row.lease_holder = row.lease_until = row.pending_handoff_to = None

@@ -187,6 +187,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         data: dict[str, Any] | None = {"status": status} if status is not None else None
         if kind == "heartbeat" and metadata_changed:
             data = {"metadata_changed": True}
+        if auto_pickup is not None:
+            data = {**(data or {}), "auto_pickup": auto_pickup}
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,

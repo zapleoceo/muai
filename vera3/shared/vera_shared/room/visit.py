@@ -1,7 +1,8 @@
 """Один визит разработчика. Очередь остаётся единственным местом автоназначения."""
 from __future__ import annotations
 
-from datetime import UTC
+import asyncio
+from datetime import UTC, timedelta
 
 from sqlalchemy import select
 
@@ -9,6 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.dispatch.delivery import deliverable_offers
+from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
@@ -92,3 +94,34 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
     if visit.reasons:
         reason = "Выдачу ограничивают " + ", ".join(sorted(visit.reasons)) + "."
     return {"action": "wait", "task": None, "reason": reason}
+
+
+async def idle_hint(room, actor, instance, session, reported) -> bool:
+    """At most one bounded, non-claiming probe per listener pulse, even across replicas."""
+    visit = Visit(room, actor, instance, None)
+    try:
+        async with asyncio.timeout(1.5):
+            async with get_session() as db:
+                row = await verified_for_update(db, actor, instance)
+                info = row.client_info or {}
+                now = utc_naive_now()
+                if (info.get("session") != session or not reported({**info, "epoch": row.epoch})
+                        or not listening_at(info, row.epoch, room, now)):
+                    return False
+                previous = info.get("_work_probe")
+                if (isinstance(previous, dict) and previous.get("epoch") == row.epoch
+                        and previous.get("until", "") > now.isoformat()):
+                    return False
+                row.client_info = {**info, "_work_probe": {
+                    "epoch": row.epoch, "until": (now + timedelta(seconds=PULSE_INTERVAL_S)).isoformat()}}
+                await visit.check(db)
+                await db.commit()
+            if not visit.result:
+                available = await task_queue.next_task(
+                    room=room, agent=actor, session=session, instance=instance, project=None,
+                    account=None, lease_seconds=0, visit=visit, probe_only=True)
+                if available:
+                    return True
+            return bool(visit.result and visit.result["action"] in {"accept_offer", "rebind"})
+    except TimeoutError:
+        return False

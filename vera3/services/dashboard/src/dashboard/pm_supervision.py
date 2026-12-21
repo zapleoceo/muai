@@ -123,6 +123,10 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
+    if (row.waiting_until and row.waiting_until <= now and label.state in {"unassigned", "lease_expired"}
+            and not prior.get("stage_at") and prior.get("checked_wait") != row.waiting_until.isoformat()
+            and (prior.get("at") or row.created_at) < row.waiting_until):
+        return row.waiting_until
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
     if label.state == "answered":
         due = (label.since or row.updated_at) + _GRACE
@@ -239,6 +243,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
         if _owner_review(row, label):
             await _request_review(db, row, now, external)
             return True
+        checked_wait = row.waiting_until if row.waiting_until and row.waiting_until <= now else None
         recovered = None if external else await recover(db, row, label, now)
         if not row.responsible and not external and not recovered and label.state != "answered":
             row.responsible = _MANAGER
@@ -271,6 +276,8 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
                 "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
                 "stage": stage, "recovered": bool(recovered)}
+        if checked_wait:
+            data["checked_wait"] = checked_wait.isoformat()
         event = await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                                    source_kind=SERVICE, text=body, data=data, fencing_token=row.fencing_token)
         digest = sha256(f"{room}:{key}:{event.id}".encode()).hexdigest()[:32]

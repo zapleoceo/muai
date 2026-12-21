@@ -274,23 +274,33 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     role = profile or selection.direct_role(goal)
     specialist = "Acer_Inbox" if profile in {"ops", "personal", "reply", "finance"} else None
     access_required = server_routing and await pm_access.configured(db, task.project)
+    private_pool = server_routing and not access_required and task.project.casefold() in {"personal", "family"}
     routes = (await selection.pm_routes(db, now, task.project, goal,
                                         access_required=True, skip_task=task.task_id,
-                                        specialist=specialist)
-              if access_required else {})
+                                        specialist=specialist, private_pool=private_pool)
+              if access_required or private_pool else {})
     missed = {name: at for name, at in missed.items()
               if not server_routing or now < at + ACK or (
                   access_required and (name not in routes or not routes[name].seen_at
                                        or routes[name].seen_at <= at))}
     item.body = {**details, "unanswered": sorted(missed),
                  "unanswered_at": {name: jobs.stamp(at) for name, at in missed.items()}}
-    if access_required:
+    if access_required or private_pool:
         target = next((name for name in routes if name not in missed), None)
         recipient = routes[target].principal if target else None
     else:
         target, recipient, _ = await selection.select_executor(
             task.project, role, goal, exclude=missed, skip_task=task.task_id,
             require_profile=server_routing, inbox_specialist=bool(specialist))
+        if (server_routing and not recipient and role == "tech" and not task.owner
+                and task.project.casefold() in {"office", "vera", "muai", "academy"}
+                and not task.task_id.startswith("vera-inbox-")):
+            standby = await selection.pm_routes(
+                db, now, task.project, goal, access_required=True, skip_task=task.task_id, standby=True)
+            for name, route in standby.items():
+                if name not in missed:
+                    target, recipient = name, route.principal
+                    break
     if not recipient or target == selection.PM:
         return False
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")

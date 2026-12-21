@@ -171,7 +171,7 @@ class _Route:
 
 
 async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None,
-                    specialist=None):
+                    specialist=None, standby=False, private_pool=False):
     """Use live bindings only. Grant-backed routes can extend the fixed watcher directory."""
     from dashboard.console.inbox.delivery import PRINCIPALS
 
@@ -195,7 +195,8 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             Message.room == room, Message.created_at.between(now - timedelta(minutes=15), now),
             Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
-    for key, at in (await _listeners(db, room, now, profiles, registrations)).items():
+    listening = await _listeners(db, room, now, profiles, registrations)
+    for key, at in listening.items():
         seen[key] = max(at, seen.get(key, at))
     leases = await registry_repo.live_leases(db, list(profiles), now)
     reservations = await reserved_slots(db, room, now, skip_task)
@@ -213,7 +214,21 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
                 or label in {PM, "PM_Astra_Cloud"} or label in PRINCIPALS and PRINCIPALS[label] != principal
                 or manual and label != manual):
             continue
-        if label not in fixed and not manual:
+        if private_pool:
+            if ((label, principal) not in listening
+                    or not (principal == "claude-duet" or (principal, label) == ("codex", "DOT"))):
+                continue
+        elif standby:
+            if (configured or manual or principal != "dot" or (label, principal) not in listening
+                    or label in PRINCIPALS or label.casefold().startswith(("pm_", "acer_inbox", "server_"))):
+                continue
+            inst = await db.get(Instance, ident)
+            info = inst.client_info or {}
+            poll = info.get(pm_presence.POLL_KEY) or {}
+            if (info.get("session") != label or not isinstance(poll, dict)
+                    or poll.get("epoch") != inst.epoch or poll.get("reported") is not True):
+                continue
+        elif label not in fixed and not manual:
             if not configured or label in PRINCIPALS:
                 continue
             inst = await db.get(Instance, ident)

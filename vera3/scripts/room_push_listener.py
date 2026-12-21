@@ -160,6 +160,8 @@ def run_poll(url: str, token: str, after: int | None, timeout: float, to: str | 
             print(format_message({"payload": {"message": message}}))
         if result["messages"]:
             print(f"latest={result['messages'][-1]['id']}")
+        if result.get("work_hint"):
+            print(json.dumps({"next_step": "room_task_next", "work_hint": result["work_hint"]}, ensure_ascii=False))
         if result.get("passport_request"):
             print(json.dumps({"passport_request": result["passport_request"]}, ensure_ascii=False))
     return code
