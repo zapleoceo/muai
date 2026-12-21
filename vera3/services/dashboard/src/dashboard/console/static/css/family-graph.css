@@ -176,3 +176,4 @@
 .ft-directory button { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; text-align: left; }
 .ft-directory-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .ft-portrait-fallback::before { content: attr(data-initials); }
+.ft-directory .ft-initials { flex: none; }
