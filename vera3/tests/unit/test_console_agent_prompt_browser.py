@@ -40,12 +40,16 @@ async def test_dispatcher_prompt_is_discoverable_and_persists_for_the_real_dispa
 
     page = await _settings_page(served, chromium, width)
     try:
-        await page.locator('.am-node[data-role="secretary"]').click()
-        await page.locator('[data-key="tool:dispatcher"] > summary').click()
-        action = page.get_by_role("button", name="Промпт диспетчера", exact=True)
+        if width == 375:
+            await page.evaluate("location.hash = 'agents-live:dispatcher'")
+        else:
+            await page.get_by_role("button", name="Диспетчер", exact=True).click()
+        await expect(page.locator(".am-panel").get_by_label("Промпт агента")).to_be_visible()
+        await expect(page.locator(".am-panel").get_by_text("Рабочие инструменты", exact=True)).to_be_visible()
+        action = page.get_by_role("button", name="Правила диспетчера", exact=True)
         await action.click()
         editor = page.locator(".win[data-win='team'] .inspector[open]")
-        await expect(editor.get_by_role("heading", name="Промпт диспетчера")).to_be_visible()
+        await expect(editor.get_by_role("heading", name="Правила диспетчера")).to_be_visible()
         field = editor.get_by_label("Правила диспетчера")
         await expect(field).to_have_value("Проверять срок в каждом сообщении")
         await field.fill("Обращения владельца отмечать приоритетом")

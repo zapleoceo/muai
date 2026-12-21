@@ -33,7 +33,7 @@ export function queueEditor(name, saved, dispatcher = false) {
 }
 
 export function dispatcherRules() {
-  const title = "Промпт диспетчера";
+  const title = "Правила диспетчера";
   const action = button(title, () => modal(title, inboxRulesEditor("", {standalone:true})), "plain", "edit");
   action.dataset.dispatcherPrompt = "";
   return h("div", {class:"ag-rules"}, action);
@@ -44,9 +44,14 @@ function rulePanel(id) {
 }
 
 function hubActions(hub, reload) {
-  return h("div", {class:"toolbar", "data-key":JSON.stringify([hub.id, hub.enabled, hub.allow, hub.token_prefix])},
-    button("Права и подключение", () => agentForm(hub, reload), "plain"),
-    button("Новый токен", () => rotateHubToken(hub, reload), "plain"));
+  return h("section", {class:"stack", "data-key":"hub-access:"+hub.id},
+    h("h3", {}, "Доступы и коннекторы Хаба"),
+    hub.allow?.length ? h("ul", {class:"bare"}, ...hub.allow.map(scope=>
+      h("li", {"data-key":scope}, scope === "*" ? "Все подключения" : scope)))
+      : sub("Список разрешений пуст"),
+    h("div", {class:"toolbar", "data-key":JSON.stringify([hub.id, hub.enabled, hub.allow, hub.token_prefix])},
+      button("Права и подключение", () => agentForm(hub, reload), "plain"),
+      button("Новый токен", () => rotateHubToken(hub, reload), "plain")));
 }
 
 function agentCard(id, title, detail, children, mount) {

@@ -340,10 +340,10 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         selected = graph.get_by_role("region", name="Выбранный участник")
         await expect(selected).to_contain_text("model-that-replied")
         await expect(selected).not_to_contain_text("model-from-result")
-        await panel.get_by_role("button", name="Промпт диспетчера", exact=True).click()
+        await panel.get_by_role("button", name="Правила диспетчера", exact=True).click()
         if await view.locator("[data-dispatcher-prompt]").count():
             prompt = window.locator("dialog.inspector")
-            await expect(prompt.get_by_role("heading", name="Промпт диспетчера")).to_be_visible()
+            await expect(prompt.get_by_role("heading", name="Правила диспетчера")).to_be_visible()
             await expect(prompt.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
             await prompt.get_by_role("button", name="Закрыть карточку").click()
             await expect(prompt).to_be_hidden()

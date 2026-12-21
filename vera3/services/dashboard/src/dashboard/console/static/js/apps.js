@@ -187,6 +187,8 @@ export function parseRoute(key) {
     return { app: "team", section: "agents-live", params: { agent: "sniffer", routeKey: "agents-live" } };
   }
   if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
+  if (key === "agents-live:dispatcher")
+    return { app: "team", section: "agents-live", params: { agent: "dispatcher", routeKey: key } };
   if (key.startsWith("task:")) {
     const [, room, ...rest] = key.split(":");
     const taskId = rest.join(":");
