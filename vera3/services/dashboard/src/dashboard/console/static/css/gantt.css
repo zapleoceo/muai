@@ -16,9 +16,14 @@
 }
 .desk-gantt header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px }
 .desk-gantt h2 { margin:0; font-size:15px; letter-spacing:-.02em }
-.gantt-period { display:flex; border:1px solid var(--line); border-radius:9px; padding:2px; flex:none }
+.gantt-pages:not([hidden]) { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:12px }
+.gantt-pages button { text-align:center; cursor:pointer; border-radius:6px; font-size:19px; width:30px; min-height:30px }
+.gantt-pages button:hover:not(:disabled) { background:var(--hover) }
+.gantt-pages button:disabled { opacity:.3; cursor:default }
+.gantt-short { display:none }
+.gantt-period { margin-left:auto; display:flex; border:1px solid var(--line); border-radius:9px; padding:2px; flex:none }
 .gantt-period button {
-  padding:4px 9px; min-height:27px; border-radius:6px; color:var(--muted); font-size:11px; cursor:pointer;
+  text-align:center; padding:4px 9px; min-height:27px; border-radius:6px; color:var(--muted); font-size:11px; cursor:pointer;
 }
 .gantt-period button:hover { color:var(--ink); background:var(--hover) }
 .gantt-period button[aria-pressed=true] { color:var(--ink); background:var(--hover); font-weight:650 }
@@ -56,12 +61,12 @@
 .gantt-label small,.gantt-legend,.gantt-note { color:var(--muted); font-size:11px }
 .gantt-label small:empty { display:none }
 .gantt-track {
-  position:relative; display:block; min-width:0; height:28px;
+  position:relative; display:block; min-width:0; height:28px; overflow:hidden;
   background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 25%);
   box-shadow:inset -1px 0 var(--line);
 }
 .gantt-bar {
-  position:absolute; left:var(--from); width:max(var(--length), 2px);
+  position:absolute; left:min(var(--from),calc(100% - 2px)); width:max(var(--length), 2px);
   top:8px; height:12px; border-radius:3px; background:var(--gantt-color,var(--accent));
 }
 .gantt-now { position:absolute; top:0; bottom:0; width:1px; border-left:1px dashed var(--accent); opacity:.8 }
@@ -85,4 +90,18 @@
 }
 @media (max-width:520px) {
   .desk-gantt { padding-inline:10px }
+}
+
+@container desk-gantt (max-width:620px) {
+  .desk-gantt header { flex-wrap:wrap; gap:6px }
+  .gantt-pages { margin-left:auto }
+  .gantt-period { flex:1 0 100%; min-width:0; box-sizing:border-box }
+  .gantt-period button { flex:1; min-height:32px; padding:4px 0; white-space:nowrap }
+}
+@container desk-gantt (max-width:410px) {
+  .gantt-period button span:first-child { display:none }
+  .gantt-period button .gantt-short { display:inline }
+}
+@container desk-gantt (max-width:290px) {
+  .gantt-ticks time:nth-child(3) { display:none }
 }

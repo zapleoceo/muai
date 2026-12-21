@@ -6,20 +6,23 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
+from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard import tasks_repo
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.tasks_gantt import KIND_LABELS
 from dashboard.tasks_service import plan_of, segments_of
 
-Period = Literal["day", "week"]
-WINDOW = {"day": timedelta(days=1), "week": timedelta(days=7)}
+Period = Literal["hour", "day", "week", "month", "quarter", "year"]
+WINDOW = {
+    "hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7),
+    "month": timedelta(days=30), "quarter": timedelta(days=90), "year": timedelta(days=365),
+}
 ROW_LIMIT = 24
 
 
@@ -44,38 +47,64 @@ class DesktopGantt(BaseModel):
     end: datetime
     now: datetime
     items: list[TaskLane]
+    next_offset: int | None = None
 
 
-async def desktop_gantt(period: Period = "day") -> DesktopGantt:
+def _lane(row: RoomTaskRow, events: list, start: datetime, end: datetime, now: datetime) -> TaskLane | None:
+    bars = [Bar(start=s.start, end=s.end, kind=s.kind, label=KIND_LABELS[s.kind],
+                actor=redact_view(s.session or s.agent))
+            for s in segments_of(row, events, now)
+            if s.end > start and s.start < end]
+    if (plan := plan_of(row)) and plan[1] > start and plan[0] < end:
+        bars.append(Bar(start=plan[0], end=plan[1], kind="plan", label="план"))
+    if not bars:
+        return None
+    return TaskLane(room=row.room, task_id=row.task_id, title=redact_view(row.title or row.task_id),
+                    status=row.status, bars=bars)
+
+
+async def desktop_gantt(period: Period = "day", offset: int = 0) -> DesktopGantt:
     now = utc_naive_now()
-    start, end = now - WINDOW[period], now + WINDOW[period] / 6
+    start, end = now - WINDOW[period], now + min(WINDOW[period] / 6, timedelta(days=1))
     rules = load_rules()
-    task = RoomTaskRow
-    query = select(task).where(
-        task.room == office_room(),
+    task, event = RoomTaskRow, RoomTaskEventRow
+    room = office_room()
+    query = select(task).options(load_only(
+        task.room, task.task_id, task.project, task.refs, task.paths, task.status, task.title,
+        task.plan_start, task.plan_end, task.lease_until,
+    )).where(
+        task.room == room,
         or_(task.updated_at >= start, task.lease_until > now,
             (task.plan_start < end) & (task.plan_end > start)),
     ).order_by(task.updated_at.desc(), task.task_id)
+    lanes: list[TaskLane] = []
+    next_offset = None
     async with get_session() as db:
-        recent = [row for row in await db.scalars(query)
-                  if area_of(row, rules) == PERSONAL and redact_view(row.task_id) == row.task_id][:ROW_LIMIT * 2]
-        events = await tasks_repo.events_of_tasks(db, [(row.room, row.task_id) for row in recent])
-    by_task = defaultdict(list)
-    for event in events:
-        by_task[event.room, event.task_id].append(event)
-
-    lanes = []
-    for row in recent:
-        bars = [Bar(start=s.start, end=s.end, kind=s.kind, label=KIND_LABELS[s.kind],
-                    actor=redact_view(s.session or s.agent))
-                for s in segments_of(row, by_task[row.room, row.task_id], now)
-                if s.end > start and s.start < end]
-        if (plan := plan_of(row)) and plan[1] > start and plan[0] < end:
-            bars.append(Bar(start=plan[0], end=plan[1], kind="plan", label="план"))
-        if bars:
-            lanes.append(TaskLane(room=row.room, task_id=row.task_id,
-                                  title=redact_view(row.title or row.task_id), status=row.status, bars=bars))
-    lanes = lanes[:ROW_LIMIT]
+        # Offset counts candidates, including rows without visible intervals.
+        # Read one extra visible lane to avoid an empty last page.
+        while next_offset is None:
+            batch = list(await db.scalars(query.offset(offset).limit(ROW_LIMIT * 2)))
+            visible = [(i, row) for i, row in enumerate(batch, offset)
+                       if area_of(row, rules) == PERSONAL and redact_view(row.task_id) == row.task_id]
+            by_task = defaultdict(list)
+            if visible:
+                # Only waits need event metadata. Keep the entire transition history of each lane.
+                history = select(
+                    event.task_id, event.kind, event.at, event.session, event.agent,
+                    case((event.kind == "waiting", event.data)).label("data"),
+                ).where(event.room == room, event.task_id.in_([r.task_id for _, r in visible])).order_by(event.id)
+                for entry in await db.execute(history):
+                    by_task[entry.task_id].append(entry)
+            for i, row in visible:
+                lane = _lane(row, by_task[row.task_id], start, end, now)
+                if lane:
+                    if len(lanes) == ROW_LIMIT:
+                        next_offset = i
+                        break
+                    lanes.append(lane)
+            if len(batch) < ROW_LIMIT * 2:
+                break
+            offset += len(batch)
     if not any(bar.end > now for lane in lanes for bar in lane.bars):
         end = now
-    return DesktopGantt(start=start, end=end, now=now, items=lanes)
+    return DesktopGantt(start=start, end=end, now=now, items=lanes, next_offset=next_offset)

@@ -264,7 +264,7 @@ export const stuckData = () => read("stuck", api.stuck);
 export const pendingCancelData = () => read("pending-cancel", api.pendingCancellations);
 export const hubData = () => read("hub", api.hubStatus);
 export const daySla = () => read("sla", () => api.sla(1));
-export const ganttData = period => read("desktop-gantt:" + period, () => api.desktopGantt(period), 20000);
+export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), 20000);
 
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
 export const taskData = (room, id) => read(JSON.stringify([room, id]), () => api.task(room, id));

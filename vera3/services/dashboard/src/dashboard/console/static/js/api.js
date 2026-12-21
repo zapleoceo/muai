@@ -116,7 +116,7 @@ export const api = {
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
-  desktopGantt: period => request("api/desktop/gantt?" + new URLSearchParams({period}),
+  desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),
     {signal:AbortSignal.timeout(10000)}),
   sniffer: (part, signal) => request("api/sniffer/" + part,
     { signal, cache: "no-store", redirect: "error" }, [2000, 4000, 8000]),
