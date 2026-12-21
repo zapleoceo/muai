@@ -11,6 +11,7 @@ from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -39,14 +40,23 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     # A new QA revision resets escalation, while ordinary heartbeats do not.
     result: dict[str, dict[str, Any]] = {}
     stages: dict[str, tuple[str, datetime]] = {}
+    reviews: dict[str, datetime] = {}
+    changes: dict[str, tuple[str, datetime]] = {}
     manual: set[str] = set()
     resumed: set[str] = set()
     kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
-             "review", "waiting", "handoff_offer", "rebind", "lease_expired")
+             "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
     detail = case((Event.kind.in_(("watchdog_action", "qa_fallback")), Event.data))
     entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at).where(
         Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).order_by(Event.id.desc()))
     for key, ident, kind, data, at in entries:
+        if kind == "watchdog_action" and (data or {}).get("action") == "owner_question_review":
+            reviews.setdefault(key, _time(data.get("checked_at")) or at)
+            continue
+        if kind in ("waiting", "question", "answered", "ack_answer"):
+            changes.setdefault(key, (kind, at))
+            if kind in ("question", "ack_answer"):
+                continue
         if kind in REVIEW_END:
             resumed.add(key)
         if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
@@ -65,6 +75,10 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
             result[key] = {"at": at, "id": ident, "notified": True}
     for key, (stage, at) in stages.items():
         result[key].update(stage=stage, stage_at=at, manual=key in manual)
+    for key, checked in reviews.items():
+        result.setdefault(key, {})["checked"] = checked
+    for key, change in changes.items():
+        result.setdefault(key, {})["change"] = change
     return result
 
 
@@ -76,11 +90,32 @@ def _time(value: str | None) -> datetime | None:
         return None
 
 
+def _owner_review(row: Task, label: Attention) -> bool:
+    return label.state == "needs_owner" or (
+        label.state != "answered" and row.waiting_decision_owner in {"owner", "dima"}
+        and bool(row.waiting_until or row.waiting_reason))
+
+
+def _review_due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
+    kind, changed = prior.get("change", (None, None))
+    start = label.since if label.state == "needs_owner" else changed
+    due = (start or row.created_at) + timedelta(hours=1)
+    checked = prior.get("checked")
+    if checked:
+        due = max(due, checked + timedelta(hours=6))
+    # One answer may arrive while other questions are still open.
+    if kind == "answered" and (not checked or changed > checked):
+        due = changed + _GRACE
+    if row.waiting_until:
+        due = max(due, row.waiting_until)
+    return due if due <= now else None
+
+
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
-    if (row.status in _TERMINAL or label.state == "needs_owner" or row.recovery_hold
-            or label.owner_paused or (row.waiting_decision_owner in {"owner", "dima"}
-            and (row.waiting_until or row.waiting_reason))):
+    if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
         return None
+    if _owner_review(row, label):
+        return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
@@ -127,6 +162,31 @@ _STEPS = {
 }
 
 
+async def _request_review(db: AsyncSession, row: Task, now: datetime, external: bool) -> None:
+    """Ask for a decision review without granting authority or changing the lease."""
+    pending = (await db.execute(select(Question.qid, Question.status).where(
+        Question.room == row.room, Question.task_id == row.task_id,
+        Question.status.in_(("open", "answered"))).order_by(Question.qid))).all()
+    opened = [qid for qid, status in pending if status == "open"]
+    answered = [qid for qid, status in pending if status == "answered"]
+    scope = "Только в рабочем контуре, без переноса данных в Офис. " if external else ""
+    subject = "вопросы " + ", ".join(f"№{qid}" for qid in opened) if opened else "ожидание решения"
+    body = (
+        f"{_MANAGER}, перепроверь {subject} владельца. {scope}"
+        "Сверь исходник, новые ответы, правила проекта, зависимости и результат связанных задач. "
+        "Если ответ получен, организуй подтверждение исполнителем. Если вопрос утратил смысл, "
+        "попроси автора снять его с обоснованием и проверь продолжение работы. "
+        "Если решение ещё нужно, зафиксируй причину в карточке без повторного сообщения владельцу. "
+        "Не считай молчание согласием и не снимай ручное ожидание."
+    )
+    event = await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
+                               agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
+                               text=body, data={"action": "owner_question_review", "checked_at": now.isoformat(),
+                                                "open": opened, "answered": answered, "dispatcher": _MANAGER})
+    await add_message(db, room=row.room, task_id=row.task_id, message_id=f"pm-owner-review-{event.id}",
+                      from_agent="watchdog", to_agent="dot", body=body, status="request")
+
+
 async def _signal(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
@@ -142,6 +202,9 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
         if await attestation_for(db, room, key):
             return False
+        if _owner_review(row, label):
+            await _request_review(db, row, now, external)
+            return True
         recovered = None if external else await recover(db, row, label, now)
         if not row.responsible and not external and not recovered:
             row.responsible = _MANAGER
