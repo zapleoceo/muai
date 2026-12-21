@@ -57,15 +57,17 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
                exists().where(Reg.executor_id == i.instance_id, Reg.epoch == i.epoch,
                               Reg.last_seen_at > since),
                exists().where(Task.holder_instance == i.instance_id, Task.lease_until > now))
-    query = select(i.label).where(i.principal == principal, i.instance_id != own,
-                                  i.label.is_not(None), live)
+    # Initial registration only needs Room. Consult the Office registry and leases
+    # for colliding names, never for an unrelated or first-time enrollment.
+    query = select(i.instance_id, i.label).where(i.principal == principal, i.instance_id != own,
+                                                 i.label.is_not(None))
     if legacy:
         # Anonymous v1 workers may share a machine label when recovering a stale handle.
         # They must still not duplicate a named Room session.
         query = query.where(or_(i.client_info[SESSION_KEY].as_string().is_not(None),
                                 i.client_info["executor_model"].as_string().is_not(None)))
-    names = await s.scalars(query)
-    if any(" ".join(name.casefold().split()) == key for name in names):
+    matches = [ident for ident, name in await s.execute(query) if " ".join(name.casefold().split()) == key]
+    if matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)):
         raise RegistrationConflict("executor name already bound to a live instance")
 
 
