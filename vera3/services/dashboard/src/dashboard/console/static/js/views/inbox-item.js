@@ -42,7 +42,7 @@ function problemView(task) {
 }
 
 function taskView(task) {
-  const assigned = assignee(task);
+  const assigned = task.responsible === "Server_Dispatcher" ? "" : person(task.responsible);
   const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
   const owner = checkpointText(task) ? assigned || held : held || assigned;
   const state = task.state;
@@ -76,13 +76,8 @@ function taskView(task) {
   return describe(held ? "В работе" : "Назначено",task.next || task.progress, "work");
 }
 
-function assignee(task) {
-  return task.responsible === "Server_Dispatcher" ? "" : person(task.responsible);
-}
-
 function taskFacts(task) {
   const view = taskView(task);
-  const assigned = assignee(task);
   return [
     ...(view.problem ? [
       annotation("Проблема", view.problem.label),
@@ -91,8 +86,9 @@ function taskFacts(task) {
       annotation("Когда возникла", view.problem.at ? when(view.problem.at) : "Время неизвестно"),
       ...(task.problem.event_id ? [annotation("Запись истории", "№" + task.problem.event_id)] : []),
     ] : []),
-    annotation(view.problem ? "Сейчас отвечает" : "Ответственный", assigned || view.held || "Не назначен"),
-    ...(assigned && view.held && view.held !== assigned ? [annotation("Ведёт", view.held)] : []),
+    annotation(view.problem ? "Сейчас отвечает" : "Ответственный",
+      task.responsible === "Server_Dispatcher" ? "Подбирает диспетчер" : person(task.responsible) || "Не назначен"),
+    ...(view.held && view.held!==person(task.responsible) ? [annotation("Ведёт", view.held)] : []),
     ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(view.problem ? [annotation("Следующий шаг", note(view.problem.next))] :
