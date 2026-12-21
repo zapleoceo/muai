@@ -1,4 +1,4 @@
-"""The PM owns every non-terminal deadline except a real owner pause or question."""
+"""The PM owns every non-terminal deadline including a periodic review of pending owner questions."""
 from datetime import timedelta
 
 import pytest
@@ -54,7 +54,7 @@ async def test_owner_decisions_are_not_agent_timeouts(sqlite_db):
     assert await pm.reconcile_office(now) == ["agent"]
     assert not await pm.reconcile_office(now)
     after = set(await pm.reconcile_office(now + timedelta(hours=2)))
-    assert after == {"agent", "later", "review"}
+    assert after == {"agent", "later", "review", "ask"}
 
 
 async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch):
@@ -78,3 +78,67 @@ async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch
         row = await db.get(RoomTaskRow, ("main", "returned"))
         assert row.responsible == "PM_Astra_Acer" and row.next_checkpoint_at > now
         assert len(list(await db.scalars(select(RoomMessageRow)))) == 2
+
+
+async def test_owner_review_repeats_without_reassigning_or_disclosing(sqlite_db):
+    await tasks.claim(room="main", task_id="choice", agent="claude", lease_seconds=3600)
+    await questions.ask(room="main", task_id="choice", agent="claude", fencing_token=1,
+                        question="private detail")
+    now = utc_naive_now()
+    assert not await pm.reconcile_office(now + timedelta(minutes=59))
+    due = now + timedelta(hours=1, seconds=1)
+    assert await pm.reconcile_office(due) == ["choice"]
+    assert not await pm.reconcile_office(due + timedelta(hours=5))
+    assert await pm.reconcile_office(due + timedelta(hours=6)) == ["choice"]
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "choice"))
+        assert (row.status, row.lease_holder, row.fencing_token) == ("blocked", "claude", 1)
+        messages = list(await db.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.from_agent == "watchdog", RoomMessageRow.status == "request")))
+        assert len(messages) == 2
+        assert all(m.to_agent == "dot" and "private detail" not in m.body for m in messages)
+    assert (await questions.questions_of("main", "choice"))[0]["status"] == "open"
+
+
+async def test_wait_and_snooze_rechecked_under_lock(sqlite_db):
+    await _blocked("wait")
+    now = utc_naive_now()
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "wait"))
+        row.waiting_decision_owner = "owner"
+        row.waiting_reason = "private reason"
+        row.waiting_until = now + timedelta(hours=2)
+    assert not await pm.reconcile_office(now + timedelta(minutes=90))
+    await snooze_by_owner(room="main", task_id="wait", reason="later", span=timedelta(hours=4))
+    assert not await pm._signal("main", "wait", now + timedelta(hours=3))
+    assert await pm.reconcile_office(now + timedelta(hours=5)) == ["wait"]
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "wait"))
+        assert row.waiting_reason == "private reason"
+        assert row.waiting_decision_owner == "owner"
+
+
+async def test_answer_supersedes_scheduled_review(sqlite_db):
+    await tasks.claim(room="main", task_id="choice", agent="claude", lease_seconds=3600)
+    await questions.ask(room="main", task_id="choice", agent="claude", fencing_token=1, question="project?")
+    q = (await questions.questions_of("main", "choice"))[0]
+    await questions.answer(room="main", task_id="choice", qid=q["qid"], text="Vera")
+    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=4)) == ["choice"]
+    async with get_session() as db:
+        msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        assert msg.status == "blocked" and "подтвердил ответ" in msg.body
+
+
+async def test_partial_answer_triggers_single_early_review(sqlite_db):
+    await tasks.claim(room="main", task_id="pair", agent="claude", lease_seconds=3600)
+    for question in ("first?", "second?"):
+        await questions.ask(room="main", task_id="pair", agent="claude", fencing_token=1, question=question)
+    first, second = await questions.questions_of("main", "pair")
+    await questions.answer(room="main", task_id="pair", qid=first["qid"], text="Vera")
+    now = utc_naive_now() + timedelta(minutes=3)
+    assert await pm.reconcile_office(now) == ["pair"]
+    assert not await pm.reconcile_office(now + timedelta(minutes=1))
+    async with get_session() as db:
+        msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        assert f"№{second['qid']}" in msg.body
+        assert f"№{first['qid']}" not in msg.body
