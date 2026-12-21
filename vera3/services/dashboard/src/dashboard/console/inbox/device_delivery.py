@@ -1,0 +1,68 @@
+"""Single addressed delivery for an explicitly named Office device."""
+from datetime import datetime, timedelta
+
+from vera_shared.office import device_route, pm_models
+from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.registry import registry_repo
+from vera_shared.room.task_events import record_event
+
+from dashboard.console.inbox import delivery, jobs, selection
+
+
+async def deliver_device(db, item, task, now, machine):
+    routes = await selection.pm_routes(db, now, task.project, task.title, access_required=True,
+                                       skip_task=task.task_id)
+    profiles = await pm_models.profiles(db, now)
+    regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
+    info = item.body
+    previous = info.get("device_binding")
+    expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
+    # Old two-element entries have no expiry. Give them one bounded cooldown.
+    retry_at = jobs.stamp(now + delivery.ACK)
+    missed = {}
+    for ident, epoch, *expiry in info.get("device_missed", ()):
+        until = expiry[0] if expiry else retry_at
+        if until > jobs.stamp(now):
+            missed[ident, epoch] = until
+    if previous and expired:
+        missed[previous["instance"], previous["epoch"]] = retry_at
+    ready = {}
+    for ident, (principal, label, _) in profiles.items():
+        reg = regs.get(ident)
+        if (not reg or label not in routes or routes[label].principal != principal
+                or (ident, reg.epoch) in missed
+                or not await device_route.machine_access(
+                    db, task, machine, ident, reg.epoch, label, now)):
+            continue
+        ready[label] = {"device_route": machine, "responsible": label, "recipient": principal,
+                        "instance": ident, "epoch": reg.epoch, "fence": task.fencing_token}
+    if previous and ready.get(task.responsible) == previous and not expired:
+        jobs.finish(item, "sent", due=now + delivery.CHECK)
+        return
+    await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+    item.body = {**info, "device_missed": [[*pair, until] for pair, until in missed.items()]}
+    target = next((label for label in routes if label in ready), None)
+    if not target:
+        reason = ("Нет подтверждения приёма. Проверьте подключение исполнителя к Офису."
+                  if missed else "Нет свободного слушателя с подтверждённым доступом. "
+                  "Подключите исполнителя на нужном устройстве и подтвердите рабочую папку.")
+        if machine == "?":
+            reason = "Указаны разные устройства. Уточните одно устройство для исполнения."
+        task.responsible = SERVER_DISPATCHER
+        if previous or info.get("reason") != reason:
+            await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                               agent="office_dashboard", source_kind="service", text=reason,
+                               data={"responsible": task.responsible, "device_route": machine})
+        jobs.finish(item, "waiting_executor", target=task.responsible, reason=reason,
+                    device_binding=None, due=now + timedelta(seconds=30))
+        return
+    binding = ready[target]
+    task.responsible, task.updated_at = target, now
+    attempt = info.get("attempt", 0) + 3
+    await delivery.issue(db, task, attempt, recipient=binding["recipient"])
+    await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                       agent="office_dashboard", source_kind="service",
+                       data={**binding, "until": jobs.stamp(now + delivery.ACK)})
+    item.body = {**item.body, "device_binding": binding, "reason": None}
+    await delivery._record_sent(db, item, task, now, attempt)
