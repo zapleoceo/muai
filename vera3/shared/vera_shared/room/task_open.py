@@ -66,6 +66,8 @@ async def open_in_session(
             raise RuntimeError("concurrent task disappeared, retry the transaction")
         return task_dict(winner), False
     explicit = {"assigned_to": row.responsible} if row.waiting_reason == ASSIGNED else None
+    if auto_pickup is False:
+        explicit = {**(explicit or {}), "auto_pickup": False}
     await record_event(db, room=room, task_id=task_id, kind="created", agent=agent, text=title,
                        data=explicit)
     return task_dict(row), True

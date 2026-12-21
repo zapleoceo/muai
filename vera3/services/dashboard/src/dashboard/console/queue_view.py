@@ -81,11 +81,14 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
     until = row.waiting_until if state in (UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
+    reason = item.attention_reason
+    if until and until > now and not asks and not item.attention.owner_paused:
+        reason = _text(row.waiting_reason) or "Причина ожидания не указана"
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=state, state_label=label, state_since=since,
-        attention_reason=item.attention_reason if state != WAITING else None,
+        attention_reason=reason,
         waiting_until=until, wait_elapsed=not asks and not item.attention.owner_paused and until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
         asks_owner=asks, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,

@@ -12,7 +12,8 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_access, pm_models
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.review_guard import review_condition, under_review
@@ -146,7 +147,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     created_by: str | None = None,
                     skip_origin: tuple[str, str] | None = None,
                     skip_office_intake: bool = False,
-                    instance: str | None = None, visit=None) -> dict[str, Any] | None:
+                    instance: str | None = None, visit=None,
+                    probe_only: bool = False) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
     q = (select(RoomTaskRow.task_id).where(
@@ -208,6 +210,20 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     r.get("ref") == required_ref
                     for r in row.refs or []):
                 continue
+            private = (row.project or "").casefold() in {"personal", "family"}
+            configured = (row.project and (private or row.responsible in DISPATCHERS)
+                          and await pm_access.configured(s, row.project))
+            if (private and not configured
+                    and agent != "claude-duet" and not (agent == "codex" and session == "DOT" and identity)):
+                if visit:
+                    visit.reasons.add("личный контур")
+                continue
+            if (configured
+                    and (not identity or not await pm_access.can_execute(
+                        s, row.project, identity.instance_id, now, trusted=True))):
+                if visit:
+                    visit.reasons.add("доступ к проекту")
+                continue
             if (await pm_models.owner_assigned(s, row)
                     or await _delivery_reserved(s, row, now, identity)):
                 if visit:
@@ -217,6 +233,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 if visit:
                     visit.reasons.add("требования к сессии и доступу")
                 continue
+            if probe_only:
+                return {"available": True}
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,

@@ -44,7 +44,10 @@ export function checkpointText(item) {
 
 export function statusOf(item) {
   if (item.owner_signal === "question" || item.asks_owner) return { ...STATUS.needs_owner, word: "? Нужен ваш ответ" };
-  if (item.owner_signal === "deferred") return { ...STATUS.paused, word: "◷ Отложено вами" };
+  if (item.owner_signal === "deferred") {
+    if (item.state === "paused" && !item.snoozed_until) return STATUS.paused;
+    return { ...STATUS.paused, word: "◷ Отложено вами" };
+  }
   if (item.state === "needs_owner") return CHECK;
   if (item.state === "answered" && !item.holder) return { ...STATUS.answered, group:"new" };
   if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
@@ -95,7 +98,7 @@ export function statusTitle(item) {
 
 export function statusText(item) {
   if (item.owner_signal === "question" || item.asks_owner) return statusOf(item).word;
-  if (item.owner_signal === "deferred") return "◷ Отложено вами" + (item.snoozed_until ? " до " + when(item.snoozed_until) : "");
+  if (item.owner_signal === "deferred") return statusOf(item).word + (item.snoozed_until ? " до " + when(item.snoozed_until) : "");
   const wait = waitStatus(item);
   if (wait) return wait;
   const s = statusOf(item);

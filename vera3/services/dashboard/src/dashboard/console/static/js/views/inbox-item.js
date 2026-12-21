@@ -52,7 +52,11 @@ function taskView(task) {
   if (task.owner_signal) return describe(statusText(task), task.owner_signal === "question"
     ? "Откройте вопрос в карточке" : task.next || "Отложено владельцем", "wait");
   const problem = problemView(task);
-  if (problem) return {...describe(problem.label, problem.next, "stop"), problem};
+  if (problem) {
+    const label = state === "stale_progress" && task.wait_elapsed && task.waiting_until
+      ? statusText(task) : problem.label;
+    return {...describe(label, problem.next, "stop"), problem};
+  }
   if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
     return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
       ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");

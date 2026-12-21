@@ -2,7 +2,7 @@
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
 import { h } from "../dom.js";
-import { duration, parseUtc } from "../format.js";
+import { duration, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
@@ -18,12 +18,11 @@ function oldestFirst(a, b) {
     || (a.room + ":" + a.task_id).localeCompare(b.room + ":" + b.task_id);
 }
 
-/** Вердикт сторожа карточек: «сделал бы» в observe, «сделал» в enforce. */
+/** Пробные решения остаются в журнале. На доске важнее текущая причина ожидания. */
 function janitorLine(item) {
   const j = item.janitor;
-  if (!j) return null;
-  const word = j.applied ? "Сторож сделал" : "Сторож сделал бы";
-  return h("p", { class: "kmeta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
+  if (!j?.applied || item.waiting_until || item.owner_signal || item.attention_reason) return null;
+  return h("p", { class: "kmeta janitor" }, `${when(j.at)} · Сторож выполнил действие «${j.verdict_label}»`);
 }
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
@@ -36,7 +35,8 @@ function card(item, open) {
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
     item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
-    item.responsible === "Server_Dispatcher" && !item.holder ? h("span", {}, "Подбирает диспетчер")
+    item.responsible === "Server_Dispatcher" && !item.holder
+      ? h("span", {}, item.waiting_until && !item.wait_elapsed ? "Отвечает диспетчер" : "Подбирает диспетчер")
       : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
     checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
