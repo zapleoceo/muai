@@ -55,6 +55,49 @@ async def test_empty_queue_makes_no_writes():
     assert await messages_in(ROOM) == [] and await tasks_in(ROOM) == []
 
 
+async def _office_card(monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "1")
+    made = await intake.create_task(
+        OfficePrincipal(name="dot", project="Vera"), "test-exclusive",
+        "ordinary", "ordinary", {"channel": "chatgpt"}, {"channel": "chatgpt"})
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (ROOM, made["task_id"]))
+        row.responsible = "Server_Dispatcher"
+    return made["task_id"]
+
+
+@uses_db
+async def test_office_intake_not_leased_by_voice_fallback(monkeypatch):
+    task_id = await _office_card(monkeypatch)
+    assert not await dispatch_one()
+    assert not _dispatch_msgs(await messages_in(ROOM))
+    held = await next_task(room=ROOM, agent="dot", project="Vera", session="Acer_Vera",
+                           account=None, lease_seconds=60)
+    assert held["task_id"] == task_id
+
+
+@uses_db
+@pytest.mark.parametrize("ack", [True, False])
+async def test_legacy_office_receipt_wait(monkeypatch, ack):
+    task_id = await _office_card(monkeypatch)
+    held = await tasks.claim(room=ROOM, task_id=task_id, agent="vera", lease_seconds=60)
+    await dispatcher._attempt(held)
+    if ack:
+        await _ack(task_id)
+    assert await dispatch_one()
+    assert not await dispatch_one()
+    assert len(_dispatch_msgs(await messages_in(ROOM))) == 1
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (ROOM, task_id))
+        assert row.responsible == "Server_Dispatcher"
+        if ack:
+            assert row.pending_handoff_to == "dot"
+        else:
+            assert row.status == "open" and row.lease_holder is None
+            assert row.waiting_reason is None and row.waiting_until is None
+
+
 @uses_db
 async def test_only_marked_veranda_task_is_dispatched(monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", ROOM)

@@ -7,6 +7,7 @@ from sqlalchemy import String, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
@@ -115,6 +116,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     required_ref: str | None = None,
                     created_by: str | None = None,
                     skip_origin: tuple[str, str] | None = None,
+                    skip_office_intake: bool = False,
                     instance: str | None = None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
@@ -127,6 +129,9 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     )
     if project is not None:
         q = q.where(RoomTaskRow.project == project)
+    if skip_office_intake:
+        q = q.where(~exists().where(RoomTaskOriginRow.room == RoomTaskRow.room,
+                                    RoomTaskOriginRow.task_id == RoomTaskRow.task_id))
     if created_by is not None:
         q = q.where(RoomTaskRow.created_by == created_by)
     if skip_origin:
@@ -153,6 +158,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             if row is None or not await _still_eligible(s, row, now, agent):
                 continue
             if project is not None and row.project != project:
+                continue
+            if skip_office_intake and await s.get(RoomTaskOriginRow, (room, task_id)):
                 continue
             if skip_ref_prefix and any(str(r.get("ref", "")).startswith(skip_ref_prefix)
                                        for r in row.refs or []):
