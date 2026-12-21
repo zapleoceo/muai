@@ -18,12 +18,13 @@ MAX_OFFERS = 8
 
 
 async def deliverable_offers(s: AsyncSession, executor_id: str,
-                             now: datetime) -> list[dict[str, Any]]:
+                             now: datetime, *, room: str | None = None) -> list[dict[str, Any]]:
     rows = (await s.execute(select(OfficeOfferRow, RoomTaskRow.project)
                             .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
                                   & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
                             .where(OfficeOfferRow.executor_id == executor_id,
                                    OfficeOfferRow.state == "sent",
+                                   OfficeOfferRow.room == room if room is not None else True,
                                    OfficeOfferRow.expires_at > now)
                             .order_by(OfficeOfferRow.sent_at).limit(MAX_OFFERS))).all()
     return [{"offer_id": o.offer_id, "offer_epoch": o.offer_epoch,

@@ -5,9 +5,15 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.registry import passport
+from vera_shared.room.lease_instances import instance_profile
 from vera_shared.room.passport_poll import is_executor
+from vera_shared.timeutil import utc_naive_now
 
+from vera_mcp import office_rules
 from vera_mcp.auth import client_of
 from vera_mcp.office_passport_types import (
     AccountClaim,
@@ -19,7 +25,25 @@ from vera_mcp.office_passport_types import (
     limits_of,
     profile_of,
 )
-from vera_mcp.room_enrollment import Handle
+from vera_mcp.room_enrollment import Handle, briefing
+
+
+async def _work_check(principal: str, result: dict[str, Any], work: list[WorkItem] | None) -> dict[str, Any]:
+    """Compare with the authenticated passport receipt. Never look up a reported task by ID."""
+    async with get_session() as db:
+        held = set(await db.scalars(select(RoomTaskRow.task_id).where(
+            RoomTaskRow.room == "main", RoomTaskRow.lease_holder == principal,
+            RoomTaskRow.holder_instance == result["executor_id"], RoomTaskRow.holder_epoch == result["epoch"],
+            RoomTaskRow.lease_until > utc_naive_now(), RoomTaskRow.status.not_in(("done", "cancelled")),
+        )))
+    declared = {item.task_id for item in work or ()}
+    return {
+        "room": "main", "missing_from_report": sorted(held - declared),
+        "without_current_lease": sorted(declared - held),
+        "advice": ("Сверь work с арендой этой сессии в main. Добавь пропущенные задачи в отчёт. "
+                   "По задачам без действующей аренды сначала проверь право продолжить."
+                   if declared != held else "Отчёт совпадает с действующими арендами в main."),
+    }
 
 
 async def room_executor_report(
@@ -37,7 +61,18 @@ async def room_executor_report(
         raise ValueError("executor token required")
     if limits and any(w.percent_used is not None and not 0 <= w.percent_used <= 100 for w in limits):
         raise ValueError("percent_used must be in [0,100]")
+    info = await instance_profile(principal, instance)
+    if not model and info.get("executor_model"):
+        model = ModelClaim(declared=info["executor_model"])
     report = passport.UsageReport(
         profile_of(model, plan, provider_account, hardware), limits_of(limits),
         limits_source if limits else "unknown", [w.model_dump() for w in work or ()])
-    return {"ok": True, **await passport.office_report(principal, instance, report, room_only=True)}
+    result = {"ok": True, **await passport.office_report(principal, instance, report, room_only=True)}
+    if not info.get("executor_model"):
+        return result
+    if (info.get("rules_epoch") != info["epoch"] or info.get("rules_version") != office_rules.VERSION
+            or info.get("rules_digest") != office_rules.DIGEST):
+        return {**result, "next_step": "room_rules_ack"}
+    visit = briefing(info)
+    visit["pm_briefing"]["work_check"] = await _work_check(principal, result, work)
+    return {**result, **visit}

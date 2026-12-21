@@ -20,15 +20,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-import office_executor_client as oec  # noqa: E402
-from executor_state import StateFile  # noqa: E402
-from office_access_kit import git_repo, grant, ls_remote_via, workspace  # noqa: E402
-from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+import office_executor_client as oec
+from executor_state import StateFile
+from office_access_kit import git_repo, grant, ls_remote_via, workspace
+from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
     models_office_registry,
     models_room_lease,
 )
-from vera_shared.office.registry.pg_project_access import PgProjectAccess  # noqa: E402
-from workspace_checks import check_workspace  # noqa: E402
+from vera_shared.office.registry.pg_project_access import PgProjectAccess
+from workspace_checks import check_workspace
 
 pytestmark = pytest.mark.asyncio
 SECRET = "internal detail from a dependency"
@@ -181,7 +181,7 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         assert (first["status"], first["workspace_access"]) == ("ready", "ok")
         assert client.instance == state.load()
         assert wire.calls == [
-            "room_executor_register", "room_rules_ack", "office_hello", "office_wait", "office_probe_result",
+            "room_executor_register", "room_rules_ack", "office_hello", "office_report", "office_wait", "office_probe_result",
             "office_access_probe", "office_access_result",
         ]
         old_handle = client.instance
@@ -195,6 +195,8 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         ) == {"vera"}
         await asyncio.to_thread(client.beat)
         assert wire.calls.count("office_access_probe") == 1
+        await asyncio.to_thread(client._hello)
+        assert wire.calls.count("office_report") == 1
         await asyncio.to_thread(client.enroll)
         assert client.instance != old_handle
         assert (await asyncio.to_thread(client.beat))["workspace_access"] == "ok"

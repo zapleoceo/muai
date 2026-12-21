@@ -105,7 +105,22 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         early = await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle)
         assert not early["ok"] and early["required"] == "room_rules_ack"
         assert (await tool(b, "room_rules_ack", **ack))["ok"]
+        for method, params in [("room_task_claim", {"task_id": "fixture-unregistered"}), ("room_task_next", {})]:
+            needs = await tool(a, method, instance=sender, **params)
+            assert not needs["ok"] and needs["required"] == "room_executor_report"
+        for actor, own in [(a, sender), (b, handle)]:
+            reported = await tool(actor, "room_executor_report", instance=own, work=[])
+            assert reported["passport_receipt"]["recorded"] and reported["next_step"] == "room_task_next"
         assert (await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle))["ok"]
+        report = await tool(b, "room_executor_report", instance=handle, work=[{"task_id": "stale"}])
+        check = report["pm_briefing"]["work_check"]
+        assert check["missing_from_report"] == ["fixture-unregistered"]
+        assert check["without_current_lease"] == ["stale"]
+        assert report["next_step"] == "room_task_next"
+        fixed = await tool(b, "room_executor_report", instance=handle, work=[{"task_id": "fixture-unregistered"}])
+        assert not fixed["pm_briefing"]["work_check"]["missing_from_report"]
+        other = await tool(a, "room_executor_report", instance=sender, work=[])
+        assert "fixture-unregistered" not in repr(other)
         assert (
             await tool(b, "room_post", body="test", status="request",
                        task_id="fixture-unregistered", instance=handle)
@@ -154,6 +169,10 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
                              instance=two["instance"])
         assert not blocked["ok"] and blocked["required"] == "room_rules_ack"
         assert (await tool(b, "room_rules_ack", **{**ack, "instance": two["instance"]}))["ok"]
+        blocked = await tool(b, "room_task_handoff_accept", task_id="fixture-task", session="receiver",
+                             instance=two["instance"])
+        assert not blocked["ok"] and blocked["required"] == "room_executor_report"
+        assert (await tool(b, "room_executor_report", instance=two["instance"], work=[]))["ok"]
         new = await tool(
             b,
             "room_task_handoff_accept",
@@ -170,3 +189,8 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
         assert (await tool(b, "room_inbox", instance=renewed["instance"]))[
             "required"
         ] == "room_rules_ack"
+        assert renewed["instance_id"] == one["instance_id"]
+        current = renewed["instance"]
+        repeat = await tool(b, "room_rules_ack", **{**ack, "instance": current})
+        assert repeat["next_step"] == "room_executor_report"
+        assert (await tool(b, "room_task_next", instance=current))["required"] == "room_executor_report"

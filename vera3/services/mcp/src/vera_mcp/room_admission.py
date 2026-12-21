@@ -6,14 +6,17 @@ from inspect import Parameter, signature
 from typing import Any, get_type_hints
 
 from mcp.server.mcpserver import Context
+from vera_shared.room.passport_poll import is_executor
 
 from vera_mcp.auth import client_of
+from vera_mcp.office_executor_tools import allowed_principals
 from vera_mcp.room_common import Instance
 from vera_mcp.room_enrollment import onboarding
 
 
 def require_executor(tool):
     """Expose instance even for older read-only methods, preserving the MCP contract."""
+    taking_work = tool.__name__ in {"room_task_next", "room_task_claim", "room_task_handoff_accept", "office_accept"}
     params = signature(tool)
     annotations = get_type_hints(tool, include_extras=True)
     added = {}
@@ -25,7 +28,10 @@ def require_executor(tool):
     @wraps(tool)
     async def checked(**kwargs: Any):
         actor = client_of(kwargs["ctx"])
-        required = await onboarding(actor, kwargs.get("instance"))
+        # Probe-only clients must receive the original office_accept access denial.
+        eligible = tool.__name__ != "office_accept" or actor in allowed_principals()
+        required = await onboarding(actor, kwargs.get("instance"),
+                                    taking_work=taking_work and eligible and is_executor(actor))
         if required:
             if tool.__name__ == "room_task_image":
                 raise ValueError(required["required"])

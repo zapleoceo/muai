@@ -7,6 +7,7 @@ import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";
 import { signOut } from "../signout.js";
+import { routeMap } from "./route-map.js";
 
 const CLOCK_MS = 15000;
 
@@ -101,11 +102,12 @@ export function topBar(ctx) {
 
   function help() {
     if (!ctx.focus()) ctx.open("office");
-    modal("Vera OS", box("stack",
+    modal("Справка", routeMap(ctx), h("details", { class: "desk-guide" },
+      h("summary", {}, "Окна и клавиши Vera OS"), box("stack",
       h("p", {}, "Док находится справа, на узком экране — снизу. Разделы приложения слева, в узком окне — над содержимым."),
       h("p", {}, "На компьютере перетаскивайте окно за заголовок и меняйте размер за правый нижний угол. На этих элементах работают и клавиши со стрелками. Двойной щелчок по заголовку разворачивает окно."),
       h("p", {}, "Ctrl + K или ⌘ + K открывает поиск. Esc возвращает на шаг назад. Адрес раздела или задачи — в строке браузера, им можно поделиться."),
-      sub("Точка рядом с часами — живые обновления: зелёная — на связи.")));
+      sub("Зелёная точка рядом с часами означает, что Пульт получает обновления."))));
   }
 
   const clock = h("time", { id: "clock" });

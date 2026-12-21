@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room.lease_instances import instance_profile, register_instance
-from vera_shared.room.passport_poll import FIELDS, INTERVAL, QUESTION, after_write
+from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
@@ -26,6 +26,33 @@ def _strict(actor: str) -> bool:
         item.strip() for item in os.getenv("ROOM_RULES_REQUIRED_ACTORS", "").split(",")
     }
     return actor == "claude-cloud" or actor in names or "*" in names
+
+
+def reported(info: dict[str, Any]) -> bool:
+    poll = info.get(KEY)
+    return bool(isinstance(poll, dict) and poll.get("epoch") == info["epoch"] and poll.get("reported") is True)
+
+
+def passport_request() -> dict[str, Any]:
+    return {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
+            "text": QUESTION, "fields": FIELDS}
+
+
+def briefing(info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "next_step": "room_task_next",
+        "pm_briefing": {
+            "session": info.get("session"),
+            "model": info.get("executor_model"),
+            "epoch": info["epoch"],
+            "instruction": (
+                "Паспорт принят. Для работы вызови room_task_next с этим instance и своей session. "
+                "Сначала продолжи свою задачу. Если её нет, проверь предложение или получи новую. "
+                "Сверь историю, подтверди прочитанные ответы и запиши следующий шаг в карточке. "
+                "Если ждёшь выдачи, вызови room_inbox_wait. При повторном отчёте не прерывай текущую работу."
+            ),
+        },
+    }
 
 
 async def room_executor_register(
@@ -54,6 +81,11 @@ async def room_executor_register(
         "model": model,
         "rules": office_rules.snapshot(),
         "rules_outdated": True,
+        "next_step": "room_rules_ack",
+        "introduction": {
+            "name": issued["label"] or session or principal,
+            "message": "Добро пожаловать в Офис. Подтверди правила, затем обнови свою карточку через room_executor_report.",
+        },
     }
 
 
@@ -62,15 +94,13 @@ async def room_rules_ack(
 ) -> dict[str, Any]:
     """Подтверди прочтение актуальных правил только для своего instance. Не меняет курсор сообщений."""
     if version != office_rules.VERSION or sha256 != office_rules.DIGEST:
-        return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot()}
+        return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot(), "next_step": "room_rules_ack"}
     principal = client_of(ctx)
-    before = await instance_profile(principal, instance)
-    await instance_profile(principal, instance, acknowledgement=(version, sha256))
+    info = await instance_profile(principal, instance, acknowledgement=(version, sha256))
     result: dict[str, Any] = {"ok": True, "rules_outdated": False, "version": version}
-    if before.get("rules_epoch") != before.get("epoch"):
-        result["passport_request"] = {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
-                                      "text": QUESTION, "fields": FIELDS}
-    return result
+    if reported(info):
+        return {**result, **briefing(info)}
+    return {**result, "next_step": "room_executor_report", "passport_request": passport_request()}
 
 
 async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str, Any]]:
@@ -91,7 +121,7 @@ async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
     }
 
 
-async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
+async def onboarding(actor: str, instance: str | None, *, taking_work: bool = False) -> dict[str, Any]:
     """Hint for room_inbox: missing registration or an outdated rules ack."""
     registered, info = await _registered(actor, instance)
     if (
@@ -100,6 +130,9 @@ async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
         and info.get("rules_digest") == office_rules.DIGEST
         and info.get("rules_epoch") == info["epoch"]
     ):
+        if taking_work and not reported(info):
+            return {"required": "room_executor_report", "next_step": "room_executor_report",
+                    "passport_request": passport_request()}
         return {}
     return {
         "rules_outdated": True,
