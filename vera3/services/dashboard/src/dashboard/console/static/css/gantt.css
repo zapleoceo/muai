@@ -78,9 +78,16 @@
 .desk-gantt [data-kind=unknown] { --gantt-color:var(--line) }
 .desk-gantt [data-kind=plan] { background:none; border:1px dashed var(--muted) }
 .gantt-bar[data-kind=plan] { top:22px; height:5px }
-.gantt-legend { display:flex; flex-wrap:wrap; gap:5px 12px; padding-top:7px }
+.gantt-legend { display:flex; flex-wrap:wrap; gap:2px 4px; padding-top:3px }
 .gantt-legend:empty { display:none }
-.gantt-legend span { display:flex; align-items:center; gap:4px }
+.gantt-legend button {
+  display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:inherit;
+  font:inherit; min-height:30px; padding:0 6px; border-radius:7px;
+}
+.gantt-legend button:hover,.gantt-legend button:focus-visible { color:var(--ink); background:var(--hover) }
+.gantt-legend button[aria-pressed=false] { text-decoration:line-through }
+.gantt-legend button[aria-pressed=false] i { background:none; border:1px solid var(--gantt-color,var(--muted)) }
+@media (pointer:coarse) { .gantt-legend button { min-height:40px } }
 .gantt-legend i { width:10px; height:6px; border-radius:2px; background:var(--gantt-color,var(--accent)) }
 .gantt-note { margin:10px 0 4px }
 
