@@ -48,7 +48,7 @@ async def test_gantt_layout_period_and_card(served, chromium):
         panel = page.get_by_role("region", name="Диаграмма Ганта")
         await expect(panel.get_by_text("Выкатить пульт")).to_be_visible()
         for label, period in [("Час", "hour"), ("30 дней", "month"), ("90 дней", "quarter"), ("Год", "year")]:
-            async with page.expect_response(lambda r: r.url.endswith("desktop/gantt?period=" + period)):
+            async with page.expect_response("**/api/desktop/gantt?period=" + period):
                 await panel.get_by_role("button", name=label, exact=True).click()
             await expect(panel.locator(".gantt-ticks time")).to_have_count(5)
             await expect(panel.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "true")
