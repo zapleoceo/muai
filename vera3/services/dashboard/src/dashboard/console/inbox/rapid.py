@@ -319,6 +319,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
             decision, reason = route, dispatch.SKIP[route]
+            if result.get("reaction") == "owner_memory":
+                reason = "По ответу владельца направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
         if result.get("project_rule") == "veranda_sepay":
@@ -338,7 +340,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 reason = "Рассылка без поручения"
                 extra["dispatcher_reaction"] = "no_action"
             elif row.get("owner_answer"):
-                decision, reason = "pending", "Ответ получен. Диспетчер уточняет, как продолжить."
+                choice = row.get("_project_choice")
+                detail = ("проект пока не определён" if choice and choice.question
+                          else "диспетчер уточняет маршрут")
+                decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
                 extra.update(clarification=True, review=False)
             else:
                 extra.update(await gate.question(db, row, result))

@@ -120,6 +120,24 @@ async def test_payment_notice_resumes_using_the_stored_answer_even_without_recei
     assert receipt["decision"] == "memory" and receipt["reaction"] == "finance"
 
 
+async def test_explicit_memory_only_reply_does_not_require_a_project(sqlite_db):
+    await configure()
+    paid = event(1, project="other")
+    paid.content_text = "Payment received"
+    await add(sqlite_db, paid)
+    async with sqlite_db() as db:
+        assert await request_clarification(db, 1, "К какому проекту относится?")
+        assert await answer_clarification(
+            db, 1, "Все сообщения этой группы — просто читать и записывать важные факты. Это публичная группа.")
+    await st.put(repo.RECEIPT, "1", {"decision": "pending", "reaction": "payment_notice"})
+    agent = AsyncMock()
+    await rapid.process_event(await lease(1, clarification=True, rechecks=3), agent=agent)
+    agent.assert_not_awaited()
+    receipt = await st.require(repo.RECEIPT, "1")
+    assert receipt["decision"] == "memory" and receipt["save"] and not receipt["task_id"]
+    assert (await st.require(jobs.INPUT, "1"))["state"] == "decided"
+
+
 async def test_policy_change_stops_issue_and_pm_gates_tech(sqlite_db):
     await configure()
     await add(sqlite_db, event(1), event(2), event(3))
