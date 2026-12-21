@@ -14,7 +14,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.inbox import attempts
+from vera_shared.inbox import attempts, policy
+from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
@@ -121,7 +122,12 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
-    if payments.payment_notice(row):
+    if not row.get("owner_answer") and payments.payment_notice(row):
+        meta = row.get("meta") or {}
+        if meta.get("is_channel") is True and meta.get("is_group") is False:
+            explicit = await gate.prepare(row)
+            if explicit and explicit.get("reaction") == "no_action":
+                return explicit
         return {"route": "specialist", "reaction": "payment_notice"}
     meta = row["meta"] or {}
     if (
@@ -318,6 +324,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
             decision, reason = route, dispatch.SKIP[route]
+            if result.get("reaction") == "owner_memory":
+                if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
+                    result["project"] = project
+                reason = "По ответу владельца направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
         if result.get("project_rule") == "veranda_sepay":
@@ -336,9 +346,18 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if gate.routine(row):
                 reason = "Рассылка без поручения"
                 extra["dispatcher_reaction"] = "no_action"
+            elif row.get("owner_answer"):
+                choice = row.get("_project_choice")
+                detail = ("проект пока не определён" if choice and choice.question
+                          else "диспетчер уточняет маршрут")
+                decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
+                extra.update(clarification=True, review=False)
             else:
                 extra.update(await gate.question(db, row, result))
                 reason = extra["reason"]
+        elif decision == "pending" and row.get("owner_answer"):
+            extra["clarification"] = True
+            reason = "Ответ получен. Диспетчер повторит разбор."
         now = utc_naive_now()
         facts = jobs.receipt_time(fresh.received_at, now, target_ms)
         if "_issued" in result:
@@ -431,6 +450,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await revisits.finish(ticket, result)
         return None
     if ticket.get("clarification"):
+        row["owner_answer"] = await owner_answer(ident)
         await revisits.resume_answer(ticket)
     if await jobs.already_done(ticket, row):
         return None

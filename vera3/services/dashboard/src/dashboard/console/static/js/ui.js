@@ -46,6 +46,7 @@ export function statusOf(item) {
   if (item.owner_signal === "question" || item.asks_owner) return { ...STATUS.needs_owner, word: "? Нужен ваш ответ" };
   if (item.owner_signal === "deferred") return { ...STATUS.paused, word: "◷ Отложено вами" };
   if (item.state === "needs_owner") return CHECK;
+  if (item.state === "answered" && !item.holder) return { ...STATUS.answered, group:"new" };
   if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
     return { ...STATUS.waiting, group:"waiting" };
   }

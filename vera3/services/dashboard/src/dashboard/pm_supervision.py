@@ -13,19 +13,24 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.attention import Attention
+from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.qa import RESERVE, next_hour
-from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
+from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import _unconfirmed_voice
+from vera_shared.room.task_queue import _deps_done
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.inbox import selection
 from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
@@ -119,7 +124,9 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
-    if prior.get("stage_at"):
+    if label.state == "answered":
+        due = (label.since or row.updated_at) + _GRACE
+    elif prior.get("stage_at"):
         due = max(prior["stage_at"], row.last_progress_at or prior["stage_at"]) + timedelta(minutes=15)
         if prior.get("stage") == "qa_submitted" and row.priority != 0:
             due = max(due, next_hour(prior["stage_at"]) + timedelta(minutes=15))
@@ -187,6 +194,33 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
                       from_agent="watchdog", to_agent="dot", body=body, status="request")
 
 
+async def _answer_recipient(db: AsyncSession, row: Task, now: datetime) -> tuple[str, str] | None:
+    # The current holder can acknowledge directly. A replacement must make an explicit
+    # claim, preserving the answer, lease fencing and all normal claim gates.
+    if row.waiting_reason or row.waiting_until or row.waiting_decision_owner or row.pending_handoff_to:
+        return None
+    if row.lease_holder and row.lease_until and row.lease_until > now:
+        return row.holder_session or row.lease_holder, row.lease_holder
+    if (not row.project or not await pm_access.configured(db, row.project) or _unconfirmed_voice(row.refs)
+            or not await _deps_done(db, row) or await under_review(db, row)):
+        return None
+    if await device_route.requested_machine(db, row) or await check_new_lease(
+            db, row, now, agent="watchdog", via="claim"):
+        return None
+    policy = await pm_models.policy_for(db, row)
+    fixed = await pm_models.owner_assigned(db, row)
+    if not row.auto_pickup and not fixed:
+        return None
+    routes = await selection.pm_routes(
+        db, now, row.project, row.title or "", access_required=True,
+        skip_task=row.task_id, manual=row.responsible if fixed else None)
+    for name, route in routes.items():
+        if not policy or not policy.get("executor_principal") or (
+                policy.get("responsible") == name and policy["executor_principal"] == route.principal):
+            return name, route.principal
+    return None
+
+
 async def _signal(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
@@ -206,7 +240,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             await _request_review(db, row, now, external)
             return True
         recovered = None if external else await recover(db, row, label, now)
-        if not row.responsible and not external and not recovered:
+        if not row.responsible and not external and not recovered and label.state != "answered":
             row.responsible = _MANAGER
         # Do not renew a live lease, erase overdue progress or change an owner's decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
@@ -216,13 +250,23 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                   if external else
                   "Сверь прогресс, доступы и зависимость. Подтверди приём или организуй передачу "
                   "без прерывания действующей аренды. Укажи результат и срок следующей проверки.")
-        stage = prior.get("stage", label.state)
+        stage = label.state if label.state == "answered" else prior.get("stage", label.state)
         if not external:
             if recovered:
                 action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
             elif stage in _STEPS:
                 action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
         target = DISPATCHER if attempt > 1 else _MANAGER
+        recipient, message_status = "dot", "blocked"
+        if stage == "answered" and not external:
+            if addressed := await _answer_recipient(db, row, now):
+                target, recipient = addressed
+                message_status = "request"
+                action = ("Владелец ответил. Проверь действующую аренду. Если она закончилась, "
+                          "возьми карточку явно. Подтверди ответ в карточке и продолжи работу.")
+            else:
+                action = ("Ответ владельца получен. Пока нет доступного исполнителя, который может "
+                          "подтвердить его. Подбери замену по правилам проекта.")
         body = f"{target}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
                 "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
@@ -231,7 +275,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                                    source_kind=SERVICE, text=body, data=data, fencing_token=row.fencing_token)
         digest = sha256(f"{room}:{key}:{event.id}".encode()).hexdigest()[:32]
         await add_message(db, room=room, task_id=key, message_id=f"pm-check-{digest}",
-                          from_agent="watchdog", to_agent="dot", body=body, status="blocked")
+                          from_agent="watchdog", to_agent=recipient, body=body, status=message_status)
         return True
 
 

@@ -99,6 +99,10 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
         return {"route": "memory", "reaction": "no_action", "save": True, "review": False,
                 "project": choice.project, "evidence": choice.evidence, "policy": rules.receipt,
                 "reason": "Канал отмечен владельцем как источник новостей"}
+    answer = row.get("owner_answer")
+    if ((choice.reason == "unknown_project" or choice.project == "news") and isinstance(answer, str)
+            and policy.memory_answer_scope(answer)):
+        return {"route": "memory", "save": True, "reaction": "owner_memory"}
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
                 and not row.get("owner_answer") and not _important(row) and not routine(row)):

@@ -25,6 +25,9 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import jobs
 
 PM = "PM_Astra_Acer"
+ROLE_LABELS = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
+               "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
+_ROLES_BY_LABEL = {label: role for role, label in ROLE_LABELS.items()}
 # Сессии, для которых есть доставка через наблюдателя. Свободный текст не задаёт адрес.
 PROJECTS = {"vera": "Vera", "muai": "Vera", "office": "Office", "aibroker": "AIbroker",
             "veranda": "Veranda", "sim": "SIM"}
@@ -47,6 +50,13 @@ def project_for(project: str | None, goal: str) -> str:
         if re.search(rf"\b{key}\b", goal, re.I):
             return name
     return "Office"
+
+
+def inbox_profile(task: Task) -> str | None:
+    """Recover the assigned profile from the server-generated Inbox title."""
+    if task.created_by != "office_dashboard" or not task.task_id.startswith("vera-inbox-"):
+        return None
+    return _ROLES_BY_LABEL.get((task.title or "").partition(" · ")[0])
 
 
 def direct_role(goal: str) -> str:
@@ -160,13 +170,16 @@ class _Route:
     seen_at: datetime | None = None
 
 
-async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None):
+async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None,
+                    specialist=None):
     """Use live bindings only. Grant-backed routes can extend the fixed watcher directory."""
     from dashboard.console.inbox.delivery import PRINCIPALS
 
     room = office_room()
     configured = access_required and await pm_access.configured(db, project)
     specialists = [name for name, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
+    if specialist and specialist not in specialists:
+        specialists.append(specialist)
     fixed = {*specialists, "DOT"}
     if project in PROJECTS.values():
         fixed.add("Acer_" + project)
@@ -224,7 +237,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
 
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
                           require_profile=False, exclude=(), skip_task=None,
-                          access_required=None) -> tuple[str, str | None, str]:
+                          access_required=None, inbox_specialist=False) -> tuple[str, str | None, str]:
     if access_required is not None:
         async with get_session() as db:
             routes = await pm_routes(db, utc_naive_now(), project, goal,
@@ -235,7 +248,7 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         return PM, None, "Нет свободной сессии с нужным доступом"
     active, load = await presence(utc_naive_now(), skip_task=skip_task)
     candidates = [s for s, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
-    if role in ("reply", "finance", "personal"):
+    if inbox_specialist or role in ("reply", "finance", "personal"):
         candidates.append("Acer_Inbox")
     if project != "Office" or role == "tech":
         candidates.append("Acer_" + project)

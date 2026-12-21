@@ -5,9 +5,13 @@ import pytest
 from dashboard import pm_supervision as pm
 from dashboard.watchdog_blocked import dispatch_blocked
 from sqlalchemy import select
+from test_inbox_dispatch import add
+from test_inbox_routing import here
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.room import questions, task_progress, tasks
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import cancel_by_owner, snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -126,7 +130,38 @@ async def test_answer_supersedes_scheduled_review(sqlite_db):
     assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=4)) == ["choice"]
     async with get_session() as db:
         msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
-        assert msg.status == "blocked" and "подтвердил ответ" in msg.body
+        assert msg.status == "request" and msg.to_agent == "claude"
+        assert "Подтверди ответ" in msg.body
+
+
+async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite_db):
+    key, name = "returned-answer", "VeraReplacement"
+    await tasks.open_task(room="main", task_id=key, agent="claude", title="Проверка", paths=None,
+                          project="Vera", auto_pickup=True)
+    first = await tasks.claim(room="main", task_id=key, agent="claude", lease_seconds=600)
+    q = await questions.ask(room="main", task_id=key, agent="claude",
+                            fencing_token=first["fencing_token"], question="Что выбрать?")
+    await tasks.release(room="main", task_id=key, agent="claude",
+                        fencing_token=first["fencing_token"], status="blocked")
+    await questions.answer(room="main", task_id=key, qid=q["qid"], text="Сохранённый ответ")
+    instance = await register_instance(principal="dot", label=name, session=name,
+                                      client_info={"executor_model": "gpt-6.2-sol"})
+    await add(sqlite_db, here(name), OfficeProjectGrantRow(
+        room="main", project="vera", principals=["dot"], version=1,
+        changed_by="owner", reason="synthetic"))
+    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=3)) == [key]
+    async with get_session() as db:
+        msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        row = await db.get(RoomTaskRow, ("main", key))
+        assert msg.to_agent == "dot" and msg.body.startswith(name) and "Сохранённый ответ" not in msg.body
+        assert row.lease_holder is None and row.status == "blocked"
+    lease = await tasks.claim(room="main", task_id=key, agent="dot", lease_seconds=600,
+                              instance=instance["instance"], session=name)
+    assert lease["answered_questions"][0]["qid"] == q["qid"]
+    await questions.ack(room="main", task_id=key, qid=q["qid"], agent="dot",
+                        fencing_token=lease["fencing_token"], instance=instance["instance"])
+    async with get_session() as db:
+        assert (await db.get(RoomTaskRow, ("main", key))).status == "in_progress"
 
 
 async def test_partial_answer_triggers_single_early_review(sqlite_db):

@@ -42,7 +42,7 @@ function problemView(task) {
 }
 
 function taskView(task) {
-  const assigned = person(task.responsible);
+  const assigned = assignee(task);
   const held = task.holder && task.holder !== "vera" ? person(task.holder) : "";
   const owner = checkpointText(task) ? assigned || held : held || assigned;
   const state = task.state;
@@ -60,10 +60,10 @@ function taskView(task) {
     task.wait || task.next || (task.wait_elapsed ? "Нужна сверка" : "Ждём до указанного срока"),
     task.wait_elapsed ? "stop" : "wait");
   if (state === "answered" && !held)
-    return describe("Ответ получен", "Исполнителю нужно принять ответ и продолжить задачу", "new");
+    return describe("Ответ получен", task.attention_reason || "Исполнителю нужно принять ответ и продолжить задачу", "new");
   if (["unassigned","open"].includes(state))
     return describe(task.returned ? "Возвращено в очередь" : assigned ? "Не принято" : "Ищем исполнителя",
-      assigned ? "Ждём подтверждения от "+assigned : "Диспетчер должен назначить исполнителя", "new");
+      task.attention_reason || (assigned ? "Ждём подтверждения от "+assigned : "Диспетчер подбирает исполнителя"), "new");
   if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
   if (state==="needs_owner") return describe(statusText(task), task.next, "wait");
   if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {
@@ -76,8 +76,13 @@ function taskView(task) {
   return describe(held ? "В работе" : "Назначено",task.next || task.progress, "work");
 }
 
+function assignee(task) {
+  return task.responsible === "Server_Dispatcher" ? "" : person(task.responsible);
+}
+
 function taskFacts(task) {
   const view = taskView(task);
+  const assigned = assignee(task);
   return [
     ...(view.problem ? [
       annotation("Проблема", view.problem.label),
@@ -86,8 +91,8 @@ function taskFacts(task) {
       annotation("Когда возникла", view.problem.at ? when(view.problem.at) : "Время неизвестно"),
       ...(task.problem.event_id ? [annotation("Запись истории", "№" + task.problem.event_id)] : []),
     ] : []),
-    annotation(view.problem ? "Сейчас отвечает" : "Ответственный", person(task.responsible) || "Не назначен"),
-    ...(view.held && view.held!==person(task.responsible) ? [annotation("Ведёт", view.held)] : []),
+    annotation(view.problem ? "Сейчас отвечает" : "Ответственный", assigned || view.held || "Не назначен"),
+    ...(assigned && view.held && view.held !== assigned ? [annotation("Ведёт", view.held)] : []),
     ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(view.problem ? [annotation("Следующий шаг", note(view.problem.next))] :
