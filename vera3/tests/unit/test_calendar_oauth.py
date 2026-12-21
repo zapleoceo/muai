@@ -75,7 +75,7 @@ async def test_owner_link_and_calendar_state_are_isolated(configured, monkeypatc
         assert await secrets_repo.read(cal.SECRET_NAME) is None
 
 
-async def test_calendar_never_changes_gmail_or_installs_unverified_grants(configured, monkeypatch, sqlite_db):
+async def test_calendar_never_changes_gmail_or_installs_unverified_grants(configured, monkeypatch, sqlite_db, caplog):
     encrypted = encrypt("mail-only")
     async with get_session() as db:
         db.add(GmailAccountRow(email=EMAIL, refresh_token_enc=encrypted))
@@ -91,29 +91,41 @@ async def test_calendar_never_changes_gmail_or_installs_unverified_grants(config
             form = parse_qs(request.content.decode())
             assert form["redirect_uri"] == [BASE + CALLBACK]
             assert calendar_oauth._challenge(form["code_verifier"][0]) == params["code_challenge"]
+            if token_status != 200:
+                return httpx.Response(token_status, json={
+                    "error": "invalid_client", "error_description": "secret-provider-detail",
+                })
             return httpx.Response(200, json={"access_token": "access", "refresh_token": refresh, "scope": scope})
         assert request.method == "GET" and request.headers["Authorization"] == "Bearer access"
         if request.url.host == "openidconnect.googleapis.com":
             return httpx.Response(200, json={"email": email, "email_verified": True})
         assert str(request.url).split("?")[0] == cal.EVENTS_URL and request.url.params["fields"] == "kind"
-        return httpx.Response(probe, json={"kind": "calendar#events"})
+        return httpx.Response(probe, json=probe_body)
 
     monkeypatch.setattr(calendar_oauth, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider)))
     allowed = " ".join(cal.SCOPES)
+    disabled = {"error": {"details": [{"reason": "SERVICE_DISABLED", "message": "secret-provider-detail"}]}}
     async with configured as browser:
         for case in (
-            (gmail.SCOPES, "denied", EMAIL, 200, 400),
-            (allowed + " https://www.googleapis.com/auth/calendar", "wide", EMAIL, 200, 400),
-            (allowed, "", EMAIL, 200, 400),
-            (allowed, "work", "alias@itstep.org", 200, 400),
-            (allowed, "inactive", EMAIL, 403, 400),
-            (allowed, "calendar-only", EMAIL, 200, 200),
+            (gmail.SCOPES, "denied", EMAIL, 200, 200, {}, 400, "calendar_scope_missing"),
+            (allowed + " https://www.googleapis.com/auth/calendar", "wide", EMAIL,
+             200, 200, {}, 400, "unexpected_scopes"),
+            (allowed, "", EMAIL, 200, 200, {}, 400, "offline_grant_missing"),
+            (allowed, "work", "alias@itstep.org", 200, 200, {}, 400, "account_outside_personal"),
+            (allowed, "inactive", EMAIL, 200, 403, {}, 400, "calendar_probe"),
+            (allowed, "inactive", EMAIL, 200, 403, disabled, 400, "calendar_api_disabled"),
+            (allowed, "inactive", EMAIL, 401, 200, {}, 400, "oauth_client"),
+            (allowed, "calendar-only", EMAIL, 200, 200, {"kind": "calendar#events"}, 200, None),
         ):
-            scope, refresh, email, probe, expected = case
+            scope, refresh, email, token_status, probe, probe_body, expected, reason = case
+            caplog.clear()
             params = await _start(browser)
             result = await browser.get(CALLBACK, params={"state": params["state"], "code": "code"})
             assert result.status_code == expected
             assert EMAIL not in result.text and "calendar-only" not in result.text
+            assert "secret-provider-detail" not in result.text + caplog.text
+            if reason:
+                assert reason in caplog.text and calendar_oauth._REJECTIONS[reason] in result.text
             assert (await secrets_repo.read(cal.SECRET_NAME) is not None) == (expected == 200)
         replay = await browser.get(CALLBACK, params={"state": params["state"], "code": "code"})
         assert replay.status_code == 403
