@@ -380,7 +380,8 @@ async def test_mcp_http_private_command_never_emits_room_message(db, active_perm
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
         ):
-            actors = {tok: await enrolled_instance(client, tok) for tok in (dot, other)}
+            # This private notification test uses only Room tables and never takes a task.
+            actors = {tok: await enrolled_instance(client, tok, report=False) for tok in (dot, other)}
 
             async def call(token, arguments):
                 arguments = {**arguments, "instance": actors[token]}

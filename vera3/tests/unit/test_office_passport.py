@@ -139,7 +139,8 @@ async def test_v3_empty_passport_is_accepted_but_incomplete(sqlite_db, monkeypat
     issued = await register_instance(principal="claude", label="E")
     reply = await tools.office_hello(_ctx("claude"), issued["instance"], "claude-code", "acer",
                                      account="claude", registration_version=3)
-    assert set(reply) == HELLO_KEYS | {"passport_complete"} and reply["account_checked"]
+    assert set(reply) == HELLO_KEYS | {"passport_complete", "next_step"} and reply["account_checked"]
+    assert reply["next_step"] == "office_report"
     assert reply["passport_complete"] is False and reply["status"] == "enrolling"
     got = await _hello_event(sqlite_db, issued["instance_id"])
     assert got["event"].data["registration_version"] == 3
