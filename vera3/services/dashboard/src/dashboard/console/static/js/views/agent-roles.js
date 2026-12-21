@@ -145,7 +145,7 @@ export function staffRegistry(redraw) {
     picker.setAttribute("aria-label","Инструмент");
     picker.onchange = () => { selected.set(id,picker.value); redraw(); };
     return h("section", {class:"role-edit stack", "data-key":"prompt:"+key,
-      "data-local":JSON.stringify([key,role.version,tool.version,busy,stale,issue,notices.get(key)])},
+      "data-local":JSON.stringify([key,role.version,tool.version,busy,stale,issue,fixed,notices.get(key)])},
       !fixed && role.tools.length>1 && label("Инструмент",picker),
       label("Промпт агента",field),
       tool.fields?.length>0 && sub("Переменные шаблона · "+tool.fields.map(k=>"{"+k+"}").join(", ")),
