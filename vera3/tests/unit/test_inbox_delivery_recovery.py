@@ -16,6 +16,8 @@ from vera_shared.office.dispatcher_names import (
     SERVER_DISPATCHER,
 )
 from vera_shared.office.task_intake import ASSIGNED, MANUAL
+from vera_shared.room import task_queue
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -151,6 +153,21 @@ async def test_unanswered_automatic_delivery_uses_free_receiver_and_releases_old
         assert item.body["target"] == "Acer_Vera" and item.body["unanswered"] == ["Acer_Inbox"]
         await delivery._advance(db, item, row, now + 2 * delivery.ACK)
         assert row.responsible == "Acer_Vera" and item.body["state"] == "escalated"
+
+
+async def test_room_next_keeps_an_unexpired_addressed_delivery_for_its_session(sqlite_db):
+    intended = await register_instance(principal="dot", label="Acer_Inbox", session="Acer_Inbox")
+    other = await register_instance(principal="other", label="Acer_Inbox", session="Acer_Inbox")
+    now = utc_naive_now()
+    await add(sqlite_db, task("reserved"), ConsoleStudioItemRow(kind=jobs.DELIVERY, id="reserved", body={
+        "room": "main", "task": "reserved", "state": "sent", "target": "Acer_Inbox",
+        "recipient": "dot", "deadline": jobs.stamp(now + delivery.ACK),
+    }))
+    args = {"room": "main", "project": "Office", "lease_seconds": 120,
+            "session": "Acer_Inbox", "account": None}
+    assert await task_queue.next_task(**args, agent="other", instance=other["instance"]) is None
+    claimed = await task_queue.next_task(**args, agent="dot", instance=intended["instance"])
+    assert claimed and claimed["task_id"] == "reserved"
 
 
 async def test_recover_only_cards_with_the_previous_intake_default(sqlite_db, monkeypatch):

@@ -131,7 +131,8 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
     return None
 
 
-async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int) -> None:
+async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int,
+                       *, recipient: str | None = None) -> None:
     deadline = now + ACK
     if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
         task.next_checkpoint_at = deadline
@@ -143,6 +144,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
     item.body = {key: value for key, value in item.body.items() if key != "escalated_at"}
     jobs.finish(
         item, "sent", target=task.responsible, due=now + CHECK,
+        recipient=recipient or PRINCIPALS.get(task.responsible),
         sent_at=jobs.stamp(now), attempt=attempt,
         delivery_ms=jobs.elapsed(datetime.fromisoformat(item.body["at"]), now),
         deadline=jobs.stamp(deadline),
@@ -157,7 +159,7 @@ async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: da
         Item.body["task"].as_string() == task.task_id, Item.body["state"].as_string() == "queued",
     ).order_by(Item.id).limit(1))
     if item:
-        await _record_sent(db, item, task, now, 0)
+        await _record_sent(db, item, task, now, 0, recipient=recipient)
 
 
 async def _deliver_pm(db, item, task, now, policy):
@@ -168,20 +170,32 @@ async def _deliver_pm(db, item, task, now, policy):
         access_required=policy["access_required"], skip_task=task.task_id, manual=policy.get("manual"))
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
-    expired = set(details.get("unanswered", ()))
+    missed = {
+        label: datetime.fromisoformat(at)
+        for label, at in details.get("unanswered_at", {}).items()
+    }
+    for label in details.get("unanswered", ()):
+        missed.setdefault(label, deadline or datetime.fromisoformat(details["at"]))
     current = routes.get(target)
     unchanged = (current and policy.get("responsible") == target
                  and current.principal == policy.get("executor_principal"))
     if unchanged and deadline and now >= deadline and details["state"] != "waiting_model":
-        expired.add(target)
-    # A fresh arrival after a period offline can be tried again.
-    expired.intersection_update(routes)
+        missed[target] = deadline
+    # A live session can miss one delivery while it is busy. Let new activity
+    # after the missed deadline re-enable it once the cooldown has elapsed.
+    missed = {
+        label: at for label, at in missed.items()
+        if label in routes and (now < at + ACK or not routes[label].seen_at or routes[label].seen_at <= at)
+    }
+    expired = set(missed)
+    retry_context = {"unanswered": sorted(expired),
+                     "unanswered_at": {label: jobs.stamp(at) for label, at in missed.items()}}
     if unchanged and target not in expired and details["state"] != "waiting_model":
         if not deadline:
             attempt = details.get("attempt", 0)
             if attempt:
                 await issue(db, task, attempt, recipient=current.principal)
-            await _record_sent(db, item, task, now, attempt)
+            await _record_sent(db, item, task, now, attempt, recipient=current.principal)
         else:
             jobs.finish(item, "sent", due=min(deadline, now + CHECK))
         return False
@@ -191,7 +205,7 @@ async def _deliver_pm(db, item, task, now, policy):
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
-        jobs.finish(item, "waiting_model", reason=reason, unanswered=sorted(expired),
+        jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
         return task.auto_pickup and not policy.get("manual") and is_canary(task.project)
     route = routes[replacement]
@@ -204,8 +218,8 @@ async def _deliver_pm(db, item, task, now, policy):
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
                "executor_model": route.model}
     await issue(db, task, attempt, recipient=route.principal)
-    item.body = {k: v for k, v in details.items() if k != "reason"} | {"unanswered": sorted(expired)}
-    await _record_sent(db, item, task, now, attempt)
+    item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
+    await _record_sent(db, item, task, now, attempt, recipient=route.principal)
     return False
 
 
@@ -262,7 +276,7 @@ async def _retry_automatic(db, item, task, now) -> bool:
     task.updated_at = now
     task.next_checkpoint_at = now + ACK
     await issue(db, task, attempt, recipient=recipient)
-    await _record_sent(db, item, task, now, attempt)
+    await _record_sent(db, item, task, now, attempt, recipient=recipient)
     return True
 
 

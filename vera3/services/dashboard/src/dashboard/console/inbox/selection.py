@@ -157,6 +157,7 @@ async def declared_models(db, now: datetime) -> dict[str, str]:
 class _Route:
     principal: str
     model: str
+    seen_at: datetime | None = None
 
 
 async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None):
@@ -217,7 +218,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             continue
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
-        ranked.append((quality, price, load / slots, now - at, label, _Route(principal, model)))
+        ranked.append((quality, price, load / slots, now - at, label, _Route(principal, model, at)))
     return {label: route for *_, label, route in sorted(ranked)}
 
 

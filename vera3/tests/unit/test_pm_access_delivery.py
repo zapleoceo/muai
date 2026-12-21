@@ -90,3 +90,33 @@ async def test_external_assessment_does_not_need_a_checkout(sqlite_db):
         routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Оценить сигнал",
                                            access_required=False)
         assert list(routes) == ["Acer_Vera"]
+
+
+async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkeypatch):
+    subscription(monkeypatch, registered=False)
+    await add(sqlite_db, _grant(1, "dot"), _profile("Acer_Panel", SONNET), here("Acer_Panel"))
+    key = await pm.enqueue(task_id="one-executor", title="Пульт", goal="Добавить поле",
+                           project="Vera", trusted=True)
+    await pm.tick()
+    assert (await st.require(pm.KIND, key))["responsible"] == "Acer_Panel"
+    deadline = utc_naive_now()
+    async with sqlite_db() as db:
+        task = await db.get(pm.Task, ("main", key))
+        ticket = Item(kind="inbox_delivery", id=key, body={
+            "state": "sent", "target": task.responsible, "at": (deadline - delivery.ACK).isoformat(),
+            "deadline": deadline.isoformat(), "attempt": 3,
+        })
+        await delivery._advance(db, ticket, task, deadline)
+        assert ticket.body["state"] == "waiting_model"
+        await delivery._advance(db, ticket, task, deadline + delivery.ACK)
+        assert ticket.body["state"] == "waiting_model"
+        fresh = here("Acer_Panel")
+        fresh.message_id = "new-signal"
+        fresh.created_at = deadline + timedelta(seconds=5)
+        db.add(fresh)
+        await db.flush()
+        await delivery._advance(db, ticket, task, deadline + timedelta(seconds=6))
+        assert ticket.body["state"] == "waiting_model"
+        await delivery._advance(db, ticket, task, deadline + delivery.ACK)
+        assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 6
+        assert ticket.body["recipient"] == "dot" and ticket.body["unanswered"] == []
