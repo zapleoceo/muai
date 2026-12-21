@@ -107,12 +107,18 @@ function financierCard(financier, open, saved, inline = false) {
   if (!financier) return null;
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
     : financier.alive === true ? "Работает" : financier.alive === false ? "Пульс устарел" : "Ждёт первого разбора";
+  const forecast = financier.nightly?.forecast_30d;
+  const usd = forecast?.net_usd;
+  const forecastTotal = usd == null ? "Недостаточно данных для итога в USD"
+    : new Intl.NumberFormat("ru-RU", {style: "currency", currency: "USD"}).format(Number(usd))
+      + (forecast.estimated_items ? " · включает оценки" : "");
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
       ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
       ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
+      ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
     ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
   if (inline) return content;
   return h("details", { class: "ag-node", "data-key": "financier" },
