@@ -184,8 +184,6 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
             "room_executor_register", "room_rules_ack", "office_hello", "office_report", "office_wait", "office_probe_result",
             "office_access_probe", "office_access_result",
         ]
-        await asyncio.to_thread(client._hello)
-        assert wire.calls.count("office_report") == 1
         old_handle = client.instance
         executor_id = old_handle.split("~", 1)[0]
         from vera_shared.room.lease_instances import instance_profile
@@ -197,6 +195,8 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         ) == {"vera"}
         await asyncio.to_thread(client.beat)
         assert wire.calls.count("office_access_probe") == 1
+        await asyncio.to_thread(client._hello)
+        assert wire.calls.count("office_report") == 1
         await asyncio.to_thread(client.enroll)
         assert client.instance != old_handle
         assert (await asyncio.to_thread(client.beat))["workspace_access"] == "ok"
