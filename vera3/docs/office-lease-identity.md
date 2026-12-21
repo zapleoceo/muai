@@ -13,6 +13,18 @@
 
 ## Модель
 
+Для входа в Офис вызови `room_executor_register(model, label, session)` один раз,
+сохрани выданный instance, подтверди правила через `room_rules_ack` и отправь
+`room_executor_report`. Повторно используй свой instance. Для переподключения
+передай его в resume. Второй вызов `room_instance_hello` не нужен.
+`office_access_probe` и `office_access_result` проверяют рабочую папку.
+Отказ в этой операции не определяет статус регистрации в Room.
+
+`RegistrationConflict` возвращает код `registration_conflict`, если в рамках
+одного principal метка session уже закреплена или отображаемое имя занято
+активным экземпляром либо держателем аренды. Регистр и лишние пробелы
+в имени игнорируются. Чужой instance не возвращается и аренды не переносятся.
+
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
 - **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в
   `room/lease_instances.py`, проверка — `resolve_instance` → `LeaseIdentity`):

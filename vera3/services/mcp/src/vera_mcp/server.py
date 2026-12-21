@@ -73,6 +73,10 @@ INSTRUCTIONS = (
 
 ROOM_INSTRUCTIONS = (
     f"{INBOX_POLICY} "
+    "Вход в Офис Веры начинается с room_executor_register. Повторно используй свой instance, "
+    "при переподключении передай его как resume с прежней session. Не создавай дубль через "
+    "room_instance_hello. Отказ office_access_probe/result (папка проекта) или office_hello/wait "
+    "(клиент v2) не определяет результат входа в Room. "
     "Все задачи сначала оформи в Офисе. До просмотра, получения и приёма задания каждый исполнитель "
     "и субагент отдельно проходит room_executor_register(model, label, session). Нового субагента запускай "
     "без контекста задания, сначала только на регистрацию. При входе и обновлении прочти rules.text, "

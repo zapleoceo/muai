@@ -33,6 +33,36 @@ async def _row(sqlite_db, instance_id: str) -> RoomLeaseInstanceRow:
 
 
 @pytest.mark.asyncio
+async def test_room_registration_retry_preserves_existing_instance(sqlite_db):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from vera_shared.room import tasks
+
+    register = next(f for f in room_instance_tools.INSTANCE_TOOLS if f.__name__ == "room_executor_register")
+    ctx = _ctx("dot")
+    first = await register(ctx, model="Model 2", label="Laptop Dev", session="chat-1")
+    held = await tasks.claim(room="main", task_id="retry-test", agent="dot", title="Test",
+                             lease_seconds=600, instance=first["instance"], session="chat-1")
+    hello = next(f for f in room_instance_tools.INSTANCE_TOOLS if f.__name__ == "room_instance_hello")
+    with pytest.raises(ToolError, match="registration_conflict"):
+        await hello(ctx, label="Laptop Dev")
+    for session in ("chat-1", "chat-2", None):
+        with pytest.raises(ToolError, match="registration_conflict.*resume") as error:
+            await register(ctx, model="Model 2", label="laptop  DEV", session=session)
+        assert first["instance"] not in str(error.value)
+    async with sqlite_db() as db:
+        assert list(await db.scalars(select(RoomLeaseInstanceRow.instance_id))) == [first["instance_id"]]
+    resumed = await register(ctx, model="Model 2", session="chat-1", resume=first["instance"])
+    assert resumed["resumed"] and resumed["instance_id"] == first["instance_id"]
+    assert resumed["epoch"] == first["epoch"] + 1
+    rebound = await tasks.claim(room="main", task_id="retry-test", agent="dot", lease_seconds=600,
+                                instance=resumed["instance"], session="chat-1")
+    assert rebound["holder_instance"] == held["holder_instance"] == first["instance_id"]
+    assert rebound["fencing_token"] > held["fencing_token"]
+    other = await register(_ctx("claude"), model="Model 2", label="Laptop Dev", session="chat-1")
+    assert other["instance_id"] != first["instance_id"]
+
+
+@pytest.mark.asyncio
 async def test_every_entry_point_keeps_the_owner_given_name_and_session(sqlite_db, monkeypatch):
     monkeypatch.setenv(tools.ENV, "dot")
     first = await room_instance_tools.room_instance_hello(

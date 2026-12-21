@@ -31,6 +31,38 @@ class StaleInstance(StaleLease):
     """Handle неизвестен, принадлежит другому principal или вытеснен новой эпохой."""
 
 
+class RegistrationConflict(ValueError):
+    """A named session already exists. Only its own handle can resume it."""
+
+
+async def _check_name(s, principal, label, own=None):
+    if not label or not label.strip():
+        return
+    from datetime import timedelta
+
+    from sqlalchemy import exists, or_
+
+    from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+    from vera_shared.db.models_room import RoomTaskRow as Task
+    from vera_shared.office.pm_presence import PULSE_TTL_S
+
+    key = " ".join(label.casefold().split())
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"room-name:{principal}:{key}"})
+    now = utc_naive_now()
+    since = now - timedelta(seconds=PULSE_TTL_S)
+    i = RoomLeaseInstanceRow
+    live = or_(i.last_seen_at > since,
+               exists().where(Reg.executor_id == i.instance_id, Reg.epoch == i.epoch,
+                              Reg.last_seen_at > since),
+               exists().where(Task.holder_instance == i.instance_id, Task.lease_until > now))
+    names = await s.scalars(select(i.label).where(i.principal == principal, i.instance_id != own,
+                                                  i.label.is_not(None), live))
+    if any(" ".join(name.casefold().split()) == key for name in names):
+        raise RegistrationConflict("executor name already bound to a live instance")
+
+
 @dataclass(frozen=True)
 class LeaseIdentity:
     instance_id: str
@@ -123,13 +155,14 @@ async def _bind_session(s: AsyncSession, principal: str, session: str | None,
                                     i.client_info[SESSION_KEY].as_string().is_not(None))
     for info in (await s.execute(q)).scalars():
         if (other := _stored_session(info)) is not None and other.casefold() == key:
-            raise ValueError("session label is already bound to another executor instance")
+            raise RegistrationConflict("session label is already bound to another executor instance")
     return session
 
 
 async def register_instance(*, principal: str, label: str | None = None,
                             client_info: dict[str, Any] | None = None,
                             resume: str | None = None,
+                            check_display_name: bool = False,
                             session: str | None = None) -> dict[str, Any]:
     """label — имя, которое владелец дал исполнителю; пульт показывает его вместо составного."""
     secret = secrets.token_urlsafe(24)
@@ -138,6 +171,8 @@ async def register_instance(*, principal: str, label: str | None = None,
         if resume is not None:
             row = await _verified(s, principal, resume, for_update=True)
             bound = await _bind_session(s, principal, session, _stored_session(row.client_info))
+            if label and label != row.label:
+                await _check_name(s, principal, label, row.instance_id)
             info = _clean_info(client_info) if client_info is not None else row.client_info
             row.client_info = {**info, SESSION_KEY: bound} if bound else info
             row.epoch += 1
@@ -146,6 +181,8 @@ async def register_instance(*, principal: str, label: str | None = None,
                 row.label = label
         else:
             bound = await _bind_session(s, principal, session)
+            if check_display_name or session or (client_info or {}).get("executor_model"):
+                await _check_name(s, principal, label)
             info = _clean_info(client_info)
             if bound is not None:
                 info[SESSION_KEY] = bound
@@ -168,6 +205,8 @@ async def name_instance(s: AsyncSession, principal: str, handle: str, name: str 
     previous = _stored_session(row.client_info)
     bound = await _bind_session(s, principal, session, previous)
     if name is not None:
+        if name != row.label:
+            await _check_name(s, principal, name, row.instance_id)
         row.label = name
     if bound != previous:
         row.client_info = {**row.client_info, SESSION_KEY: bound}
