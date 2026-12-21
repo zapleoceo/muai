@@ -20,10 +20,10 @@ SESSION = "Acer_Vera"
 MODEL = "gpt-6.3-astra"
 
 
-async def _register(monkeypatch, *, acknowledge=True):
+async def _register(monkeypatch, *, acknowledge=True, session=SESSION):
     monkeypatch.setenv("ROOM_NAMES", "main,other")
     monkeypatch.setenv("OFFICE_ROOM", "main")
-    reply = await room_executor_register(ctx(), model=MODEL, session=SESSION)
+    reply = await room_executor_register(ctx(), model=MODEL, session=session)
     handle, rules = reply["instance"], reply["rules"]
     if acknowledge:
         ack = await room_rules_ack(ctx(), handle, rules["version"], rules["sha256"])
@@ -63,6 +63,15 @@ async def test_silent_listener_routes_ordinary_task(sqlite_db, monkeypatch):
         assert (target, principal) == (SESSION, "dot")
         other, _, _ = await selection.select_executor("Vera", "tech", "Check", exclude=[SESSION])
         assert other != SESSION
+
+
+@pytest.mark.parametrize("session", ["DOT", "pm_astra_cloud"])
+async def test_silent_listener_cannot_claim_special_route(sqlite_db, monkeypatch, session):
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch, session=session)
+        await room_inbox_wait(ctx(), instance=handle, session=session, to="dot", timeout_s=1)
+        active, _ = await selection.presence(utc_naive_now())
+        assert not active
 
 
 async def test_listener_does_not_survive_new_epoch_or_forged_metadata():

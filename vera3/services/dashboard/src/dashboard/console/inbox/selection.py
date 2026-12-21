@@ -115,6 +115,8 @@ async def _listeners(db, room, now, profiles, registrations):
 
 async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
+    from dashboard.console.inbox.delivery import PRINCIPALS
+
     room = office_room()
     async with get_session() as s:
         rows = await s.execute(select(Message.from_session, Message.from_agent).where(
@@ -130,8 +132,7 @@ async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Co
         listeners = await _listeners(s, room, now, await pm_models.profiles(s, now), registrations)
         for session, principal in listeners:
             name = LABELS.get(session.casefold())
-            if name and (principal == "dot" or (name == "DOT" and principal == "codex")
-                         or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
+            if name and PRINCIPALS.get(name) == principal:
                 active.setdefault(name.casefold(), principal)
         tasks = await s.execute(select(Task.task_id, Task.holder_session, Task.lease_holder)
                                 .where(Task.room == room, Task.lease_holder.is_not(None),
