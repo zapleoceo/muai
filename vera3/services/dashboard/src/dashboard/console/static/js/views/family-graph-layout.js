@@ -1,7 +1,7 @@
 const CARD_WIDTH = 172;
-const CARD_HEIGHT = 78;
+const CARD_HEIGHT = 94;
 const COLUMN_GAP = 30;
-const ROW_GAP = 80;
+const ROW_GAP = 112;
 const CANVAS_PADDING = 24;
 const COMPONENT_GAP = 44;
 const COLUMN_STEP = CARD_WIDTH + COLUMN_GAP;
@@ -148,8 +148,8 @@ function orderRows(ids, parents, peers, index) {
 const point = (x, y) => ({ x, y });
 const centerX = node => node.x + CARD_WIDTH / 2;
 
-function routeEdge(from, to, kind, outerX) {
-  const x1 = centerX(from), x2 = centerX(to);
+function routeEdge(from, to, kind, outerX, lane, startPort = 0) {
+  const x1 = centerX(from) + startPort, x2 = centerX(to);
   if (from.y === to.y) {
     const direction = Math.sign(x2 - x1);
     const y = from.y + CARD_HEIGHT / 2;
@@ -162,11 +162,11 @@ function routeEdge(from, to, kind, outerX) {
   const down = from.y < to.y;
   const y1 = from.y + (down ? CARD_HEIGHT : 0), y2 = to.y + (down ? 0 : CARD_HEIGHT);
   if (Math.abs(to.y - from.y) <= ROW_STEP) {
-    const mid = (y1 + y2) / 2;
+    const mid = y1 + (down ? 1 : -1) * (lane ?? ROW_GAP * .43);
     return [point(x1, y1), point(x1, mid), point(x2, mid), point(x2, y2)];
   }
   const direction = down ? 1 : -1;
-  const offset = kind === "parent" ? ROW_GAP / 3 : ROW_GAP / 4;
+  const offset = lane ?? (kind === "parent" ? ROW_GAP / 3 : ROW_GAP / 4);
   const a = y1 + direction * offset, b = y2 - direction * offset;
   return [point(x1, y1), point(x1, a), point(outerX, a), point(outerX, b), point(x2, b), point(x2, y2)];
 }
@@ -174,7 +174,7 @@ function routeEdge(from, to, kind, outerX) {
 function layoutComponent({ ids, edges }, index) {
   const parents = edges.filter(edge => edge.kind === "parent");
   const peers = edges.filter(edge => edge.kind !== "parent");
-  const rows = orderRows(ids, parents, peers, index);
+  const rows = orderRows(ids, parents, peers.filter(edge => peerPriority[edge.kind] <= 1), index);
   const span = count => count * COLUMN_STEP - COLUMN_GAP;
   const width = span(Math.max(...rows.map(row => row.length)));
   const nodes = rows.flatMap((row, rank) => row.map((id, column) => ({
@@ -182,13 +182,104 @@ function layoutComponent({ ids, edges }, index) {
     y: rank * ROW_STEP, width: CARD_WIDTH, height: CARD_HEIGHT
   })));
   const byId = new Map(nodes.map(node => [node.id, node]));
+  // A union branch is a display of existing facts, not an inferred partnership.
+  // Require an explicit pair and precisely two independently recorded parents.
+  const pairKey = (a, b) => JSON.stringify([a, b].sort());
+  const pairs = new Map();
+  for (const edge of peers) {
+    if (peerPriority[edge.kind] !== 0 || edge.uncertain) continue;
+    const key = pairKey(edge.from, edge.to);
+    if (!pairs.has(key)) pairs.set(key, { members: [edge.from, edge.to], children: [], pair: edge });
+  }
+  const byChild = new Map();
+  for (const edge of parents) {
+    if (!byChild.has(edge.to)) byChild.set(edge.to, []);
+    byChild.get(edge.to).push(edge);
+  }
+  const absorbed = new Set();
+  for (const links of byChild.values()) {
+    const known = [...new Set(links.map(link => link.from))];
+    if (known.length !== 2 || links.some(link => link.uncertain)) continue;
+    const union = pairs.get(pairKey(...known));
+    const [a, b] = known.map(id => byId.get(id));
+    const child = byId.get(links[0].to);
+    if (!union || a.y !== b.y || child.y <= a.y) continue;
+    union.children.push(child);
+    links.forEach(link => absorbed.add(link));
+  }
+  const lanes = new Map(), hubs = [], branches = [], hubMembers = new Set();
+  for (const union of pairs.values()) {
+    const [a, b] = union.members.map(id => byId.get(id)).sort((a, b) => a.x - b.x);
+    if (a.y !== b.y) continue;
+    if (!lanes.has(a.y)) lanes.set(a.y, []);
+    lanes.get(a.y).push({ ...union, a, b });
+  }
   let outer = width;
-  const routes = edges.map(edge => {
+  for (const [rowY, unions] of lanes) {
+    const incident = new Map(), gaps = new Map();
+    for (const entry of unions) {
+      for (const id of entry.members) {
+        if (!incident.has(id)) incident.set(id, []);
+        incident.get(id).push(entry);
+      }
+      if (!gaps.has(entry.a.id)) gaps.set(entry.a.id, []);
+      gaps.get(entry.a.id).push(entry);
+    }
+    for (const [i, entry] of unions.entries()) {
+      const { members, children, pair, a, b } = entry;
+      const port = node => {
+        const links = incident.get(node.id);
+        return centerX(node) - 34 + 68 * (links.indexOf(entry) + 1) / (links.length + 1);
+      };
+      const sameGap = gaps.get(a.id);
+      const y = rowY + CARD_HEIGHT + 12 + 30 * (i + 1) / (unions.length + 1);
+      const ax = port(a), bx = port(b);
+      const x = a.x + CARD_WIDTH + COLUMN_GAP * (sameGap.indexOf(entry) + 1) / (sameGap.length + 1);
+      const unionId = pairKey(...members);
+      const key = "union:" + unionId;
+      hubs.push({ id: key, x, y, members });
+      members.forEach(id => hubMembers.add(id));
+      absorbed.add(pair);
+      branches.push({ id: pair.id, from: pair.from, to: pair.to, kind: pair.kind,
+        points: [point(ax, a.y + CARD_HEIGHT), point(ax, y), point(bx, y), point(bx, b.y + CARD_HEIGHT)] });
+      const bus = rowY + CARD_HEIGHT + 66 + 30 * (i + 1) / (unions.length + 1);
+      for (const child of children) {
+        const cx = centerX(child);
+        let points = [point(x, y), point(x, bus), point(cx, bus), point(cx, child.y)];
+        if (child.y - rowY > ROW_STEP) {
+          outer += outer === width ? 20 : 8;
+          points = [point(x, y), point(x, bus), point(outer, bus),
+            point(outer, child.y - 20), point(cx, child.y - 20), point(cx, child.y)];
+        }
+        branches.push({ id: key + ":" + child.id, from: key, to: child.id,
+          kind: "parent", members, points });
+      }
+    }
+  }
+  const remaining = edges.filter(edge => !absorbed.has(edge));
+  const directByRow = new Map(), directByParent = new Map();
+  for (const edge of remaining) {
+    if (edge.kind !== "parent") continue;
+    const row = byId.get(edge.from).y;
+    if (!directByRow.has(row)) directByRow.set(row, []);
+    if (!directByParent.has(edge.from)) directByParent.set(edge.from, []);
+    directByRow.get(row).push(edge);
+    directByParent.get(edge.from).push(edge);
+  }
+  const routes = remaining.map(edge => {
     const from = byId.get(edge.from), to = byId.get(edge.to);
     if (Math.abs(to.y - from.y) > ROW_STEP) outer += outer === width ? 20 : 8;
-    return { ...edge, points: routeEdge(from, to, edge.kind, outer) };
+    const rowLinks = directByRow.get(from.y);
+    const parentLinks = directByParent.get(edge.from);
+    const lane = edge.kind === "parent" ? 44 + 18 * (rowLinks.indexOf(edge) + 1) / (rowLinks.length + 1) : undefined;
+    const fraction = edge.kind === "parent" ? (parentLinks.indexOf(edge) + 1) / (parentLinks.length + 1) : 0;
+    // Union exits use the center ±34. A direct child must not share the union's vertical stem.
+    const port = edge.kind === "parent" && from.y !== to.y
+      ? (from.y < to.y && hubMembers.has(edge.from) ? 44 + 30 * fraction : -16 + 32 * fraction)
+      : 0;
+    return { ...edge, points: routeEdge(from, to, edge.kind, outer, lane, port) };
   });
-  return { width: outer, height: (rows.length - 1) * ROW_STEP + CARD_HEIGHT, nodes, edges: routes };
+  return { width: outer, height: (rows.length - 1) * ROW_STEP + CARD_HEIGHT + (lanes.has((rows.length - 1) * ROW_STEP) ? 50 : 0), nodes, hubs, edges: [...routes, ...branches] };
 }
 
 export function layoutFamilyGraph(people = [], relations = []) {
@@ -196,14 +287,15 @@ export function layoutFamilyGraph(people = [], relations = []) {
   for (const person of people || []) {
     if (typeof person?.id === "string" && person.id && !records.has(person.id)) records.set(person.id, person);
   }
-  if (!records.size) return { width: 0, height: 0, nodes: [], edges: [] };
+  if (!records.size) return { width: 0, height: 0, nodes: [], hubs: [], edges: [] };
   const ids = [...records.keys()].sort((a, b) =>
     names.compare(records.get(a).name || "", records.get(b).name || "") || names.compare(a, b));
   const index = new Map(ids.map((id, position) => [id, position]));
   const edges = [];
   for (const edge of relations || []) {
     if (!edge || edge.from_id === edge.to_id || !records.has(edge.from_id) || !records.has(edge.to_id)) continue;
-    edges.push({ id: edge.id || edges.length, from: edge.from_id, to: edge.to_id, kind: edge.kind || "other" });
+    edges.push({ id: edge.id || edges.length, from: edge.from_id, to: edge.to_id, kind: edge.kind || "other",
+      uncertain: /гипотеза|требует сверки/i.test(edge.confidence || "") });
   }
   edges.sort((a, b) => index.get(a.from) - index.get(b.from) || index.get(a.to) - index.get(b.to) ||
     names.compare(a.kind, b.kind) || names.compare(String(a.id), String(b.id)));
@@ -211,7 +303,7 @@ export function layoutFamilyGraph(people = [], relations = []) {
     .map(component => layoutComponent(component, index));
   const targetWidth = Math.max(components[0].width, ...components.map(c => c.width),
     Math.min(4, components.length) * (CARD_WIDTH + COMPONENT_GAP) - COMPONENT_GAP);
-  const nodes = [], routes = [];
+  const nodes = [], hubs = [], routes = [];
   let x = 0, y = 0, rowHeight = 0, width = 0;
   for (const component of components) {
     if (x && x + component.width > targetWidth) {
@@ -221,10 +313,11 @@ export function layoutFamilyGraph(people = [], relations = []) {
     }
     const dx = x + CANVAS_PADDING, dy = y + CANVAS_PADDING;
     nodes.push(...component.nodes.map(node => ({ ...node, x: node.x + dx, y: node.y + dy })));
+    hubs.push(...component.hubs.map(hub => ({ ...hub, x: hub.x + dx, y: hub.y + dy })));
     routes.push(...component.edges.map(edge => ({ ...edge, points: edge.points.map(p => point(p.x + dx, p.y + dy)) })));
     width = Math.max(width, x + component.width);
     rowHeight = Math.max(rowHeight, component.height);
     x += component.width + COMPONENT_GAP;
   }
-  return { width: width + CANVAS_PADDING * 2, height: y + rowHeight + CANVAS_PADDING * 2, nodes, edges: routes };
+  return { width: width + CANVAS_PADDING * 2, height: y + rowHeight + CANVAS_PADDING * 2, nodes, hubs, edges: routes };
 }

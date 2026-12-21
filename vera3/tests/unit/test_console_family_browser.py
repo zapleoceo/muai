@@ -119,3 +119,63 @@ async def test_large_family_branch_and_overview(chromium, served, width):
         assert not problems
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_family_union_branches_and_gender_legend(chromium, served, width):
+    people = {}
+    for n, gender in enumerate(("male", "female", "female", "male", "female", "unknown", "unknown", "unknown")):
+        person = await family.save("people", {"name": f"Узел {n}", "gender": gender}, actor="fixture")
+        people[n] = person["id"]
+    edges = [
+        (0, 1, "spouse"), (0, 2, "partner"), (0, 3, "parent"), (1, 3, "parent"),
+        (0, 4, "parent"), (2, 4, "parent"), (0, 5, "parent"), (5, 6, "sibling"), (2, 7, "parent"),
+    ]
+    for a, b, kind in edges:
+        await family.save("relations", {"from_id": people[a], "to_id": people[b], "kind": kind}, actor="fixture")
+    page, problems = await open_console(chromium, served, width)
+    try:
+        await page.evaluate("location.hash='family-tree'")
+        panel = window(page, "vera").locator(".ft-page")
+        graph = panel.get_by_role("region", name="Схема семейного дерева")
+        await graph.get_by_role("button", name="Узел 0", exact=True).wait_for()
+        assert await graph.locator(".ft-union-dot").count() == 2
+        assert await graph.locator(".ft-edge-parent").count() == 4
+        assert await graph.locator(".ft-edge-sibling").count() == 1
+        assert await graph.locator(".ft-graph-node.ft-gender-male").count() == 2
+        assert await graph.locator(".ft-graph-node.ft-gender-female").count() == 3
+        assert await graph.locator(".ft-graph-node.ft-gender-unknown").count() == 3
+        await panel.locator(".ft-graph-legend").get_by_text("Узел пары", exact=True).wait_for()
+        geometry = await graph.evaluate("""el => {
+          const wires = [...el.querySelectorAll('.ft-edge-parent')];
+          const hubs = [...el.querySelectorAll('.ft-union-dot')].map(n => [n.cx.baseVal.value,n.cy.baseVal.value]);
+          const node = name => [...el.querySelectorAll('button')].find(n => n.title === name);
+          const from = w => w.points.getItem(0);
+          const to = w => w.points.getItem(w.points.numberOfItems - 1);
+          const matchingHub = w => hubs.findIndex(([x,y]) => from(w).x === x && from(w).y === y);
+          const child = name => wires.find(w => to(w).x === node(name).offsetLeft + node(name).offsetWidth / 2 &&
+            to(w).y === node(name).offsetTop);
+          const parentPorts = name => {
+            const card = node(name);
+            const outgoing = p => p.y === card.offsetTop + card.offsetHeight &&
+              p.x > card.offsetLeft && p.x < card.offsetLeft + card.offsetWidth;
+            return [...el.querySelectorAll('.ft-edge-spouse,.ft-edge-partner')]
+              .flatMap(w => [from(w), to(w)]).filter(outgoing).map(p => p.x);
+          };
+          const usesOwnPort = (parent, kid) => {
+            const ports = parentPorts(parent);
+            return ports.length > 0 && !ports.includes(from(child(kid)).x);
+          };
+          return [matchingHub(child('Узел 3')), matchingHub(child('Узел 4')), matchingHub(child('Узел 5')),
+                  node('Узел 5').offsetTop === node('Узел 6').offsetTop,
+                  matchingHub(child('Узел 7')),
+                  child('Узел 5').points.getItem(1).y !== child('Узел 7').points.getItem(1).y,
+                  usesOwnPort('Узел 0', 'Узел 5'), usesOwnPort('Узел 2', 'Узел 7')];
+        }""")
+        assert set(geometry[:2]) == {0, 1}
+        assert geometry[2:] == [-1, True, -1, True, True, True]
+        assert await no_sideways_scroll(page)
+        assert not problems
+    finally:
+        await page.context.close()
