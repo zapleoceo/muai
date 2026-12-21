@@ -23,11 +23,10 @@ async def test_saved_filter_recovery(served, chromium, width, area, project, tot
              for i, state in enumerate(states)]
 
     async def queue(route):
-        rows = items if "tab=active" in route.request.url else []
-        await route.fulfill(json={"items": rows, "done_day": {"all": 0}})
+        await route.fulfill(json={"items": items, "done_day": {"all": 0}, "completed_count": 0})
 
     try:
-        await page.route("**/api/queue?*", queue)
+        await page.route("**/api/queue/board", queue)
         await page.evaluate("p=>localStorage.setItem('console.kanban',JSON.stringify(p))",
                             {"area": area, "project": project})
         await page.goto(f"{served}/console/#tasks")
