@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 KEY = "_pm_presence"
+LISTENER = "_office_listener"
 PULSE_INTERVAL_S = 30
 PULSE_TTL_S = 180
 EXCLUDED = {"disabled", "offline", "sleeping", "expired", "reconnect", "archived"}
@@ -21,6 +22,20 @@ def active_until(status: str, seen: datetime, now: datetime,
 
 def connected(status: str, seen: datetime, now: datetime) -> bool:
     return active_until(status, seen, now) is not None
+
+
+def listening_at(info: dict, epoch: int, room: str, now: datetime) -> datetime | None:
+    """Verified Room listener, separate from registration and general activity."""
+    mark = info.get(LISTENER)
+    if not isinstance(mark, dict) or mark.get("epoch") != epoch or mark.get("room") != room:
+        return None
+    if not mark.get("session") or mark["session"] != info.get("session"):
+        return None
+    try:
+        at = datetime.fromisoformat(mark["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return at if at.tzinfo is None and connected("listener", at, now) else None
 
 
 def detached(info: dict, epoch: int, seen: datetime) -> bool:
