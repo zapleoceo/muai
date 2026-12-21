@@ -5,10 +5,11 @@ const STEP = 1.3;
 const MAX_ZOOM = 2;
 const READABLE_ZOOM = .75;
 const MARGIN = 18;
-const edgeType = kind => ({ spouse: "partner", sibling: "sibling", partner: "partner", parent: "parent" })[kind] || "other";
+const edgeType = kind => ({ spouse: "spouse", sibling: "sibling", partner: "partner", parent: "parent" })[kind] || "other";
 const edgeLabels = {
   parent: "Родитель → ребёнок",
-  partner: "Пара",
+  spouse: "Супруги",
+  partner: "Партнёры",
   sibling: "Брат / сестра",
   other: "Другая связь",
 };

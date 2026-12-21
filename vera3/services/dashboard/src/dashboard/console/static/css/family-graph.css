@@ -48,11 +48,12 @@
 .ft-graph-world { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
 .ft-graph-wires { position: absolute; inset: 0; pointer-events: none; }
 .ft-edge-parent { --ft-edge: var(--ft-parent); }
+.ft-edge-spouse { --ft-edge: var(--ft-partner); stroke-dasharray: 9 2; }
 .ft-edge-partner { --ft-edge: var(--ft-partner); stroke-dasharray: 6 3; }
 .ft-edge-sibling { --ft-edge: var(--ft-sibling); stroke-dasharray: 2 3; }
 .ft-edge-other { --ft-edge: var(--ft-other); stroke-dasharray: 4 3; }
 .ft-edge-uncertain { stroke-dasharray: 1 4; }
-.ft-graph-legend .ft-edge-partner, .ft-graph-legend .ft-edge-sibling, .ft-graph-legend .ft-edge-other {
+.ft-graph-legend .ft-edge-spouse, .ft-graph-legend .ft-edge-partner, .ft-graph-legend .ft-edge-sibling, .ft-graph-legend .ft-edge-other {
   border-top-style: dashed;
 }
 .ft-edge {

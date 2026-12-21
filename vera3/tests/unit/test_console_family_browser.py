@@ -89,12 +89,12 @@ async def test_family_full_graph_and_editor(chromium, served, width):
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_family_union_branches_and_gender_legend(chromium, served, width):
     people = {}
-    for n, gender in enumerate(("male", "female", "female", "male", "female", "unknown", "unknown")):
+    for n, gender in enumerate(("male", "female", "female", "male", "female", "unknown", "unknown", "unknown")):
         person = await family.save("people", {"name": f"Узел {n}", "gender": gender}, actor="fixture")
         people[n] = person["id"]
     edges = [
         (0, 1, "spouse"), (0, 2, "partner"), (0, 3, "parent"), (1, 3, "parent"),
-        (0, 4, "parent"), (2, 4, "parent"), (0, 5, "parent"), (5, 6, "sibling"),
+        (0, 4, "parent"), (2, 4, "parent"), (0, 5, "parent"), (5, 6, "sibling"), (2, 7, "parent"),
     ]
     for a, b, kind in edges:
         await family.save("relations", {"from_id": people[a], "to_id": people[b], "kind": kind}, actor="fixture")
@@ -105,11 +105,11 @@ async def test_family_union_branches_and_gender_legend(chromium, served, width):
         graph = panel.get_by_role("region", name="Схема семейного дерева")
         await graph.get_by_role("button", name="Узел 0", exact=True).wait_for()
         assert await graph.locator(".ft-union-dot").count() == 2
-        assert await graph.locator(".ft-edge-parent").count() == 3
+        assert await graph.locator(".ft-edge-parent").count() == 4
         assert await graph.locator(".ft-edge-sibling").count() == 1
         assert await graph.locator(".ft-graph-node.ft-gender-male").count() == 2
         assert await graph.locator(".ft-graph-node.ft-gender-female").count() == 3
-        assert await graph.locator(".ft-graph-node.ft-gender-unknown").count() == 2
+        assert await graph.locator(".ft-graph-node.ft-gender-unknown").count() == 3
         await panel.locator(".ft-graph-legend").get_by_text("Узел пары", exact=True).wait_for()
         geometry = await graph.evaluate("""el => {
           const wires = [...el.querySelectorAll('.ft-edge-parent')];
@@ -121,10 +121,12 @@ async def test_family_union_branches_and_gender_legend(chromium, served, width):
           const child = name => wires.find(w => to(w).x === node(name).offsetLeft + node(name).offsetWidth / 2 &&
             to(w).y === node(name).offsetTop);
           return [matchingHub(child('Узел 3')), matchingHub(child('Узел 4')), matchingHub(child('Узел 5')),
-                  node('Узел 5').offsetTop === node('Узел 6').offsetTop];
+                  node('Узел 5').offsetTop === node('Узел 6').offsetTop,
+                  matchingHub(child('Узел 7')),
+                  child('Узел 5').points.getItem(1).y !== child('Узел 7').points.getItem(1).y];
         }""")
         assert set(geometry[:2]) == {0, 1}
-        assert geometry[2:] == [-1, True]
+        assert geometry[2:] == [-1, True, -1, True]
         assert await no_sideways_scroll(page)
         assert not problems
     finally:

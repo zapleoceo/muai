@@ -142,8 +142,8 @@ function orderRows(ids, parents, peers, index) {
 const point = (x, y) => ({ x, y });
 const centerX = node => node.x + CARD_WIDTH / 2;
 
-function routeEdge(from, to, kind, outerX) {
-  const x1 = centerX(from), x2 = centerX(to);
+function routeEdge(from, to, kind, outerX, lane, startPort = 0) {
+  const x1 = centerX(from) + startPort, x2 = centerX(to);
   if (from.y === to.y) {
     const direction = Math.sign(x2 - x1);
     const y = from.y + CARD_HEIGHT / 2;
@@ -156,11 +156,11 @@ function routeEdge(from, to, kind, outerX) {
   const down = from.y < to.y;
   const y1 = from.y + (down ? CARD_HEIGHT : 0), y2 = to.y + (down ? 0 : CARD_HEIGHT);
   if (Math.abs(to.y - from.y) <= ROW_STEP) {
-    const mid = y1 + (y2 - y1) * .43;
+    const mid = y1 + (down ? 1 : -1) * (lane ?? ROW_GAP * .43);
     return [point(x1, y1), point(x1, mid), point(x2, mid), point(x2, y2)];
   }
   const direction = down ? 1 : -1;
-  const offset = kind === "parent" ? ROW_GAP / 3 : ROW_GAP / 4;
+  const offset = lane ?? (kind === "parent" ? ROW_GAP / 3 : ROW_GAP / 4);
   const a = y1 + direction * offset, b = y2 - direction * offset;
   return [point(x1, y1), point(x1, a), point(outerX, a), point(outerX, b), point(x2, b), point(x2, y2)];
 }
@@ -233,9 +233,9 @@ function layoutComponent({ ids, edges }, index) {
       const key = "union:" + unionId;
       hubs.push({ id: key, x, y, members });
       absorbed.add(pair);
-      branches.push({ id: pair.id, from: pair.from, to: pair.to, kind: "partner",
+      branches.push({ id: pair.id, from: pair.from, to: pair.to, kind: pair.kind,
         points: [point(ax, a.y + CARD_HEIGHT), point(ax, y), point(bx, y), point(bx, b.y + CARD_HEIGHT)] });
-      const bus = rowY + CARD_HEIGHT + 54 + 34 * (i + 1) / (unions.length + 1);
+      const bus = rowY + CARD_HEIGHT + 66 + 30 * (i + 1) / (unions.length + 1);
       for (const child of children) {
         const cx = centerX(child);
         let points = [point(x, y), point(x, bus), point(cx, bus), point(cx, child.y)];
@@ -249,10 +249,25 @@ function layoutComponent({ ids, edges }, index) {
       }
     }
   }
-  const routes = edges.filter(edge => !absorbed.has(edge)).map(edge => {
+  const remaining = edges.filter(edge => !absorbed.has(edge));
+  const directByRow = new Map(), directByParent = new Map();
+  for (const edge of remaining) {
+    if (edge.kind !== "parent") continue;
+    const row = byId.get(edge.from).y;
+    if (!directByRow.has(row)) directByRow.set(row, []);
+    if (!directByParent.has(edge.from)) directByParent.set(edge.from, []);
+    directByRow.get(row).push(edge);
+    directByParent.get(edge.from).push(edge);
+  }
+  const routes = remaining.map(edge => {
     const from = byId.get(edge.from), to = byId.get(edge.to);
     if (Math.abs(to.y - from.y) > ROW_STEP) outer += outer === width ? 20 : 8;
-    return { ...edge, points: routeEdge(from, to, edge.kind, outer) };
+    const rowLinks = directByRow.get(from.y);
+    const parentLinks = directByParent.get(edge.from);
+    const lane = edge.kind === "parent" ? 44 + 18 * (rowLinks.indexOf(edge) + 1) / (rowLinks.length + 1) : undefined;
+    const port = edge.kind === "parent" && from.y !== to.y
+      ? -16 + 32 * (parentLinks.indexOf(edge) + 1) / (parentLinks.length + 1) : 0;
+    return { ...edge, points: routeEdge(from, to, edge.kind, outer, lane, port) };
   });
   return { width: outer, height: (rows.length - 1) * ROW_STEP + CARD_HEIGHT + (lanes.has((rows.length - 1) * ROW_STEP) ? 50 : 0), nodes, hubs, edges: [...routes, ...branches] };
 }
