@@ -66,7 +66,7 @@ def binding_from_wire(raw: dict[str, Any]) -> AccessBinding:
 
 async def office_access_probe(ctx: Context, instance: Handle, workspace_id: Short,
                               project: Project, room: Short = "main") -> dict[str, Any]:
-    """Проба доступа к проекту для этого экземпляра (handle из room_instance_hello): одноразовый nonce на 60 с, привязка и путь workspace от сервера. Проверь workspace своими учётными данными и ответь office_access_result. Request an access probe."""
+    """Только проверка доступа к папке проекта после регистрации. Для входа в Офис используй room_executor_register. Условия пробы — одноразовый nonce на 60 с, привязка и путь workspace от сервера. Проверь workspace своими учётными данными и ответь office_access_result. Request an access probe."""
     principal = client_of(ctx)
     scope = await _scope(principal, instance)
     if scope and (room, project, workspace_id) != (scope.room, scope.project, scope.workspace_id):
@@ -84,7 +84,7 @@ async def office_access_result(
     ttl_s: Annotated[int, Field(ge=0, le=86_400)] = 2700,
     head: Sha | None = None, remote_head: Sha | None = None,
 ) -> dict[str, Any]:
-    """Ответ на office_access_probe этим же экземпляром после локальных проверок: привязка как выдана, срок результата ttl_s (не больше 3600). Проба одноразовая, даже после отказа. Answer an access probe."""
+    """Только результат проверки папки, для входа используй room_executor_register. Ответ на office_access_probe этим же экземпляром после локальных проверок: привязка как выдана, срок результата ttl_s (не больше 3600). Проба одноразовая, даже после отказа. Answer an access probe."""
     principal = client_of(ctx)
     scope = await _scope(principal, instance)
     bound = binding_from_wire(binding)

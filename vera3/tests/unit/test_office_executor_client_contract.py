@@ -156,7 +156,7 @@ async def test_every_contract_refusal_has_a_distinct_fixed_code() -> None:
     codes = [text.split(":", 1)[0] for _, text in REFUSALS]
     assert len(set(codes)) == len(codes)
     assert codes[:3] == [oec.STALE_MARK, oec.NO_EXECUTOR_MARK, oec.DISABLED_MARK]
-    assert codes[3:] == ["offer_lost", "not_allowed"]
+    assert codes[3:] == ["offer_lost", "not_allowed", "registration_conflict"]
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
