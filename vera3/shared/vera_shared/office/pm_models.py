@@ -1,4 +1,4 @@
-"""PM recommendations constrain automatic routing, never establish permissions."""
+"""Resolve registered PM executors and enforce project access at claim time."""
 from __future__ import annotations
 
 import re
@@ -15,7 +15,11 @@ from vera_shared.office import pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
 
-CLASSES = {"simple": ("terra", "haiku"), "standard": ("sonnet", "sol"), "complex": ("astra", "opus")}
+CLASSES = {
+    "simple": ("terra", "haiku"),
+    "standard": ("sonnet", "sol"),
+    "complex": ("astra", "opus"),
+}
 
 
 def family(model: str) -> str | None:
@@ -29,7 +33,8 @@ def family(model: str) -> str | None:
 async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
     """Instance -> principal, session, declared model. Never guess from the session name."""
     latest = (select(Report.id).where(Report.executor_id == Instance.instance_id)
-              .order_by(Report.at.desc(), Report.id.desc()).limit(1).correlate(Instance).scalar_subquery())
+              .order_by(Report.at.desc(), Report.id.desc())
+              .limit(1).correlate(Instance).scalar_subquery())
     query = (select(Instance, Reg, Report.at, Report.body)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
              .outerjoin(Report, Report.id == latest)
@@ -42,21 +47,21 @@ async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
         session = info.get("session") or inst.label
         if not isinstance(session, str) or not session:
             continue
-        model = info.get("executor_model") if now - timedelta(minutes=15) <= inst.last_seen_at <= now else None
+        registered_recently = now - timedelta(minutes=15) <= inst.last_seen_at <= now
+        model = info.get("executor_model") if registered_recently else None
         current = reg and reg.epoch == inst.epoch and reg.principal == inst.principal
         seen = max(inst.last_seen_at, reg.last_seen_at) if current else inst.last_seen_at
         if pm_presence.detached(info, inst.epoch, seen):
             continue
         if current:
-            if reg.status in {"disabled", "offline", "sleeping", "quota"} or reg.quota_state == "exhausted":
+            if (reg.status in {"disabled", "offline", "sleeping", "quota"}
+                    or reg.quota_state == "exhausted"):
                 continue
             if at and now - timedelta(minutes=30) <= at <= now and isinstance(reg.model, dict):
                 declared = reg.model.get("declared")
                 if declared and (body or {}).get("model") == reg.model:
-                    if model and declared != model:
-                        continue
                     model = declared
-        if isinstance(model, str) and family(model):
+        if isinstance(model, str) and model:
             found[inst.instance_id] = (inst.principal, session, model)
     return found
 
@@ -69,30 +74,31 @@ async def policy_for(db, task) -> dict | None:
         return None
     # New PM cards are linked by the server key. Editing task refs cannot drop access checks.
     if "access_required" not in item.body and not any(
-            isinstance(ref, dict) and ref.get("ref") == "office_pm:" + task.task_id for ref in task.refs or []):
+            isinstance(ref, dict) and ref.get("ref") == "office_pm:" + task.task_id
+            for ref in task.refs or []):
         return None
     # Explicit manual assignment, recorded under the human credential, outranks automatic selection.
     last = await db.scalar(select(Event).where(
         Event.room == task.room, Event.task_id == task.task_id, Event.kind == "metadata_updated",
         Event.data["after"]["responsible"].as_string().is_not(None)
     ).order_by(Event.id.desc()).limit(1))
-    if (last and last.source_kind == "human" and task.responsible == last.data["after"]["responsible"]
+    if (last and last.source_kind == "human"
+            and task.responsible == last.data["after"]["responsible"]
             and last.data.get("before", {}).get("responsible") != task.responsible):
         return {**item.body, "manual": task.responsible}
     return item.body
 
 
-def waiting(models) -> str:
-    return ("Нужен свободный исполнитель " + " или ".join(m.title() for m in models)
-            + ". Укажите точную модель через room_executor_register или office_report и отметьтесь в Room. "
-            "Подбор повторится автоматически.")
+def waiting() -> str:
+    return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
 
 
 async def _allowed(db, task, policy, instance_id, now, *, bound):
     if not policy.get("access_required"):
         return True
     project = policy.get("project")
-    if not isinstance(project, str) or project_key_or_none(task.project) != project_key_or_none(project):
+    if (not isinstance(project, str)
+            or project_key_or_none(task.project) != project_key_or_none(project)):
         return False
     return await pm_access.can_execute(db, project, instance_id, now, trusted=True,
                                        workspace_id=policy.get("workspace_id"), bound=bound)
@@ -108,9 +114,9 @@ async def eligible(db, task, now, ranked):
     for ident in ranked:
         if ident not in known:
             continue
-        _, label, model = known[ident]
-        matches = label == manual if manual else family(model) in policy["models"]
-        if matches and await _allowed(db, task, policy, ident, now, bound=True):
+        _, label, _ = known[ident]
+        if (not manual or label == manual) and await _allowed(
+                db, task, policy, ident, now, bound=True):
             result.append(ident)
     return tuple(result)
 
@@ -121,19 +127,18 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
         return None
     known = await profiles(db, now)
     manual = policy.get("manual")
-    choices = {ident: model for ident, (principal, label, model) in known.items()
+    choices = [ident for ident, (principal, label, _) in known.items()
                if principal == agent and (identity is None or identity.instance_id == ident)
                and (session == label or identity is not None and not session)
-               and (not manual or label == manual)}
+               and (not manual or label == manual)]
     if manual and not choices:
         return f"Владелец назначил {manual}. Подтвердите сессию через room_executor_register."
-    if not manual:
-        models = set(choices.values())
-        if len(models) != 1 or family(models.pop()) not in policy["models"]:
-            return waiting(policy["models"])
-    # A matching session label can establish a model, never possession of a workspace.
+    if not choices:
+        return "Подтвердите сессию через room_executor_register или office_report."
+    # A matching session label establishes registration. Workspace access is checked separately.
     for ident in choices:
         if await _allowed(db, task, policy, ident, now, bound=identity is not None):
             return None
-    return ("project_access_required: нет действующего допуска проекта или подтверждения рабочего места. "
-            "Проверьте доступ текущего экземпляра. Задача остаётся у текущего держателя или в очереди.")
+    return ("project_access_required: нет действующего допуска проекта "
+            "или подтверждения рабочего места. Проверьте доступ текущего экземпляра. "
+            "Задача остаётся закреплена за держателем либо остаётся доступна для подбора.")

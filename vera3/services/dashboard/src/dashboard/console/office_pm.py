@@ -147,7 +147,7 @@ def _brief(row: dict, answer: str) -> dict:
     if row["trusted"]:
         families = " / ".join(name.title() for name in decision["models"])
         qa = "ОТК обязателен" if decision["qa_required"] else "без отдельного ОТК"
-        summary = f"PM · {families} · {qa} · штатный CI/CD и проверка в проде.\n"
+        summary = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n"
         if len(summary) + len(brief) <= 2000:
             brief = summary + brief
     return {"brief": brief, **decision}
@@ -253,7 +253,7 @@ async def _publish(row: dict, target: str) -> None:
         if not live:
             return
         routes = await selection.pm_routes(db, utc_naive_now(), live["project"], live["title"] + " " + live["goal"],
-                                           live["models"], access_required=live["trusted"])
+                                           access_required=live["trusted"])
         if target not in routes:
             raise _Waiting
         live.update(executor_model=routes[target].model, executor_principal=routes[target].principal,
@@ -283,7 +283,7 @@ async def _publish(row: dict, target: str) -> None:
 
 
 class _Waiting(Exception):
-    """No matching model yet, reuse the completed brief."""
+    """No available executor yet. Reuse the completed brief."""
 
 
 async def tick() -> bool:
@@ -311,7 +311,7 @@ async def tick() -> bool:
                     return True
                 row = await st.put(KIND, row["id"], dict(live, **brief, broker_context=None))
         reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
-        target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"], models=row["models"], access_required=row["trusted"])
+        target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"], access_required=row["trusted"])
         if not recipient or target == selection.PM:
             raise _Waiting
         current = await _policy(row["project"])
@@ -320,7 +320,7 @@ async def tick() -> bool:
         await _publish(row, target)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, _Waiting):
-            reason = pm_models.waiting(row["models"])
+            reason = pm_models.waiting()
             if row["trusted"]:
                 reason += " Требуется действующий доступ к проекту и его рабочему месту, если оно настроено."
         else:

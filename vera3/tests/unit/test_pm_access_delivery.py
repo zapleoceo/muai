@@ -88,5 +88,5 @@ async def test_external_assessment_does_not_need_a_checkout(sqlite_db):
     await add(sqlite_db, _grant(1, "other"), _profile("Acer_Vera", SONNET), here("Acer_Vera"))
     async with sqlite_db() as db:
         routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Оценить сигнал",
-                                           ["sonnet"], access_required=False)
+                                           access_required=False)
         assert list(routes) == ["Acer_Vera"]

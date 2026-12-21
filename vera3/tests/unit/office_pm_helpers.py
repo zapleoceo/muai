@@ -8,7 +8,7 @@ from dashboard.console import office_pm
 
 def subscription(monkeypatch, *, registered=True):
     if registered:
-        async def routes(db, now, project, goal, models, **kwargs):
+        async def routes(db, now, project, goal, **kwargs):
             active, _ = await office_pm.selection.presence(now)
             names = ("Acer_Panel", "Acer_Vera", "Acer_Office", "DOT")
             return {name: office_pm.selection._Route("dot", "claude-sonnet-5-5") for name in names
