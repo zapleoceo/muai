@@ -54,7 +54,8 @@ export function gantt(ctx) {
   const scale = h("div", {class:"gantt-scale", "aria-label":"Шкала времени"});
   const times = h("div", {class:"gantt-ticks"});
   scale.append(h("span", {}, "Задача"), times);
-  const legend = h("div", {class:"gantt-legend", "aria-label":"Цвета интервалов"});
+  const hidden = new Set();
+  const legend = h("div", {class:"gantt-legend", role:"group", "aria-label":"Цвета интервалов"});
   const note = h("p", {class:"gantt-note", role:"status"}, "Загружаются задачи…");
   let period = "day", pages = [0], next = null, request = 0;
   const back = h("button", {type:"button", "aria-label":"Более новые задачи", title:"Новее",
@@ -65,7 +66,7 @@ export function gantt(ctx) {
   const pager = h("div", {class:"gantt-pages",hidden:true},back,count,forward);
   const buttons = PERIODS.map(([id,label,short]) => h("button", {type:"button",
     "aria-label":label, "aria-pressed":String(id===period), title:label,
-    onclick:()=>{ if (id!==period || !rows.children.length) select(id,[0]); }},
+    onclick:()=>{ if (id!==period || !currentData?.items.length) select(id,[0]); }},
     h("span",{},label), h("span",{class:"gantt-short"},short)));
   const root = h("section", {class:"desk-gantt", "aria-label":"Диаграмма Ганта"},
     h("header", {}, h("h2", {}, "Гант задач"), pager,
@@ -79,11 +80,19 @@ export function gantt(ctx) {
     buttons.forEach((button,i)=>button.setAttribute("aria-pressed", String(PERIODS[i][0]===id)));
     root.dataset.loading = "true";
     pager.hidden = scale.hidden = true;
+    currentData = null;
     rows.replaceChildren();
     legend.replaceChildren();
     note.hidden = false;
     note.textContent = "Загружаются задачи…";
     refresh();
+  }
+
+  let currentData;
+  function toggle(kind) {
+    if (hidden.has(kind)) hidden.delete(kind);
+    else hidden.add(kind);
+    draw(currentData);
   }
 
   function draw(data) {
@@ -96,15 +105,25 @@ export function gantt(ctx) {
     pager.hidden = back.disabled && forward.disabled;
     const active = new Set(data.items.flatMap(task=>task.bars.map(bar=>bar.kind)));
     const labeled = Object.entries(LEGEND).filter(([kind])=>active.has(kind));
-    patchChildren(legend, labeled.map(([kind, label])=>h("span", {}, h("i", {"data-kind":kind}), label)));
+    currentData = data;
+    patchChildren(legend, labeled.map(([kind, label])=>h("button", {
+      type:"button", "data-key":kind, "aria-pressed":String(!hidden.has(kind)),
+      title:(hidden.has(kind) ? "Показать" : "Скрыть") + " · " + label,
+      onclick:()=>toggle(kind)
+    }, h("i", {"data-kind":kind, "aria-hidden":"true"}), label)));
     patchChildren(times, Array.from({length:5}, (_, i)=>{
       const at = start + i * (end - start) / 4;
       return h("time", {dateTime:new Date(at).toISOString(), title: new Date(at).toLocaleString("ru-RU")}, formats[period].format(at));
     }));
-    patchChildren(rows, data.items.map(task=>lane(ctx, task, start, end, now)));
-    scale.hidden = !data.items.length;
-    note.textContent = data.items.length ? "" : "За этот период нет зафиксированных интервалов задач.";
-    note.hidden = Boolean(data.items.length);
+    const visible = data.items.map(task=>({
+      ...task, bars:task.bars.filter(bar=>!hidden.has(bar.kind))
+    })).filter(task=>task.bars.length);
+    patchChildren(rows, visible.map(task=>lane(ctx, task, start, end, now)));
+    scale.hidden = !visible.length;
+    note.textContent = visible.length ? "" : data.items.length
+      ? "Все интервалы скрыты. Выберите тип в легенде."
+      : "За этот период нет зафиксированных интервалов задач.";
+    note.hidden = Boolean(visible.length);
   }
 
   async function refresh() {
@@ -114,13 +133,13 @@ export function gantt(ctx) {
       if (request === current) draw(data);
     } catch {
       if (request !== current) return;
-      if (!rows.children.length && pages.length > 1) {
+      if (!currentData && pages.length > 1) {
         pager.hidden = back.disabled = false;
         forward.disabled = true;
         count.textContent = String(pages.length);
       }
       note.hidden = false;
-      note.textContent = rows.children.length ? "Обновление не удалось. Показаны последние данные." : "Гант временно недоступен.";
+      note.textContent = currentData ? "Обновление не удалось. Показаны последние данные." : "Гант временно недоступен.";
     } finally {
       if (request === current) delete root.dataset.loading;
     }
