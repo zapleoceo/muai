@@ -146,7 +146,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     created_by: str | None = None,
                     skip_origin: tuple[str, str] | None = None,
                     skip_office_intake: bool = False,
-                    instance: str | None = None) -> dict[str, Any] | None:
+                    instance: str | None = None, visit=None) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
     q = (select(RoomTaskRow.task_id).where(
@@ -178,13 +178,20 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         sqlite = s.get_bind().dialect.name == "sqlite"
     async for task_id in _candidate_ids(q, sqlite=sqlite):
         async with get_session() as s:
-            identity = await resolve_instance(s, agent, instance)
+            if visit:
+                identity = await visit.check(s)
+                if visit.result:
+                    return None
+            else:
+                identity = await resolve_instance(s, agent, instance)
             row = (await s.execute(
                 select(RoomTaskRow).where(RoomTaskRow.room == room,
                                           RoomTaskRow.task_id == task_id)
                 .with_for_update(skip_locked=True))).scalar_one_or_none()
             now = utc_naive_now()  # после блокировки: ожидание могло занять время
             if row is None or not await _still_eligible(s, row, now, agent):
+                if visit:
+                    visit.reasons.add("ограничения задачи или незавершённые зависимости")
                 continue
             if project is not None and row.project != project:
                 continue
@@ -202,8 +209,13 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     for r in row.refs or []):
                 continue
             if (await pm_models.owner_assigned(s, row)
-                    or await _delivery_reserved(s, row, now, identity)
-                    or await pm_models.refusal(s, row, now, agent, session, identity)):
+                    or await _delivery_reserved(s, row, now, identity)):
+                if visit:
+                    visit.reasons.add("адресные назначения")
+                continue
+            if await pm_models.refusal(s, row, now, agent, session, identity):
+                if visit:
+                    visit.reasons.add("требования к сессии и доступу")
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)

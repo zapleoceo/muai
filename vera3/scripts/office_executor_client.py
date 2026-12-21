@@ -112,7 +112,11 @@ class Client:
 
     def enroll(self) -> dict[str, Any]:
         self.instance = self._new_instance(self._state.load())
-        return self._hello()
+        hello = self._hello()
+        # Only the initial registration of this epoch. Repeating hello must not reset work or usage.
+        if hello.get("next_step") == "office_report" and self._claim.get("registration_version") == 3:
+            self._call("office_report", {"instance": self.instance, "model": self._claim.get("model")})
+        return hello
 
     def _hello(self) -> dict[str, Any]:
         self._access_refresh_at = 0.0

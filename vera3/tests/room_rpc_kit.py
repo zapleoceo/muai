@@ -20,4 +20,6 @@ async def enrolled_instance(client: httpx.AsyncClient, token: str) -> str:
     handle = registered["instance"]
     rules = registered["rules"]
     await call("room_rules_ack", instance=handle, version=rules["version"], sha256=rules["sha256"])
+    if registered.get("passport_request"):
+        await call("room_executor_report", instance=handle, work=[])
     return handle

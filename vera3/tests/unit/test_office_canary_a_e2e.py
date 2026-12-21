@@ -21,13 +21,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from office_e4_synthetic import (  # noqa: E402
+from office_e4_synthetic import (
     SyntheticAccess,
     offered,
     open_task,
     set_policy,
 )
-from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
     models_office_dispatch,
     models_office_offers,
     models_office_registry,
@@ -52,11 +52,13 @@ def server(monkeypatch):
         room_admission,
         room_enrollment,
         room_instance_tools,
+        room_passport,
         room_task_tools,
     )
     from vera_shared.office.dispatch import accept
 
-    for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools, room_task_tools):
+    for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools,
+                   room_passport, room_task_tools):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setattr(accept, "office_accept",
                         functools.partial(accept.office_accept, access=SyntheticAccess()))
@@ -74,7 +76,10 @@ def server(monkeypatch):
 
 def _wire(server: Any, loop: asyncio.AbstractEventLoop):
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        future = asyncio.run_coroutine_threadsafe(server.call_tool(name, arguments), loop)
+        from vera_shared.room.source_kind import AGENT, writing_as
+
+        with writing_as(AGENT):
+            future = asyncio.run_coroutine_threadsafe(server.call_tool(name, arguments), loop)
         try:
             result = future.result(timeout=30)
         except Exception as exc:  # noqa: BLE001 — так SDK превращает отказ в текст
@@ -89,7 +94,7 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
     call = _wire(server, asyncio.get_running_loop())
     root = tmp_path / "sessions"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q", str(work)], check=True)
     taken: dict[str, Any] = {}
 
     def session_side(_seconds: float) -> None:
@@ -112,6 +117,8 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
     ack = await asyncio.to_thread(call, "room_rules_ack", {
         "instance": issued["instance"], "version": rules["version"], "sha256": rules["sha256"]})
     assert ack["ok"]
+    report = await asyncio.to_thread(call, "room_executor_report", {"instance": issued["instance"], "work": []})
+    assert report["passport_receipt"]["recorded"]
     session_side(0)
     clock = iter(range(0, 10_000, 5))
     handler = OfferHandler(call, root=root, clock=lambda: float(next(clock)),

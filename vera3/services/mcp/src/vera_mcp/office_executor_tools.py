@@ -16,6 +16,7 @@ from pydantic import Field
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept
 from vera_shared.office.registry import enrollment, passport, probing
+from vera_shared.room.lease_instances import instance_profile
 from vera_shared.room.passport_poll import after_write
 
 from vera_mcp import office_probe_binding, office_rules
@@ -31,7 +32,7 @@ from vera_mcp.office_passport_types import (
     profile_of,
 )
 from vera_mcp.room_common import DisplayName, Ident, Project, check_session
-from vera_mcp.room_enrollment import registration_gate, rules_reminder
+from vera_mcp.room_enrollment import registration_gate, reported, rules_reminder
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
@@ -79,6 +80,9 @@ async def office_hello(
                                   max_parallel, registration_version, profile,
                                   name=name or None, session=check_session(principal, session))
     result = await enrollment.office_hello(principal, instance, claim)
+    if (registration_version == 3 and principal in allowed_principals()
+            and not reported(await instance_profile(principal, instance))):
+        result["next_step"] = "office_report"
     return {"ok": True, **result, "rules": office_rules.snapshot(), **await after_write(principal, instance)}
 
 
