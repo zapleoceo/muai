@@ -10,7 +10,7 @@ from vera_shared.room.handoff import HandoffError
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
-from dashboard.console import deps, pm_handoff, protected, session
+from dashboard.console import deps, pm_handoff, protected, session, task_notes
 from dashboard.console.agents_contracts import DispatcherMode
 from dashboard.console.agents_dispatcher import set_dispatcher_mode
 from dashboard.console.contracts import GuardMode, TaskCard
@@ -112,6 +112,11 @@ async def apply_pending_cancellations(body: ApplyCancellationsBody) -> ApplyResu
 @router.post("/tasks/{room}/{task_id}/answer", dependencies=TASK_WRITE)
 async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
     return await _run(lambda: submit_answer(room, task_id, body.qid, body.text))
+
+
+@router.post("/tasks/{room}/{task_id}/notes", dependencies=TASK_WRITE)
+async def add_note(room: str, task_id: str, body: task_notes.NoteBody) -> dict[str, bool]:
+    return await _run(lambda: task_notes.append_note(room, task_id, body))
 
 
 @router.put("/agents/dispatcher-mode")

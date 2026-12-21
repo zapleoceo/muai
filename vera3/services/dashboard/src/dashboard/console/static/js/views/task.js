@@ -156,12 +156,50 @@ function eventLabel(event) {
   return KIND[event.kind] ?? event.kind;
 }
 
+function noteForm({room, task_id}, reload) {
+  const field = h("textarea", {required: true, rows: 5, maxLength: 16000, "aria-label": "Замечание"});
+  const submit = h("button", {type: "submit", class: "primary"}, "Сохранить замечание");
+  const error = h("span", {class: "error", role: "alert"});
+  const form = h("form", {class: "form"}, field, submit, error);
+  let key, previous;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const text = field.value.trim();
+    if (!text) {
+      error.textContent = "Введите замечание";
+      field.focus();
+      return;
+    }
+    if (previous !== text) {
+      key = crypto.randomUUID().replaceAll("-", "");
+      previous = text;
+    }
+    error.textContent = "";
+    field.disabled = submit.disabled = true;
+    try {
+      await api.addNote(room, task_id, text, key);
+      invalidate();
+      form.replaceChildren(h("p", {role: "status"}, "Замечание сохранено"));
+      await reload();
+    } catch (failure) {
+      error.textContent = failure.message;
+      field.disabled = submit.disabled = false;
+    }
+  };
+  return h("details", {"data-key": "owner-note", "data-local": JSON.stringify([room, task_id])},
+    h("summary", {}, "Добавить замечание"),
+    h("p", {class: "muted"}, "Текст увидят в истории этой задачи. Статус и сроки останутся прежними."), form);
+}
+
+const isNote = (e) => e.kind === "metadata_updated" && e.agent === "owner" && e.data?.owner_note_id;
+
 function story(events) {
-  const shown = [...events].reverse().filter((e) => STORY.has(e.kind)).slice(0, 30);
+  const shown = [...events].reverse().filter((e) => STORY.has(e.kind) || isNote(e)).slice(0, 30);
   return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { "data-key": e.id, class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
-    h("div", { class: "when" }, `${when(e.at)} · ${eventLabel(e)} · ${e.agent ? agentName(e.agent) : "система"}`),
+    h("div", { class: "when" }, `${when(e.at)} · ${isNote(e) ? "замечание" : eventLabel(e)} · ${e.agent ? agentName(e.agent) : "система"}`),
     handoffDetail(e),
-    e.text ? h("div", { class: "story-text" }, plain(e.text)) : null)));
+    e.text ? h("div", { class: "story-text" }, isNote(e) ? e.text : plain(e.text)) : null)));
 }
 
 function service(card) {
@@ -197,6 +235,7 @@ export function taskView(root, { params }) {
       facts({...card, item}),
       handoff(card, reload),
       actions(card, reload),
+      noteForm(item, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
       service(card))];
   });
