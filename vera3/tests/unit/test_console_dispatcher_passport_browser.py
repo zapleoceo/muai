@@ -125,6 +125,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                      "windows": [{"window": "5h", "percent_used": 27,
                                                   "resets_at": "2026-12-20T04:00:00"}],
                                      "sessions": [{"reference": "acer", "label": "Acer Office", "status": "busy",
+                                                   "session_name": "acer-office-session",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
                                                    "stale": False, "reported_at": "2026-12-20T03:15:00"},
@@ -351,7 +352,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         mapped_acer = graph.locator('.am-node[aria-label="Acer Office"]')
         await expect(panel.locator(".ag-session:visible")).to_have_count(1)
         await expect(panel.locator(".ag-window:visible")).to_contain_text("Осталось 73%")
-        await expect(panel.locator(".ag-session:visible")).to_contain_text("Windows · Acer")
+        identity = panel.locator(".ag-session:visible")
+        await expect(identity.locator('dt:text-is("Сессия") + dd')).to_have_text("acer-office-session")
+        await expect(identity.locator('dt:text-is("Модель или версия клиента") + dd')).to_have_text("codex-fixture")
+        await expect(identity.locator('dt:text-is("Машина") + dd')).to_have_text("Acer")
+        await expect(identity.locator('dt:text-is("Среда") + dd')).to_have_text("Windows")
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
         await expect(panel.locator(".ag-session:visible")).to_contain_text("Синтетическая проверка")
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("codex-fixture")
