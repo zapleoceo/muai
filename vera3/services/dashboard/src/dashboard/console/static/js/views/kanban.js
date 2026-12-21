@@ -28,7 +28,7 @@ function janitorLine(item) {
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
-  item.holder, item.responsible, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor]);
+  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor]);
 
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -36,7 +36,8 @@ function card(item, open) {
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
     item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
-    item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
+    item.responsible === "Server_Dispatcher" && !item.holder ? h("span", {}, "Подбирает диспетчер")
+      : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
     checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
@@ -45,7 +46,9 @@ function card(item, open) {
     class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
-  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
+  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
+      firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
 }
 
 function column([id, title]) {

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
-from vera_shared.inbox.clarification import answer_clarification
+from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -95,8 +95,29 @@ async def test_project_question_reply_and_spam_guard(sqlite_db):
     await rapid.process_event(await lease(1, clarification=True), agent=agent)
     assert agent.await_args.args[0]["owner_answer"] == "personal"
     result = await st.find(repo.RECEIPT, "1")
-    assert result["review"] and not result.get("clarification")
+    assert result["decision"] == "pending" and result["clarification"] and not result["review"]
     assert (await st.find("inbox_clarification", "1"))["status"] == "answered"
+
+
+async def test_payment_notice_resumes_using_the_stored_answer_even_without_receipt_marker(sqlite_db):
+    await configure()
+    paid = event(1)
+    paid.content_text = "Payment received"
+    await add(sqlite_db, paid)
+    async with sqlite_db() as db:
+        assert await request_clarification(db, 1, "К какому проекту относится?", project="personal")
+        assert await answer_clarification(db, 1, "personal")
+    await st.put(repo.RECEIPT, "1", {"decision": "pending", "reaction": "payment_notice"})
+    unresolved = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
+    await rapid.process_event(await lease(1, clarification=True, rechecks=3), agent=unresolved)
+    assert unresolved.await_args.args[0]["owner_answer"] == "personal"
+    receipt = await st.require(repo.RECEIPT, "1")
+    assert receipt["decision"] == "pending" and receipt["clarification"] and not receipt["review"]
+    finance = AsyncMock(return_value={"route": "to_finance"})
+    await rapid.process_event(await lease(1, clarification=True, rechecks=4), agent=finance)
+    assert finance.await_args.args[0]["owner_answer"] == "personal"
+    receipt = await st.require(repo.RECEIPT, "1")
+    assert receipt["decision"] == "memory" and receipt["reaction"] == "finance"
 
 
 async def test_policy_change_stops_issue_and_pm_gates_tech(sqlite_db):

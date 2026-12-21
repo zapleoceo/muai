@@ -158,7 +158,7 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
             "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
             "wait_elapsed": item.wait_elapsed,
             "handoff": bool(row.pending_handoff_to),
-            "state": item.state, "state_label": item.state_label,
+            "state": item.state, "state_label": item.state_label, "attention_reason": item.attention_reason,
             "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
             if raw.row.last_progress_at else None}
     return item, task

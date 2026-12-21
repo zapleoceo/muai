@@ -126,7 +126,8 @@ async def test_answer_supersedes_scheduled_review(sqlite_db):
     assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=4)) == ["choice"]
     async with get_session() as db:
         msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
-        assert msg.status == "blocked" and "подтвердил ответ" in msg.body
+        assert msg.status == "request" and msg.to_agent == "claude"
+        assert "Подтверди ответ" in msg.body
 
 
 async def test_partial_answer_triggers_single_early_review(sqlite_db):

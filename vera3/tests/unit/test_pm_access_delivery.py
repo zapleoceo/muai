@@ -157,3 +157,39 @@ async def test_server_routes_existing_vera_card_to_a_granted_session(sqlite_db):
         ticket = await db.get(Item, ("inbox_delivery", key))
         await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
         assert ticket.body["state"] == "accepted"
+
+
+async def test_server_retries_a_personal_card_when_its_granted_executor_reconnects(sqlite_db):
+    name, key = "InboxReplacement", "vera-inbox-42"
+    await register_instance(principal="claude", label=name, session=name,
+                            client_info={"executor_model": SONNET})
+    await add(sqlite_db,
+              Grant(room="main", project="personal", principals=["claude"], version=1,
+                    changed_by="owner", reason="synthetic"),
+              here(name, "claude"), RoomTaskRow(
+                  room="main", task_id=key, title="Личные дела · Telegram · №42",
+                  created_by="office_dashboard", project="personal",
+                  responsible=name, auto_pickup=True))
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        item = Item(kind="inbox_delivery", id=key, body={
+            "room": "main", "task": key, "at": (now - delivery.ACK).isoformat(),
+            "target": name, "state": "sent", "recipient": "claude",
+            "sent_at": (now - delivery.ACK).isoformat(), "deadline": now.isoformat(),
+        })
+        db.add(item)
+        await delivery._advance(db, item, row, now, server_dispatcher=True)
+        assert item.body["state"] == "waiting_executor" and "не подтвердил" in item.body["reason"]
+        assert "deadline" not in item.body
+        await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
+        assert item.body["state"] == "waiting_executor"
+        fresh = here(name, "claude")
+        fresh.message_id = "reconnected"
+        fresh.created_at = now + timedelta(seconds=30)
+        db.add(fresh)
+        await db.flush()
+        await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
+        assert row.responsible == name and not row.lease_holder
+        assert item.body["state"] == "sent" and item.body["verify_access"]
+        assert item.body["unanswered"] == [] and "reason" not in item.body

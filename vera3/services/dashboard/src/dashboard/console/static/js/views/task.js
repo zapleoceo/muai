@@ -82,11 +82,13 @@ function facts(card) {
     ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
     ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
     ["Причина ожидания", item.waiting_until && card.waiting_reason],
+    ["Причина", item.attention_reason && !item.waiting_until && item.attention_reason],
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
     ["Время работы", card.work_seconds != null && workDuration(card.work_seconds)],
     ["Токены по квитанциям", card.tokens != null && card.tokens.toLocaleString("ru-RU")],
-    ["Отвечает", !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
+    ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder ? "Диспетчер подбирает исполнителя"
+      : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
     ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
     ["Оценка работы агента", effort(card.estimate_hours)],
   ];
