@@ -63,6 +63,11 @@ async def team() -> st.Row:
         "agents": [{**a, "used": await st.used_today(a["agent_def_id"])} for a in data["agents"]],
         "schedules": [{**{k: v for k, v in d.items() if k != "prompt"}, "last_run": receipts.get(d["id"])}
                       for d in scheduled],
+        "duty_rules": [
+            {k: d[k] for k in ("id", "title", "agent", "enabled") if k in d}
+            | {"audience": d.get("audience", "shared")}
+            for d in data["duties"] if d["source"] != "schedule"
+        ],
         "office_rules": {"version": office_rules.VERSION, "text": office_rules.TEXT},
         "plans": data["plans"],
         "templates": data["templates"],

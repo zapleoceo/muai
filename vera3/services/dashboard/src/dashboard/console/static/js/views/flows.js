@@ -135,15 +135,18 @@ export function flowView(ctx,k,data){
   if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
     ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Нет настроенных процессов."));
   if(k==="schedule"){
-    const daily=data.schedules||[];
+    const daily=data.schedules||[], rules=data.duty_rules||[];
     const dutyLine=d=>box("tile row between wrap",
       box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
         sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+next(d):"Планировщик выключен"),
         sub(d.last_run?"Последний запуск · "+scheduledTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
     const groups=audiences.map(([key,title])=>{
       const duties=daily.filter(d=>(d.audience||"shared")===key);
+      const eventRules=rules.filter(d=>(d.audience||"shared")===key);
       return h("section",{class:"stack","aria-label":title},h("h2",{},title),...duties.map(dutyLine),
-        !duties.length&&sub("Нет настроенных расписаний"));
+        ...eventRules.map(d=>box("tile row between wrap",box("copy",h("b",{},d.title),sub("Правило · "+name(ctx,d.agent))),
+          span(d.enabled?"Включено":"На паузе","tag"))),
+        !duties.length&&!eventRules.length&&sub("Нет настроенных расписаний и правил"));
     });
     const plans=data.plans;
     const last=new Map();
@@ -167,7 +170,7 @@ export function flowView(ctx,k,data){
           p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),
           button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
         })),
-      !daily.length&&!plans.length&&empty(NO_SCHEDULE));
+      !daily.length&&!rules.length&&!plans.length&&empty(NO_SCHEDULE));
   }
   if(k==="approvals"){
     const rows=data.runs.filter(r=>r.state==="review");

@@ -1103,6 +1103,8 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
     team["schedules"] = [{"id": "individual", "title": "Проверка расписания Дуэта",
                           "agent": team["agents"][0]["agent_def_id"], "time": "09:00", "enabled": False,
                           "audience": "claude-duet", "last_run": {"started_at": "2026-12-14T02:00:00Z", "state": "done"}}]
+    team["duty_rules"] = [{"id": "shared-rule", "title": "Общее правило проверки",
+                           "agent": team["agents"][0]["agent_def_id"], "enabled": True, "audience": "shared"}]
     if planner is not None:
         team["scheduler_enabled"] = planner
     page, problems = await open_console(chromium, served, 1280)
@@ -1112,6 +1114,7 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
     content = window(page, "team").locator(".content")
     await content.get_by_role("heading", name="Расписания и правила").wait_for()
     duet = content.get_by_role("region", name="Дуэт")
+    await content.get_by_role("region", name="Общие").get_by_text("Общее правило проверки").wait_for()
     await duet.get_by_text("Проверка расписания Дуэта").wait_for()
     await duet.get_by_text("На паузе", exact=True).wait_for()
     await duet.get_by_text(re.compile(r"Последний запуск.*Готово")).wait_for()
@@ -1327,7 +1330,8 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await row.click()
     await page.wait_for_url("**/#task:main:shared", timeout=5000)
     await page.keyboard.press("Escape")
-    for section in ("flows", "schedule", "approvals", "log", "access", "policy"):
+    assert await window(page, "team").locator("aside [data-section='schedule']").count() == 1
+    for section in ("flows", "approvals", "log", "access", "policy"):
         assert not await window(page, "team").locator(f"aside [data-section='{section}']").count()
     # Старые ссылки и шаблоны доступны и без включённых профилей.
     for section in ("flows", "schedule", "approvals", "log", "access", "assignment"):
