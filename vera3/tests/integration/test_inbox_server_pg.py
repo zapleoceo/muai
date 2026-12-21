@@ -828,7 +828,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
 
         async def reserve(kind):
             picked = await real_reserve(kind)
-            if picked:
+            if picked and kind == jobs.INPUT:
                 fences[picked["id"]] = picked["fence"]
             return picked
 
@@ -847,7 +847,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
             stop.set()
             await asyncio.wait_for(runner, 3)
         assert calls == [f"d1-live-{fast.id}", f"d1-live-{slow.id}"]
-        assert len(fences) == 2 and len(set(fences.values())) == 2
+        assert set(fences) == set(map(str, concurrent)) and len(set(fences.values())) == 2
         assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 3
     finally:
         await conn.close()
