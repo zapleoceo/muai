@@ -72,7 +72,7 @@ client_task_id)`, `payload_hash`, `origin`, `result_recipient`, `context`, `atta
 разрешается чтением (то же содержимое — существующая задача, иное — 409), дублей нет; если строка ещё
 не видна — `IntakeBusy` (503, `retryable`). Повтор не создаёт сообщение и не трогает комнату
 (`open_task` вызывается заново, только если задачи комнаты нет после сбоя). Флаг `OFFICE_AUTO_PICKUP`
-(`intake.auto_pickup`, по умолчанию выключен) задаёт `auto_pickup` новых задач; комната — `OFFICE_ROOM`
+(`intake.auto_pickup`, по умолчанию включён) задаёт `auto_pickup` обычных новых задач; комната — `OFFICE_ROOM`
 (`intake.office_room`, по умолчанию `main`).
 
 Для Telegram сообщения владельца от авторизованного `veranda_bot` (`Veranda`),

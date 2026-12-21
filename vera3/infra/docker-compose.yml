@@ -150,7 +150,7 @@ services:
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
-      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-0}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # sql_query: роль vera_ro (миграция 037), НЕ суперпользователь vera.
@@ -577,6 +577,8 @@ services:
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       INBOX_STORE: "${INBOX_STORE:-kv}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
@@ -656,6 +658,8 @@ services:
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.

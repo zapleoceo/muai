@@ -18,7 +18,11 @@ from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.dispatch.wiring import shadow_router
-from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
+from vera_shared.office.dispatcher_names import (
+    DISPATCHER,
+    DISPATCHERS,
+    SERVER_DISPATCHER,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
@@ -51,12 +55,12 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
     await add_message(db, **payload)
 
 
-async def _safe(db: AsyncSession, task: Task) -> bool:
+async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False) -> bool:
     if (
         task.status != "open"
         or task.lease_holder
         or task.pending_handoff_to
-        or task.waiting_reason
+        or (task.waiting_reason and not known_intake_wait)
         or task.waiting_until
         or task.waiting_decision_owner
         or task.recovery_hold
@@ -134,6 +138,17 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         delivery_ms=jobs.elapsed(datetime.fromisoformat(item.body["at"]), now),
         deadline=jobs.stamp(deadline),
     )
+
+
+async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: datetime) -> None:
+    """Reserve the slot in the same transaction as the first addressed PM request."""
+    await issue(db, task, 0, recipient=recipient)
+    item = await db.scalar(select(Item).where(
+        Item.kind == jobs.DELIVERY, Item.body["room"].as_string() == task.room,
+        Item.body["task"].as_string() == task.task_id, Item.body["state"].as_string() == "queued",
+    ).order_by(Item.id).limit(1))
+    if item:
+        await _record_sent(db, item, task, now, 0)
 
 
 async def _deliver_pm(db, item, task, now, policy):
@@ -215,7 +230,48 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
     return False
 
 
-async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
+async def _retry_automatic(db, item, task, now) -> bool:
+    """Move an unanswered system assignment to a different available executor."""
+    if not task.auto_pickup or not task.project or await pm_models.owner_assigned(db, task):
+        return False
+    details = item.body
+    if not details.get("unanswered"):
+        unanswered = [task.responsible] if task.responsible else []
+    elif details.get("deadline") and now >= datetime.fromisoformat(details["deadline"]):
+        unanswered = sorted({*details["unanswered"], task.responsible} - {None})
+    else:
+        unanswered = details["unanswered"]
+    goal = " ".join(part for part in (task.title, task.next_action) if part)
+    target, recipient, _ = await selection.select_executor(
+        task.project, selection.direct_role(goal), goal, exclude=unanswered, skip_task=task.task_id)
+    item.body = {**details, "unanswered": unanswered}
+    if not recipient or target == selection.PM:
+        return False
+    await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
+    attempt = details.get("attempt", 0) + 3
+    task.responsible = target
+    task.updated_at = now
+    task.next_checkpoint_at = now + ACK
+    await issue(db, task, attempt, recipient=recipient)
+    await _record_sent(db, item, task, now, attempt)
+    return True
+
+
+async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
+    if task.responsible != SERVER_DISPATCHER:
+        task.responsible, task.updated_at = SERVER_DISPATCHER, now
+        await record_event(
+            db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+            agent="office_dashboard", source_kind="service",
+            data={"responsible": SERVER_DISPATCHER, "delivery": "server_dispatcher"},
+        )
+    jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER,
+                due=now + timedelta(seconds=30))
+    return is_canary(task.project)
+
+
+async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
+                   server_dispatcher: bool = False) -> bool:
     details = item.body
     origin = datetime.fromisoformat(details["at"])
     if task.status in ("done", "cancelled"):
@@ -240,6 +296,12 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
         rerouted = await _reroute(db, item, task, now, policy)
         if rerouted is not None:
             return rerouted
+    server_routing = (server_dispatcher and not policy and task.auto_pickup
+                      and not await pm_models.owner_assigned(db, task))
+    if server_routing and (not task.responsible or task.responsible in DISPATCHERS):
+        if await _retry_automatic(db, item, task, now):
+            return False
+        return await _wait_with_server(db, item, task, now)
     previous_target = details.get("target")
     target_changed = previous_target != task.responsible and (
         previous_target is not None or details.get("escalated_at")
@@ -270,10 +332,18 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
             return False
         task.responsible = selection.PM
     if details.get("escalated_at"):
+        if not policy and await _retry_automatic(db, item, task, now):
+            return False
+        if server_routing:
+            return await _wait_with_server(db, item, task, now)
         state = "escalated" if details["state"] == "offered" else details["state"]
         jobs.finish(item, state, due=now + timedelta(seconds=30))
         return task.auto_pickup and is_canary(task.project)
     if task.responsible not in PRINCIPALS:
+        if server_routing:
+            if await _retry_automatic(db, item, task, now):
+                return False
+            return await _wait_with_server(db, item, task, now)
         # No guessing an account from a label. Alert the dispatcher once.
         await issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
@@ -300,6 +370,10 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime) -> b
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
+    elif not policy and await _retry_automatic(db, item, task, now):
+        return False
+    elif server_routing:
+        return await _wait_with_server(db, item, task, now)
     else:
         await issue(db, task, details.get("attempt", 0) + 2, reserve=True)
         jobs.finish(
@@ -328,7 +402,7 @@ async def _recover_offer(room: str, task_id: str) -> None:
                                 ranked=result.executor_ids)
 
 
-async def deliver(ticket: Row) -> None:
+async def deliver(ticket: Row, *, server_dispatcher: bool = False) -> None:
     async with get_session() as db:
         item = await jobs.held(db, jobs.DELIVERY, ticket)
         if not item:
@@ -337,7 +411,7 @@ async def deliver(ticket: Row) -> None:
         if not task or task.room != office_room() or area_of(task, load_rules()) != "personal":
             jobs.finish(item, "excluded")
             return
-        recover = await _advance(db, item, task, utc_naive_now())
+        recover = await _advance(db, item, task, utc_naive_now(), server_dispatcher=server_dispatcher)
         room, task_id = task.room, task.task_id
     if recover:
         await _recover_offer(room, task_id)

@@ -3,14 +3,19 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import repo, stuck_view
-from dashboard.console.inbox import delivery, delivery_recovery, feed, jobs
+from dashboard.console.inbox import delivery, delivery_recovery, feed, jobs, selection
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_recovery import configure
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.dispatcher_names import (
+    DISPATCHER,
+    LEGACY_DISPATCHER,
+    SERVER_DISPATCHER,
+)
+from vera_shared.office.task_intake import ASSIGNED, MANUAL
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -114,3 +119,87 @@ async def test_paused_dispatcher_and_excluded_history_never_replay(sqlite_db, mo
     assert cursor == "excluded" and not await st.find(jobs.DELIVERY, "1")
     assert await delivery_recovery.recover_deliveries(cursor) == "free"
     assert (await st.find(jobs.DELIVERY, "2"))["state"] == "queued"
+
+
+async def test_unanswered_automatic_delivery_uses_free_receiver_and_releases_old_slot(sqlite_db):
+    now = utc_naive_now()
+    await add(sqlite_db, task("current"), task("stale"),
+              RoomMessageRow(room="main", message_id="old", from_agent="dot", from_session="Acer_Inbox", body="on"),
+              RoomMessageRow(room="main", message_id="new", from_agent="dot", from_session="Acer_Vera", body="on"))
+    async with sqlite_db() as db:
+        stale = await db.get(RoomTaskRow, ("main", "stale"))
+        stale.responsible = "Acer_Vera"
+        waiting = ConsoleStudioItemRow(kind=jobs.DELIVERY, id="current", body={
+            "id": "current", "room": "main", "task": "current", "at": jobs.stamp(now),
+            "state": "sent", "target": "Acer_Inbox", "sent_at": jobs.stamp(now),
+            "deadline": jobs.stamp(now + delivery.ACK)})
+        db.add(waiting)
+        row = await db.get(RoomTaskRow, ("main", "current"))
+        row.project = "Vera"
+        row.next_action = "Переписка: подготовить ответ"
+        await db.commit()
+    assert (await selection.presence(now))[1] == {"acer_inbox": 1}
+    assert not (await selection.presence(now + delivery.ACK))[1]
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "current"))
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "current"))
+        candidate = await selection.select_executor("Vera", "reply", row.next_action, exclude=["Acer_Inbox"], skip_task=row.task_id)
+        assert candidate[0] == "Acer_Vera", candidate
+        assert await delivery._safe(db, row)
+        await delivery._advance(db, item, row, now + delivery.ACK)
+        assert row.responsible == "Acer_Vera" and row.lease_holder is None, str(item.body)
+        assert item.body["target"] == "Acer_Vera" and item.body["unanswered"] == ["Acer_Inbox"]
+        await delivery._advance(db, item, row, now + 2 * delivery.ACK)
+        assert row.responsible == "Acer_Vera" and item.body["state"] == "escalated"
+
+
+async def test_recover_only_cards_with_the_previous_intake_default(sqlite_db, monkeypatch):
+    await configure()
+    monkeypatch.delenv("OFFICE_AUTO_PICKUP", raising=False)
+    old, named, paused = (task(key) for key in ("old", "named", "paused"))
+    for row in (old, named, paused):
+        row.auto_pickup = False
+        row.waiting_reason = MANUAL
+        row.responsible = DISPATCHER
+        row.refs = [{"kind": "source", "ref": "office:dot:" + row.task_id}]
+    named.waiting_reason = ASSIGNED
+    await add(sqlite_db, old, named, paused, event("old", "created", id=81),
+              event("named", "created", id=82), event("paused", "created", id=83),
+              event("paused", "paused", agent="owner", data={"by": "owner"}))
+    await delivery_recovery.recover_deliveries()
+    assert (await st.find(jobs.DELIVERY, "81"))["state"] == "queued"
+    assert await st.find(jobs.DELIVERY, "82") is None
+    assert await st.find(jobs.DELIVERY, "83") is None
+    async with sqlite_db() as db:
+        rows = {row.task_id: row for row in await db.scalars(select(RoomTaskRow))}
+        assert rows["old"].auto_pickup and rows["old"].waiting_reason is None
+        assert rows["named"].waiting_reason == ASSIGNED
+        assert not rows["paused"].auto_pickup
+
+
+async def test_live_dispatcher_takes_legacy_card_without_posting_to_old_agent(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    backlog = task("legacy")
+    backlog.responsible = LEGACY_DISPATCHER
+    backlog.next_action = "Проверить сборку"
+    await add(sqlite_db, backlog)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "legacy"))
+        item = ConsoleStudioItemRow(kind=jobs.DELIVERY, id="legacy", body={
+            "id": "legacy", "room": "main", "task": "legacy", "state": "escalated",
+            "at": jobs.stamp(now), "target": LEGACY_DISPATCHER})
+        await delivery._advance(db, item, row, now, server_dispatcher=True)
+        assert row.responsible == SERVER_DISPATCHER and item.body["state"] == "waiting_executor"
+        assert not await db.scalar(select(RoomMessageRow.id))
+        db.add(item)
+    await add(sqlite_db, RoomMessageRow(room="main", message_id="active-office", from_agent="dot",
+              from_session="Acer_Office", body="on", created_at=now))
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "legacy"))
+        row = await db.get(RoomTaskRow, ("main", "legacy"))
+        await delivery._advance(db, item, row, now + timedelta(seconds=30), server_dispatcher=True)
+        assert row.responsible == "Acer_Office" and not row.lease_holder
+        assert item.body["state"] == "sent"
+        request = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.task_id == "legacy"))
+        assert request.body.startswith("Acer_Office") and request.to_agent == "dot"

@@ -238,7 +238,7 @@ async def test_message_round_trip_between_agents_over_http(room_client):
         incomplete = await c.post("/mcp", json=_rpc("tools/call", {
             "name": "room_task_open", "arguments": minimal}), headers=_auth(ROOM_CLAUDE))
         assert incomplete.json()["result"]["isError"] is True
-        assert all(key in incomplete.text for key in ("task_incomplete", *ROUTING))
+        assert all(key in incomplete.text for key in ("task_incomplete", "project", "responsible", "next_action"))
         direct = await c.post("/mcp", json=_rpc("tools/call", {
             "name": "room_post", "arguments": {"instance": claude, "to": "codex", "body": "Нарисуй портрет"}}),
             headers=_auth(ROOM_CLAUDE))

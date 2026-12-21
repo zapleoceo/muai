@@ -59,7 +59,7 @@ async def test_create_opens_room_task_in_principal_project():
         task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
         origin = await repository.origin_of(s, made["task_id"])
     assert made["created"] and made["task_id"].startswith("vb-")
-    assert (task.project, task.auto_pickup, task.created_by) == ("Veranda", False, "vbot")
+    assert (task.project, task.auto_pickup, task.created_by) == ("Veranda", True, "vbot")
     assert origin.origin == ORIGIN and origin.result_recipient == RECIPIENT
     assert origin.correlation_id == f"{ROOM}/{made['task_id']}"
     assert made["revision"] > 0

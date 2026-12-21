@@ -121,14 +121,15 @@ async def test_same_input_from_every_channel_gives_same_card_and_route():
     {"channel": "telegram", "chat": "-100", "from_id": 123456},      # посторонний
     {"channel": "anything-else"},
 ])
-async def test_origin_never_changes_route(origin):
+async def test_origin_never_changes_route(origin, monkeypatch):
+    monkeypatch.delenv("OFFICE_AUTO_PICKUP", raising=False)
     principal = OfficePrincipal(name="veranda_bot", project="Veranda")
     recipient = {"channel": origin["channel"]}
     made = await task_intake.submit(principal, key="o-" + str(abs(hash(repr(origin)))),
                                     title=TITLE, body=BODY, origin=origin,
                                     result_recipient=recipient)
     task = await _card(made["task_id"])
-    assert (task.responsible, task.auto_pickup) == (task_intake.TRIAGE, False)
+    assert (task.responsible, task.auto_pickup) == (task_intake.TRIAGE, True)
     assert not any(r["ref"].startswith(("owner_dispatch:", "owner_claim:")) for r in task.refs)
 
 
@@ -147,6 +148,36 @@ async def test_assignee_routes_identically_for_any_channel():
                                  result_recipient={"channel": "telegram"}, assignee="Acer_Vera")
     ta, tb = await _card(a["task_id"]), await _card(b["task_id"])
     assert _shape(ta) == _shape(tb) and ta.responsible == "Acer_Vera"
+    assert not ta.auto_pickup and ta.waiting_reason == task_intake.ASSIGNED
+
+
+async def test_suggested_recipient_remains_eligible_for_automatic_pickup(monkeypatch):
+    monkeypatch.delenv("OFFICE_AUTO_PICKUP", raising=False)
+    made = await task_intake.submit(
+        OfficePrincipal(name="office_dashboard", project="Vera"), key="suggested-1",
+        title=TITLE, body=BODY, origin={"channel": "console"},
+        result_recipient={"channel": "console"}, suggested="Acer_Vera")
+    task = await _card(made["task_id"])
+    assert task.responsible == "Acer_Vera" and task.auto_pickup and task.waiting_reason is None
+
+
+async def test_owner_assignment_remains_outside_the_pool_after_a_lease_ends():
+    from vera_shared.room import task_queue, tasks
+    from vera_shared.room.owner_task_actions import continue_by_owner
+
+    made = await task_intake.submit(
+        OfficePrincipal(name="office_dashboard", project="Vera"), key="assigned-reopen",
+        title=TITLE, body=BODY, origin={"channel": "console"},
+        result_recipient={"channel": "console"}, assignee="editor")
+    key = made["task_id"]
+    leased = await tasks.claim(room=ROOM, task_id=key, agent="editor", lease_seconds=120)
+    await tasks.release(room=ROOM, task_id=key, agent="editor",
+                        fencing_token=leased["fencing_token"], status="blocked")
+    reopened = await continue_by_owner(room=ROOM, task_id=key, reason="Продолжить назначенному исполнителю")
+    assert reopened["status"] == "open" and reopened["responsible"] == "editor"
+    assert not reopened["auto_pickup"]
+    assert not await task_queue.next_task(room=ROOM, project="Vera", agent="other",
+                                          lease_seconds=120, session=None, account=None)
 
 
 def test_no_channel_creates_cards_outside_submit():

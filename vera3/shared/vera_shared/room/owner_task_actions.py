@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.owner_block import SNOOZE_ACTION as SNOOZE_ACTION
@@ -79,7 +80,8 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
         if row.lease_holder and row.lease_until and row.lease_until > now:
             raise TaskBusy(f"task {task_id!r} is held by {row.lease_holder}")
         paused = (await pause_state(s, room, task_id))[BY_OWNER]
-        reopen = row.status != "open" or not row.auto_pickup
+        pinned = await pm_models.owner_assigned(s, row)
+        reopen = row.status != "open" or (not row.auto_pickup and not pinned)
         if paused:
             await record_event(s, room=room, task_id=task_id, kind="resumed", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
@@ -87,12 +89,12 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
                                source_kind=HUMAN)
         if reopen:
             prior = row.status
-            row.status, row.auto_pickup = "open", True
+            row.status, row.auto_pickup = "open", not pinned
             row.lease_holder, row.lease_until = None, None
             await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,
                                data={**_who(actor, via), "reason": reason,
-                                     "prior_status": prior, "auto_pickup": True},
+                                     "prior_status": prior, "auto_pickup": row.auto_pickup},
                                source_kind=HUMAN)
         if paused or reopen:
             row.updated_at = now

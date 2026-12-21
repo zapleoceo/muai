@@ -165,7 +165,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     r.get("ref") == required_ref
                     for r in row.refs or []):
                 continue
-            if await pm_models.refusal(s, row, now, agent, session, identity):
+            if (await pm_models.owner_assigned(s, row)
+                    or await pm_models.refusal(s, row, now, agent, session, identity)):
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)

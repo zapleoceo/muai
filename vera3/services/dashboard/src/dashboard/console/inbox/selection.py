@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -21,6 +22,7 @@ from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
+from dashboard.console.inbox import jobs
 
 PM = "PM_Astra_Acer"
 # Сессии, для которых есть доставка через наблюдателя. Свободный текст не задаёт адрес.
@@ -76,6 +78,20 @@ async def request_pickup(task_id: str, target: str, recipient: str) -> None:
     await post_message(**pickup_request(office_room(), task_id, target, recipient))
 
 
+async def reserved_slots(db, room: str, now: datetime, skip_task: str | None = None) -> Counter:
+    """Count unexpired addressed deliveries while the executor is deciding whether to accept."""
+    body = Item.body
+    query = (select(Task.task_id, Task.responsible).join(Item, and_(
+        Item.kind == jobs.DELIVERY, body["room"].as_string() == Task.room,
+        body["task"].as_string() == Task.task_id, body["target"].as_string() == Task.responsible,
+        body["state"].as_string() == "sent", body["deadline"].as_string() > jobs.stamp(now)))
+        .where(Task.room == room, Task.status == "open",
+               or_(Task.lease_holder.is_(None), Task.lease_until <= now)).distinct())
+    if skip_task:
+        query = query.where(Task.task_id != skip_task)
+    return Counter(label.casefold() for _, label in await db.execute(query) if label)
+
+
 async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
     room = office_room()
@@ -89,16 +105,13 @@ async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Co
             if name and (principal == "dot" or (name == "DOT" and principal == "codex")
                          or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
                 active[name.casefold()] = principal
-        tasks = await s.scalars(select(Task).where(Task.room == room,
-            Task.status.in_(("open", "in_progress", "blocked"))))
-        load = Counter()
-        for task in tasks:
-            if task.task_id == skip_task:
-                continue
-            live = task.lease_holder and task.lease_until and task.lease_until > now
-            target = task.holder_session if live else task.responsible
-            if target and (live or task.status == "open"):
-                load[target.casefold()] += 1
+        tasks = await s.execute(select(Task.task_id, Task.holder_session, Task.lease_holder)
+                                .where(Task.room == room, Task.lease_holder.is_not(None),
+                                       Task.lease_until > now))
+        load = await reserved_slots(s, room, now, skip_task)
+        for task_id, session, holder in tasks:
+            if task_id != skip_task:
+                load[(session or holder).casefold()] += 1
         return active, load
 
 
@@ -140,16 +153,12 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
     leases = await registry_repo.live_leases(db, list(profiles), now)
-    open_tasks = Counter()
-    for tid, assigned, holder, ident, until in await db.execute(select(
-            Task.task_id, Task.responsible, Task.holder_session, Task.holder_instance,
-            Task.lease_until).where(Task.room == room, (Task.status == "open") | (Task.lease_until > now))):
+    reservations = await reserved_slots(db, room, now, skip_task)
+    for tid, holder in await db.execute(select(Task.task_id, Task.holder_session).where(
+            Task.room == room, Task.lease_holder.is_not(None), Task.lease_until > now,
+            Task.holder_instance.is_(None), Task.holder_session.is_not(None))):
         if tid != skip_task:
-            if until and until > now:
-                if not ident and holder:
-                    open_tasks[holder.casefold()] += 1
-            elif assigned:
-                open_tasks[assigned.casefold()] += 1
+            reservations[holder.casefold()] += 1
     duplicates = Counter(label.casefold() for _, label, _ in profiles.values())
     ranked = []
     for ident, (principal, label, model) in profiles.items():
@@ -170,7 +179,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
                     or reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
                     or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
             continue
-        load = leases.get(ident, 0) + open_tasks[label.casefold()]
+        load = leases.get(ident, 0) + reservations[label.casefold()]
         slots = reg.max_parallel if reg else 1
         if load >= slots or not await pm_access.can_execute(
                 db, project, ident, now, trusted=access_required):
@@ -210,7 +219,7 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
                       and active.get(s.casefold()) == PRINCIPALS.get(s)]
     for label in candidates:
         key = label.casefold()
-        if key in active and not load[key]:
+        if label not in exclude and key in active and not load[key]:
             return label, active[key], "Подходит по проекту и профилю, на связи, свободен"
     return PM, None, "Координатор проверит назначение. Нет свободного специалиста с подтверждённой связью"
 
