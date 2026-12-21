@@ -79,8 +79,8 @@ async def get_activity() -> ActivityView:
 
 
 @api.get("/desktop/gantt", response_model=DesktopGantt)
-async def get_desktop_gantt(period: Period = "day") -> DesktopGantt:
-    return await desktop_gantt(period)
+async def get_desktop_gantt(period: Period = "day", offset: Annotated[int, Query(ge=0)] = 0) -> DesktopGantt:
+    return await desktop_gantt(period, offset)
 
 
 @api.get("/queue", response_model=QueueView)

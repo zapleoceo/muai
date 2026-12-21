@@ -47,13 +47,22 @@ async def test_gantt_layout_period_and_card(served, chromium):
     try:
         panel = page.get_by_role("region", name="Диаграмма Ганта")
         await expect(panel.get_by_text("Выкатить пульт")).to_be_visible()
-        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json={
+        for label, period in [("Час", "hour"), ("30 дней", "month"), ("90 дней", "quarter"), ("Год", "year")]:
+            async with page.expect_response("**/api/desktop/gantt?period=" + period):
+                await panel.get_by_role("button", name=label, exact=True).click()
+            await expect(panel.locator(".gantt-ticks time")).to_have_count(5)
+            await expect(panel.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "true")
+        sample = {
             "start":"2026-12-15T00:00:00Z", "now":"2026-12-20T00:00:00Z", "end":"2026-12-21T00:00:00Z",
             "items":[{"room":"main", "task_id":"T-held", "title":"Выкатить пульт", "status":"in_progress", "bars":[
                 {"kind":"work", "label":"работа", "actor":"Acer",
                  "start":"2026-12-16T00:00:00Z", "end":"2026-12-19T00:00:00Z"},
                 {"kind":"plan", "label":"план", "actor":"",
-                 "start":"2026-12-19T00:00:00Z", "end":"2026-12-21T00:00:00Z"}]}]}))
+                 "start":"2026-12-19T00:00:00Z", "end":"2026-12-21T00:00:00Z"}]}]}
+        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(
+            json={**sample, "next_offset": 24}))
+        await page.route("**/api/desktop/gantt?period=week&offset=24", lambda route: route.fulfill(
+            json={**sample, "items": [{**sample["items"][0], "title": "Ранняя задача", "task_id": "older"}]}))
         await panel.get_by_role("button", name="7 дней").click()
         await expect(panel.get_by_role("button", name="7 дней")).to_have_attribute("aria-pressed", "true")
         await expect(panel.locator(".gantt-bar[data-kind=plan]")).to_have_count(1)
@@ -62,11 +71,37 @@ async def test_gantt_layout_period_and_card(served, chromium):
         assert ratio == pytest.approx(0.5, abs=0.01)
         for width in (1280, 768, 375):
             await page.set_viewport_size({"width": width, "height": 820})
-            assert await panel.evaluate("""el => [el, ...el.querySelectorAll('.gantt-track,.gantt-rows')].every(
+            assert await panel.evaluate("""el => [el, ...el.querySelectorAll('.gantt-track,.gantt-rows,.gantt-period,header')].every(
                 item => item.scrollWidth <= item.clientWidth + 1)""")
             await browser.shot(page, f"gantt-{width}")
+        await panel.get_by_role("button", name="Более ранние задачи").click()
+        await expect(panel.get_by_text("Ранняя задача")).to_be_visible()
+        await panel.get_by_role("button", name="Более новые задачи").click()
         await panel.get_by_role("button", name="Выкатить пульт", exact=False).click()
         await expect(browser.window(page, "office").locator('[data-card="task:main:T-held"]')).to_be_visible()
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_gantt_history_windows_and_paging(sqlite_db):
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        for index in range(26):
+            at = now - timedelta(days=200 + index)
+            db.add(Task(room="main", task_id=f"past-{index}", title="old", created_by="codex",
+                        status="done", created_at=at, updated_at=at + timedelta(hours=1),
+                        plan_start=at, plan_end=at + timedelta(hours=1)))
+    for period, hours in [("hour", 1), ("day", 24), ("week", 168), ("month", 720), ("quarter", 2160)]:
+        view = await desktop_gantt(period)
+        assert view.now - view.start == timedelta(hours=hours)
+        assert not view.items
+    year = await desktop_gantt("year")
+    assert year.now - year.start == timedelta(days=365)
+    assert len(year.items) == 24 and year.next_offset == 24
+    rest = await desktop_gantt("year", year.next_offset)
+    assert [lane.task_id for lane in rest.items] == ["past-24", "past-25"]
+    assert rest.next_offset is None
+    async with client(console_app()) as api:
+        assert (await api.get("/console/api/desktop/gantt?period=year&offset=-1")).status_code == 422

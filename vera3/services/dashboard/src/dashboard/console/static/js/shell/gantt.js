@@ -3,13 +3,16 @@ import { parseUtc, when } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { ganttData } from "../store.js";
 
-const PERIODS = [["day", "24 часа"], ["week", "7 дней"]];
+const PERIODS = [
+  ["hour","Час","1 ч"], ["day","24 часа","24 ч"], ["week","7 дней","7 д"],
+  ["month","30 дней","30 д"], ["quarter","90 дней","90 д"], ["year","Год","Год"]
+];
 const LEGEND = { work:"Работа", review:"Проверка", blocked:"Блок",
   waiting:"Ожидание", paused:"Пауза", unknown:"Нет данных", plan:"План" };
-const formats = {
-  day: new Intl.DateTimeFormat("ru-RU", {hour:"2-digit", minute:"2-digit"}),
-  week: new Intl.DateTimeFormat("ru-RU", {day:"2-digit", month:"2-digit"}),
-};
+const clock = new Intl.DateTimeFormat("ru-RU", {hour:"2-digit",minute:"2-digit"});
+const date = new Intl.DateTimeFormat("ru-RU", {day:"2-digit",month:"2-digit"});
+const month = new Intl.DateTimeFormat("ru-RU", {month:"2-digit",year:"2-digit"});
+const formats = {hour:clock, day:clock, week:date, month:date, quarter:date, year:month};
 
 const stamp = value => +parseUtc(value);
 const percent = (time, start, end) => 100 * (time - start) / (end - start);
@@ -53,31 +56,50 @@ export function gantt(ctx) {
   scale.append(h("span", {}, "Задача"), times);
   const legend = h("div", {class:"gantt-legend", "aria-label":"Цвета интервалов"});
   const note = h("p", {class:"gantt-note", role:"status"}, "Загружаются задачи…");
-  let period = "day";
-  let request = 0;
-  const buttons = PERIODS.map(([id,label]) => h("button", {type:"button", "aria-pressed":String(id===period),
-    onclick:()=>{
-      if (id === period) return;
-      period = id;
-      for (const [i, button] of buttons.entries()) button.setAttribute("aria-pressed", String(PERIODS[i][0] === id));
-      root.dataset.loading = "true";
-      refresh();
-    }}, label));
+  let period = "day", pages = [0], next = null, request = 0;
+  const back = h("button", {type:"button", "aria-label":"Более новые задачи", title:"Новее",
+    onclick:()=>select(period,pages.slice(0,-1))}, "‹");
+  const forward = h("button", {type:"button", "aria-label":"Более ранние задачи", title:"Раньше",
+    onclick:()=>select(period,[...pages,next])}, "›");
+  const count = h("span", {"aria-live":"polite"});
+  const pager = h("div", {class:"gantt-pages",hidden:true},back,count,forward);
+  const buttons = PERIODS.map(([id,label,short]) => h("button", {type:"button",
+    "aria-label":label, "aria-pressed":String(id===period), title:label,
+    onclick:()=>{ if (id!==period || !rows.children.length) select(id,[0]); }},
+    h("span",{},label), h("span",{class:"gantt-short"},short)));
   const root = h("section", {class:"desk-gantt", "aria-label":"Диаграмма Ганта"},
-    h("header", {}, h("h2", {}, "Гант задач"),
+    h("header", {}, h("h2", {}, "Гант задач"), pager,
       h("div", {class:"gantt-period", role:"group", "aria-label":"Период"}, ...buttons)),
     scale, rows, note, legend);
   scale.hidden = true;
 
+  function select(id, stack) {
+    period = id;
+    pages = stack;
+    buttons.forEach((button,i)=>button.setAttribute("aria-pressed", String(PERIODS[i][0]===id)));
+    root.dataset.loading = "true";
+    pager.hidden = scale.hidden = true;
+    rows.replaceChildren();
+    legend.replaceChildren();
+    note.hidden = false;
+    note.textContent = "Загружаются задачи…";
+    refresh();
+  }
+
   function draw(data) {
     const start = stamp(data.start), end = stamp(data.end), now = stamp(data.now);
     if (!(end > start)) throw new Error("Invalid Gantt interval");
+    next = data.next_offset ?? null;
+    back.disabled = pages.length === 1;
+    forward.disabled = next === null;
+    count.textContent = String(pages.length);
+    pager.hidden = back.disabled && forward.disabled;
     const active = new Set(data.items.flatMap(task=>task.bars.map(bar=>bar.kind)));
     const labeled = Object.entries(LEGEND).filter(([kind])=>active.has(kind));
     patchChildren(legend, labeled.map(([kind, label])=>h("span", {}, h("i", {"data-kind":kind}), label)));
     patchChildren(times, Array.from({length:5}, (_, i)=>{
       const at = start + i * (end - start) / 4;
-      return h("time", {dateTime:new Date(at).toISOString()}, formats[period].format(at));
+      return h("time", {dateTime:new Date(at).toISOString(), title: new Date(at).toLocaleString("ru-RU")}, formats[period].format(at));
     }));
     patchChildren(rows, data.items.map(task=>lane(ctx, task, start, end, now)));
     scale.hidden = !data.items.length;
@@ -88,10 +110,15 @@ export function gantt(ctx) {
   async function refresh() {
     const current = ++request;
     try {
-      const data = await ganttData(period);
+      const data = await ganttData(period,pages[pages.length-1]);
       if (request === current) draw(data);
     } catch {
       if (request !== current) return;
+      if (!rows.children.length && pages.length > 1) {
+        pager.hidden = back.disabled = false;
+        forward.disabled = true;
+        count.textContent = String(pages.length);
+      }
       note.hidden = false;
       note.textContent = rows.children.length ? "Обновление не удалось. Показаны последние данные." : "Гант временно недоступен.";
     } finally {
