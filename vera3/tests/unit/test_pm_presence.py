@@ -123,7 +123,7 @@ async def test_fresh_bound_session_only_without_tasks(sqlite_db):
     screen = await agents_screen()
     assert screen.counters.alive == 1
     assert (screen.pulse_interval_s, screen.pulse_ttl_s) == (30, 180)
-    session, = [s for account in screen.accounts for s in account.sessions]
+    session, = (s for account in screen.accounts for s in account.sessions)
     registration, = (await overview.overview()).registrations
     assert session.active_until == registration.last_seen_at + 3 * MIN
     now = utc_naive_now()
