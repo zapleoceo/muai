@@ -12,6 +12,8 @@ const edgeLabels = {
   sibling: "Брат / сестра",
   other: "Другая связь",
 };
+const genderLabels = { male: "Мужской", female: "Женский", unknown: "Пол не указан" };
+const genderOf = person => ["male", "female"].includes(person.gender) ? person.gender : "unknown";
 const details = person => [person.birth, person.death].filter(Boolean).join(" — ") || person.place;
 
 export function createFamilyGraph({ people, relations, selectedId, onPick }) {
@@ -42,14 +44,20 @@ export function createFamilyGraph({ people, relations, selectedId, onPick }) {
     legend.add(kind);
     wires.append(line);
   }
+  for (const hub of layout.hubs) {
+    const dot = svg("circle", { class: "ft-union-dot", cx: hub.x, cy: hub.y, r: 6 });
+    wires.append(dot);
+  }
   for (const bounds of layout.nodes) {
     const person = lookup.get(bounds.id);
     const secondary = details(person);
+    const gender = genderOf(person);
     const button = h("button", {
-      type: "button", class: "ft-graph-node", title: person.name, "aria-label": person.name,
+      type: "button", class: "ft-graph-node ft-gender-" + gender, title: person.name, "aria-label": person.name, "aria-description": genderLabels[gender],
       onclick: () => onPick(person.id),
       onfocus: () => reveal(bounds),
-    }, h("strong", {}, person.name), secondary && sub(secondary));
+    }, h("strong", {}, person.name), h("span", { class: "ft-node-gender" }, genderLabels[gender]),
+    secondary && sub(secondary));
     Object.assign(button.style, {
       left: bounds.x + "px", top: bounds.y + "px",
       width: bounds.width + "px", height: bounds.height + "px",
@@ -63,7 +71,10 @@ export function createFamilyGraph({ people, relations, selectedId, onPick }) {
   const zoomLabel = h("output", { class: "ft-graph-scale", "aria-label": "Масштаб" });
   const toolbar = box("ft-graph-bar", box("ft-graph-legend",
     ...Object.entries(edgeLabels).filter(([key]) => legend.has(key)).map(([key, label]) =>
-      h("span", {}, h("i", { class: "ft-edge-" + key, "aria-hidden": "true" }), label))),
+      h("span", {}, h("i", { class: "ft-edge-" + key, "aria-hidden": "true" }), label)),
+    layout.hubs.length ? h("span", {}, h("b", { class: "ft-union-key", "aria-hidden": "true" }), "Узел пары") : null,
+    ...Object.entries(genderLabels).map(([key, label]) =>
+      h("span", {}, h("b", { class: "ft-gender-key ft-gender-" + key, "aria-hidden": "true" }), label))),
   box("ft-graph-tools", zoomOut, zoomLabel, zoomIn, tool("Показать всё", "max", fit)));
   const element = box("ft-graph", toolbar, viewport);
   const pointers = new Map();
@@ -135,7 +146,7 @@ export function createFamilyGraph({ people, relations, selectedId, onPick }) {
     if (id !== currentId) {
       nodes.get(currentId)?.button.setAttribute("aria-pressed", "false");
       selected?.button.setAttribute("aria-pressed", "true");
-      for (const { line, edge } of lines) line.classList.toggle("ft-edge-selected", edge.from === id || edge.to === id);
+      for (const { line, edge } of lines) line.classList.toggle("ft-edge-selected", edge.from === id || edge.to === id || edge.members?.includes(id));
       currentId = id;
     }
     if (show && selected) reveal(selected.bounds);

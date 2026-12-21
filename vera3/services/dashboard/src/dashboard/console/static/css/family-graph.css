@@ -112,3 +112,25 @@
   .ft-graph-legend { font-size: 11px; }
   .ft-graph-world button.ft-graph-node { padding-inline: 10px; }
 }
+
+/* Node color encodes recorded gender; text keeps it usable without color. */
+.ft-gender-male { --ft-gender: #498ad4; }
+.ft-gender-female { --ft-gender: #cd6493; }
+.ft-gender-unknown { --ft-gender: var(--muted); }
+.ft-graph-world button.ft-graph-node {
+  border-inline-start: 4px solid var(--ft-gender);
+  background: color-mix(in srgb, var(--ft-gender) 10%, var(--surface));
+}
+.ft-graph-world button.ft-graph-node[aria-pressed="true"] {
+  border-inline-start-color: var(--ft-gender);
+}
+.ft-node-gender { color: var(--muted); font-size: 11px; line-height: 1; }
+.ft-gender-key, .ft-union-key { width: 9px; height: 9px; border-radius: 50%; }
+.ft-gender-key { background: var(--ft-gender); }
+.ft-union-key { background: var(--ft-partner); }
+.ft-union-dot {
+  fill: var(--ft-partner);
+  stroke: var(--pane);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
