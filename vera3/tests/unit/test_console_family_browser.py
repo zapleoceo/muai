@@ -106,15 +106,10 @@ async def test_large_family_branch_and_overview(chromium, served, width):
         await branch.get_by_role("button", name="Участник 1", exact=True).click()
         assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
         await panel.get_by_role("button", name="Всё дерево", exact=True).click()
-        graph = panel.get_by_role("region", name="Схема семейного дерева")
-        await graph.wait_for()
-        assert await graph.locator(".ft-graph-node").count() == 14
-        assert await graph.locator(".ft-edge").count() == 13
-        positions = await graph.locator(".ft-graph-node").evaluate_all(
-            "nodes => Object.fromEntries(nodes.map(n => [n.title, n.offsetTop]))"
-        )
-        assert positions["Участник 1"] == positions["Участник 2"] < positions["Участник 3"]
-        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
+        directory = panel.get_by_role("list", name="Все люди в семейном дереве")
+        await directory.wait_for()
+        assert await directory.get_by_role("button").count() == 14
+        await directory.get_by_role("button", name="Участник 1", exact=True).click()
         assert await branch.locator(".ft-anchor").text_content() == "Участник 1"
         assert not problems
     finally:
