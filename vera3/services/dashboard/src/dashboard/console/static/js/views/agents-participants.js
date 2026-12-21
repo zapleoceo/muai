@@ -71,16 +71,15 @@ export function participants(data, people) {
     finance:"wallet", analyst:"gauge", pm:"tasks", developer:"exec", otk:"check"};
   for (const role of data.roles || []) {
     const group = role.id === "developer" ? "Разработка" : role.id === "otk" ? "ОТК" : null;
-    const id = group ? groupId(group) : role.id === "secretary" ? dispatcherId : JSON.stringify(["role",role.id]);
+    const id = group ? groupId(group) : JSON.stringify(["role",role.id]);
     const actor = add({id,kind:"role",label:role.name});
     Object.assign(actor,{role,symbol:symbols[role.id],pinned:true,
       detail:role.id === "secretary" ? "Диспетчер и разбор входящих" : "Должность"});
-    if (id === dispatcherId) actor.alive = d.alive;
     staff.set(role.id,id);
     for (const tool of role.tools) tools.set(tool.id, {id,tool});
   }
-  if (!staff.has("secretary")) add({ id:dispatcherId, label:"Диспетчер", title:d.name, alive:d.alive, kind:"dispatcher",
-    detail:"Разбор и доставка поручений", symbol:"jobs", pinned:true });
+  add({ id:dispatcherId, label:"Диспетчер", title:d.name, alive:d.alive, kind:"dispatcher",
+    detail:"Серверный разбор и доставка поручений", symbol:"jobs", pinned:true, priority:110 });
   for (const service of data.managed || []) {
     const local = !service.project || service.project === "vera";
     if (local && tools.has(service.id === "session-parser" ? "claude-session" : service.id)) continue;
@@ -137,7 +136,7 @@ export function participants(data, people) {
   const broker = serviceId("office-broker");
   for (const call of data.activity?.broker || []) {
     const match = tools.get(call.agent);
-    const from = staff.get(call.role) || match?.id || registered.get(call.agent);
+    const from = call.agent === "dispatcher" ? dispatcherId : staff.get(call.role) || match?.id || registered.get(call.agent);
     if (!from) continue;
     add({id:broker, kind:"broker", label:"Брокер", symbol:"broker", detail:"Принимает запросы агентов к моделям."});
     events.push({id:call.id, at:call.at, from, to:broker, kind:"broker",

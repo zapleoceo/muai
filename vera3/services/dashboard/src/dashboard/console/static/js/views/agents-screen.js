@@ -237,6 +237,12 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
     routeNode("Входящие", incoming, "links", () => open("inbox")),
     h("div", { class: "ag-dispatch" }, dispatcherCard(data.dispatcher, now, data.dispatcherChain),
       dispatcherSwitch(data.dispatcher, reload),
+      h("details", {"data-key":"dispatcher-operations"},
+        h("summary", {}, "Рабочие инструменты"),
+        h("ul", {class:"bare"},
+          h("li", {}, "Вера · контекст входящего, переписка и открытые карточки"),
+          h("li", {}, "Брокер · классификация входящего и подготовка решения"),
+          h("li", {}, "Офис · применение решения и доставка поручения"))),
       h("div", { class: "ag-resource", role: "group", "aria-label": "Ресурс диспетчера" },
         queueEditor(data.dispatcher.queue_name, saved, true), dispatcherRules(),
         registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&
@@ -258,6 +264,7 @@ function developerInfo(person, now, open) {
   const missing=(p.passport_missing || []).map(k=>MISSING[k] || k).join(", ");
   return h("div",{class:"ag-settings","data-active":"true","data-key":"passport:"+p.reference},
     h("section",{class:"ag-session am-developer","data-key":p.reference},
+      h("h3", {}, "Настройки сессии"),
       facts([
         ["Сессия", p.session_name || "Не передана"],
         ["Модель или версия клиента", p.model ? [p.model, p.effort].filter(Boolean).join(" · ") : "Не передана"],
@@ -265,6 +272,9 @@ function developerInfo(person, now, open) {
         ["Среда", p.runtime || "Не указана"],
         ["Регистрация", p.reference],
       ]),
+      h("div", {class:"stack"},
+        h("small", {}, "Промпт и подключения внешней сессии задаются в среде запуска."),
+        h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
       account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
@@ -322,8 +332,9 @@ export function agentsView(root, ctx) {
   let actors;
   function go(params) {
     pendingAgent = params?.agent;
-    const target = pendingAgent && actors && [...actors.values()].find(a => a.service?.id === pendingAgent ||
-      a.role?.id === pendingAgent || a.role?.tools.some(tool=>tool.id===pendingAgent));
+    const candidates = pendingAgent && actors && [...actors.values()];
+    const target = candidates && (candidates.find(a => a.kind === pendingAgent || a.service?.id === pendingAgent ||
+      a.role?.id === pendingAgent) || candidates.find(a => a.role?.tools.some(tool=>tool.id===pendingAgent)));
     if (!target) return;
     pendingAgent = null;
     choose(target.id, true);
@@ -389,17 +400,22 @@ export function agentsView(root, ctx) {
           if (actor?.person) return developerInfo(actor.person,now,open);
           const flow = agentFlow(data, people, now, open, () => view.refresh({keepInput:true}), saved, registry);
           const finance = financierCard(data.financier, open, saved, true);
+          const dispatcherRole = actor?.kind === "dispatcher" && directory.roles.find(role=>
+            role.tools.some(tool=>tool.id==="dispatcher"));
+          if (dispatcherRole) {
+            return staff.panel(dispatcherRole,flow.querySelector(".ag-dispatch"),null,saved,false,access,"dispatcher");
+          }
           if (actor?.role) {
             const related = directory.managed.filter(service=>actor.role.tools.some(t=>
               t.id === (service.id === "session-parser" ? "claude-session" : service.id)) &&
               (!service.project || service.project===actor.role.project));
             const controls = connectedAgents({...data,managed:related,profiles:[]},ctx,refreshAgents,saved,mounted,finance,registry);
-            return staff.panel(actor.role,registry,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group",access);
+            return staff.panel(actor.role,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group",access);
           }
           const managed = directory.managed.filter(service=>!directory.roles.some(role=>
             role.project === (service.project || "vera") && role.tools.some(t=>
               t.id === (service.id === "session-parser" ? "claude-session" : service.id))));
-          if (directory.roles.length) {
+          if (directory.roles.length && actor?.kind !== "dispatcher") {
             flow.querySelector(".ag-dispatch").remove();
             flow.querySelector("[data-key=financier]")?.remove();
           }

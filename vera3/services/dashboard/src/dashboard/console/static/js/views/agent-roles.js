@@ -80,7 +80,7 @@ export function staffRegistry(redraw) {
     preview, sub("Остальной текст изменится только у инструмента «"+tool.name+"».")));
     return true;
   }
-  function edit(role, tool) {
+  function edit(role, tool, fixed) {
     const id = role.id, key = id+":"+tool.id, draft = drafts.get(key);
     const busy = pending.has(id), version = draft?.version ?? role.version;
     const toolVersion = draft?.toolVersion ?? tool.version;
@@ -146,7 +146,7 @@ export function staffRegistry(redraw) {
     picker.onchange = () => { selected.set(id,picker.value); redraw(); };
     return h("section", {class:"role-edit stack", "data-key":"prompt:"+key,
       "data-local":JSON.stringify([key,role.version,tool.version,busy,stale,issue,notices.get(key)])},
-      role.tools.length>1 && label("Инструмент",picker),
+      !fixed && role.tools.length>1 && label("Инструмент",picker),
       label("Промпт агента",field),
       tool.fields?.length>0 && sub("Переменные шаблона · "+tool.fields.map(k=>"{"+k+"}").join(", ")),
       tool.id==="embedding" && sub("Модель поиска получает только исходные тексты."),
@@ -154,11 +154,11 @@ export function staffRegistry(redraw) {
       stale && h("details",{},h("summary",{},"Версия изменилась. Сверьте действующий текст"),h("div",{class:"note",style:"white-space:pre-wrap;overflow-wrap:anywhere"},full)),
       h("div",{class:"toolbar"},save,reset),status);
   }
-  function panel(role, registry, dispatch, controls, saved, grouped, access) {
-    const tool = role.tools.find(t=>t.id===selected.get(role.id)) || role.tools[0];
+  function panel(role, dispatch, controls, saved, grouped, access, fixedTool) {
+    const tool = role.tools.find(t=>t.id===(fixedTool || selected.get(role.id))) || role.tools[0];
     if (!tool) return sub("Нет доступных инструментов");
     const service = tool.id === "claude-session" ? "session-parser" : tool.id;
-    const card = [...controls.children].find(c=>c.dataset.key === "managed:"+service ||
+    const card = [...(controls?.children || [])].find(c=>c.dataset.key === "managed:"+service ||
       c.dataset.key === "managed:"+role.project+":"+tool.id);
     const extra = [...(card?.querySelector(".ag-node-body")?.children || [])]
       .filter(node=>!node.dataset.key?.startsWith("prompt:"));
@@ -169,8 +169,10 @@ export function staffRegistry(redraw) {
     return h("section", {class:"ag-settings role-settings","data-key":"role:"+role.id,"data-active":String(!grouped)},
       access?.panel("role:"+role.project+":"+role.id,"Должность · "+role.name),
       access?.panel("tool:"+role.project+":"+tool.id,"Инструмент · "+tool.name),
-      edit(role,tool), extra.length>0 && h("details", {class:"role-tool","data-key":"tool:"+tool.id},
-        h("summary",{},"Настройки · "+tool.name),h("div",{class:"stack"},...extra)));
+      edit(role,tool,Boolean(fixedTool)), extra.length>0 && (fixedTool
+        ? h("div",{class:"stack"},...extra)
+        : h("details", {class:"role-tool","data-key":"tool:"+tool.id},
+          h("summary",{},"Настройки · "+tool.name),h("div",{class:"stack"},...extra))));
   }
   function actions(role) {
     return h("div",{class:"role-actions", "data-key":"actions:"+(role?.id || "")},

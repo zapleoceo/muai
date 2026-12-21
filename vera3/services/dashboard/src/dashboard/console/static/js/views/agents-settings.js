@@ -30,7 +30,7 @@ export function systemPassport(actor, data, actors = new Map(), items = [], choo
     const peer = actors.get(e.from === actor.id ? e.to : e.from);
     if (peer && peer !== actor) peers.set(peer, (peers.get(peer) || 0) + 1);
   }
-  const dispatcher = [...actors.values()].find(a=>a.role?.id === "secretary" || a.kind === "dispatcher");
+  const dispatcher = [...actors.values()].find(a=>a.kind === "dispatcher");
   const state = !d.available ? "Нет данных" : d.runtime_error ? "Сбой проверки" :
     ["paused","off"].includes(d.mode) ? mode[d.mode] :
     d.alive !== true ? "Связь не подтверждена" : mode[d.mode] || "На связи";

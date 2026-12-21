@@ -38,7 +38,7 @@ async def test_role_map_and_assignment(served, chromium, width):
         await browser.shot(page, f"roles-{width}")
         for name in ("Разработка", "ОТК", "SnifferBot", "Секретарь", "Сыщик-поисковик", "Переводчик"):
             await expect(graph.get_by_role("button", name=name, exact=True)).to_have_count(1)
-        await expect(graph.locator(".am-node[data-kind=dispatcher]")).to_have_count(0)
+        await expect(graph.locator(".am-node[data-kind=dispatcher]")).to_have_count(1)
         await expect(graph.locator(".am-history")).to_contain_text("Пользователь попросил перевод")
         await expect(graph.locator(".am-history")).to_contain_text("Причина выбора не записана")
         await expect(graph.locator(".am-history")).to_contain_text("Передача поручения")
@@ -55,7 +55,10 @@ async def test_role_map_and_assignment(served, chromium, width):
                 && heading.top > 0 && heading.bottom < innerHeight;
         }""")
         await browser.shot(page, f"vera-{width}")
-        await panel.locator(".am-system").get_by_role("button", name="Секретарь").click()
+        await panel.locator(".am-system").get_by_role("button", name="Диспетчер").click()
+        await expect(panel.get_by_label("Промпт агента")).to_be_visible()
+        await expect(panel.locator(".ag-access")).to_have_count(2)
+        await graph.get_by_label("Участник карты").select_option(label="Секретарь")
         await expect(panel.locator(".am-staff")).to_contain_text("Разбирает входящие")
         await expect(panel.locator(".am-system")).to_have_count(0)
         await browser.shot(page, f"secretary-{width}")
