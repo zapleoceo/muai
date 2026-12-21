@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -63,7 +64,7 @@ def register_listener(url: str, token: str, session: str | None = None) -> tuple
         return call_tool(url, token, name, args)
 
     with StateFile(root / f"{key}.json") as state:
-        args = {"model": model, "label": session, "session": session}
+        args = {"model": model, "label": os.getenv("ROOM_EXECUTOR_LABEL") or session, "session": session}
         resume = state.load()
         try:
             result = call("room_executor_register", {**args, "resume": resume})
@@ -76,4 +77,18 @@ def register_listener(url: str, token: str, session: str | None = None) -> tuple
         instance = result["instance"]
         state.save(instance)
         save_and_ack(call, instance, result.get("rules"), path)
+        declared = {"declared": model}
+        if effort := os.getenv("ROOM_EXECUTOR_EFFORT"):
+            declared["effort"] = effort
+        report = call("room_executor_report", {
+            "instance": instance,
+            "model": declared,
+            "hardware": {"name": platform.node() or None, "os": platform.system() or None},
+            "plan": os.getenv("ROOM_EXECUTOR_PLAN") or None,
+            "limits_source": "unknown",
+        })
+        receipt = report.get("passport_receipt") or {}
+        if (report.get("ok") is not True or receipt.get("recorded") is not True
+                or receipt.get("rules_version") != result["rules"]["version"]):
+            raise RegistrationError("private passport was not confirmed")
         return instance, path

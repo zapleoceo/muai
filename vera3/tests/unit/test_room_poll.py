@@ -74,6 +74,17 @@ def test_delivers_private_startup_request_without_room_messages() -> None:
     assert len(calls) == 1 and calls[0]["after_id"] == 5
 
 
+def test_listener_prints_private_request_without_moving_the_room_cursor(monkeypatch, capsys) -> None:
+    import room_push_listener as listener
+
+    response = {"messages": [], "passport_request": {"tool": "room_executor_report"}}
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "fixture")
+    monkeypatch.setattr(listener, "register_listener", lambda *args: ("mine", Path("unused")))
+    monkeypatch.setattr(listener, "poll", lambda *args, **kwargs: (rp.EXIT_OK, response))
+    assert listener.run_poll(URL, "t", 5, 60, None) == rp.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == {"passport_request": response["passport_request"]}
+
+
 def test_network_drops_and_overload_are_retried_with_backoff() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [urllib.error.URLError("reset"), ConnectionResetError(), _http(429),
@@ -200,6 +211,7 @@ def _rules(version):
 def test_register_and_poll_refresh_rules_before_returning_messages(tmp_path, monkeypatch):
     monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "Acer_Tests")
     monkeypatch.setenv("ROOM_EXECUTOR_MODEL", "test-model-1")
+    monkeypatch.setenv("ROOM_EXECUTOR_EFFORT", "high")
     monkeypatch.setattr(reg.Path, "home", lambda: tmp_path)
     calls = []
 
@@ -217,8 +229,13 @@ def test_register_and_poll_refresh_rules_before_returning_messages(tmp_path, mon
                 assert not saved.stat().st_mode & 0o077
             assert args["sha256"] == rules["sha256"]
             return {"ok": True, "version": args["version"]}
+        if name == "room_executor_report":
+            assert args["instance"] == "mine~handle"
+            assert args["model"] == {"declared": "test-model-1", "effort": "high"}
+            assert args["limits_source"] == "unknown"
+            return {"ok": True, "passport_receipt": {"recorded": True, "rules_version": 7}}
         assert args["instance"] == "mine~handle" and args["session"] == "Acer_Tests"
-        if len(calls) == 3:
+        if len(calls) == 4:
             return {"ok": False, "required": "room_rules_ack", "rules": _rules(8)}
         return {"messages": [{"id": 12}]}
 
@@ -227,8 +244,9 @@ def test_register_and_poll_refresh_rules_before_returning_messages(tmp_path, mon
     code, result = rp.poll(URL, "t", 5, 15, instance=instance, rules_path=path, session="Acer_Tests", call=wire)
     assert code == 0 and result["messages"] == [{"id": 12}]
     assert [name for name, _ in calls] == ["room_executor_register", "room_rules_ack",
-                                            "room_inbox_wait", "room_rules_ack", "room_inbox_wait"]
-    assert calls[2] == calls[4]
+                                         "room_executor_report", "room_inbox_wait",
+                                         "room_rules_ack", "room_inbox_wait"]
+    assert calls[3] == calls[5]
 
 
 @pytest.mark.parametrize("reason", ["bad_hash", "refused", "register"])
