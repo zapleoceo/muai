@@ -17,9 +17,9 @@ async function questions(items) {
   return cards.flatMap((card) => card.questions.filter((q) => ANSWERABLE.includes(q.status)).map((q) => ({ card, q })));
 }
 
-function headline(asks, groups) {
+function headline(asks) {
   const n = asks.length;
-  const title = !n && groups.me.length ? `Ждут решения — ${groups.me.length}` : n ? `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}` : "Ничего не ждёт тебя";
+  const title = `Тебя ${plural(n, "ждёт", "ждут", "ждут")} ${n} ${plural(n, "вопрос", "вопроса", "вопросов")}`;
   return h("header", { class: "lead" }, h("h2", {}, icon("help", 18), title));
 }
 
@@ -124,10 +124,10 @@ export function homeView(root, ctx) {
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
       board(groups, closed, ctx.open, area, stuck),
-      pendingCancel(pending, reload),
       inboxFeedWidget(),
-      h("section", { class: "desk-actions" },
-        headline(asks, groups),
-        asks.length ? h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload))) : null))];
+      asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
+        headline(asks),
+        h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload)))),
+      pendingCancel(pending, reload))];
   });
 }

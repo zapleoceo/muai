@@ -791,9 +791,25 @@ async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, w
     summary = view(page, "summary")
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     switch = summary.get_by_role("group", name="Область")
+
+    async def check_feeds():
+        inbox = await summary.locator(".inbox-feed").bounding_box()
+        events = await page.locator("#launcher .now").bounding_box()
+        assert inbox and events
+        if width > 850:
+            assert abs(inbox["y"] - events["y"]) <= 1
+            assert inbox["x"] >= events["x"] + events["width"]
+        else:
+            assert inbox["y"] >= events["y"] + events["height"]
+            assert inbox["x"] + inbox["width"] <= width
+
+    await check_feeds()
     # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
     await switch.get_by_role("button", name="Работа").click()
-    await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary.locator(".desk-actions").wait_for(state="detached")
+    await check_feeds()
+    await summary.locator(".inbox-feed").scroll_into_view_if_needed()
+    await shot(page, f"feeds-{width}")
     assert not await summary.locator("details[data-key=history]").count()
     assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
     await go(page, "office", "tasks")
@@ -802,7 +818,8 @@ async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, w
     await board.locator("[data-task='T-held']").wait_for()
     await page.reload()
     await go(page, "office", "summary")
-    await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary.locator(".desk-kanban").wait_for()
+    assert not await summary.locator(".desk-actions").count()
     await switch.get_by_role("button", name="Все").click()
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     assert await summary.get_by_text("Задачи за 24 часа").count() == 0
@@ -835,7 +852,8 @@ async def test_answer_in_the_summary_clears_the_question(served, chromium):
     summary = view(page, "summary")
     await summary.get_by_label("Ответ").fill("my.zapleo.com")
     await summary.get_by_role("button", name="Ответить").click()
-    await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for()
+    await summary.locator(".desk-actions").wait_for(state="detached")
+    assert await summary.locator(".inbox-feed").is_visible()
     assert problems == []
 
 
@@ -1040,7 +1058,7 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
     await summary.get_by_label("Ответ").blur()
     asked = [q for q in await questions.questions_of("main", "T-held") if q["status"] == "open"]
     await questions.answer(room="main", task_id="T-held", qid=asked[0]["qid"], text="с сервера")
-    await summary.get_by_role("heading", name="Ничего не ждёт тебя").wait_for(timeout=15000)
+    await summary.locator(".desk-actions").wait_for(state="detached", timeout=15000)
     assert await page.evaluate("window.__marker") == 1
     assert problems == []
 

@@ -37,9 +37,16 @@
 .desktop .desk-kanban,.desktop .desk-actions { background:var(--surface); border:1px solid var(--line);
   border-radius:var(--radius-widget); padding:var(--space-3); min-width:0; }
 .desktop .desk-kanban { grid-row:3; grid-column:1/-1; }
-.desktop .desk-actions { grid-column:2; grid-row:4; overflow:hidden; container-type:inline-size; }
-.desktop .desk-actions .lead:only-child { margin:0; }
-.desktop .desk-actions .lead:only-child h2 { margin:0; }
+.desktop .desk-actions,.desktop .pending-cancel { grid-column:1/-1; min-width:0; }
+.desktop .desk-actions { overflow:hidden; container-type:inline-size; }
+.desktop .inbox-feed { grid-column:2; grid-row:4; min-width:0; min-height:0; gap:0;
+  border:1px solid var(--line); border-radius:var(--radius-widget); background:var(--surface); overflow:hidden; }
+.desktop .inbox-feed header { display:flex; align-items:center; justify-content:space-between;
+  padding:16px 19px; border-bottom:1px solid var(--line); }
+.desktop .inbox-feed h2 { margin:0; font-size:18px; }
+.desktop .inbox-feed .feed-list { min-height:0; max-height:365px; padding:8px; scrollbar-width:thin; }
+.desktop .inbox-feed .feed-empty { min-height:0; padding:16px 19px; }
+.desktop .feed-empty:not([hidden]) + .feed-list:empty { display:none; }
 .desktop .desk-actions .asks { max-height:340px; overflow:auto; scrollbar-width:thin; }
 .desktop .now { grid-row:4; grid-column:1; }
 .desktop .now { border-radius:var(--radius-widget); }
@@ -116,7 +123,10 @@
   .desktop .desk-metric:nth-child(even) { box-shadow:inset 1px 0 var(--line); }
   .desktop .desk-metric:nth-child(n+3) { border-top:1px solid var(--line); }
   .desktop .now,.desktop .desk-actions { grid-column:1; }
-  .desktop .desk-actions { grid-row:5; }
+  .desktop .inbox-feed { grid-column:1; grid-row:5; }
+  .desktop .inbox-feed header { padding:10px 12px; }
+  .desktop .inbox-feed h2 { font-size:16px; }
+  .desktop .inbox-feed .feed-list { max-height:38dvh; }
   .desktop .desk-kanban { padding:8px; }
   .desktop .desk-timeline { max-height:38dvh; }
   .desktop .desk-toolbar { margin-bottom:6px; }

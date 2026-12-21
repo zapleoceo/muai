@@ -78,7 +78,7 @@ export function inboxFeedWidget() {
   const empty = h("p", { class: "feed-empty muted" }, "Загрузка…");
   const more = h("button", { type: "button", class: "feed-newer", hidden: true });
   widget = h("section", { class: "inbox-feed", "data-key": "inbox-feed", "data-draft": "", "aria-label": "Лента входящих" },
-    h("h2", {}, "Входящие"), more, empty, list);
+    h("header", {}, h("h2", {}, "Входящие"), more), empty, list);
   listNode = list;
   list.addEventListener("scroll", () => { savedTop = list.scrollTop; });
   let latest = null;

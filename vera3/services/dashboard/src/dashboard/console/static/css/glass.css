@@ -43,7 +43,7 @@ body.dark {
 }
 #bar, #dock, .win, #popover, #toast, .signin main, body>dialog,
 .desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel, .desktop .desk-gantt,
-.desktop .desk-kanban, .desktop .desk-actions {
+.desktop .desk-kanban, .desktop .desk-actions, .desktop .inbox-feed {
   -webkit-backdrop-filter:var(--glass-blur);
   backdrop-filter:var(--glass-blur);
   background:var(--glass);
