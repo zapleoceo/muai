@@ -168,6 +168,65 @@ async def test_nightly_rebuilds_plan_and_leaves_summary(sqlite_db, monkeypatch):
     assert summary["open_suggestions"] == 4 and summary["text"].startswith("Сутки: операций 2, предложено 4")
     last = (await runs.recent("nightly", 1))[0]
     assert last["status"] == "ok" and last["summary"]["created"] == 2
+    assert last["summary"]["forecast_30d"]["net_usd"] == "500"
+
+
+async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
+    monkeypatch.setenv("FINANCIER", "on")
+    requests = []
+
+    async def ask(messages):
+        if len(messages) > 2:
+            return '{"done":{"summary":"Сверка выполнена"}}', {"model": "fixture"}
+        requests.append("\n".join(m["content"] for m in messages))
+        question = ("За какой заказ пришёл подтверждённый перевод?" if len(requests) > 1
+                    else "Есть ли чек для перевода?")
+        return json.dumps({"tool": "owner.ask", "args": {"question": question}}), {"model": "fixture"}
+
+    first = await passes.daily_pass(CTX, ask)
+    assert first["cursor"] == 2 and len(requests) == 1
+    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
+    assert questions[0]["payload"]["vera_reconciliation"]["status"] == "candidate"
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
+    assert (await passes.daily_pass(CTX, ask))["reviewed"] == 1
+    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
+    assert len(questions) == 1 and questions[0]["payload"] == {
+        "question": "За какой заказ пришёл подтверждённый перевод?",
+        "vera_reconciliation": {"status": "confirmed", "confirmed": 1},
+    }
+    assert '"status":"confirmed"' in requests[1].replace(" ", "")
+    assert (await passes.daily_pass(CTX, ask))["reviewed"] == 0 and len(requests) == 2
+
+
+async def test_vera_month_matches_use_exact_scope_and_never_propose_links(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","finance"]]')
+    monkeypatch.setenv("FINANCIER", "on")
+    await sql(sqlite_db, "UPDATE event_money SET occurred_at = '2026-12-01 09:00:00' WHERE event_id = 77")
+    await sql(sqlite_db, "UPDATE events SET source = 'gmail', account = 'finance' WHERE id = 77")
+    await sql(sqlite_db, "INSERT INTO events (id, triage_status, source, account, project) VALUES"
+                         " (80, 'done', 'gmail', 'other', 'personal'), (81, 'done', 'gmail', 'finance', 'other'),"
+                         " (82, 'done', 'gmail', 'finance', 'personal')")
+    await sql(sqlite_db, "INSERT INTO event_money"
+                         " SELECT id, event_id, 500, 'USD', '2026-12-01 09:00:00', 'text', 'PRIVATE_VERA_TEXT'"
+                         " FROM (SELECT 9 AS id, 77 AS event_id UNION ALL SELECT 10, 80 UNION ALL SELECT 11, 81"
+                         " UNION ALL SELECT 12, 82) AS fixtures")
+    tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
+    payloads = []
+
+    async def ask(messages):
+        serialized = "\n".join(m["content"] for m in messages)
+        assert "PRIVATE_VERA_TEXT" not in serialized
+        payloads.append(json.loads(messages[-1]["content"].splitlines()[-1]))
+        return '{"done":{"summary":"Проверено"}}', {"model": "fixture"}
+
+    await review.review_tx(tx, CTX, ask)
+    assert payloads[0]["vera_reconciliation"] == {
+        "status": "ambiguous", "window": "calendar_month", "from": "2026-12-01", "through": "2026-12-31",
+        "matches": 2, "confirmed": 0,
+    }
+    assert ("event_link", 1) not in await _kinds(sqlite_db)
 
 
 async def test_missing_dependencies_make_partial_run_not_failure(sqlite_db, monkeypatch):

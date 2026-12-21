@@ -33,6 +33,7 @@ class Ctx:
     refs: set[str]
     today: date
     tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
+    reconciliation: dict[str, Any] | None = None
 
 
 Handler = Callable[[Ctx, dict[str, Any]], Awaitable[Any]]
@@ -142,8 +143,13 @@ async def _suggest_obligation(c: Ctx, a: dict[str, Any]) -> Any:
 
 async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
-    return await suggestions.suggest("question", str(tx["id"]), {"question": str(a["question"])[:1000]},
-                                     tx_id=tx["id"])
+    question = str(a["question"]).strip()[:1000]
+    if not question:
+        raise ValueError("empty question")
+    payload: dict[str, Any] = {"question": question}
+    if c.reconciliation:
+        payload["vera_reconciliation"] = c.reconciliation
+    return await suggestions.ask_owner(tx["id"], payload)
 
 
 _WHY = {"why": "почему", "confidence": "0..1"}
@@ -162,7 +168,8 @@ TOOLS: tuple[Tool, ...] = (
          _event),
     Tool("obligation.find", "обязательства «Я должен» и «Мне должны»", {"query": "подстрока названия"}, _ob_find),
     Tool("plan.open", "открытые платежи плана ±45 дней", {}, _plan_open),
-    Tool("forecast.compute", "прогноз по плану на 30/90 дней", {"days": "30|90"},
+    Tool("forecast.compute", "будущие платежи плана на 30/90 дней, просрочка отдельно, пробелы в суммах и курсах",
+         {"days": "30|90"},
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
     Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
          {"item_id": "число", **_WHY}, _suggest_plan),

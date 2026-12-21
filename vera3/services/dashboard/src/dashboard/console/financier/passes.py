@@ -22,13 +22,15 @@ from dashboard.console.financier import (
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast
 from dashboard.console.financier.review import review_tx, tx_print
-from dashboard.console.financier.tools import Ctx
+from dashboard.console.financier.tools import Ctx, plain
 
 log = logging.getLogger(__name__)
 
 DAILY_LIMIT = 50
 NIGHTLY_LIMIT = 200
 INBOX_LIMIT = 20
+RECEIPT_LIMIT = 12
+RECEIPT_LOOKBACK = timedelta(days=90)
 FRESH = timedelta(days=2)
 Pass = Callable[[Ctx, "agent.Ask | None"], Awaitable[dict[str, Any]]]
 
@@ -130,6 +132,12 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     waiting = set()
     events, errors = await event_review.review_events(ctx, ask, INBOX_LIMIT, waiting) if ask else (0, 0)
     handled, inbox_cursor = await _inbox(ctx, ask, done)
+    for tx_id in await deps_ledger.transactions_with_new_receipts(ctx.refs, ctx.today - RECEIPT_LOOKBACK,
+                                                                 RECEIPT_LIMIT):
+        if tx_id not in done:
+            row = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+            if not isinstance(row, Unavailable) and row:
+                done[tx_id] = await _review(row[0], ctx, ask)
     results = [r for r in done.values() if r is not None and not r.get("pending")]
     failed = sum(r is None for r in done.values()) + errors
     pending = sum(1 for r in done.values() if r and r.get("pending")) + len(waiting)
@@ -157,9 +165,12 @@ async def nightly_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
             created += change.get("inserted", 0)
             rebuilt += 1
     outlook = await forecast(ctx.refs, ctx.today, 30)
+    if isinstance(outlook, Unavailable):
+        missing.add(outlook.dep)
     results = [r for r in reviewed if r is not None and not r.get("pending")]
     failed = sum(r is None for r in reviewed)
     summary = {**_tally(results, missing, failed), "pending": len(reviewed) - len(results) - failed, "created": created, "rebuilt": rebuilt,
+               "forecast_30d": None if isinstance(outlook, Unavailable) else plain(outlook),
                "net_usd_30d": None if isinstance(outlook, Unavailable) or outlook["net_usd"] is None
                else str(outlook["net_usd"])}
     summary["text"] = (f"Сутки: операций {summary['reviewed']}, предложено {summary['suggested']}, "

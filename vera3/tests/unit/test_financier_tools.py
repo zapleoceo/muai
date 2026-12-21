@@ -1,4 +1,5 @@
 """F8: модели — только чтение и предложения; события — только текущей операции; поля — минимальные."""
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -66,7 +67,8 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     assert [(e["event_id"], e["linked"]) for e in receipts] == [(77, True)] and "excerpt" not in receipts[0]
     assert (await tools.call("vera.event", {"event_id": 77}, CUR))["origin"] == "media"
     outlook = await tools.call("forecast.compute", {"days": 30}, CTX)
-    assert outlook["by_currency"]["USD"]["net"] == "480" and outlook["net_usd"] == "480"
+    assert outlook["by_currency"]["USD"]["net"] == "480"
+    assert outlook["net_usd"] is None and outlook["unpriced_items"] == 1
     assert (await tools.call("fx.rate", {"base": "EUR", "quote": "USD"}, CTX))["rate"] is None
     assert await tools.call("vera.event", {}, CUR) == {"error": "KeyError"}
     assert await tools.call("no.such", {}, CTX) == {"error": "UnknownTool"}
@@ -77,3 +79,28 @@ async def test_forecast_without_rate_has_no_usd_total(sqlite_db, monkeypatch):
     install(monkeypatch, FakeF7(feed=[{**PLAN_ITEM, "currency": "EUR"}]))
     outlook = await forecast.compute(REFS, TODAY, 90)
     assert outlook["net_usd"] is None and outlook["by_currency"]["EUR"]["in"] == Decimal("500")
+
+
+@pytest.mark.parametrize("stale,approximate", [(False, False), (True, False), (False, True)])
+async def test_forecast_dates_and_rate_quality(sqlite_db, monkeypatch, stale, approximate):
+    await ddl(sqlite_db, PLAN_DDL)
+    install(monkeypatch, FakeF7(feed=[
+        PLAN_ITEM,
+        {**PLAN_ITEM, "id": 32, "direction": "i_owe", "amount": 20, "due_on": TODAY - timedelta(days=1)},
+        {**PLAN_ITEM, "id": 33, "currency": "EUR", "amount": 100, "due_on": None,
+         "due_latest": TODAY + timedelta(days=29), "amount_is_estimate": True},
+        {**PLAN_ITEM, "id": 34, "amount": 999, "due_on": TODAY + timedelta(days=30)},
+    ]))
+
+    async def fx(base, quote):
+        assert (base, quote) == ("EUR", "USD")
+        return {"rate": "1.2", "stale": stale, "approximate": approximate}
+
+    monkeypatch.setattr(forecast.deps_ledger, "fx_rate", fx)
+    outlook = await forecast.compute(REFS, TODAY, 30)
+    assert outlook["from"] == TODAY and outlook["through"] == TODAY + timedelta(days=29)
+    assert outlook["items"] == 2 and outlook["estimated_items"] == 1 and outlook["unpriced_items"] == 0
+    assert outlook["overdue"]["items"] == 1 and outlook["overdue"]["by_currency"]["USD"]["net"] == -20
+    assert outlook["by_currency"]["USD"]["net"] == 500 and outlook["by_currency"]["EUR"]["net"] == 100
+    assert outlook["missing_rates"] == (["EUR"] if stale or approximate else [])
+    assert outlook["net_usd"] == (None if stale or approximate else Decimal(620))

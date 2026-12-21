@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from types import ModuleType
 from typing import Any
@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import Numeric, bindparam, inspect, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
+from vera_shared.money.finance_scope import finance_scope
 from vera_shared.projects.source_identity import (
     sepay_sender_sql,
     veranda_mail_pattern,
@@ -74,31 +75,48 @@ def personal_event_sql(session: Any) -> str:
 
 
 async def money_near(amount: Decimal, currency: str | None, at: datetime, tx_id: int | None = None,
-                     days: int = 3, limit: int = 10) -> list[dict[str, Any]] | Unavailable:
+                     days: int = 3, limit: int = 10, *,
+                     period: tuple[date, date] | None = None) -> list[dict[str, Any]] | Unavailable:
     """Видимые события с той же суммой и валютой рядом по времени — кандидаты в чек операции.
 
     Скрытые события не берутся (`not_hidden_sql`). Чек, уже связанный D3 или владельцем с другой
     операцией (`fin_tx_links.kind = 'receipt'`), и пара, которую владелец отклонил (`receipt_rejected`),
-    не предлагаются.
+    не предлагаются. Расширенный период ограничен разрешёнными личными источниками Веры.
     """
     if not await has_table("event_money"):
         return Unavailable("V2")
     if not currency:
         return []
+    exact_scope = sorted(finance_scope()) if period else []
+    if period and not exact_scope:
+        return Unavailable("Vera", "нет настроенных личных источников для сверки периода")
     claims = ""
     if await has_table("fin_tx_links"):
         claims = (" AND NOT EXISTS (SELECT 1 FROM fin_tx_links l WHERE l.event_id = m.event_id AND"
                   " ((l.kind = 'receipt' AND l.tx_id <> :tx) OR (l.kind = 'receipt_rejected' AND l.tx_id = :tx)))")
     at = naive(at)
+    lo, hi = (datetime.combine(period[0], time.min), datetime.combine(period[1], time.min)) if period else (
+        at - timedelta(days=days), at + timedelta(days=days))
+    params = {"veranda_mail_pattern": veranda_mail_pattern(), "amount": abs(amount),
+              "currency": currency.upper(), "lo": lo, "hi": hi, "limit": limit, "tx": tx_id or 0}
+    scoped = ""
+    if period:
+        pairs = []
+        for i, (source, account) in enumerate(exact_scope):
+            pairs.append(f"(e.source = :source{i} AND e.account = :account{i})")
+            params.update({f"source{i}": source, f"account{i}": account})
+        scoped = " AND e.project = 'personal' AND (" + " OR ".join(pairs) + ")"
+    time_filter = "m.occurred_at >= :lo AND m.occurred_at < :hi" if period else "m.occurred_at BETWEEN :lo AND :hi"
     async with get_session() as s:
         return rows(await s.execute(text(
-            "SELECT m.event_id, m.amount, m.currency, m.occurred_at, m.origin, m.excerpt FROM event_money m"
+            "WITH matched AS (SELECT m.event_id, m.amount, m.currency, m.occurred_at, m.origin, m.excerpt, e.source,"
+            " row_number() OVER (PARTITION BY m.event_id ORDER BY"
+            " CASE WHEN m.origin IN ('attachment', 'media') THEN 0 ELSE 1 END, m.id) AS rank FROM event_money m"
             f" JOIN events e ON e.id = m.event_id WHERE {not_hidden_sql('e')} AND {personal_event_sql(s)}"
-            " AND m.amount = :amount AND upper(m.currency) = :currency AND m.occurred_at BETWEEN :lo AND :hi"
-            f"{claims} ORDER BY m.occurred_at DESC LIMIT :limit").bindparams(bindparam("amount", type_=Numeric(20, 2))),
-            {"veranda_mail_pattern": veranda_mail_pattern(),
-             "amount": abs(amount), "currency": currency.upper(), "lo": at - timedelta(days=days),
-             "hi": at + timedelta(days=days), "limit": limit, "tx": tx_id or 0}))
+            f" AND m.amount = :amount AND upper(m.currency) = :currency AND {time_filter}{scoped}{claims})"
+            " SELECT event_id, amount, currency, occurred_at, origin, excerpt, source FROM matched"
+            " WHERE rank = 1 ORDER BY occurred_at DESC, event_id LIMIT :limit"
+        ).bindparams(bindparam("amount", type_=Numeric(20, 2))), params))
 
 
 async def linked_receipts(tx_id: int) -> list[dict[str, Any]] | Unavailable:
@@ -107,8 +125,8 @@ async def linked_receipts(tx_id: int) -> list[dict[str, Any]] | Unavailable:
         return Unavailable("V2")
     async with get_session() as s:
         return rows(await s.execute(text(
-            "SELECT m.event_id, m.amount, m.currency, m.occurred_at, m.origin FROM fin_tx_links l"
-            " JOIN event_money m ON m.event_id = l.event_id JOIN events e ON e.id = l.event_id"
+            "SELECT l.event_id, m.amount, m.currency, m.occurred_at, m.origin FROM fin_tx_links l"
+            " JOIN events e ON e.id = l.event_id LEFT JOIN event_money m ON m.event_id = l.event_id"
             f" WHERE l.tx_id = :tx AND l.kind = 'receipt' AND {not_hidden_sql('e')}"
             f" AND {personal_event_sql(s)} ORDER BY m.event_id"),
             {"tx": tx_id, "veranda_mail_pattern": veranda_mail_pattern()}))
