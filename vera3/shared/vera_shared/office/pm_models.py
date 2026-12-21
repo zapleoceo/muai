@@ -153,7 +153,20 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
             return "Нужен назначенный исполнитель и действующий доступ к устройству."
     policy = await policy_for(db, task)
     if not policy:
-        return None
+        if not task.responsible:
+            return None
+        body = Item.body
+        delivery = await db.scalar(select(body).where(
+            Item.kind == "inbox_delivery", body["room"].as_string() == task.room,
+            body["task"].as_string() == task.task_id, body["state"].as_string() == "sent",
+            body["target"].as_string() == task.responsible, body["verify_access"].as_boolean().is_(True),
+        ).order_by(body["sent_at"].as_string().desc()).limit(1))
+        if not delivery:
+            return None
+        policy = {"access_required": True, "project": task.project, "manual": task.responsible}
+        if (delivery["recipient"] != agent or identity is None
+                or not await pm_access.configured(db, task.project)):
+            return "Назначение ожидает подтверждения сессией с действующим допуском к проекту."
     known = await profiles(db, now)
     manual = policy.get("manual")
     choices = [ident for ident, (principal, label, _) in known.items()

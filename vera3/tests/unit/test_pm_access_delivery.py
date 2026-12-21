@@ -14,6 +14,9 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room import task_queue
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -120,3 +123,37 @@ async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkey
         await delivery._advance(db, ticket, task, deadline + delivery.ACK)
         assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 6
         assert ticket.body["recipient"] == "dot" and ticket.body["unanswered"] == []
+
+
+async def test_server_routes_existing_vera_card_to_a_granted_session(sqlite_db):
+    instance = await register_instance(principal="claude", label="NewVeraExecutor",
+                                       session="NewVeraExecutor", client_info={"executor_model": SONNET})
+    now = utc_naive_now()
+    key = "existing-vera"
+    await add(sqlite_db, _grant(1, "claude"), here("NewVeraExecutor", "claude"), RoomTaskRow(
+        room="main", task_id=key, title="Пульт", next_action="Добавить поле", created_by="dot",
+        project="Vera", responsible="Server_Dispatcher", auto_pickup=True))
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        ticket = Item(kind="inbox_delivery", id=key, body={
+            "room": "main", "task": key, "at": now.isoformat(), "state": "queued",
+        })
+        db.add(ticket)
+        await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
+        assert task.responsible == "NewVeraExecutor" and not task.lease_holder
+        assert ticket.body["state"] == "sent" and ticket.body["verify_access"]
+        await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
+        assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 3
+        await db.commit()
+    args = {"room": "main", "project": "Vera", "lease_seconds": 120, "agent": "claude",
+            "session": "NewVeraExecutor", "account": None, "instance": instance["instance"]}
+    await add(sqlite_db, _grant(2, "other"))
+    assert await task_queue.next_task(**args) is None
+    await add(sqlite_db, _grant(3, "claude"))
+    claimed = await task_queue.next_task(**args)
+    assert claimed and claimed["task_id"] == key
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        ticket = await db.get(Item, ("inbox_delivery", key))
+        await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
+        assert ticket.body["state"] == "accepted"
