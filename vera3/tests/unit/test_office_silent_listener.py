@@ -1,0 +1,98 @@
+"""A verified long poll can establish presence without sending Room messages."""
+from datetime import timedelta
+
+import pytest
+from dashboard.console.inbox import selection
+from sqlalchemy import func, select
+from test_room_passport_poll import ctx
+from vera_mcp.room_enrollment import room_rules_ack
+from vera_mcp.room_inbox_wait import room_inbox_wait
+from vera_mcp.room_instance_tools import room_executor_register
+from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.office.pm_presence import LISTENER, listening_at
+from vera_shared.room import passport_poll as poll
+from vera_shared.room.lease_instances import _clean_info
+from vera_shared.room.source_kind import AGENT, writing_as
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+SESSION = "Acer_Vera"
+MODEL = "gpt-6.3-astra"
+
+
+async def _register(monkeypatch, *, acknowledge=True):
+    monkeypatch.setenv("ROOM_NAMES", "main,other")
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    reply = await room_executor_register(ctx(), model=MODEL, session=SESSION)
+    handle, rules = reply["instance"], reply["rules"]
+    if acknowledge:
+        ack = await room_rules_ack(ctx(), handle, rules["version"], rules["sha256"])
+        assert ack["ok"]
+    return handle
+
+
+async def _check(sqlite_db, now, *, listening):
+    active, _ = await selection.presence(now)
+    assert active == ({SESSION.casefold(): "dot"} if listening else {})
+    async with sqlite_db() as db:
+        routes = await selection.pm_routes(db, now, "Vera", "Assess signal", access_required=False)
+        assert list(routes) == ([SESSION] if listening else [])
+        if listening:
+            assert (routes[SESSION].principal, routes[SESSION].model) == ("dot", MODEL)
+        assert await db.scalar(select(func.count()).select_from(RoomMessageRow)) == 0
+
+
+async def test_silent_listener_presence_expires(sqlite_db, monkeypatch):
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        await _check(sqlite_db, utc_naive_now(), listening=False)
+        now = utc_naive_now()
+        monkeypatch.setattr(poll, "utc_naive_now", lambda: now)
+        reply = await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1)
+        assert reply["timed_out"] and not reply["messages"]
+        await _check(sqlite_db, now + timedelta(seconds=2), listening=True)
+        await _check(sqlite_db, now + timedelta(seconds=179), listening=True)
+        await _check(sqlite_db, now + timedelta(seconds=180), listening=False)
+
+
+async def test_silent_listener_routes_ordinary_task(sqlite_db, monkeypatch):
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        await room_inbox_wait(ctx(), instance=handle, session=SESSION, to="dot", timeout_s=1)
+        target, principal, _ = await selection.select_executor("Vera", "tech", "Check")
+        assert (target, principal) == (SESSION, "dot")
+        other, _, _ = await selection.select_executor("Vera", "tech", "Check", exclude=[SESSION])
+        assert other != SESSION
+
+
+async def test_listener_does_not_survive_new_epoch_or_forged_metadata():
+    now = utc_naive_now()
+    mark = {"epoch": 1, "session": SESSION, "room": "main", "at": now.isoformat()}
+    info = {"session": SESSION, LISTENER: mark}
+    assert LISTENER not in _clean_info(info)
+    assert listening_at(info, 2, "main", now) is None
+    assert listening_at(info, 1, "main", now - timedelta(seconds=1)) is None
+    assert listening_at({**info, "session": "changed"}, 1, "main", now) is None
+    assert listening_at({**info, LISTENER: {}}, 1, "main", now) is None
+    assert listening_at({**info, LISTENER: {**mark, "at": "bad"}}, 1, "main", now) is None
+
+
+async def test_unacknowledged_listener_is_ineligible(sqlite_db, monkeypatch):
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch, acknowledge=False)
+        reply = await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1)
+        assert reply["rules_outdated"] and not reply["messages"]
+        await _check(sqlite_db, utc_naive_now(), listening=False)
+
+
+@pytest.mark.parametrize("filters", [
+    {"room": "other", "session": SESSION},
+    {"session": "Acer_Panel"},
+    {"session": SESSION, "to": "claude"},
+])
+async def test_unrelated_poll_does_not_enable_dispatch(sqlite_db, monkeypatch, filters):
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        reply = await room_inbox_wait(ctx(), instance=handle, timeout_s=1, **filters)
+        assert reply["timed_out"] and not reply["messages"]
+        await _check(sqlite_db, utc_naive_now(), listening=False)

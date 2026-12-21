@@ -95,7 +95,7 @@ async def instance_profile(principal: str, handle: str, *, acknowledgement: tupl
 
 def _clean_info(client_info: dict[str, Any] | None) -> dict[str, Any]:
     items = ((str(key)[:64], value) for key, value in (client_info or {}).items()
-             if str(key) not in (SESSION_KEY, "_passport_poll", "_pm_presence"))
+             if str(key) not in (SESSION_KEY, "_passport_poll", "_pm_presence", "_office_listener"))
     return {key: str(value)[:200] for key, value in islice(items, MAX_CLIENT_INFO_KEYS)}
 
 

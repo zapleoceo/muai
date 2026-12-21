@@ -14,7 +14,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import pm_access, pm_models, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
@@ -92,6 +92,27 @@ async def reserved_slots(db, room: str, now: datetime, skip_task: str | None = N
     return Counter(label.casefold() for _, label in await db.execute(query) if label)
 
 
+async def _listeners(db, room, now, profiles, registrations):
+    """Do not infer listening from a registration, passport update or task write."""
+    if not profiles:
+        return {}
+    counts = Counter(label.casefold() for _, label, _ in profiles.values())
+    listeners = {}
+    for inst in await db.scalars(select(Instance).where(Instance.instance_id.in_(list(profiles)))):
+        principal, label, _ = profiles[inst.instance_id]
+        if counts[label.casefold()] != 1 or inst.principal != principal:
+            continue
+        reg = registrations.get(inst.instance_id)
+        if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
+                    or reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+                    or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
+            continue
+        at = pm_presence.listening_at(inst.client_info or {}, inst.epoch, room, now)
+        if at:
+            listeners[label, principal] = at
+    return listeners
+
+
 async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
     room = office_room()
@@ -105,6 +126,13 @@ async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Co
             if name and (principal == "dot" or (name == "DOT" and principal == "codex")
                          or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
                 active[name.casefold()] = principal
+        registrations = {x.executor_id: x for x in await registry_repo.current_executors(s)}
+        listeners = await _listeners(s, room, now, await pm_models.profiles(s, now), registrations)
+        for session, principal in listeners:
+            name = LABELS.get(session.casefold())
+            if name and (principal == "dot" or (name == "DOT" and principal == "codex")
+                         or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
+                active.setdefault(name.casefold(), principal)
         tasks = await s.execute(select(Task.task_id, Task.holder_session, Task.lease_holder)
                                 .where(Task.room == room, Task.lease_holder.is_not(None),
                                        Task.lease_until > now))
@@ -152,6 +180,8 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             Message.room == room, Message.created_at.between(now - timedelta(minutes=15), now),
             Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    for key, at in (await _listeners(db, room, now, profiles, registrations)).items():
+        seen[key] = max(at, seen.get(key, at))
     leases = await registry_repo.live_leases(db, list(profiles), now)
     reservations = await reserved_slots(db, room, now, skip_task)
     for tid, holder in await db.execute(select(Task.task_id, Task.holder_session).where(

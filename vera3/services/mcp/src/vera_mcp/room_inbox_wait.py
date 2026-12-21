@@ -10,9 +10,12 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.pm_presence import PULSE_INTERVAL_S
 from vera_shared.room import messages
+from vera_shared.room.passport_poll import listener_pulse
 
 from vera_mcp import room_wake
+from vera_mcp.auth import client_of
 from vera_mcp.room_common import MAX_BODY_CHARS, Agent, Consumer, Ident, Instance, Room
 from vera_mcp.room_tools import room_inbox
 
@@ -33,11 +36,17 @@ async def room_inbox_wait(
     """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Long-poll for unread messages."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
+    pulse_due = loop.time()
     while True:
         seen = room_wake.version()
         result = await room_inbox(ctx, room=room, consumer=consumer, limit=limit,
                                   after_id=after_id, session=session, to=to, instance=instance,
                                   exclude_system=exclude_system, max_body_chars=max_body_chars)
+        if instance and session and not result.get("rules_outdated") and loop.time() >= pulse_due:
+            principal = client_of(ctx)
+            if to is None or to == principal:
+                await listener_pulse(principal, instance, room, session)
+            pulse_due = loop.time() + PULSE_INTERVAL_S
         remaining = deadline - loop.time()
         ready = bool(result["messages"] or result.get("passport_request"))
         if ready or remaining <= 0:

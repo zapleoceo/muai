@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
-from vera_shared.office.pm_presence import PULSE_INTERVAL_S
+from vera_shared.office.pm_presence import LISTENER, PULSE_INTERVAL_S, listening_at
 from vera_shared.room.lease_instances import StaleInstance, verified_for_update
 from vera_shared.room.source_kind import AGENT, current_source_kind
 from vera_shared.timeutil import utc_naive_now
@@ -49,6 +49,24 @@ def is_executor(principal: str) -> bool:
 def schedule(row: Client, now: datetime) -> None:
     row.client_info = {**row.client_info, KEY: {
         "epoch": row.epoch, "due": (now + INTERVAL).isoformat(), "pending": False}}
+
+
+async def listener_pulse(principal: str, instance: str, room: str, session: str) -> None:
+    """Persist only the authenticated, session-bound listener for this epoch."""
+    if not is_executor(principal):
+        return
+    async with get_session() as db:
+        row = await verified_for_update(db, principal, instance)
+        info = row.client_info or {}
+        if session != info.get("session") or info.get("rules_epoch") != row.epoch:
+            return
+        now = utc_naive_now()
+        previous = listening_at(info, row.epoch, room, now)
+        if previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S):
+            return
+        row.client_info = {**info, LISTENER: {
+            "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat()}}
+        await db.commit()
 
 
 async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
