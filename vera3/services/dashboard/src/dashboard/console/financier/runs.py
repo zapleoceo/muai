@@ -29,12 +29,15 @@ async def record(kind: str, started_at: datetime, finished_at: datetime, status:
     return ident
 
 
-async def recent(kind: str | None = None, limit: int = 10) -> list[dict[str, Any]] | Unavailable:
+async def recent(kind: str | None = None, limit: int = 10, *,
+                 with_summary: bool = False) -> list[dict[str, Any]] | Unavailable:
     if not await has_table("financier_runs"):
         return Unavailable("F8", "миграция 108 не накатана")
     query = select(runs_table).order_by(runs_table.c.finished_at.desc(), runs_table.c.id.desc()).limit(limit)
     if kind:
         query = query.where(runs_table.c.kind == kind)
+    if with_summary:
+        query = query.where(runs_table.c.status.in_(("ok", "partial")))
     async with get_session() as s:
         return [dict(r) for r in (await s.execute(query)).mappings()]
 

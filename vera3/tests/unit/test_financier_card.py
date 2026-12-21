@@ -67,6 +67,19 @@ async def test_service_tick_off_by_default_and_nightly_once(sqlite_db, monkeypat
     assert await service.tick(night.replace(hour=5)) == ["daily"]
 
 
+async def test_card_keeps_last_forecast_after_daytime_runs(sqlite_db):
+    await create_tables()
+    earlier = NOW - timedelta(hours=8)
+    forecast = {"days": 30, "net_usd": "500"}
+    await runs.record("nightly", earlier, earlier, "partial", {"forecast_30d": forecast})
+    await runs.record("nightly", NOW, NOW, "error", {}, error_kind="TimeoutError")
+    for offset in range(51):
+        at = NOW - timedelta(minutes=5 * offset)
+        await runs.record("daily", at, at, "ok", {})
+    result = await card.financier_card(NOW)
+    assert result.last_nightly_at == earlier and result.nightly["forecast_30d"] == forecast
+
+
 async def test_service_records_failed_pass(sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCIER", "on")
     await create_tables()

@@ -213,8 +213,10 @@ Compose передаёт флаг, час ночного пересчёта, `FI
 
 - `GET /console/api/finance/financier` (`api.get_financier`) — `card.financier_card` → `FinancierCard`:
   включён ли, жив ли (последний прогон не старше 15 минут), модель, очередь финансовых входящих,
-  открытые предложения, время и итог последнего ночного пересчёта (предложено, заведено, неизвестных),
-  ошибки (`FinancierError`) и `card.dependencies`. Экран «Агенты» (A3, #306) подключает её второй карточкой.
+  открытые предложения, время и итог последнего ночного пересчёта (включая `forecast_30d`).
+  Ночной итог выбирается отдельно от частых дневных прогонов через `runs.recent(with_summary=True)`.
+  Ответ также включает ошибки (`FinancierError`) и `card.dependencies`. Карточка Финансиста на экране
+  «Агенты» показывает период и итог плана, если доступен ночной прогноз.
 - `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения.
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
   До миграции 108 возвращает HTTP 503 с объяснением, что хранилище ещё не обновлено.
