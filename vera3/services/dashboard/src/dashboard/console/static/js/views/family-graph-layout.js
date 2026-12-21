@@ -201,7 +201,7 @@ function layoutComponent({ ids, edges }, index) {
     union.children.push(child);
     links.forEach(link => absorbed.add(link));
   }
-  const lanes = new Map(), hubs = [], branches = [];
+  const lanes = new Map(), hubs = [], branches = [], hubMembers = new Set();
   for (const union of pairs.values()) {
     const [a, b] = union.members.map(id => byId.get(id)).sort((a, b) => a.x - b.x);
     if (a.y !== b.y) continue;
@@ -232,6 +232,7 @@ function layoutComponent({ ids, edges }, index) {
       const unionId = pairKey(...members);
       const key = "union:" + unionId;
       hubs.push({ id: key, x, y, members });
+      members.forEach(id => hubMembers.add(id));
       absorbed.add(pair);
       branches.push({ id: pair.id, from: pair.from, to: pair.to, kind: pair.kind,
         points: [point(ax, a.y + CARD_HEIGHT), point(ax, y), point(bx, y), point(bx, b.y + CARD_HEIGHT)] });
@@ -265,8 +266,11 @@ function layoutComponent({ ids, edges }, index) {
     const rowLinks = directByRow.get(from.y);
     const parentLinks = directByParent.get(edge.from);
     const lane = edge.kind === "parent" ? 44 + 18 * (rowLinks.indexOf(edge) + 1) / (rowLinks.length + 1) : undefined;
+    const fraction = edge.kind === "parent" ? (parentLinks.indexOf(edge) + 1) / (parentLinks.length + 1) : 0;
+    // Union exits use the center ±34. A direct child must not share the union's vertical stem.
     const port = edge.kind === "parent" && from.y !== to.y
-      ? -16 + 32 * (parentLinks.indexOf(edge) + 1) / (parentLinks.length + 1) : 0;
+      ? (from.y < to.y && hubMembers.has(edge.from) ? 44 + 30 * fraction : -16 + 32 * fraction)
+      : 0;
     return { ...edge, points: routeEdge(from, to, edge.kind, outer, lane, port) };
   });
   return { width: outer, height: (rows.length - 1) * ROW_STEP + CARD_HEIGHT + (lanes.has((rows.length - 1) * ROW_STEP) ? 50 : 0), nodes, hubs, edges: [...routes, ...branches] };

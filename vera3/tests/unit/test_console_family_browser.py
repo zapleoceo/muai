@@ -120,13 +120,25 @@ async def test_family_union_branches_and_gender_legend(chromium, served, width):
           const matchingHub = w => hubs.findIndex(([x,y]) => from(w).x === x && from(w).y === y);
           const child = name => wires.find(w => to(w).x === node(name).offsetLeft + node(name).offsetWidth / 2 &&
             to(w).y === node(name).offsetTop);
+          const parentPorts = name => {
+            const card = node(name);
+            const outgoing = p => p.y === card.offsetTop + card.offsetHeight &&
+              p.x > card.offsetLeft && p.x < card.offsetLeft + card.offsetWidth;
+            return [...el.querySelectorAll('.ft-edge-spouse,.ft-edge-partner')]
+              .flatMap(w => [from(w), to(w)]).filter(outgoing).map(p => p.x);
+          };
+          const usesOwnPort = (parent, kid) => {
+            const ports = parentPorts(parent);
+            return ports.length > 0 && !ports.includes(from(child(kid)).x);
+          };
           return [matchingHub(child('Узел 3')), matchingHub(child('Узел 4')), matchingHub(child('Узел 5')),
                   node('Узел 5').offsetTop === node('Узел 6').offsetTop,
                   matchingHub(child('Узел 7')),
-                  child('Узел 5').points.getItem(1).y !== child('Узел 7').points.getItem(1).y];
+                  child('Узел 5').points.getItem(1).y !== child('Узел 7').points.getItem(1).y,
+                  usesOwnPort('Узел 0', 'Узел 5'), usesOwnPort('Узел 2', 'Узел 7')];
         }""")
         assert set(geometry[:2]) == {0, 1}
-        assert geometry[2:] == [-1, True, -1, True]
+        assert geometry[2:] == [-1, True, -1, True, True, True]
         assert await no_sideways_scroll(page)
         assert not problems
     finally:
