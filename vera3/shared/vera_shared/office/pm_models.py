@@ -11,7 +11,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_access, pm_presence
+from vera_shared.office import device_route, pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_fields import ASSIGNED
@@ -119,6 +119,8 @@ async def _allowed(db, task, policy, instance_id, now, *, bound):
 
 
 async def eligible(db, task, now, ranked):
+    if await device_route.requested_machine(db, task):
+        return ()
     policy = await policy_for(db, task)
     if not policy:
         return ranked
@@ -136,6 +138,19 @@ async def eligible(db, task, now, ranked):
 
 
 async def refusal(db, task, now, agent, session, identity) -> str | None:
+    if machine := await device_route.requested_machine(db, task):
+        binding = await device_route.current_binding(db, task)
+        if (not identity or not binding or binding["device_route"] != machine
+                or binding.get("instance") != identity.instance_id
+                or binding.get("epoch") != identity.epoch
+                or binding.get("recipient") != agent
+                or not session or session != task.responsible
+                or session != binding.get("responsible")
+                or binding.get("fence") != task.fencing_token
+                or not binding.get("until") or now >= datetime.fromisoformat(binding["until"])
+                or not await device_route.machine_access(
+                    db, task, machine, identity.instance_id, identity.epoch, session, now)):
+            return "Нужен назначенный исполнитель и действующий доступ к устройству."
     policy = await policy_for(db, task)
     if not policy:
         return None
@@ -143,7 +158,7 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
     manual = policy.get("manual")
     choices = [ident for ident, (principal, label, _) in known.items()
                if principal == agent and (identity is None or identity.instance_id == ident)
-               and (session == label or identity is not None and not session)
+               and (session == label or (identity is not None and not session))
                and (not manual or label == manual)]
     if manual and not choices:
         return f"Владелец назначил {manual}. Подтвердите сессию через room_executor_register."

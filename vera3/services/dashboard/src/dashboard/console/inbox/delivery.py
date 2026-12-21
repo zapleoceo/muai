@@ -12,7 +12,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_models
+from vera_shared.office import device_route, pm_models
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
@@ -41,7 +41,7 @@ from dashboard.console.inbox.policy import Row
 
 ACK = timedelta(seconds=120)
 CHECK = timedelta(seconds=3)
-PRINCIPALS = {name: "dot" for name in selection.PROFILES | {selection.PM} | DISPATCHERS}
+PRINCIPALS = dict.fromkeys(selection.PROFILES | {selection.PM} | DISPATCHERS, "dot")
 PRINCIPALS.update({"DOT": "codex", "dot": "dot", "PM_Astra_Cloud": "pm_astra_cloud"})
 
 
@@ -83,6 +83,15 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
 
 async def _accepted(db: AsyncSession, task: Task, now: datetime) -> Row | None:
     if not task.lease_holder or not task.lease_until or task.lease_until <= now:
+        return None
+    if machine := await device_route.requested_machine(db, task):
+        binding = await device_route.current_binding(db, task)
+        if (binding and binding["device_route"] == machine and task.holder_instance
+                and binding.get("fence") == task.fencing_token - 1
+                and task.holder_instance == binding.get("instance") and task.holder_epoch == binding.get("epoch")
+                and task.lease_holder == binding.get("recipient")
+                and task.holder_session == task.responsible == binding.get("responsible")):
+            return {"via": "lease"}
         return None
     event = await db.scalar(
         select(Event)
@@ -288,6 +297,10 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         return False
     if not await _safe(db, task):
         jobs.finish(item, "protected")
+        return False
+    if machine := await device_route.requested_machine(db, task):
+        from dashboard.console.inbox.device_delivery import deliver_device
+        await deliver_device(db, item, task, now, machine)
         return False
     policy = await pm_models.policy_for(db, task)
     if policy and "access_required" in policy:
