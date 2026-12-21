@@ -11,6 +11,11 @@ from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
 from vera_shared.office.task_intake import MANUAL
+from vera_shared.room.owner_block import (
+    clear_all_wait,
+    owner_continue_event,
+    owner_wait,
+)
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -21,6 +26,27 @@ from dashboard.console.studio_team import repo
 
 PAGE = 16
 RETURNED = ("accepted", "protected", "reassigned")
+
+
+async def _repair_owner_wait(db, task):
+    """Replay the missing wait resolution only for a verified older owner Continue."""
+    if not owner_wait(task) or not task.auto_pickup or task.status != "open" or task.lease_holder:
+        return
+    events = (await db.scalars(select(Event).where(
+        Event.room == task.room, Event.task_id == task.task_id,
+        owner_continue_event() | Event.kind.in_(("waiting", "wait_resolved"))
+    ).order_by(Event.id.desc()).limit(2))).all()
+    if len(events) != 2:
+        return
+    continued, wait = events
+    if (continued.kind != "unblocked" or continued.data.get("auto_pickup") is not True
+            or wait.kind != "waiting" or (wait.data or {}).get("decision_owner") != "owner"
+            or task.waiting_until is None or task.waiting_until > continued.at):
+        return
+    clear_all_wait(task)
+    await record_event(db, room=task.room, task_id=task.task_id, kind="wait_resolved",
+                       agent="office_dashboard", source_kind="service", fencing_token=task.fencing_token,
+                       data={"source": "owner_continue", "owner_event_id": continued.id, "wait_event_id": wait.id})
 
 
 async def _resume(room: str, task_id: str, event_id: int) -> bool:
@@ -57,6 +83,7 @@ async def _resume(room: str, task_id: str, event_id: int) -> bool:
             if (body.get("state") not in RETURNED or body.get("due") or body.get("fence")
                     or (body.get("room"), body.get("task")) != (room, task_id)):
                 return False
+        await _repair_owner_wait(db, task)
         if not await delivery._safe(db, task, known_intake_wait=legacy_default):
             return False
         if legacy_default:
@@ -91,7 +118,9 @@ async def recover_deliveries(after: str = "") -> str:
                 Item, (Item.kind == jobs.DELIVERY) & (Item.id == cast(created, String))
             ).where(Task.room == room, Task.task_id > after, Task.status == "open",
                     eligible, Task.lease_holder.is_(None),
-                    Task.waiting_until.is_(None), Task.pending_handoff_to.is_(None),
+                    or_(Task.waiting_until.is_(None),
+                        and_(Task.waiting_decision_owner == "owner", Task.waiting_until <= utc_naive_now())),
+                    Task.pending_handoff_to.is_(None),
                     Task.recovery_hold.is_(False), ~review_condition(), created.is_not(None),
                     or_(Item.id.is_(None), Item.body["state"].as_string().in_(RETURNED)))
             .order_by(Task.task_id).limit(PAGE)

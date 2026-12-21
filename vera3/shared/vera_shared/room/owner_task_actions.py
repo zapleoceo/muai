@@ -15,7 +15,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
-from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.room.owner_block import (
+    BY_OWNER,
+    clear_all_wait,
+    owner_wait,
+    pause_state,
+    snooze_until,
+)
 from vera_shared.room.owner_block import SNOOZE_ACTION as SNOOZE_ACTION
 from vera_shared.room.source_kind import HUMAN, writing_as
 from vera_shared.room.stall_rules import SNOOZE
@@ -81,7 +87,18 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
             raise TaskBusy(f"task {task_id!r} is held by {row.lease_holder}")
         paused = (await pause_state(s, room, task_id))[BY_OWNER]
         pinned = await pm_models.owner_assigned(s, row)
-        reopen = row.status != "open" or (not row.auto_pickup and not pinned)
+        until = await snooze_until(s, room, task_id)
+        waiting = owner_wait(row)
+        reopen = (row.status != "open" or (not row.auto_pickup and not pinned)
+                  or waiting or bool(until and until > now))
+        if waiting:
+            was = {"decision_owner": row.waiting_decision_owner, "reason": row.waiting_reason,
+                   "until": row.waiting_until.isoformat() if row.waiting_until else None}
+            clear_all_wait(row)
+            await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=OWNER_AGENT,
+                               fencing_token=row.fencing_token, text=reason,
+                               data={**_who(actor, via), "reason": reason, "was": was},
+                               source_kind=HUMAN)
         if paused:
             await record_event(s, room=room, task_id=task_id, kind="resumed", agent=OWNER_AGENT,
                                fencing_token=row.fencing_token, text=reason,

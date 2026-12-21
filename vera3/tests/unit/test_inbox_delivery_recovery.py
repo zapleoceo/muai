@@ -16,8 +16,10 @@ from vera_shared.office.dispatcher_names import (
     SERVER_DISPATCHER,
 )
 from vera_shared.office.task_intake import ASSIGNED, MANUAL
-from vera_shared.room import task_queue
+from vera_shared.room import owner_task_actions, task_queue
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.owner_block import snooze_until
+from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -30,6 +32,58 @@ def task(key, **kw):
 
 def event(key, kind, **kw):
     return RoomTaskEventRow(room="main", task_id=key, kind=kind, **kw)
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_continue_lifts_snooze_on_already_open_card(sqlite_db, waiting):
+    await configure()
+    now = utc_naive_now()
+    wait = {"waiting_decision_owner": "owner", "waiting_until": now + timedelta(hours=1),
+                "waiting_reason": "decision"} if waiting else {}
+    await add(sqlite_db, task("free", **wait), event("free", "created"))
+    kwargs = {"room": "main", "task_id": "free", "reason": "continue"}
+    await owner_task_actions.snooze_by_owner(**kwargs)
+    result = await owner_task_actions.continue_by_owner(**kwargs)
+    assert result["changed"] and result["waiting_decision_owner"] is None and result["waiting_until"] is None
+    assert not (await owner_task_actions.continue_by_owner(**kwargs))["changed"]
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "free"))
+        assert await snooze_until(db, "main", "free") is None
+        assert not (await attention_map(db, [row], now))["main", "free"].owner_paused
+        assert await delivery._safe(db, row)
+    await owner_task_actions.snooze_by_owner(**kwargs)
+    async with sqlite_db() as db:
+        assert await snooze_until(db, "main", "free") > now
+
+
+@pytest.mark.parametrize("scenario", ["owner", "agent", "later_wait", "later_snooze"])
+async def test_replay_owner_continue_once_without_overriding_later_decisions(sqlite_db, scenario):
+    await configure()
+    now = utc_naive_now()
+    wait = {"decision_owner": "owner"}
+    snooze = {"action": "owner_snooze", "until": (now + timedelta(days=2)).isoformat()}
+    rows = [task("old", waiting_decision_owner="owner", waiting_reason="old decision",
+                 waiting_until=now - timedelta(hours=2)),
+            event("old", "created", id=81), event("old", "waiting", id=82, data=wait),
+            event("old", "watchdog_action", id=83, data=snooze),
+            event("old", "unblocked", id=84, agent="owner", at=now,
+                  source_kind="agent" if scenario == "agent" else "human",
+                  data={"by": "owner", "prior_status": "in_progress", "auto_pickup": True}),
+            event("old", "metadata_updated", id=85)]
+    if scenario == "later_wait":
+        rows.append(event("old", "waiting", id=86, data=wait))
+    if scenario == "later_snooze":
+        rows.append(event("old", "watchdog_action", id=86, data=snooze))
+    await add(sqlite_db, *rows)
+    for _ in range(2):
+        await delivery_recovery.recover_deliveries()
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "old"))
+        assert bool(row.waiting_decision_owner) == (scenario in {"agent", "later_wait"})
+        assert bool(await snooze_until(db, "main", "old")) == (scenario in {"agent", "later_snooze"})
+        assert bool(await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "81"))) == (scenario == "owner")
+        proofs = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "wait_resolved")))
+        assert len(proofs) == int(scenario in {"owner", "later_snooze"})
 
 
 @pytest.mark.parametrize("state", [None, "protected", "accepted", "reassigned"])

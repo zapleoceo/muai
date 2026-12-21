@@ -14,7 +14,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.room.attention import Attention, attention, attention_dict
-from vera_shared.room.owner_block import BY_OWNER, SNOOZE_ACTION, fold_pauses, parse_snooze
+from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
 from vera_shared.room.task_view import task_dict
 
 
@@ -43,9 +43,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         select(RoomTaskEventRow.room, RoomTaskEventRow.task_id, RoomTaskEventRow.kind,
                RoomTaskEventRow.at, RoomTaskEventRow.data)
         .where(RoomTaskEventRow.room.in_(rooms), RoomTaskEventRow.task_id.in_(ids),
-               (RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed"))
-                | ((RoomTaskEventRow.kind == "watchdog_action")
-                   & (RoomTaskEventRow.data["action"].as_string() == SNOOZE_ACTION))))
+               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event())
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict[tuple[str, str], list[tuple[str, dict[str, Any] | None]]] = {}
     claimed: dict[tuple[str, str], datetime] = {}
@@ -53,6 +51,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
+        elif kind == "unblocked":
+            snoozed.pop((room, tid), None)
         elif kind == "watchdog_action":
             # Только последняя явная отсрочка. Отчёты сторожа её не отменяют.
             snoozed[(room, tid)] = parse_snooze(data)
