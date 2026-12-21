@@ -1,14 +1,17 @@
 """Очередь задач комнаты: список с вниманием и атомарный подбор следующей задачи."""
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any, Literal
 
 from sqlalchemy import String, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office import RoomTaskOriginRow
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
@@ -92,6 +95,32 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     return await check_new_lease(s, row, now, agent=agent, via="next") is None
 
 
+async def _delivery_reserved(s, row, now, identity) -> bool:
+    if not row.responsible:
+        return False
+    body = ConsoleStudioItemRow.body
+    reserved = await s.scalar(select(body).where(
+        ConsoleStudioItemRow.kind == "inbox_delivery",
+        body["room"].as_string() == row.room, body["task"].as_string() == row.task_id,
+        body["state"].as_string() == "sent", body["target"].as_string() == row.responsible,
+        body["deadline"].as_string() > now.isoformat(timespec="microseconds"),
+    ).order_by(body["deadline"].as_string().desc()).limit(1))
+    if not reserved:
+        return False
+    registered = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
+    if not registered or (registered.client_info or {}).get("session") != row.responsible:
+        return True
+    recipient = reserved.get("recipient")
+    if not recipient:
+        key = sha256(row.task_id.encode()).hexdigest()
+        recipient = await s.scalar(select(RoomMessageRow.to_agent).where(
+            RoomMessageRow.room == row.room, RoomMessageRow.task_id == row.task_id,
+            RoomMessageRow.from_agent == "office_dashboard", RoomMessageRow.status == "request",
+            RoomMessageRow.message_id == f"inbox-issue-{key}-{reserved.get('attempt', 0)}",
+        ).limit(1))
+    return registered.principal != recipient
+
+
 async def _candidate_ids(query, *, sqlite):
     # Page in stable order. An entire page may belong to projects this instance cannot enter.
     created = RoomTaskRow.created_at
@@ -173,6 +202,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     for r in row.refs or []):
                 continue
             if (await pm_models.owner_assigned(s, row)
+                    or await _delivery_reserved(s, row, now, identity)
                     or await pm_models.refusal(s, row, now, agent, session, identity)):
                 continue
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
