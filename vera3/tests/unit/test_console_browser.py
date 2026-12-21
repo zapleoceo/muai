@@ -2049,7 +2049,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
-        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage"]
+        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage", "schedule"]
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-activity")
     await content.locator(".ag-card").first.scroll_into_view_if_needed()
