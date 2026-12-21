@@ -100,6 +100,8 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
             passport = passport_view(reg if current else None)
+            due = pm_presence.sync_due(info or {}, epoch, pulse)
+            deadline = pm_presence.presence_deadline(status, pulse, now, reg.ready_until if current else None, due)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
@@ -110,7 +112,8 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 runtime=display_text(reg.runtime) if current else None,
                 machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
-                last_seen_at=pulse, alive=pm_presence.connected(status, pulse, now),
+                last_seen_at=pulse, alive=bool(deadline and now < deadline),
+                next_sync_at=due if deadline else None, presence_until=deadline,
                 ready_until=reg.ready_until if status == "ready" else None,
                 claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,

@@ -44,7 +44,7 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
 
     from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
     from vera_shared.db.models_room import RoomTaskRow as Task
-    from vera_shared.office.pm_presence import PULSE_TTL_S
+    from vera_shared.office.pm_presence import PULSE_TTL_S, SYNC_GRACE, detached, sync_due
 
     key = " ".join(label.casefold().split())
     if s.get_bind().dialect.name == "postgresql":
@@ -67,6 +67,18 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
         query = query.where(or_(i.client_info[SESSION_KEY].as_string().is_not(None),
                                 i.client_info["executor_model"].as_string().is_not(None)))
     matches = [ident for ident, name in await s.execute(query) if " ".join(name.casefold().split()) == key]
+    if matches:
+        scheduled = (select(i, Reg.status, Reg.last_seen_at)
+                     .outerjoin(Reg, (Reg.executor_id == i.instance_id) & (Reg.epoch == i.epoch)
+                                & (Reg.principal == i.principal)).where(i.instance_id.in_(matches)))
+        for row, status, registered_at in await s.execute(scheduled):
+            if status in ("offline", "sleeping", "disabled", "archived"):
+                continue
+            info = row.client_info or {}
+            seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
+            due = sync_due(info, row.epoch, seen)
+            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen):
+                raise RegistrationConflict("executor name already bound to a live instance")
     if matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)):
         raise RegistrationConflict("executor name already bound to a live instance")
 

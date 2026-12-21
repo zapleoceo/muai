@@ -41,7 +41,7 @@ from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.registrations import registration_reference, registrations
 
 PULSE_TTL_S = pm_presence.PULSE_TTL_S
-STALE_AFTER_S = 30 * 60
+STALE_AFTER_S = int(pm_presence.REPORT_INTERVAL.total_seconds())
 SAME_RESET_S = 60
 BUSY = ("busy",)
 
@@ -73,14 +73,14 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
         reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
             if not stale and isinstance(work, list) else set()
         cards += len(leases - reported)
-    active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until)
+    active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until, r.next_sync_at)
     alive = active_until is not None
     status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
     missing = missing_passport(r, reported_at is not None)
     return AgentSession(
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
-        status=status, alive=alive, active_until=active_until,
+        status=status, alive=alive, active_until=active_until, next_sync_at=r.next_sync_at,
         reported_at=reported_at,
         stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
         passport_missing=missing)

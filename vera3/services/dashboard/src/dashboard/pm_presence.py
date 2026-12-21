@@ -14,7 +14,13 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pm_presence import KEY, detached
+from vera_shared.office.pm_presence import (
+    KEY,
+    REPORT_INTERVAL,
+    SYNC_GRACE,
+    detached,
+    sync_due,
+)
 from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
@@ -29,6 +35,11 @@ log = logging.getLogger(__name__)
 SILENT = timedelta(minutes=15)
 HISTORY = timedelta(minutes=30)
 MAX_REQUESTS = 3
+
+
+def _check_at(client, seen):
+    due = sync_due(client.client_info or {}, client.epoch, seen)
+    return max(seen + SILENT, due + SYNC_GRACE) if due else seen + SILENT
 
 
 def _manager(info, reg):
@@ -102,7 +113,8 @@ async def _check(db, key, now, may_ask):
     if seen > now or task.last_progress_at and task.last_progress_at > now - SILENT:
         return False
     lost = detached(info, client.epoch, seen) or reg and reg.status in ("offline", "disabled")
-    if not lost and now - seen < SILENT:
+    check_at = _check_at(client, seen)
+    if not lost and now < check_at:
         return False
     label = (await attention_map(db, [task], now))[room, key]
     if (label.owner_paused or label.state not in ("in_progress", "stale_progress", "lease_expired")
@@ -110,7 +122,7 @@ async def _check(db, key, now, may_ask):
         return False
     if (info.get(KEY) or {}).get("status") == "waiting" and (info.get(KEY) or {}).get("epoch") == client.epoch:
         return False
-    if lost or now - seen >= HISTORY:
+    if lost or now >= check_at + (HISTORY - SILENT):
         # The existing 087 recovery loop re-arms the original delivery after a safe return.
         await recover(db, task, label, now, disconnected=True)
         return False
@@ -158,17 +170,20 @@ def _has_work():
 async def _idle(db, now, limit):
     if limit <= 0:
         return 0
+    earliest = now - REPORT_INTERVAL - SYNC_GRACE - (HISTORY - SILENT)
     query = (select(Instance).join(Reg, Reg.executor_id == Instance.instance_id)
              .where(Reg.epoch == Instance.epoch, Reg.principal == Instance.principal,
                     Reg.status.in_(("enrolling", "ready", "busy")),
                     Reg.last_seen_at <= now - SILENT, Instance.last_seen_at <= now - SILENT,
-                    or_(Reg.last_seen_at > now - HISTORY, Instance.last_seen_at > now - HISTORY),
+                    or_(Reg.last_seen_at > earliest, Instance.last_seen_at > earliest),
                     ~_has_work()).order_by(Instance.instance_id).with_for_update(of=Instance, skip_locked=True))
     asked = 0
     for client in await db.scalars(query):
         reg, seen = await _pulse(db, client)
+        check_at = _check_at(client, seen)
         if (not reg or reg.status not in ("enrolling", "ready", "busy")
-                or not SILENT <= now - seen < HISTORY or detached(client.client_info or {}, client.epoch, seen)):
+                or not check_at <= now < check_at + (HISTORY - SILENT)
+                or detached(client.client_info or {}, client.epoch, seen)):
             continue
         if await _ask(db, client, reg, seen, now):
             asked += 1

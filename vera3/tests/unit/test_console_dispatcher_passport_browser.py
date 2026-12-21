@@ -72,7 +72,7 @@ async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, ch
 
     async def agents(route):
         await route.fulfill(json={"generated_at": "2026-12-20T03:20:00", "dispatcher": BASE,
-                                  "pulse_interval_s": 30, "pulse_ttl_s": 180,
+                                  "pulse_interval_s": 30, "pulse_ttl_s": 180, "stale_after_s": 1800,
                                   "counters": {"unassigned_cards": 0}, "accounts": [{"sessions": [agent]}]})
 
     await context.route(re.compile(r"/console/api/agents$"), agents)
@@ -96,13 +96,18 @@ async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, ch
         await expect(node).to_have_count(0)
         await expect(graph.get_by_label("Участник карты").locator("option").filter(has_text="Codex Sol")).to_have_count(0)
 
-        agent["active_until"] = "2026-12-20T03:23:00"
+        agent["active_until"] = "2026-12-20T03:52:00"
+        agent["next_sync_at"] = "2026-12-20T03:50:00"
         await page.get_by_role("region", name="Агенты", exact=True).get_by_role(
             "button", name="Обновить раздел").click()
         await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
         await expect(ring).to_have_attribute("data-soon", "false")
         await node.press("Enter")
         await expect(detail).to_contain_text("До потери связи:")
+        await expect(graph.locator(".am-worker")).to_contain_text("Плановый отчёт")
+        await page.clock.fast_forward(20 * 60 * 1000)
+        await expect(node).to_be_visible()
+        await expect(detail).to_contain_text(re.compile(r"До потери связи: (11|12):"))
         await browser.shot(page, "agents-presence-1280")
     finally:
         await context.close()

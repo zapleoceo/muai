@@ -70,6 +70,7 @@ class AgentSession(BaseModel):
     status: str
     alive: bool
     active_until: datetime | None = None
+    next_sync_at: datetime | None = None
     reported_at: datetime | None = None
     stale: bool = True
     cards_in_work: int = 0

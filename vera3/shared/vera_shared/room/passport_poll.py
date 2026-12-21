@@ -10,13 +10,19 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
-from vera_shared.office.pm_presence import LISTENER, PULSE_INTERVAL_S, listening_at
+from vera_shared.office.pm_presence import (
+    LISTENER,
+    POLL_KEY,
+    PULSE_INTERVAL_S,
+    REPORT_INTERVAL,
+    listening_at,
+)
 from vera_shared.room.lease_instances import StaleInstance, verified_for_update
 from vera_shared.room.source_kind import AGENT, current_source_kind
 from vera_shared.timeutil import utc_naive_now
 
-INTERVAL = timedelta(minutes=30)
-KEY = "_passport_poll"
+INTERVAL = REPORT_INTERVAL
+KEY = POLL_KEY
 QUESTION = (
     "Обновите, пожалуйста, свой паспорт. Какая модель сейчас работает? "
     "На каком компьютере вы запущены (Acer, Asus или другое устройство)? "
@@ -51,8 +57,11 @@ def schedule(row: Client, now: datetime, *, reported: bool = False) -> None:
     previous = info.get(KEY)
     already_reported = (isinstance(previous, dict) and previous.get("epoch") == row.epoch
                         and previous.get("reported") is True)
+    due = (now + INTERVAL).isoformat()
+    # A reminder may move the next prompt, but cannot count as another report.
+    prior = previous.get("sync_due", previous.get("due")) if already_reported else None
     row.client_info = {**info, KEY: {
-        "epoch": row.epoch, "due": (now + INTERVAL).isoformat(), "pending": False,
+        "epoch": row.epoch, "due": due, "sync_due": due if reported else prior, "pending": False,
         "reported": reported or already_reported}}
 
 
@@ -93,7 +102,7 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
             await db.commit()
         if not (due or startup):
             return {}
-        return {"passport_request": {"tool": "room_executor_report", "interval_s": 1800,
+        return {"passport_request": {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
                                      "text": QUESTION, "fields": FIELDS}}
 
 

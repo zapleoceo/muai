@@ -4,7 +4,7 @@ import { agentName, executorName } from "../ui.js";
 import { passport, placement, quotaReport, registrationPassport } from "./executors.js";
 import { box, button, empty, face, h, icon, span, stamp, sub } from "../kit.js";
 
-const PULSE_SEC = 30, LOST_MIN = 2, OFF_MIN = 5;
+const LOST_MIN = 2, OFF_MIN = 5;
 
 function roster(sessions, registrations, now) {
   const registry = new Map(registrations.map(r => [r.reference, r]));
@@ -14,8 +14,11 @@ function roster(sessions, registrations, now) {
     const marks = [session?.last_seen_at, reg?.last_seen_at].filter(t => utc(t) <= now);
     const last = marks.sort((a, b) => utc(b) - utc(a))[0];
     const age = last ? (now - utc(last)) / 60000 : Infinity;
-    const ended = ["offline", "disabled", "sleeping"].includes(reg?.status);
-    const state = ended || age >= OFF_MIN ? "offline" : age >= LOST_MIN ? "lost" : "live";
+    const deadline = utc(reg?.presence_until);
+    const ended = ["offline", "disabled", "sleeping", "archived", "reconnect"].includes(reg?.status);
+    const state = ended ? "offline" : Number.isFinite(deadline)
+      ? now < deadline ? "live" : now < deadline + (OFF_MIN - LOST_MIN) * 60000 ? "lost" : "offline"
+      : (reg && "presence_until" in reg) || age >= OFF_MIN ? "offline" : age >= LOST_MIN ? "lost" : "live";
     groups[state].push({ session, reg, state, last });
   }
   // Только подтверждённая сервером привязка действующей аренды к эпохе.
@@ -63,6 +66,8 @@ function agentCard(ctx, row) {
         reg?.account && "учётка подтверждена"].filter(Boolean).join(" · "))),
       span(stateName, "ag-presence"), icon("next", 15)),
     box("ag-reading", icon("clock", 14), last ? "Последняя отметка · " + stamp(last) : "Нет отметки"),
+    reg?.next_sync_at && state === "live" && box("ag-reading", icon("clock", 14),
+      "Плановый отчёт · " + stamp(reg.next_sync_at)),
     spec.length > 0 && h("dl", { class: "ag-spec" }, ...spec.map(([key, value, changed]) =>
       box("", h("dt", {}, key), h("dd", { class: changed ? "ag-changed" : "" }, value)))),
     report && sub("Самоотчёт о квоте · " + report),
@@ -117,12 +122,11 @@ export function activity(ctx, office, sessions, disconnected) {
       span("Связь потеряна · " + lost.length, lost.length ? "ag-changed" : ""),
       button("Вне сети · " + offline.length, () => ctx.open("team", "disconnected"), "text"),
       !disconnected && measured > 0 && span("Лимит меньше 15% · " + low, low ? "ag-changed" : "")),
-    box("ag-rule", icon("clock", 17), span("Целевой интервал пульса — " + PULSE_SEC + " с. Через " + LOST_MIN +
-      " мин без отметки — «Связь потеряна», через " + OFF_MIN + " мин — «Отключились». " +
-      "Источник — отметки Офиса. Аренды сохраняются.")),
+    box("ag-rule", icon("clock", 17), span("После отчёта ждём следующую связь по плану и даём 2 минуты на задержку. " +
+      "Без регистрации после 2 минут тишины связь считается потерянной, после 5 минут сессия уходит во «Вне сети».")),
     archiveToggle(ctx, hidden),
     ...Array.from(families, ([family, groups]) =>
       h("section", { class: "ag-family", "data-key": family }, h("h2", {}, family),
         ...Array.from(groups.values(), group => accountBlock(ctx, group, family)))),
-    !rows.length && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "За последние " + OFF_MIN + " мин свежих отметок нет."));
+    !rows.length && empty(disconnected ? (hidden ? "Все отключившиеся — в архиве." : "Отключившихся нет") : "Сейчас нет активных сессий."));
 }

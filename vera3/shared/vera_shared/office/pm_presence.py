@@ -7,17 +7,43 @@ KEY = "_pm_presence"
 LISTENER = "_office_listener"
 PULSE_INTERVAL_S = 30
 PULSE_TTL_S = 180
+REPORT_INTERVAL = timedelta(minutes=30)
+SYNC_GRACE = timedelta(minutes=2)
+POLL_KEY = "_passport_poll"
 EXCLUDED = {"disabled", "offline", "sleeping", "expired", "reconnect", "archived"}
 
 
-def active_until(status: str, seen: datetime, now: datetime,
-                 ready_until: datetime | None = None) -> datetime | None:
+def sync_due(info: dict, epoch: int, seen: datetime) -> datetime | None:
+    """Only a private report in this epoch buys a scheduled check-in window."""
+    poll = info.get(POLL_KEY)
+    if not isinstance(poll, dict) or poll.get("epoch") != epoch or poll.get("reported") is not True:
+        return None
+    try:
+        due = datetime.fromisoformat(poll.get("sync_due", poll.get("due")))
+    except (TypeError, ValueError):
+        return None
+    return due if due.tzinfo is None and seen < due <= seen + REPORT_INTERVAL else None
+
+
+def presence_deadline(status: str, seen: datetime, now: datetime, ready_until: datetime | None = None,
+                      next_sync: datetime | None = None) -> datetime | None:
+    """Display presence only. Never confer readiness, project access or listener rights."""
+    if next_sync and status == "expired":
+        status = "instance_only"  # An expired probe is not a disconnect.
     if status in EXCLUDED or seen > now:
         return None
     deadline = seen + timedelta(seconds=PULSE_TTL_S)
+    if next_sync:
+        return max(deadline, next_sync + SYNC_GRACE)
     if status == "ready" and ready_until is not None:
         deadline = min(deadline, ready_until)
-    return deadline if now < deadline else None
+    return deadline
+
+
+def active_until(status: str, seen: datetime, now: datetime,
+                 ready_until: datetime | None = None, next_sync: datetime | None = None) -> datetime | None:
+    deadline = presence_deadline(status, seen, now, ready_until, next_sync)
+    return deadline if deadline and now < deadline else None
 
 
 def connected(status: str, seen: datetime, now: datetime) -> bool:
