@@ -141,30 +141,13 @@ export function familyView(root) {
 
   function setMode(local) {
     branchMode = local;
+    layout.classList.toggle("ft-overview", !local && people.size > 12);
     branch.hidden = !local;
     canvas.hidden = local;
     near.setAttribute("aria-pressed", String(local));
     all.setAttribute("aria-pressed", String(!local));
     if (local) renderBranch();
-    else if (people.size > 12) renderDirectory();
     else requestAnimationFrame(() => { if (!branchMode) graph?.fit(); });
-  }
-
-  function renderDirectory() {
-    const list = h("ul", { class: "ft-directory", "aria-label": "Все люди в семейном дереве" });
-    const sorted = [...people.values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
-    for (const person of sorted) {
-      list.append(h("li", {}, h("button", {
-        type: "button",
-        onclick: () => {
-          selectPerson(person.id);
-          setMode(true);
-          branch.querySelector(".ft-anchor").focus();
-        }
-      }, portrait(person), box("ft-directory-name", h("strong", {}, person.name),
-        [person.birth, person.death].filter(Boolean).join(" — ")))));
-    }
-    canvas.replaceChildren(list);
   }
 
   function renderBranch() {
@@ -219,21 +202,22 @@ export function familyView(root) {
     }
     if (!people.has(focus)) focus = initialPerson(data.people, data.relations);
     const key = JSON.stringify([
-      data.people.map(({ id, name, birth, death, place, confidence }) => [id, name, birth, death, place, confidence]),
+      data.people.map(({ id, name, birth, death, place, confidence, rev }) => [id, name, birth, death, place, confidence, rev]),
       data.relations.map(({ id, from_id, to_id, kind, confidence }) => [id, from_id, to_id, kind, confidence])
     ]);
     if (key !== graphKey) {
       graph?.dispose();
-      graph = people.size > 12 ? null : createFamilyGraph({
+      graph = createFamilyGraph({
         people: data.people, relations: data.relations, selectedId: focus,
+        overview: people.size > 12, portrait,
         onPick: id => selectPerson(id, { showProfile: true })
       });
-      if (graph) canvas.replaceChildren(graph.element);
+      canvas.replaceChildren(graph.element);
       modes.hidden = false;
       graphKey = key;
     }
     graph?.select(focus);
-    setMode(branchMode ?? people.size > 12);
+    setMode(branchMode ?? false);
     renderProfile();
   }
 
