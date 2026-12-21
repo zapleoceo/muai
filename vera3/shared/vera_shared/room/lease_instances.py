@@ -35,7 +35,7 @@ class RegistrationConflict(ValueError):
     """A named session already exists. Only its own handle can resume it."""
 
 
-async def _check_name(s, principal, label, own=None):
+async def _check_name(s, principal, label, own=None, *, legacy=False):
     if not label or not label.strip():
         return
     from datetime import timedelta
@@ -57,8 +57,14 @@ async def _check_name(s, principal, label, own=None):
                exists().where(Reg.executor_id == i.instance_id, Reg.epoch == i.epoch,
                               Reg.last_seen_at > since),
                exists().where(Task.holder_instance == i.instance_id, Task.lease_until > now))
-    names = await s.scalars(select(i.label).where(i.principal == principal, i.instance_id != own,
-                                                  i.label.is_not(None), live))
+    query = select(i.label).where(i.principal == principal, i.instance_id != own,
+                                  i.label.is_not(None), live)
+    if legacy:
+        # Anonymous v1 workers may share a machine label when recovering a stale handle.
+        # They must still not duplicate a named Room session.
+        query = query.where(or_(i.client_info[SESSION_KEY].as_string().is_not(None),
+                                i.client_info["executor_model"].as_string().is_not(None)))
+    names = await s.scalars(query)
     if any(" ".join(name.casefold().split()) == key for name in names):
         raise RegistrationConflict("executor name already bound to a live instance")
 
@@ -181,8 +187,9 @@ async def register_instance(*, principal: str, label: str | None = None,
                 row.label = label
         else:
             bound = await _bind_session(s, principal, session)
-            if check_display_name or session or (client_info or {}).get("executor_model"):
-                await _check_name(s, principal, label)
+            named = bool(session or (client_info or {}).get("executor_model"))
+            if check_display_name or named:
+                await _check_name(s, principal, label, legacy=not named)
             info = _clean_info(client_info)
             if bound is not None:
                 info[SESSION_KEY] = bound
