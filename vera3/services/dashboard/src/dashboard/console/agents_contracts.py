@@ -62,6 +62,7 @@ class LimitBar(BaseModel):
 class AgentSession(BaseModel):
     reference: str
     label: str
+    session_name: str | None = None
     machine: str | None = None
     runtime: str | None = None
     model: str | None = None

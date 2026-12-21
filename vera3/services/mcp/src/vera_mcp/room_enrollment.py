@@ -35,10 +35,10 @@ async def room_executor_register(
     resume: Instance = None,
     session: Ident | None = None,
 ) -> dict[str, Any]:
-    """Укажи точную версию модели своего клиента и label — своё имя, заданное владельцем, с session — меткой сессии из room_post. Сверь имя с актуальным названием своего чата; если его не видно — передай имя из инструкции владельца. Последний вход заменяет прежнее имя. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут через room_executor_report приватно сообщи email подписки сессии в provider_account.label, если известен. Если неизвестен, не угадывай. Не передавай секреты."""
+    """При входе и переподключении представься: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
-        raise ValueError("Provide the actual model ID with its version")
+        raise ValueError("Provide the actual model or background client ID with its version")
     principal = client_of(ctx)
     issued = await register_instance(
         principal=principal,

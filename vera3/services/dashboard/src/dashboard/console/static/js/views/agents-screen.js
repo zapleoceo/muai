@@ -148,6 +148,7 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt}) 
     byReference.get(p.registration_reference) === p);
   return [...agents, ...roomOnly.map(p => ({
     reference:p.registration_reference, registration:p.registration_reference, label:p.name || actorName(p),
+    session_name:p.session,
     machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
     work: p.tasks, cards_in_work: p.tasks?.length, room_at: p.last_seen_at, actor: p,
   }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
@@ -167,7 +168,8 @@ function sessionCard(s, now, open) {
           !s.reported_at ? "Нет самоотчёта" : (s.stale ? "Устаревший отчёт · " : "Отчёт · ") + ago(s.reported_at, now))),
       icon("next", 14)),
     h("div", { class: "ag-node-body" }, facts([
-      ["Модель", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не сообщена"],
+      ["Сессия", s.session_name || "Не передана"],
+      ["Модель или версия клиента", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не передана"],
       ["Машина", s.machine || "Не указана"],
       ["Среда", s.runtime || "Не указана"],
       ["Аккаунт", [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Не подтверждён"],
@@ -242,14 +244,19 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
 
 function developerInfo(person, now, open) {
   const p=person, account=p.account;
-  const env=[p.runtime,p.machine].filter(Boolean).join(" · ") || "Окружение не указано";
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
   const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
   const missing=(p.passport_missing || []).map(k=>MISSING[k] || k).join(", ");
   return h("div",{class:"ag-settings","data-active":"true","data-key":"passport:"+p.reference},
     h("section",{class:"ag-session am-developer","data-key":p.reference},
-      h("small",{},env),
+      facts([
+        ["Сессия", p.session_name || "Не передана"],
+        ["Модель или версия клиента", p.model ? [p.model, p.effort].filter(Boolean).join(" · ") : "Не передана"],
+        ["Машина", p.machine || "Не указана"],
+        ["Среда", p.runtime || "Не указана"],
+        ["Регистрация", p.reference],
+      ]),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
       account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
