@@ -24,14 +24,6 @@ _URGENT = re.compile(
     r"(?:срочн(?:о|ая)|экстренно|urgent)(?=$|[\s!:,.—-])", re.I)
 
 
-_OWNER_MEMORY = re.compile(
-    r"^(?:(?:это и )?все сообщения (?:этой|той) группы\s*[-–—:]\s*)?"
-    r"(?:в память|просто читать и (?:важные факты записывать|записывать важные факты))[.!]?"
-    r"(?:\s+это публичная группа(?:,\s+и пересмотри все следующие вопросы про эту группу)?[.!]?)?$",
-    re.I,
-)
-
-
 def owner_priority(default: int | None, *instructions: str | None) -> int | None:
     """Only an explicit owner instruction may upgrade ordinary PM intake."""
     if default in (None, 1, 2) and any(_URGENT.match(value or "") for value in instructions):
@@ -108,8 +100,8 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
                 "project": choice.project, "evidence": choice.evidence, "policy": rules.receipt,
                 "reason": "Канал отмечен владельцем как источник новостей"}
     answer = row.get("owner_answer")
-    if (choice.reason == "unknown_project" and isinstance(answer, str)
-            and _OWNER_MEMORY.fullmatch(" ".join(answer.split()))):
+    if ((choice.reason == "unknown_project" or choice.project == "news") and isinstance(answer, str)
+            and policy.memory_answer_scope(answer)):
         return {"route": "memory", "save": True, "reaction": "owner_memory"}
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")

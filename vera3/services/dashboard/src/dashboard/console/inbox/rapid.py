@@ -14,7 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.inbox import attempts
+from vera_shared.inbox import attempts, policy
 from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
@@ -123,6 +123,11 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
     if not row.get("owner_answer") and payments.payment_notice(row):
+        meta = row.get("meta") or {}
+        if meta.get("is_channel") is True and meta.get("is_group") is False:
+            explicit = await gate.prepare(row)
+            if explicit and explicit.get("reaction") == "no_action":
+                return explicit
         return {"route": "specialist", "reaction": "payment_notice"}
     meta = row["meta"] or {}
     if (
@@ -320,6 +325,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif route in dispatch.SKIP:
             decision, reason = route, dispatch.SKIP[route]
             if result.get("reaction") == "owner_memory":
+                if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
+                    result["project"] = project
                 reason = "По ответу владельца направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
