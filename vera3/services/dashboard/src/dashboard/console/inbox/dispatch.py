@@ -37,8 +37,7 @@ from dashboard.console.inbox.project_sources import (
 from dashboard.console.inbox.store import DELEGATED, JOB
 from dashboard.console.studio_team import state as st
 
-ROLES = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
-         "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
+ROLES = selection.ROLE_LABELS
 SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
         "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
 ACTIONS = ("new_task", "fact_to_card", "ask_owner", "to_finance", *SKIP)

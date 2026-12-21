@@ -22,6 +22,7 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo
+from dashboard.console.inbox.problem_details import active_reasons
 from dashboard.office_voice_delivery import (
     CHECK,
     SENDING,
@@ -51,17 +52,19 @@ class TaskItem:
     row: RoomTaskRow
     attention: Attention
     voice_delivery: str | None = None
+    attention_reason: str | None = None
 
 
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
-               now: datetime | None = None, closed_at: datetime | None = None) -> TaskItem:
+               now: datetime | None = None, closed_at: datetime | None = None,
+               reason: str | None = None) -> TaskItem:
     """Идущая или неподтверждённая доставка результата — признак в «В работе», а не дело
     владельца (12.12.2026 так в «Нужен я» висели три done). Через `DELIVERY_CHECK_WINDOW`
     после закрытия (`closed_at` — событие `done` журнала, оно не переписывается) задача
     уходит в «Готовые» с той же подписью: подтвердить старую отправку уже нечем, а
     повторять её нельзя. Без известного времени закрытия окно считается истёкшим."""
     if delivery not in (SENDING, CHECK):
-        return TaskItem(row, att, delivery)
+        return TaskItem(row, att, delivery, reason)
     fresh = (now is not None and closed_at is not None
              and now - closed_at <= DELIVERY_CHECK_WINDOW)
     att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery],
@@ -143,7 +146,8 @@ async def _items(s: AsyncSession, rows: list[RoomTaskRow], now: datetime) -> lis
     amap.update({(r.room, r.task_id): attention(r, now) for r in rows if r.status in (DONE, CANCELLED)})
     delivery = await load_voice_delivery(s, rows, now)
     closed = await tasks_repo.closed_times(s, list(delivery))
-    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key))
+    reasons = await active_reasons(s, amap)
+    return [_task_item(r, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key))
             for r in rows for key in [(r.room, r.task_id)]]
 
 
@@ -214,8 +218,9 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
         qs = await load_questions(s, room, task_id)
         delivery = await load_voice_delivery(s, [row], now)
         closed = await tasks_repo.closed_times(s, list(delivery))
+        reasons = await active_reasons(s, amap)
     key = (row.room, row.task_id)
-    return _task_item(row, amap[key], delivery.get(key), now, closed.get(key)), events, qs
+    return _task_item(row, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key)), events, qs
 
 
 async def submit_answer(room: str, task_id: str, qid: int, text: str,

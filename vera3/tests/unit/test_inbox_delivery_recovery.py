@@ -248,6 +248,25 @@ async def test_recover_only_cards_with_the_previous_intake_default(sqlite_db, mo
         assert not rows["paused"].auto_pickup
 
 
+async def test_board_and_inbox_show_why_an_unaccepted_card_is_waiting(sqlite_db):
+    from dashboard.console.inbox import feed
+    from dashboard.console.queue_view import board_view
+
+    now = utc_naive_now()
+    row = task("vera-inbox-19")
+    row.responsible = SERVER_DISPATCHER
+    reason = "Сейчас нет свободного исполнителя на связи. Диспетчер повторит подбор."
+    await add(sqlite_db, row, ConsoleStudioItemRow(kind=jobs.DELIVERY, id="19", body={
+        "room": "main", "task": row.task_id, "state": "waiting_executor",
+        "at": jobs.stamp(now), "target": SERVER_DISPATCHER, "reason": reason,
+    }))
+    item = next(item for item in (await board_view()).items if item.task_id == row.task_id)
+    assert item.state == "unassigned" and item.attention_reason == reason and item.holder is None
+    incoming = await feed.inbox("", "unclaimed", "", "")
+    entry = next(entry for entry in incoming["items"] if entry.get("task", {}).get("task_id") == row.task_id)
+    assert entry["task"]["attention_reason"] == reason and not entry["task"]["holder"]
+
+
 async def test_live_dispatcher_takes_legacy_card_without_posting_to_old_agent(sqlite_db):
     await configure()
     now = utc_naive_now()
@@ -264,6 +283,8 @@ async def test_live_dispatcher_takes_legacy_card_without_posting_to_old_agent(sq
         assert row.responsible == SERVER_DISPATCHER and item.body["state"] == "waiting_executor"
         assert not await db.scalar(select(RoomMessageRow.id))
         db.add(item)
+    await register_instance(principal="dot", label="Acer_Office", session="Acer_Office",
+                            client_info={"executor_model": "gpt-6.2-sol"})
     await add(sqlite_db, RoomMessageRow(room="main", message_id="active-office", from_agent="dot",
               from_session="Acer_Office", body="on", created_at=now))
     async with sqlite_db() as db:

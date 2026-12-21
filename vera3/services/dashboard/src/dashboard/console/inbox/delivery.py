@@ -142,7 +142,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         agent="office_dashboard", source_kind="service",
         data={"responsible": task.responsible, "next_checkpoint_at": task.next_checkpoint_at.isoformat()},
     )
-    item.body = {key: value for key, value in item.body.items() if key != "escalated_at"}
+    item.body = {key: value for key, value in item.body.items() if key not in {"escalated_at", "reason"}}
     jobs.finish(
         item, "sent", target=task.responsible, due=now + CHECK,
         recipient=recipient or PRINCIPALS.get(task.responsible),
@@ -260,26 +260,37 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     if not task.auto_pickup or not task.project or await pm_models.owner_assigned(db, task):
         return False
     details = item.body
-    if not details.get("unanswered"):
-        unanswered = [task.responsible] if task.responsible else []
-    elif details.get("deadline") and now >= datetime.fromisoformat(details["deadline"]):
-        unanswered = sorted({*details["unanswered"], task.responsible} - {None})
-    else:
-        unanswered = details["unanswered"]
+    deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
+    missed = {name: datetime.fromisoformat(at) for name, at in details.get("unanswered_at", {}).items()}
+    for name in details.get("unanswered", ()):
+        if name not in DISPATCHERS:
+            missed.setdefault(name, deadline or datetime.fromisoformat(details["at"]))
+    if (deadline and deadline <= now and task.responsible == details.get("target")
+            and task.responsible and task.responsible not in DISPATCHERS):
+        missed.setdefault(task.responsible, deadline)
+
     goal = " ".join(part for part in (task.title, task.next_action) if part)
-    role = selection.direct_role(goal)
-    routes = {}
-    if (server_routing and task.project == "Vera" and role in {"tech", "research"}
-            and await pm_access.configured(db, task.project)):
-        routes = await selection.pm_routes(db, now, task.project, goal,
-                                          access_required=True, skip_task=task.task_id)
-    selected = next((name for name in routes if name not in unanswered), None)
-    if selected:
-        target, recipient = selected, routes[selected].principal
+    profile = selection.inbox_profile(task)
+    role = profile or selection.direct_role(goal)
+    specialist = "Acer_Inbox" if profile in {"ops", "personal", "reply", "finance"} else None
+    access_required = server_routing and await pm_access.configured(db, task.project)
+    routes = (await selection.pm_routes(db, now, task.project, goal,
+                                        access_required=True, skip_task=task.task_id,
+                                        specialist=specialist)
+              if access_required else {})
+    missed = {name: at for name, at in missed.items()
+              if not server_routing or now < at + ACK or (
+                  access_required and (name not in routes or not routes[name].seen_at
+                                       or routes[name].seen_at <= at))}
+    item.body = {**details, "unanswered": sorted(missed),
+                 "unanswered_at": {name: jobs.stamp(at) for name, at in missed.items()}}
+    if access_required:
+        target = next((name for name in routes if name not in missed), None)
+        recipient = routes[target].principal if target else None
     else:
         target, recipient, _ = await selection.select_executor(
-            task.project, role, goal, exclude=unanswered, skip_task=task.task_id)
-    item.body = {**details, "unanswered": unanswered}
+            task.project, role, goal, exclude=missed, skip_task=task.task_id,
+            require_profile=server_routing, inbox_specialist=bool(specialist))
     if not recipient or target == selection.PM:
         return False
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
@@ -288,19 +299,25 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     task.updated_at = now
     task.next_checkpoint_at = now + ACK
     await issue(db, task, attempt, recipient=recipient)
-    await _record_sent(db, item, task, now, attempt, recipient=recipient, verify_access=bool(selected))
+    await _record_sent(db, item, task, now, attempt, recipient=recipient, verify_access=access_required)
     return True
 
 
 async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
-    if task.responsible != SERVER_DISPATCHER:
+    reason = ("Получатель не подтвердил приём. Диспетчер повторит подбор."
+              if item.body.get("unanswered") else
+              "Сейчас нет свободного исполнителя на связи. Диспетчер повторит подбор.")
+    if task.project and await pm_access.configured(db, task.project):
+        reason += " Для этого проекта нужен действующий доступ."
+    if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
         await record_event(
             db, room=task.room, task_id=task.task_id, kind="metadata_updated",
-            agent="office_dashboard", source_kind="service",
+            agent="office_dashboard", source_kind="service", text=reason,
             data={"responsible": SERVER_DISPATCHER, "delivery": "server_dispatcher"},
         )
-    jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER,
+    item.body = {k: v for k, v in item.body.items() if k not in {"deadline", "sent_at", "recipient"}}
+    jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER, reason=reason,
                 due=now + timedelta(seconds=30))
     return is_canary(task.project)
 

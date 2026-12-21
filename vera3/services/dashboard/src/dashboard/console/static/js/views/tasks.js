@@ -10,9 +10,14 @@ import { projectFilter } from "./project-filter.js";
 export function tasksView(root, ctx) {
   const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted });
   const scope = projectFilter(reset);
-  const clear = h("button", {type:"button", class:"plain", hidden:true, onclick:() => { scope.reset(); reset(); }},
-    "Сбросить");
-  board.root.querySelector(".kbar").prepend(h("div", {class:"kfilters"}, scope.area, scope.project, clear));
+  const clearScope = () => { scope.reset(); reset(); };
+  const clear = h("button", {type:"button", class:"plain", hidden:true, onclick:clearScope}, "Сбросить");
+  const hintText = h("span");
+  const hintReset = h("button", {type:"button", class:"plain", onclick:clearScope}, "Сбросить фильтры");
+  const hint = h("p", {class:"kfilter-hint muted", hidden:true}, hintText, " ", hintReset);
+  const bar = board.root.querySelector(".kbar");
+  bar.prepend(h("div", {class:"kfilters"}, scope.area, scope.project, clear));
+  bar.after(hint);
   const completed = new Map();
   let generation = 0, filteredCount = null, observedCount = null;
   let next = null;
@@ -28,7 +33,6 @@ export function tasksView(root, ctx) {
     completed.clear();
     loaded = loading = false;
     next = error = requestedCount = filteredCount = observedCount = null;
-    clear.hidden = !scope.active();
     draw(store.get("tasks"));
   }
 
@@ -70,7 +74,18 @@ export function tasksView(root, ctx) {
         requestedCount = null;
       }
     }
-    const groups = groupTasks([...state.items.values()].filter(scope.matches));
+    const active = [...state.items.values()];
+    const shownItems = active.filter(scope.matches);
+    if (shownItems.length) {
+      hint.hidden = true;
+    } else {
+      hint.hidden = false;
+      const text = active.length ? "Фильтры скрыли задачи · " + active.length : "Открытых задач нет";
+      if (hintText.textContent !== text) hintText.textContent = text;
+      hintReset.hidden = !active.length;
+    }
+    clear.hidden = !scope.active() || (!hint.hidden && !hintReset.hidden);
+    const groups = groupTasks(shownItems);
     groups.done = [...completed.values()];
     const canLoad = count > 0 && (!loaded || next !== null || (count !== requestedCount && count > completed.size));
     const held = board.update(groups, { count:count ?? "…", canLoad, loaded, loading, error });

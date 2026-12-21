@@ -6,7 +6,7 @@ import os
 import re
 from dataclasses import dataclass
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -36,6 +36,33 @@ ALIASES = {"личное": "personal", "семья": "family", "офис": "offi
            "веранда": "veranda", "вера": "vera", "ит степ": "itstep", "it step": "itstep", "muai": "vera"}
 URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 NAMES = re.compile(r"(?<!\w)(?:it[ -]?step|ит степ|vera|веранда|veranda|muai|office|aibroker|sim|sniffer|sinos)(?!\w)", re.I)
+
+_SOURCE_SCOPE = re.compile(
+    r"^(?:это и )?все (?:сообщения|публикации) (?:этой|той) группы\s*[-–—:]\s*|"
+    r"^все (?:сообщения|публикации) (?:этого|того) канала\s*[-–—:]\s*",
+)
+_READ_ONLY = re.compile(
+    r"(?:в память|(?:просто|только) (?:читать|читай) и "
+    r"(?:(?:важные )?факты (?:записывать|сохранять)|"
+    r"(?:записывай|записывать|сохраняй|сохранять) (?:важные )?факты))"
+)
+_READ_CONTEXT = re.compile(
+    r"(?:это (?:публичная|открытая) группа|это (?:публичный|открытый) канал)"
+    r"(?:,\s*(?:и\s+)?(?:пересмотри|перепроверь) (?:все\s+)?"
+    r"(?:(?:следующие|похожие|остальные)\s+)?вопросы (?:про эту группу|по этой группе|по этому каналу))?"
+)
+
+
+def memory_answer_scope(text: str) -> Literal["event", "channel"] | None:
+    """Recognize an explicit read-only choice with no conflicting instruction."""
+    parts = [" ".join(part.split()) for part in re.split(r"[.!?;]", text.casefold()) if part.strip()]
+    if not parts or not all(_READ_CONTEXT.fullmatch(part) for part in parts[1:]):
+        return None
+    scoped = _SOURCE_SCOPE.match(parts[0])
+    choice = parts[0][scoped.end():] if scoped else parts[0]
+    if _READ_ONLY.fullmatch(choice):
+        return "channel" if scoped else "event"
+    return None
 
 
 def confidence_threshold() -> float:
@@ -196,13 +223,26 @@ async def record_answer(db: AsyncSession, event_id: int, project: str | None, te
         answer = answer[persistent.end():]
     name = re.sub(r"^(?:(?:разово|только сейчас|это)\b[\s,:-]*)?(?:(?:в )?проект\b[\s,:-]*)?", "", answer)
     key = _key(name)
-    if not key or (key not in KNOWN and not await db.get(Doc, (PROJECT_RULES_KIND, key))):
+    channel_reading = memory_answer_scope(text) == "channel"
+    if not channel_reading and (not key or (key not in KNOWN and not await db.get(Doc, (PROJECT_RULES_KIND, key)))):
         return None
     event = await db.get(EventRow, event_id)
     if event is None:
         return None
+    meta = event.metadata_ or {}
+    identity = source_identity(event.source, event.account or "", meta)
+    if channel_reading:
+        if (event.source != "telegram" or meta.get("is_channel") is not True
+                or meta.get("is_group") is not False or not identity):
+            return None
+        choice = await resolve_project({"id": event_id, "project": event.project, "source": event.source,
+                                        "account": event.account, "meta": meta}, session=db)
+        if choice.project in {"itstep", "sinos"} or choice.reason in {"project_conflict", "invalid_chat"}:
+            return None
+        # The confirmed source rule is scoped to this channel and Telegram account.
+        key, persistent = "news", True
     docs = [(EVENT_KIND, str(event_id))]
-    if persistent and (identity := source_identity(event.source, event.account or "", event.metadata_ or {})):
+    if persistent and identity:
         docs.append((SOURCE_KIND, identity))
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     for kind, ident in docs:

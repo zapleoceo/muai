@@ -38,6 +38,7 @@ class QueueItem(BaseModel):
     priority: int
     state: str
     state_label: str
+    attention_reason: str | None = None
     state_since: datetime | None
     waiting_until: datetime | None = None
     wait_elapsed: bool = False
