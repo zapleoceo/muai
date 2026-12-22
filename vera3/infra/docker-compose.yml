@@ -681,6 +681,9 @@ services:
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      # Повторный подбор в dashboard.console.inbox.delivery читает оба списка и в этом процессе.
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}

@@ -29,7 +29,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import answer_ready, check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
@@ -73,8 +73,10 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
     now = utc_naive_now()
     due = bool(task.auto_pickup and task.waiting_until and task.waiting_until <= now
                and not task.waiting_decision_owner)
+    # The answer keeps the card blocked until its new executor confirms it.
+    answered = await answer_ready(db, task, now)
     if (
-        task.status != "open"
+        (task.status != "open" and not answered)
         or task.lease_holder
         or task.pending_handoff_to
         or (task.waiting_reason and not known_intake_wait and not due)
@@ -85,7 +87,8 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
         or await attestation_for(db, task.room, task.task_id)
     ):
         return False
-    if await check_new_lease(db, task, utc_naive_now(), agent="vera", via="next") or await under_review(db, task):
+    if await check_new_lease(db, task, utc_naive_now(), agent="vera", via="next",
+                             resume_answered=answered) or await under_review(db, task):
         return False
     deps = set(task.depends_on)
     if deps:
@@ -193,7 +196,8 @@ async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: da
 
 async def shared(db: AsyncSession, task: Task) -> Row | None:
     """The reason to offer this card to the common pool, or None if it stays with its own executors."""
-    if task.owner or await common_pool.card_closed(db, task):
+    # A question to the owner sets this field until its answer is confirmed.
+    if task.owner and not await answer_ready(db, task, utc_naive_now()) or await common_pool.card_closed(db, task):
         return None
     return common_pool.evidence(task.project, task.task_id)
 

@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import open_mark, run_name
 from vera_shared.room.owner_block import BY_HOLDER, BY_OWNER, owner_wait, pause_state, snooze_until
 from vera_shared.room.question_view import load_questions, question_dict
@@ -44,6 +45,31 @@ async def _question_states(s: AsyncSession, row: RoomTaskRow) -> set[str]:
         RoomTaskQuestionRow.room == row.room, RoomTaskQuestionRow.task_id == row.task_id,
         RoomTaskQuestionRow.status.in_(("open", "answered"))).distinct())).scalars().all()
     return set(rows)
+
+
+def answer_waits(now: datetime) -> Any:
+    """SQL: владелец ответил на все вопросы заблокированной карточки, и её больше ничто не держит.
+    Возврат карточки после ответа значит, что исполнитель ответ видел и ждёт другого события."""
+    task, q, event = RoomTaskRow, RoomTaskQuestionRow, RoomTaskEventRow
+    later = aliased(event)
+
+    def asked(status: str) -> Any:
+        return exists().where(q.room == task.room, q.task_id == task.task_id, q.status == status)
+
+    returned = exists().where(
+        event.room == task.room, event.task_id == task.task_id, event.kind == "released",
+        ~exists().where(later.room == event.room, later.task_id == event.task_id,
+                        later.kind == "answered", later.id > event.id).correlate(event))
+    return and_(task.status == "blocked", asked("answered"), ~asked("open"), ~returned,
+                task.waiting_decision_owner.is_(None),
+                or_(and_(task.waiting_reason.is_(None), task.waiting_until.is_(None)),
+                    task.waiting_until <= now))
+
+
+async def answer_ready(s: AsyncSession, row: RoomTaskRow, now: datetime) -> bool:
+    """То же условие для одной карточки, перед выдачей под её блокировкой."""
+    return bool(await s.scalar(select(RoomTaskRow.task_id).where(
+        RoomTaskRow.room == row.room, RoomTaskRow.task_id == row.task_id, answer_waits(now))))
 
 
 def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via,
@@ -84,9 +110,11 @@ async def broker_run_refusal(s: AsyncSession, row: RoomTaskRow) -> GateRefusal |
 async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, agent: str,
                           via: Via, sender: str | None = None,
                           mode: Mode | None = None,
-                          broker_offer: bool = False) -> GateRefusal | None:
+                          broker_offer: bool = False,
+                          resume_answered: bool = False) -> GateRefusal | None:
     """Первый отказ новой аренды или None. `mode=None` — режим флага (в B1 всегда `off`).
-    `broker_offer` — офер диспетчера: карточку с незакрытым прогоном он даёт только `broker-*`."""
+    `broker_offer` — офер диспетчера: карточку с незакрытым прогоном он даёт только `broker-*`.
+    `resume_answered` — вызывающий проверил `answer_ready` и отдаст ответ владельца вместе с карточкой."""
     mode = mode or single_executor_mode()
     tid = row.task_id
     if row.status in FINAL_STATUSES:
@@ -110,9 +138,9 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     states = await _question_states(s, row)
     if "open" in states:
         return GateRefusal("owner_question", f"task {tid!r} has a question awaiting the owner")
-    if "answered" in states and via != "claim":
+    if "answered" in states and via != "claim" and not (via == "next" and resume_answered):
         return GateRefusal("answer_unacked", f"task {tid!r} has an answer not yet acked by "
-                           "the executor; only an explicit claim continues it")
+                           "the executor; this route cannot hand it over")
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")

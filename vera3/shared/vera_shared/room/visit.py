@@ -88,7 +88,7 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
             return visit.result
     task = await task_queue.next_task(room=room, agent=agent, project=project, instance=instance,
                                       session=session, account=account, lease_seconds=lease_seconds,
-                                      visit=visit)
+                                      visit=visit, resume_answered=True)
     if task:
         return {"action": "claimed", "task": task,
                 "reason": "Задача принята. Проверьте условия и начните работу."}
@@ -123,7 +123,8 @@ async def idle_hint(room, actor, instance, session, reported) -> bool:
             if not visit.result:
                 available = await task_queue.next_task(
                     room=room, agent=actor, session=session, instance=instance, project=None,
-                    account=None, lease_seconds=0, visit=visit, probe_only=True)
+                    account=None, lease_seconds=0, visit=visit, probe_only=True,
+                    resume_answered=True)
                 if available:
                     return True
             return bool(visit.result and visit.result["action"] in {"accept_offer", "rebind"})

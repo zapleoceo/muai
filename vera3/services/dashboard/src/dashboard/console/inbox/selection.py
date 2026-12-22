@@ -22,6 +22,7 @@ from vera_shared.office import pm_access, pm_models, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
+from vera_shared.room.claim_gate import answer_waits
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
@@ -104,7 +105,7 @@ async def reserved_slots(db, room: str, now: datetime, skip_task: str | None = N
         Item.kind == jobs.DELIVERY, body["room"].as_string() == Task.room,
         body["task"].as_string() == Task.task_id, body["target"].as_string() == Task.responsible,
         body["state"].as_string() == "sent", body["deadline"].as_string() > jobs.stamp(now)))
-        .where(Task.room == room, Task.status == "open",
+        .where(Task.room == room, or_(Task.status == "open", answer_waits(now)),
                or_(Task.lease_holder.is_(None), Task.lease_until <= now)).distinct())
     if skip_task:
         query = query.where(Task.task_id != skip_task)

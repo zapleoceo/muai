@@ -17,6 +17,7 @@ from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
 from vera_shared.office.task_intake import MANUAL
+from vera_shared.room.claim_gate import answer_waits
 from vera_shared.room.owner_block import (
     clear_all_wait,
     owner_continue_event,
@@ -193,7 +194,8 @@ async def recover_deliveries(after: str = "") -> str:
         rows = (await db.execute(
             select(Task.task_id, created).outerjoin(
                 Item, (Item.kind == jobs.DELIVERY) & (Item.id == cast(created, String))
-            ).where(Task.room == room, Task.task_id > after, Task.status == "open",
+            ).where(Task.room == room, Task.task_id > after,
+                    or_(Task.status == "open", answer_waits(utc_naive_now())),
                     eligible, Task.lease_holder.is_(None),
                     or_(Task.waiting_until.is_(None), Task.waiting_until <= utc_naive_now()),
                     Task.pending_handoff_to.is_(None),

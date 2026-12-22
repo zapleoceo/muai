@@ -171,7 +171,7 @@ async def room_task_next(
     instance: Instance = None,
     additional: bool = False,
 ) -> dict[str, Any]:
-    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open и ответа без ack (answered-unacked: такую задачу берут только явным room_task_claim), нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
+    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу без ответа, нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. Задача с ответом владельца выдаётся как blocked и с answered_questions: прочти ответ и подтверди его через room_task_answer_ack. task=null, если подходящей нет. Claim the next eligible task."""
     if required := await registration_gate(client_of(ctx), instance):
         return required
     actor = client_of(ctx)
@@ -184,7 +184,7 @@ async def room_task_next(
     else:
         result = {"task": await task_queue.next_task(
             room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
-            session=label, account=account, instance=instance)}
+            session=label, account=account, instance=instance, resume_answered=True)}
     task = await assignment_view(task_view(result["task"]), actor)
     return {"ok": True, **result, "task": task, **rules_reminder()}
 

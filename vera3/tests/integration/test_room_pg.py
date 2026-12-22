@@ -318,3 +318,22 @@ async def test_native_answer_guard_serializes_concurrent_answers(pg_db):
         count = (await session.execute(text(
             "SELECT COUNT(*) FROM room_task_answers WHERE qid = :qid"), {"qid": qid})).scalar_one()
     assert count == 1
+
+
+async def test_next_takes_an_answered_card_until_it_is_blocked_again(pg_db):
+    """The condition joins questions with two levels of the event journal, so it runs on Postgres too."""
+    from vera_shared.room import questions, task_queue, tasks
+
+    key = {"room": "main", "task_id": "asked"}
+    pick = {"room": "main", "agent": "codex", "project": None, "lease_seconds": 600, "session": None,
+            "account": None, "resume_answered": True}
+    await tasks.open_task(**key, agent="claude", title="t", paths=None, auto_pickup=True, project="Office")
+    token = (await tasks.claim(**key, agent="claude", lease_seconds=600))["fencing_token"]
+    qid = (await questions.ask(**key, agent="claude", fencing_token=token, question="?"))["qid"]
+    await tasks.release(**key, agent="claude", fencing_token=token, status="blocked")
+    assert await task_queue.next_task(**pick) is None
+    await questions.answer(**key, qid=qid, text="да")
+    taken = await task_queue.next_task(**pick)
+    assert taken["fencing_token"] == token + 1 and taken["answered_questions"][0]["qid"] == qid
+    await tasks.release(**key, agent="codex", fencing_token=token + 1, status="blocked")
+    assert await task_queue.next_task(**pick) is None

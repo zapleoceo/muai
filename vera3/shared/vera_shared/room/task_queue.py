@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any, Literal
 
-from sqlalchemy import String, cast, exists, or_, select, tuple_
+from sqlalchemy import String, and_, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -13,7 +13,12 @@ from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_models
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import (
+    answer_ready,
+    answer_waits,
+    answered_questions,
+    check_new_lease,
+)
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
@@ -36,7 +41,8 @@ FINAL_STATUSES = ("done", "cancelled")
 
 
 def _unresolved_question() -> Any:
-    """Вопрос в open (ждёт владельца) или answered (ждёт ack): такую задачу `next` не берёт."""
+    """Вопрос в open (ждёт владельца) или answered (ждёт ack). Задачу с ответом `next` берёт
+    только по условию `answer_waits`."""
     return exists().where(RoomTaskQuestionRow.room == RoomTaskRow.room,
                           RoomTaskQuestionRow.task_id == RoomTaskRow.task_id,
                           RoomTaskQuestionRow.status.in_(("open", "answered")))
@@ -79,12 +85,13 @@ async def _deps_done(s: AsyncSession, row: RoomTaskRow) -> bool:
 
 
 async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str, *,
-                          broker_offer: bool = False) -> bool:
+                          broker_offer: bool = False, resume_answered: bool = False) -> bool:
     if await attestation_for(s, row.room, row.task_id):
         return False
     if _unconfirmed_voice(row.refs):
         return False
-    if (row.status != "open" or not row.auto_pickup
+    ready = resume_answered and await answer_ready(s, row, now)
+    if ((row.status != "open" and not ready) or not row.auto_pickup
             or (row.lease_holder and row.lease_until and row.lease_until > now)):
         return False
     if (row.pending_handoff_to or (row.waiting_until and row.waiting_until > now)
@@ -94,7 +101,7 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
         return False
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос open/answered, ожидание владельца
     return await check_new_lease(s, row, now, agent=agent, via="next",
-                                 broker_offer=broker_offer) is None
+                                 broker_offer=broker_offer, resume_answered=ready) is None
 
 
 async def _delivery_reserved(s, row, now, identity) -> bool:
@@ -149,13 +156,17 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     skip_origin: tuple[str, str] | None = None,
                     skip_office_intake: bool = False,
                     instance: str | None = None, visit=None,
-                    probe_only: bool = False) -> dict[str, Any] | None:
+                    probe_only: bool = False,
+                    resume_answered: bool = False) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
-    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
+    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим.
+    resume_answered — вызывающий прочтёт answered_questions и подтвердит ответ через ack."""
+    free = and_(RoomTaskRow.status == "open", ~_unresolved_question())
     q = (select(RoomTaskRow.task_id).where(
-        RoomTaskRow.room == room, RoomTaskRow.status == "open",
+        RoomTaskRow.room == room,
+        or_(free, answer_waits(utc_naive_now())) if resume_answered else free,
         RoomTaskRow.auto_pickup.is_(True), _no_live_lease(utc_naive_now()),
-        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
+        RoomTaskRow.recovery_hold.is_(False), ~review_condition(),
         RoomTaskRow.pending_handoff_to.is_(None),
         or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
     )
@@ -192,7 +203,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                                           RoomTaskRow.task_id == task_id)
                 .with_for_update(skip_locked=True))).scalar_one_or_none()
             now = utc_naive_now()  # после блокировки: ожидание могло занять время
-            if row is None or not await _still_eligible(s, row, now, agent):
+            if row is None or not await _still_eligible(s, row, now, agent,
+                                                        resume_answered=resume_answered):
                 if visit:
                     visit.reasons.add("ограничения задачи или незавершённые зависимости")
                 continue
@@ -222,12 +234,14 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 continue
             if probe_only:
                 return {"available": True}
+            answered = await answered_questions(s, row) if resume_answered else []
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
                                fencing_token=row.fencing_token,
-                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {})})
+                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {}),
+                                     **({"answered_qids": [a["qid"] for a in answered]} if answered else {})})
             await s.refresh(row)
-            return task_dict(row)
+            return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
     return None
