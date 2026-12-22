@@ -5,6 +5,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.card_privacy import sealed
 from vera_shared.room import questions
 
 from vera_mcp.auth import client_of
@@ -48,10 +49,13 @@ async def room_task_answer_ack(
     return {"ok": True, "question": question_view(q)}
 
 
-async def room_task_questions(task_id: Ident, room: Room = "main") -> dict[str, Any]:
+async def room_task_questions(task_id: Ident, room: Room = "main", ctx: Context = None,
+                              instance: Instance = None) -> dict[str, Any]:
     """Вопросы задачи с ответами владельца (статусы open/answered/acked/withdrawn), по возрастанию qid. Только чтение. Task questions with answers."""
-    return {"room": room, "task_id": task_id,
-            "questions": questions_view(await questions.questions_of(_room(room), task_id))}
+    found = await questions.questions_of(_room(room), task_id)
+    reader = client_of(ctx) if ctx is not None else ""
+    private = bool(await sealed(room, reader, instance, [task_id]))
+    return {"room": room, "task_id": task_id, "questions": questions_view(found, private=private)}
 
 
 QUESTION_TOOLS = (room_task_ask, room_task_answer_ack, room_task_questions)

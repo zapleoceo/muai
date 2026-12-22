@@ -274,6 +274,8 @@ async def _deliver_pm(db, item, task, now, policy):
             reason = pickup_backoff.reason(exhausted)
         if not policy.get("manual") and await common_pool.card_closed(db, task):
             reason += " " + common_pool.DEVICE
+        if not policy.get("manual") and await common_pool.message_closed(db, task):
+            reason += " " + common_pool.INCOMING
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
         if automatic:
@@ -436,6 +438,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
         reason += " Нужен Дуэт, DOT или отдельный исполнитель с допуском. Общая учётная запись dot не подходит."
     if await common_pool.card_closed(db, task):
         reason += " " + common_pool.DEVICE
+    if await common_pool.message_closed(db, task):
+        reason += " " + common_pool.INCOMING
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
         await record_event(

@@ -156,6 +156,10 @@ Console получает доступных адресатов и версию �
 `allowed_rooms`); остальные — ошибка. Привязки конкретного токена к комнате пока
 нет: все `ROOM_TOKENS` видят все комнаты из `ROOM_NAMES`.
 
+### Закрытые карточки
+
+Личные и семейные карточки, а также все vera-inbox видны в Room без текста: номер, статус, проект, время и держатель, поле private=true. Правило одно, card_privacy.sealed. Текст читают держатель с тем же instance, назначенный ответственный, Дуэт, сессия DOT и исполнитель с допуском проекта. Имя сессии берётся из проверенного instance, а не из аргумента вызова. Правило действует в room_tasks, room_task_inventory, room_task_history, room_task_questions, room_history, room_inbox, room_inbox_wait, room_message_get, room_task_image, в ответах room_task_open на повтор номера, room_task_cancel, room_task_metadata_correct и room_task_handoff_decline и в вебхуке ROOM_PUSH_TARGETS. room_task_changes и MCP Events текста не содержат. Адресный запрос inbox-issue передаётся целиком: в нём только имя сессии. Пульт, диспетчер, контроль, серверные исполнители и голосовой маршрут читают базу напрямую, для них ничего не меняется.
+
 ### Курсор и потребители
 
 Курсор хранится на (агент, комната, `consumer`). У одного агента может быть

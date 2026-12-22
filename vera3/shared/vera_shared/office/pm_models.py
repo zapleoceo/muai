@@ -169,13 +169,19 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     ident = identity.instance_id if identity else None
     if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now):
         return "common_pool_closed: " + common_pool.DEVICE
-    if not await common_pool.permits(db, task, agent, session, ident, now):
+    if not await common_pool.permits(db, task, agent, session, ident, now, chosen=chosen):
+        if await common_pool.message_closed(db, task):
+            return "common_pool_closed: " + common_pool.INCOMING
         return ("common_pool_closed: карточка больше не открыта для общего пула. "
                 "Нужен исполнитель проекта, допуск или назначение владельца.")
     project = task.project or ""
     private = private_project(project)
-    if task.room == office_room() and task.auto_pickup and project and (
-            private or task.responsible in DISPATCHERS or task.task_id.startswith("vera-inbox-")):
+    # A private card taken off automatic pickup is still private. Only the owner's assignment opens it.
+    pinned = private and not task.auto_pickup and not chosen and not task.task_id.startswith("help-")
+    if task.room == office_room() and project and (
+            pinned and not await owner_assigned(db, task)
+            or task.auto_pickup and (private or task.responsible in DISPATCHERS
+                                     or task.task_id.startswith("vera-inbox-"))):
         configured = await pm_access.configured(db, project)
         if private:
             label = session

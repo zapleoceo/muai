@@ -17,6 +17,7 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
+from vera_shared.office.card_privacy import sealed
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
@@ -121,7 +122,9 @@ async def room_post(
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
-        room_push.schedule_push(view)
+        # Вебхук знает только имя получателя, без сессии: личную карточку он прочитает сам.
+        hidden = await sealed(room, to, None, [task_id]) if to and task_id else set()
+        room_push.schedule_push(message_view(msg, hidden=hidden) if hidden else view)
         await room_wake.bump()
     return {**hint, "ok": True, "deduped": deduped, "message": view}
 
@@ -149,7 +152,9 @@ async def room_inbox(
     mine = await task_queue.held_by(room=_room(room), agent=me)
     from vera_shared.room.qa import instructions
     qa = await instructions(room, mine)
-    viewed = messages_view(items, max_body_chars)
+    # Держатель здесь — учётная запись. Карточку другой её сессии эта сессия не читает.
+    hidden = await sealed(room, me, instance, [*(m["task_id"] for m in items), *(t["task_id"] for t in mine)])
+    viewed = messages_view(items, max_body_chars, hidden)
     safe_cursor = (since_id is None and after_id is None and to is None and
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
@@ -169,7 +174,7 @@ async def room_inbox(
             "next_cursor": (items[-1]["id"] if items else cursor) if safe_cursor else None,
             "more": len(items) == limit,
             "my_tasks": tasks_view([{"task_id": t["task_id"], "title": t["title"],
-                                     "attention": t["attention"]} for t in mine])}
+                                     "attention": t["attention"]} for t in mine], hidden)}
 
 
 async def room_ack(
@@ -189,9 +194,9 @@ async def room_history(
     to: Agent | None = None, kind: str | None = None,
     exclude_system: bool | None = None,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
-    compact: bool = False,
+    compact: bool = False, ctx: Context = None, instance: Instance = None,
 ) -> dict[str, Any]:
-    """Вся переписка комнаты (включая адресные сообщения), по возрастанию id. Full room transcript, oldest first."""
+    """Вся переписка комнаты (включая адресные сообщения), по возрастанию id. Текст сообщений по личной карточке закрыт (private=true). Full room transcript, oldest first."""
     if compact:
         max_body_chars = max_body_chars or 500
         if exclude_system is None:
@@ -199,19 +204,22 @@ async def room_history(
     items = await messages.history(
         room=_room(room), limit=limit, before_id=before_id, after_id=after_id,
         task_id=task_id, to=to, kind=kind, exclude_system=bool(exclude_system))
-    return {"room": room, "messages": messages_view(items, max_body_chars)}
+    hidden = await sealed(room, client_of(ctx) if ctx is not None else "", instance,
+                          [m["task_id"] for m in items])
+    return {"room": room, "messages": messages_view(items, max_body_chars, hidden)}
 
 
 async def room_message_get(
     id: Annotated[int, Field(ge=1)], room: Room = "main", task_id: Ident | None = None,
-    ctx: Context = None,
+    ctx: Context = None, instance: Instance = None,
 ) -> dict[str, Any]:
     """Fetch full text by numeric id; optional task_id rejects an unrelated result."""
     item = await messages.get_message(room=_room(room), id=id, task_id=task_id)
     if item is None:
         raise ValueError(f"message {id} not found in room {room}")
-    result = {"room": room, "message": message_view(item)}
-    if ctx is not None and item.get("task_id"):
+    hidden = await sealed(room, client_of(ctx) if ctx is not None else "", instance, [item.get("task_id")])
+    result = {"room": room, "message": message_view(item, hidden=hidden)}
+    if ctx is not None and item.get("task_id") and not hidden:
         files = await message_files(client_of(ctx), _room(room), item["task_id"])
         if files:
             result["attachments"] = files
@@ -237,9 +245,11 @@ async def room_message_get(
 
 async def room_task_image(
     task_id: Ident, index: Annotated[int, Field(ge=0, le=9)], ctx: Context,
-    room: Room = "main",
+    room: Room = "main", instance: Instance = None,
 ) -> list[TextContent | ImageContent]:
     """Return a verified image only to the executor holding this task's live lease."""
+    if await sealed(_room(room), client_of(ctx), instance, [task_id]):
+        raise LookupError("image not available to this executor")
     content, mime, digest = await read_image(
         client_of(ctx), _room(room), task_id, index)
     return [TextContent(type="text", text=f"sha256:{digest}"),

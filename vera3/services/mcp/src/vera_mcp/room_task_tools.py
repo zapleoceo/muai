@@ -8,6 +8,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared.office.access_library import assignment_view
+from vera_shared.office.card_privacy import sealed
 from vera_shared.room import (
     office_notice,
     task_cancel,
@@ -39,6 +40,16 @@ from vera_mcp.room_enrollment import registration_gate, rules_reminder
 from vera_mcp.room_redact import events_view, task_view, tasks_view
 
 
+def _reader(ctx: Context | None) -> str:
+    """Без запроса читатель неизвестен, и закрытые карточки остаются закрытыми."""
+    return client_of(ctx) if ctx is not None else ""
+
+
+async def _visible(items: list[dict[str, Any]], room: str, ctx: Context | None,
+                   instance: str | None) -> list[dict[str, Any]]:
+    return tasks_view(items, await sealed(room, _reader(ctx), instance, [t["task_id"] for t in items]))
+
+
 async def room_task_open(
     task_id: Ident, ctx: Context, room: Room = "main",
     title: Annotated[str | None, Field(max_length=500)] = None, paths: Paths | None = None,
@@ -49,6 +60,7 @@ async def room_task_open(
     refs: Annotated[list[dict[str, Any]] | None, Field(max_length=20)] = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     waiting_reason: Annotated[str | None, Field(max_length=4000)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Завести задачу без захвата. Для новой нужны project, responsible и next_action. Автоподбор включён, если не передана причина ожидания. Для явного назначения укажи auto_pickup=false и waiting_reason. Повтор task_id возвращает карточку без изменений. refs — [{kind: jira|url|event|chunk, ref, excerpt<=300}], других ключей нет."""
     try:
@@ -59,7 +71,9 @@ async def room_task_open(
             waiting_reason=waiting_reason, require_assignment=True)
     except IncompleteTask as exc:
         raise ToolError(str(exc)) from exc
-    return {"ok": True, "created": created, "task": task_view(task)}
+    # Повтор номера возвращает чужую карточку: это чтение, а не создание.
+    hidden = set() if created else await sealed(room, client_of(ctx), instance, [task_id])
+    return {"ok": True, "created": created, "task": task_view(task, hidden)}
 
 
 async def room_task_claim(
@@ -109,6 +123,7 @@ async def room_task_metadata_correct(
     ctx: Context, room: Room = "main",
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Correct responsible/next_action without claiming or reporting progress; dot only, no active hold."""
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() != "1":
@@ -117,7 +132,8 @@ async def room_task_metadata_correct(
         room=_room(room), task_id=task_id, agent=client_of(ctx),
         expected_updated_at=expected_updated_at, reason=reason,
         responsible=responsible, next_action=next_action)
-    return {"ok": True, **result, "task": task_view(result["task"])}
+    hidden = await sealed(room, client_of(ctx), instance, [task_id])
+    return {"ok": True, **result, "task": task_view(result["task"], hidden)}
 
 
 async def room_task_progress(
@@ -192,12 +208,15 @@ async def room_task_next(
 async def room_task_history(
     task_id: Ident, room: Room = "main", since_id: Annotated[int | None, Field(ge=0)] = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 100,
-    ctx: Context = None,
+    ctx: Context = None, instance: Instance = None,
 ) -> dict[str, Any]:
-    """Task event log, oldest first; Dot also sees the ordinary owner-notice receipt."""
+    """Task event log, oldest first; Dot also sees the ordinary owner-notice receipt.
+    A private card shows only the kind, time and author of each event."""
     room = _room(room)
+    private = bool(await sealed(room, _reader(ctx), instance, [task_id]))
+    # The voice status and the notice receipt carry states and numbers, never the text of the request.
     result = {"room": room, "task_id": task_id, "events": events_view(await task_progress.history(
-        room=room, task_id=task_id, since_id=since_id, limit=limit)),
+        room=room, task_id=task_id, since_id=since_id, limit=limit), private=private),
         "voice_status": await voice_status_for_task(room, task_id)}
     if ctx is not None and room == "main" and client_of(ctx) == "dot":
         result["ordinary_notice"] = await office_notice.notice_status(task_id)
@@ -225,11 +244,13 @@ async def room_task_release(
 async def room_task_cancel(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=0)], ctx: Context,
     reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    instance: Instance = None,
 ) -> dict[str, Any]:
     """Отменить задачу без захвата: статус cancelled, причина в note и журнале, аренда снимается, остальные поля сохраняются. Может держатель живой аренды или создатель задачи без живой аренды; fencing_token — текущий сохранённый (у ни разу не захваченной 0), устаревший отвергается. done/cancelled отменить нельзя. Cancel a task without claiming it."""
     task = await task_cancel.cancel(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                     fencing_token=fencing_token, reason=reason)
-    return {"ok": True, "task": task_view(task)}
+    hidden = await sealed(room, client_of(ctx), instance, [task_id])
+    return {"ok": True, "task": task_view(task, hidden)}
 
 
 async def room_tasks(
@@ -237,20 +258,23 @@ async def room_tasks(
     status: Literal["open", "in_progress", "blocked", "done", "cancelled"] | None = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 50,
     queue: Literal["open", "unclaimed"] | None = None,
+    ctx: Context = None, instance: Instance = None,
 ) -> dict[str, Any]:
-    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. List room tasks."""
-    return {"room": room, "tasks": tasks_view(await task_queue.list_tasks(
-        room=_room(room), status=status, limit=limit, queue=queue))}
+    """Список задач комнаты со статусом, живым держателем и attention {state, label, since, last_result_at, owner_signal, owner_paused, snoozed_until}. queue=open — все незавершённые, queue=unclaimed — незавершённые без живой аренды. У закрытой карточки (private=true) видны только номер, статус, проект, время и держатель. List room tasks."""
+    tasks_found = await task_queue.list_tasks(room=_room(room), status=status, limit=limit, queue=queue)
+    return {"room": room, "tasks": await _visible(tasks_found, room, ctx, instance)}
 
 
 async def room_task_inventory(
     room: Room = "main", limit: Annotated[int, Field(ge=1, le=200)] = 100,
     cursor: Annotated[str | None, Field(max_length=1024)] = None,
+    ctx: Context = None, instance: Instance = None,
 ) -> dict[str, Any]:
     """Read every Room task through a checked keyset cursor. Continue until
-    complete=true; if inconsistent=true, restart from the first page. Read-only."""
+    complete=true; if inconsistent=true, restart from the first page. A private card
+    keeps its place and count and shows only id, status, project, times and holder. Read-only."""
     result = await task_inventory.page(room=_room(room), limit=limit, cursor=cursor)
-    return {"room": room, **result, "tasks": tasks_view(result["tasks"])}
+    return {"room": room, **result, "tasks": await _visible(result["tasks"], room, ctx, instance)}
 
 
 async def room_task_changes(
@@ -258,7 +282,7 @@ async def room_task_changes(
     after_id: Annotated[int | None, Field(ge=0, lt=2**63)] = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 100,
 ) -> dict[str, Any]:
-    """Read task events without heartbeats. Omit after_id to start at the current
+    """Read task events without heartbeats. Only card numbers, revisions and kinds, never text. Omit after_id to start at the current
     tail, use 0 for replay. Store next_after_id per room after processing a page.
     Drain has_more pages. On retry, back off and repeat with the same cursor."""
     return await task_changes.page(room=_room(room), after_id=after_id, limit=limit)

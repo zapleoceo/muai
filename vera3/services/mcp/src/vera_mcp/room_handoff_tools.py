@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field, StrictFloat
 from vera_shared.office.access_library import assignment_view
+from vera_shared.office.card_privacy import sealed
 from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
 
@@ -98,7 +99,9 @@ async def room_task_handoff_decline(
     else:
         task = await handoff.decline(room=_room(room), task_id=task_id, agent=me,
                                      reason=reason, offer_id=offer_id)
-    return {"ok": True, "task": task_view(task)}
+    # Отказ или отзыв не делает получателя держателем.
+    hidden = await sealed(_room(room), me, instance, [task_id])
+    return {"ok": True, "task": task_view(task, hidden)}
 
 
 HANDOFF_TOOLS = (room_task_handoff, room_task_handoff_accept, room_task_handoff_decline)

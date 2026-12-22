@@ -20,7 +20,7 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, device_route, pm_access, pm_models
+from vera_shared.office import card_sources, common_pool, device_route, pm_access, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
@@ -337,6 +337,9 @@ async def tick() -> bool:
             async with st._use() as db:
                 if await common_pool.device_closed(db, row["project"], row["title"], row["goal"]):
                     reason += " " + _DEVICE
+                if (not routing_gate.private_project(row["project"])
+                        and await card_sources.unproven_message(db, office_room(), row["id"])):
+                    reason += " " + common_pool.INCOMING
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
