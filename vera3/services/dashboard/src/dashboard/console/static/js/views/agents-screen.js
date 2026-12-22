@@ -62,12 +62,16 @@ function brokerChain(queues, name) {
 }
 
 // Модель ступени — это запрос. Ответившей считается только подтверждённая провайдером.
-const shortModel = id => id.split("/").pop().toLowerCase();
+// Имя с поставщиком и без него — одна модель; у двух полных имён сверяется и поставщик.
+function sameModel(asked, served) {
+  const a = asked.toLowerCase(), b = served.toLowerCase();
+  return a === b || a.endsWith("/" + b) || b.endsWith("/" + a);
+}
 function modelEvidence(d, time = "") {
   if (!d.model_served) {
     return d.model ? ["Запрошенная модель", `${d.model}${time} · провайдер не подтвердил модель ответа`] : null;
   }
-  const asked = d.model && shortModel(d.model) !== shortModel(d.model_served) ? ` · запрошена ${d.model}` : "";
+  const asked = d.model && !sameModel(d.model, d.model_served) ? ` · запрошена ${d.model}` : "";
   return ["Модель ответа", d.model_served + time + asked];
 }
 

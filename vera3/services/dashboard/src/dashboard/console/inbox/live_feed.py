@@ -35,6 +35,7 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
+from dashboard.console.inbox.served_model import confirmed_model, same_model
 from dashboard.event_text import one_line
 
 LIMIT = 30
@@ -61,12 +62,14 @@ def _answered(item: InboxItem, last: dict[str, Any]) -> str:
     """Модель попытки — это запрос. Ответившую подтверждает только квитанция."""
     asked, provider = str(last.get("model") or ""), last.get("provider")
     route = "/".join(str(p) for p in (asked, provider) if p)
-    if last["outcome"] != "ok" or not asked:
+    if last["outcome"] != "ok":
         return route
-    served = str(item.model_served or "").strip()
+    served = confirmed_model(item.model_served, last.get("at"), item.decided_at)
+    if not asked:
+        return f"ответила {served}" if served else route
     if not served:
         return f"запрошена {route}, провайдер не подтвердил модель ответа"
-    if served.split("/")[-1].casefold() == asked.split("/")[-1].casefold():
+    if same_model(asked, served):
         return route
     return f"ответила {served}, запрошена {route}"
 
