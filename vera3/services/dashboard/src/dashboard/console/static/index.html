@@ -3,17 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<title>Пульт</title>
-<link rel="stylesheet" href="static/css/base.css">
-<link rel="stylesheet" href="static/css/shell.css">
+<meta name="theme-color" content="#08090c">
+<link rel="icon" href="static/img/mark.svg">
+<title>Vera OS</title>
+<link rel="modulepreload" href="static/js/main.js">
+<link rel="modulepreload" href="static/js/shell/desktop.js">
+<link rel="modulepreload" href="static/js/views/home.js">
+<link rel="modulepreload" href="static/js/kit.js">
+<link rel="modulepreload" href="static/js/store.js">
+<link rel="stylesheet" href="static/css/desk.css">
+<link rel="stylesheet" href="static/css/apps.css">
+<link rel="stylesheet" href="static/css/workspace.css">
+<link rel="stylesheet" href="static/css/broker.css">
+<link rel="stylesheet" href="static/css/department.css">
+<link rel="stylesheet" href="static/css/center.css">
+<link rel="stylesheet" href="static/css/office.css">
 <link rel="stylesheet" href="static/css/views.css">
+<link rel="stylesheet" href="static/css/task-source.css">
+<link rel="stylesheet" href="static/css/kanban.css">
 <link rel="stylesheet" href="static/css/charts.css">
 <link rel="stylesheet" href="static/css/home.css">
+<link rel="stylesheet" href="static/css/inbox-feed.css">
+<link rel="stylesheet" href="static/css/live.css">
+<link rel="stylesheet" href="static/css/compact.css">
+<link rel="stylesheet" href="static/css/desktop.css">
+<link rel="stylesheet" href="static/css/pulse.css">
+<link rel="stylesheet" href="static/css/inspector.css">
+<link rel="stylesheet" href="static/css/glass.css">
+<link rel="stylesheet" href="static/css/timeline.css">
+<link rel="stylesheet" href="static/css/gantt.css">
+<link rel="stylesheet" href="static/css/route-map.css">
 <script type="module" src="static/js/main.js"></script>
 </head>
-<body>
+<body class="dark">
+<script src="static/js/appearance.js"></script>
+<header id="bar"></header>
 <main id="stage"></main>
-<nav id="dock" aria-label="Разделы"></nav>
+<nav id="dock" aria-label="Приложения"></nav>
+<div id="popover" hidden></div>
+<div id="toast" role="status" hidden></div>
 </body>
 </html>

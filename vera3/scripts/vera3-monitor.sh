@@ -89,6 +89,30 @@ check_containers() (
 # Сверка миграций живёт отдельным скриптом: её же зовёт deploy.sh.
 check_migrations() { bash "$(dirname "$0")/check_migrations.sh"; }
 
+describe_oom() {
+    awk '
+        tolower($0) ~ /out of memory: killed process/ {
+            killed++
+            if (tolower($0) ~ /memory cgroup/) limited++
+        }
+        tolower($0) ~ /oom-kill:/ { diagnostics++ }
+        END {
+            if (killed) {
+                printf "За последний час ядро остановило процессы из-за нехватки памяти (%d).", killed
+                if (limited)
+                    printf " Из-за лимита памяти группы процессов — %d.", limited
+                printf "\nПроверьте перезапуски служб и доступную память.\n"
+            } else if (diagnostics) {
+                print "За последний час ядро зафиксировало нехватку памяти. В журнале пока нет сведений об остановленных процессах."
+            }
+        }'
+}
+
+if [ "${1:-}" = "--check-oom" ]; then
+    describe_oom
+    exit
+fi
+
 if [ "${1:-}" = "--check-migrations" ]; then
     check_migrations
     exit $?
@@ -158,6 +182,16 @@ bump_ok()      { local f="$STATE_DIR/${1}.ok" n=0
                  n=$(( n + 1 )); echo "$n" > "$f"; echo "$n"; }
 clear_ok()     { rm -f "$STATE_DIR/${1}.ok"; }
 
+post_telegram() {
+    local title="$1" msg="$2" text
+    printf -v text '%s\n%s' "$title" "$msg"
+    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+         -d "chat_id=${OWNER_TELEGRAM_ID}" \
+         -d "parse_mode=HTML" \
+         --data-urlencode "text=$text" \
+         -o /dev/null || true
+}
+
 # ─── alert(key, message, [throttle_min], [min_streak]) ──────────────────────
 # Молчит пока провалов подряд меньше min_streak, и пока с прошлого алерта по
 # этому key не прошло throttle минут.
@@ -184,13 +218,24 @@ alert() {
             return
         fi
     fi
+    # Brief return to normal must not reset the non-critical reminder clock.
+    if [[ "$key" == disk_warn || "$key" == migrations_drift ]]; then
+        if [[ "$throttle" -gt 0 && ! -f "$state_file" && -f "$state_file.last" ]]; then
+            local sent_at
+            read -r sent_at < "$state_file.last"
+            if [[ "$sent_at" =~ ^[0-9]+$ ]] && (( now - sent_at < 3600 )); then return; fi
+        fi
+        echo "$now" > "$state_file.last"
+    fi
     echo "$now" > "$state_file"
+    if [ "$key" = migrations_drift ]; then
+        # A -> B -> A during one deploy must not page the owner a third time.
+        printf '%s %s\n' "$now" "$(cat "$state_file.signature")" >> "$state_file.history"
+        awk -v cut="$((now - 43200))" '$1 > cut' "$state_file.history" > "$state_file.history.tmp" &&
+            mv "$state_file.history.tmp" "$state_file.history"
+    fi
     logger -t "$LOG_TAG" "ALERT $key: $msg"
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=⚠️ <b>Vera 3 monitor</b>%0A${msg}" \
-         -o /dev/null || true
+    post_telegram "⚠️ <b>Вера</b>" "$msg"
 }
 
 # ─── recover(key) ────────────────────────────────────────────────────────────
@@ -213,11 +258,92 @@ recover() {
     rm -f "$state_file"; clear_ok "$key"
     logger -t "$LOG_TAG" "RECOVER $key: $msg"
     [ -n "$quiet" ] && return
-    curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-         -d "chat_id=${OWNER_TELEGRAM_ID}" \
-         -d "parse_mode=HTML" \
-         --data-urlencode "text=✅ <b>Vera 3 recovered</b>%0A${msg}" \
-         -o /dev/null || true
+    post_telegram "✅ <b>Вера · восстановление</b>" "$msg"
+}
+
+# Usage and projected runway describe one disk incident. Keep the previous
+# timestamps across deployments so an active incident is not announced again.
+check_disk_pressure() {
+    local pct="$1" days="$2" threshold="$3"
+    local warn="$STATE_DIR/disk_warn" critical="$STATE_DIR/disk_critical"
+    local ok_min="$OK_STREAK" warn_min="$FAIL_STREAK"
+    (( warn_min < 3 )) && warn_min=3
+    (( ok_min < 6 )) && ok_min=6
+    if [ -f "$STATE_DIR/disk_runway" ]; then
+        if [ ! -f "$warn" ] || [ "$STATE_DIR/disk_runway" -nt "$warn" ]; then
+            mv "$STATE_DIR/disk_runway" "$warn"
+        else
+            rm -f "$STATE_DIR/disk_runway"
+        fi
+        clear_ok disk_warn
+    fi
+    if (( pct >= 92 )); then
+        clear_ok disk_warn
+        # A first critical reading and escalation to near-full bypass warning cooldown.
+        local repeat="$THROTTLE_MIN"
+        (( repeat < 180 )) && repeat=180
+        if (( pct >= 97 )) && [ ! -f "$critical.full" ]; then
+            repeat=0
+        fi
+        alert disk_critical "Диск / заполнен на <b>$pct%</b>. Критически мало места." "$repeat" 1
+        if (( pct >= 97 )) && [ -f "$critical" ]; then touch "$critical.full"; fi
+        return
+    fi
+    if [ -f "$critical" ]; then
+        if (( pct >= 90 )); then
+            clear_ok disk_critical
+            return
+        fi
+        # Downgrade only after a stable drop. Never report recovery twice.
+        if (( $(bump_ok disk_critical) < OK_STREAK )); then return; fi
+        mv "$critical" "$warn"
+        rm -f "$critical.full"
+        clear_streak disk_critical
+        clear_ok disk_critical
+        clear_ok disk_warn
+    fi
+    if (( pct >= 85 || days < threshold )); then
+        local repeat="$THROTTLE_MIN"
+        (( repeat < 360 )) && repeat=360
+        alert disk_warn "Диск / заполнен на $pct%. До порога 92% по текущему темпу роста примерно $days дн." "$repeat" "$warn_min"
+    elif (( pct <= 82 && days >= threshold + 2 )); then
+        local OK_STREAK="$ok_min"
+        recover disk_warn "Диск / заполнен на $pct%. Прогноз вернулся в безопасный диапазон."
+    else
+        clear_ok disk_warn
+        clear_streak disk_warn
+    fi
+}
+
+check_schema_drift() {
+    local issues="$1" signature previous="" limit=720
+    local state="$STATE_DIR/migrations_drift" failures="$FAIL_STREAK"
+    if [ -z "$issues" ]; then
+        local OK_STREAK="$OK_STREAK"
+        (( OK_STREAK < 6 )) && OK_STREAK=6
+        clear_streak migrations_signature
+        recover migrations_drift "Учёт миграций сходится с репозиторием."
+        return
+    fi
+    # A new set of missing migrations must not wait out another issue's 12h timer.
+    # Match a signature on consecutive ticks to avoid following a moving deploy.
+    signature=$(printf '%s\n' "$issues" | LC_ALL=C sort -u | sha256sum | cut -d' ' -f1)
+    if [ -f "$state.signature" ]; then read -r previous < "$state.signature"; fi
+    if [ "$previous" != "$signature" ]; then
+        clear_streak migrations_signature
+        echo "$signature" > "$state.signature"
+    fi
+    case "$issues" in
+        *"не читается"*|*"нет каталога"*|*"частично"*) ;;
+        *) (( failures < 3 )) && failures=3 ;;
+    esac
+    # Keep counting uninterrupted failures even if the reported set oscillates.
+    if (( $(bump_streak migrations_signature) >= failures )) && [ -f "$state.history" ] &&
+            ! awk -v h="$signature" -v cut="$(($(date +%s) - 43200))" \
+                '$1 > cut && $2 == h {seen=1} END {exit !seen}' "$state.history"; then
+        limit=0
+    fi
+    alert migrations_drift "Миграции расходятся с учётом: $issues" "$limit" "$failures"
 }
 
 # Тестовый вход, как и --check-containers: прогнать последовательность
@@ -228,6 +354,8 @@ if [ "${1:-}" = "--selftest-notify" ]; then
     shift
     for step in "$@"; do
         case "$step" in
+            disk-*) input="${step#disk-}"; check_disk_pressure "${input%-*}" "${input#*-}" 7 ;;
+            drift-*) check_schema_drift "${step#drift-}" ;;
             fail) alert   "selftest" "RAM 95%" ;;
             ok)   recover "selftest" "RAM back to 31%" ;;
         esac
@@ -378,15 +506,6 @@ disk_pct=$(df / | awk 'NR==2 {gsub("%",""); print $5}')
 # уходят в syslog через logger, а stdout скрипт не трогал.
 df -P / | awk -v ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     'NR==2 {gsub("%","",$5); printf "%s disk / used=%.0fG avail=%.0fG pct=%s\n", ts, $3/1048576, $4/1048576, $5}'
-if [ "$disk_pct" -ge 92 ]; then
-    alert "disk_critical" "Disk usage <b>${disk_pct}%</b> on /. Free space critical."
-elif [ "$disk_pct" -ge 85 ]; then
-    alert "disk_warn" "Disk usage ${disk_pct}% on /."
-else
-    recover "disk_critical" "Disk back to ${disk_pct}%."
-    recover "disk_warn" "Disk back to ${disk_pct}%."
-fi
-
 # ─── 3a. Запас по диску: дней до 92% ─────────────────────────────────────────
 mkdir -p "$STATE_DIR"
 hist="$STATE_DIR/disk_history"
@@ -399,11 +518,7 @@ if [ -z "${last_ts:-}" ] || [ $(( now_ts - last_ts )) -ge 3300 ]; then
 fi
 runway_days=$(project_days "$hist" "$now_ts" "$used_kb" "$total_kb")
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) disk_runway days_to_92pct=${runway_days} threshold_days=${DISK_RUNWAY_ALERT_DAYS}"
-if [ "$runway_days" -lt "$DISK_RUNWAY_ALERT_DAYS" ]; then
-    alert "disk_runway" "Disk reaches 92% in ~${runway_days} days at current growth."
-else
-    recover "disk_runway" "Disk runway ${runway_days} days."
-fi
+check_disk_pressure "$disk_pct" "$runway_days" "$DISK_RUNWAY_ALERT_DAYS"
 
 # ─── 3a2. Неподтверждённые бэкапы на диске ───────────────────────────────────
 check_backup_pending
@@ -476,16 +591,15 @@ fi
 # Отдельно от 3b: убийство уже случилось, память к моменту проверки свободна,
 # и по одному лишь проценту это не видно никогда.
 if command -v journalctl >/dev/null 2>&1; then
-    oom_hits=$(journalctl -k --since '-1h' --no-pager 2>/dev/null \
-                 | grep -ciE 'out of memory: killed process|oom-kill:' || true)
-    if [ "${oom_hits:-0}" -gt 0 ]; then
-        oom_who=$(journalctl -k --since '-1h' --no-pager 2>/dev/null \
-                    | grep -iE 'out of memory: killed process' | tail -3 \
-                    | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
-        alert "oom_kill" "OOM-killer сработал ${oom_hits} раз(а) за час:
-<pre>${oom_who}</pre>"
+    if oom_log=$(journalctl -k --since '-1h' --no-pager -o cat 2>/dev/null); then
+        oom_summary=$(describe_oom <<< "$oom_log")
+        if [ -n "$oom_summary" ]; then
+            alert "oom_kill" "$oom_summary"
+        else
+            recover "oom_kill" "За последний час ядро не останавливало процессы из-за нехватки памяти."
+        fi
     else
-        recover "oom_kill" "OOM-kill'ов за последний час нет."
+        logger -t "$LOG_TAG" "OOM check unavailable: cannot read kernel journal"
     fi
 fi
 
@@ -625,11 +739,10 @@ fi
 # (см. docs/deploy-ops.md), поэтому расхождение обязано быть громким.
 # Throttle 720 мин: это не авария минуты, а долг, который напоминает о себе
 # дважды в сутки, пока его не закроют.
-migrations_bad=$(check_migrations | paste -sd ';' - | sed 's/;/; /g')
-if [ -n "$migrations_bad" ]; then
-    alert "migrations_drift" "Миграции расходятся с учётом: ${migrations_bad}%0AНакат: scripts/apply_migration.sh" 720
-else
-    recover "migrations_drift" "Учёт миграций сходится с репозиторием."
+migrations_bad=$(check_migrations)
+if [ "$?" -ne 0 ] && [ -z "$migrations_bad" ]; then
+    migrations_bad="Проверка не читается: scripts/check_migrations.sh"
 fi
+check_schema_drift "$migrations_bad"
 
 exit 0

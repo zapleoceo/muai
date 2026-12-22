@@ -1,0 +1,95 @@
+"""The common pool is open to every connected session. A device named in a card is the only exception."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office import device_route, pm_access, pm_models
+from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office.intake_common import office_room
+
+# muai is the same project as vera, see inbox_project_key.
+_SAME = {"vera": ("vera", "muai")}
+# Voice requests have their own intake and confirmation.
+_VOICE = "help-"
+# Sessions with a known watcher. Everyone else joins through the pool or a grant.
+DIRECTORY = dict.fromkeys({
+    "Acer_Vera", "Acer_Office", "Acer_AIbroker", "Acer_Veranda", "Acer_SIM", "Acer_VeraAudio", "Acer_Inbox",
+    "Acer_Panel", "PM_Astra_Acer", *DISPATCHERS, "dot"}, "dot") | {"DOT": "codex", "PM_Astra_Cloud": "pm_astra_cloud"}
+
+
+def in_directory(principal: str, label: str | None) -> bool:
+    # DOT works under two accounts. Both count as DOT.
+    return bool(label) and (DIRECTORY.get(label) == principal or (principal, label) == ("dot", "DOT"))
+
+
+DEVICE = ("В карточке названо устройство. Общему пулу она не выдаётся, потому что его сессия может работать на другой "
+          "машине. Её возьмёт своя сессия проекта или исполнитель, которого назначит владелец.")
+
+
+def device_closed(project: str | None, *texts: str | None) -> bool:
+    """A device in the text keeps the card with the project's own sessions."""
+    return not pm_models.private_project(project) and device_route.mentioned(*texts)
+
+
+async def card_closed(db: AsyncSession, task: Task) -> bool:
+    """The same for a card. Only the text of the request counts, see owner_text."""
+    return device_closed(task.project, *await device_route.owner_text(db, task))
+
+
+def _holds(task: Task, principal: str, label: str | None, instance_id: str | None, now: datetime) -> bool:
+    # The session name is optional in a claim, so the instance counts as well.
+    return bool(task.lease_holder == principal and task.lease_until and task.lease_until > now
+                and (label and task.holder_session == label
+                     or instance_id and task.holder_instance == instance_id))
+
+
+async def device_refuses(db: AsyncSession, task: Task, principal: str, session: str | None,
+                         instance_id: str | None, now: datetime) -> bool:
+    """Only the project's own or an assigned session takes a device card. A holder keeps a live lease."""
+    if task.room != office_room() or task.task_id.startswith(_VOICE):
+        return False
+    inst = await db.get(Instance, instance_id) if instance_id else None
+    label = _session(inst) if inst else session
+    if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
+            or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
+        return False
+    return await card_closed(db, task) and not (
+        inst and await own_executor(db, task.project, inst.instance_id, now))
+
+
+async def own_executor(db: AsyncSession, project: str | None, instance_id: str, now: datetime) -> bool:
+    """The project's grant covers this session, under any spelling of the name. It ranks first, others follow."""
+    key = inbox_project_key(project)
+    for name in dict.fromkeys(name for name in (project, key, *_SAME.get(key or "", ())) if name):
+        if await pm_access.can_execute(db, name, instance_id, now):
+            return True
+    return False
+
+
+def evidence(project: str | None, task_id: str) -> dict[str, Any] | None:
+    """Why the pool may take this card, or None for personal, family and voice cards."""
+    if pm_models.private_project(project) or task_id.startswith(_VOICE):
+        return None
+    return {"project": inbox_project_key(project)}
+
+
+def _session(inst: Instance) -> str | None:
+    return (inst.client_info or {}).get("session") or inst.label
+
+
+async def screen(db: AsyncSession, task: Task, ranked: Sequence[str], now: datetime) -> Sequence[str]:
+    """The device rule for a ranked list of instances before an offer."""
+    allowed = []
+    for ident in ranked:
+        inst = await db.get(Instance, ident)
+        if not inst or not await device_refuses(db, task, inst.principal, None, ident, now):
+            allowed.append(ident)
+    return tuple(allowed)

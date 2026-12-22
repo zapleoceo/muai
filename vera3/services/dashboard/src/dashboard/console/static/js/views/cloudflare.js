@@ -1,6 +1,7 @@
 /** Подключение Cloudflare: токен уходит только на сервер, обратно приходит лишь статус. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { preserve } from "../preserve.js";
 import { when } from "../format.js";
 
 const NEED = "Нужен токен с правом Account Analytics: Read. Пульт проверит его у Cloudflare и сохранит "
@@ -33,15 +34,22 @@ function tokenForm(label, done) {
 function body(state, render, onChange) {
   const changed = (next) => { render(next); onChange?.(next); };
   if (state.source === "console") {
+    const error = h("p", { class: "error", role: "alert" });
     const off = h("button", { type: "button", class: "danger", onclick: async () => {
       off.disabled = true;
-      changed(await api.cloudflareDisconnect());
+      error.textContent = "";
+      try {
+        changed(await api.cloudflareDisconnect());
+      } catch (failure) {
+        error.textContent = failure.message;
+        off.disabled = false;
+      }
     } }, state.server_fallback ? "Убрать токен пульта" : "Отключить");
     return [h("p", {}, `Cloudflare подключён, токен проверен ${when(state.verified_at)}.`),
       state.server_fallback
         ? h("p", { class: "faint" }, "Если убрать токен пульта, снова заработает токен из настроек сервера.")
         : null,
-      off];
+      off, error];
   }
   if (state.source === "server") {
     return [h("p", {}, "Cloudflare подключён токеном из настроек сервера."),
@@ -53,7 +61,25 @@ function body(state, render, onChange) {
 /** Секция «Cloudflare»; onChange — перерисовать окно после подключения или отключения. */
 export function cloudflareSection(onChange) {
   const section = h("section", { "data-section": "cloudflare" }, h("h2", {}, "Cloudflare"));
-  const render = (state) => section.replaceChildren(h("h2", {}, "Cloudflare"), ...body(state, render, onChange));
-  api.cloudflare().then(render, (failure) => section.append(h("p", { class: "error" }, failure.message)));
+  let version = 0;
+  function render(state) {
+    version++;
+    section.replaceChildren(h("h2", {}, "Cloudflare"), ...body(state, render, onChange).filter(Boolean));
+  }
+  section.refresh = async ({ keepInput } = {}) => {
+    const current = ++version;
+    const busy = () => section.querySelector("button:disabled") ||
+      (keepInput && (section.querySelector("input")?.value || section.querySelector("input:focus")));
+    if (busy()) return;
+    try {
+      const state = await api.cloudflare();
+      if (version === current && !busy()) (keepInput ? preserve(section, () => render(state)) : render(state));
+    } catch (failure) {
+      if (version !== current) return;
+      section.querySelector(":scope > .error")?.remove();
+      section.append(h("p", { class: "error" }, failure.message));
+    }
+  };
+  section.refresh();
   return section;
 }

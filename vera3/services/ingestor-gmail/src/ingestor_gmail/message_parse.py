@@ -9,6 +9,9 @@ from typing import Any
 
 from vera_shared.graph.sender_entity import sender_entity
 from vera_shared.ingest import AuthorExtractor
+from vera_shared.ingest.gmail_ids import event_key
+from vera_shared.ingest.gmail_thread import thread_fields
+from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.text_chunks import clip_content
 from vera_shared.timeutil import utc_naive_now
 
@@ -101,10 +104,39 @@ def _correspondent_entity_of(account_email: str) -> AuthorExtractor:
     return extract
 
 
+def _internal_date_ms(raw: object) -> int | None:
+    """Gmail's creation time is independent of Date and the local receipt clock."""
+    if isinstance(raw, (int, str)) and str(raw).isascii() and str(raw).isdecimal() and len(str(raw)) <= 15:
+        ms = int(raw)
+        if 0 < ms < 253402300800000:
+            return ms
+    return None
+
+
+_BULK_CATEGORIES = ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS")
+
+
+def bulk_markers(headers: dict[str, str], labels: object) -> list[str]:
+    """Явные признаки массовой рассылки: только заголовки отправителя и категории Gmail."""
+    found = [name for name in ("list-unsubscribe", "list-id") if headers.get(name)]
+    if headers.get("precedence", "").strip().lower() in ("bulk", "list", "junk"):
+        found.append("precedence")
+    if isinstance(labels, list):
+        found += [x.lower() for x in labels if x in _BULK_CATEGORIES]
+    return found
+
+
 def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
     headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
     from_ = headers.get("from", "")
     to_ = headers.get("to", "")
+    # Only retain the configured alias from extra envelope headers, not other recipients.
+    extra = {}
+    for field in ("cc", "delivered-to"):
+        for _, address in getaddresses([headers.get(field, "")]):
+            if is_veranda_mail("gmail", address, None):
+                extra[field.replace("-", "_")] = address
+                break
     subject = headers.get("subject", "(no subject)")
     date_raw = headers.get("date", "")
 
@@ -134,17 +166,21 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
 
     return {
         "source": "gmail",
-        "source_event_id": msg["id"],
+        "source_event_id": event_key(account_email, msg["id"]),
         "account": account_email,
         "category": "email",
         "content_text": content,
         "occurred_at": occurred,
         "metadata_": {
+            "gmail_internal_date_ms": _internal_date_ms(msg.get("internalDate")),
             "direction": direction,
             "author_role": author_role,
             "author_label": author_label,
             "subject": subject,
             "from": from_,
             "to": to_,
+            **extra,
+            **thread_fields(msg),
+            **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),
         },
     }

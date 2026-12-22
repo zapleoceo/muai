@@ -19,7 +19,8 @@ import logging
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from dashboard.auth import COOKIE_NAME, require_owner
+from dashboard.auth import COOKIE_NAME, is_owner_session, require_owner
+from dashboard.console import direct_login
 from dashboard.csrf import same_origin_or_403
 from dashboard.render import esc
 from dashboard.source_registry import resolve_source
@@ -34,6 +35,38 @@ router = APIRouter()
 
 def _page(body: str, *, code: int = 200) -> HTMLResponse:
     return HTMLResponse(standalone_html("Отключить источник", body), status_code=code)
+
+
+@router.get("/sources/telegram/connect/{slot}")
+async def telegram_connect(slot: str, request: Request):
+    target = f"/sources/telegram/connect/{slot}"
+    if direct_login.safe_next(target) != target:
+        return HTMLResponse("Неизвестный аккаунт", status_code=404)
+    return _connect(request, target, f"/api/telegram/start?slot={slot}", "Telegram")
+
+
+@router.get("/sources/{key}/connect")
+async def connector_start(key: str, request: Request):
+    """Вход из пульта только по адресу из каталога и с отдельной сессией дашборда."""
+    if key == "calendar":  # отдельное разрешение хаба, без фонового сбора событий
+        return _connect(request, "/sources/calendar/connect", "/api/calendar/start", "Google Календаря")
+    src = resolve_source(key)
+    if not src.connect_url:
+        return HTMLResponse("Нет формы подключения", status_code=404)
+    return _connect(request, f"/sources/{src.key}/connect", src.connect_url, src.title)
+
+
+def _connect(request: Request, target: str, destination: str, title: str):
+    if not is_owner_session(request.cookies.get(COOKIE_NAME)):
+        login_href = (direct_login.dashboard_login_url(target)
+                      if direct_login.login_hosts() else "/login")
+        return HTMLResponse(standalone_html("Вход в дашборд", f"""
+          <h1>Подключение {esc(title)}</h1>
+          <p>Войдите в дашборд Веры в новой вкладке. Вернитесь сюда и нажмите «Продолжить».</p>
+          <a href="{esc(login_href)}" target="_blank" rel="noreferrer">Войти в дашборд</a>
+          <a href="{esc(target)}">Продолжить</a>
+        """), headers={"Cache-Control": "no-store"})
+    return RedirectResponse(destination, status_code=303, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/sources/{key}/disconnect", response_class=HTMLResponse)

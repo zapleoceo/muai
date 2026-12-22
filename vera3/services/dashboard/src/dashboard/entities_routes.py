@@ -23,6 +23,7 @@ from vera_shared.redact_view import redact_view
 from dashboard.csrf import same_origin_or_403
 from dashboard.duplicates_repo import load_queue, pair_dossiers
 from dashboard.entities_view import pair_view, review_body
+from dashboard.people_undo import GRAPH_UNDO, remember_edit
 from dashboard.render import _render, initials_avatar_svg, owner_or_auth_error
 
 log = logging.getLogger(__name__)
@@ -44,7 +45,8 @@ async def _merge_with_report(keep_id: int, drop_id: int, reason: str) -> int | s
 
 def _after_merge(result: int | str, n: int = 0) -> RedirectResponse:
     key = "merged" if isinstance(result, int) else "notice"
-    return RedirectResponse(f"/entities/duplicates?n={n}&{key}={result}", status_code=303)
+    response = RedirectResponse(f"/entities/duplicates?n={n}&{key}={result}", status_code=303)
+    return remember_edit(response, [result], GRAPH_UNDO) if isinstance(result, int) else response
 
 
 # Один анализ за раз; состояние живёт в процессе дашборда (single-owner UI).

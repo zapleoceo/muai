@@ -101,3 +101,17 @@ async def test_media_payload_reports_cap_and_missing():
     assert await media_payload(tg, 1, 2) == {"error": "no media on this message"}
     tg.get_messages = AsyncMock(side_effect=RuntimeError("flood"))
     assert await media_payload(tg, 1, 2) == {"error": "RuntimeError: flood"}
+
+
+def test_media_info_is_private_and_never_downloads():
+    msg = SimpleNamespace(media=1, file=SimpleNamespace(name="Plan.pdf", size=42),
+                          document=SimpleNamespace(mime_type="application/pdf"))
+    tg = MagicMock()
+    tg.get_messages = AsyncMock(return_value=msg)
+    data = {"chat_id": 5, "msg_id": 6}
+    with patch("ingestor_telegram.media_payload.download_capped", AsyncMock()) as download:
+        assert _client(tg).post("/media/info", json=data).status_code == 401
+        tg.get_messages.assert_not_awaited()
+        result = _client(tg).post("/media/info", json=data, headers=SECRET)
+        assert result.json() == {"name": "Plan.pdf", "size": 42, "mime": "application/pdf"}
+        download.assert_not_awaited()

@@ -66,6 +66,9 @@ def _split_keep_case(value: str) -> tuple[str, ...]:
 class Config:
     gateway_url: str = "https://dima.veranda.my"
     internal_secret: str = ""
+    #: Свой токен слушателя для PUT клипа поручения (`Authorization: Bearer`);
+    #: на сервере это VOICE_LISTENER_TOKEN. Пусто — клипы не режутся вовсе.
+    audio_token: str = ""
     root: Path = DEFAULT_ROOT
     #: Модель под OpenVINO — уже сконвертированная, качается один раз.
     #: turbo вместо small: на нейропроцессоре она в 2.3 раза быстрее
@@ -194,6 +197,7 @@ def load_config() -> Config:
     return Config(
         gateway_url=get("VERA_GATEWAY_URL", Config.gateway_url).rstrip("/"),
         internal_secret=get("INTERNAL_SECRET", ""),
+        audio_token=get("VERA_LISTENER_AUDIO_TOKEN", "").strip(),
         root=Path(get("VERA_LISTENER_ROOT", str(DEFAULT_ROOT))),
         model_id=get("VERA_MODEL_ID", Config.model_id),
         stt_device=get("VERA_STT_DEVICE", Config.stt_device),

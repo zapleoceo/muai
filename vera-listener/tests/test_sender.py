@@ -1,6 +1,8 @@
 """Отправщик: успех чистит очередь, сеть — держит, битое тело — в failed."""
 from __future__ import annotations
 
+import vera_listener.sender as snd
+from vera_listener import command_outbox
 from vera_listener.config import Config
 from vera_listener.outbox import Outbox
 from vera_listener.sender import Sender
@@ -83,3 +85,40 @@ def test_non_json_success_is_final(tmp_path, monkeypatch):
     sender, box = _sender_body(tmp_path, monkeypatch, "OK")
     _ready(box, "a")
     assert sender.flush() == (1, 0)
+
+
+class _Response:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_clip_put_carries_the_listener_token_not_the_internal_secret(monkeypatch):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request)
+        return _Response()
+
+    monkeypatch.setattr(snd.urllib.request, "urlopen", urlopen)
+    ok, _retryable, info = snd.put_bytes("https://gw/v1/voice/command/vc-1/audio",
+                                         "tok", b"RIFF", "audio/wav")
+    assert ok and info == "HTTP 200"
+    [request] = seen
+    assert request.get_method() == "PUT"
+    assert request.get_header("Authorization") == "Bearer tok"
+    assert request.get_header("X-internal-secret") is None
+    assert request.get_header("Content-type") == "audio/wav"
+
+
+def test_gateway_upload_puts_with_the_token(monkeypatch):
+    calls = []
+    monkeypatch.setattr(command_outbox, "put_bytes",
+                        lambda *args: calls.append(args) or (True, True, "HTTP 200"))
+    command_outbox.gateway_upload("https://gw", "tok")("vc-1", b"RIFF")
+    assert calls == [("https://gw/v1/voice/command/vc-1/audio", "tok", b"RIFF",
+                      "audio/wav")]

@@ -1,0 +1,42 @@
+/* Обязанности, журнал событий и справочники ИИ-департамента */
+.department { overflow-wrap:anywhere }
+.department .copy > * { white-space:normal; overflow-wrap:anywhere }
+.department .tag { white-space:normal; max-width:48%; overflow-wrap:anywhere }
+.department .cols, .department .chip, .department .row > h3 { min-width:0; overflow-wrap:anywhere }
+.department .row > svg, .department summary { color:var(--accent) }
+.department .row > svg { flex-shrink:0 }
+.department summary > .copy { color:var(--ink) }
+.department summary + * { margin-top:12px }
+.department pre { max-height:22rem; overflow:auto; font-size:13px; margin-bottom:0 }
+.department .error, .dept-trace p { white-space:pre-wrap }
+.dept-route { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+.dept-route > span { background:var(--tint); color:var(--accent); padding:6px 10px; border-radius:9px; font-weight:550 }
+.dept-route .face { width:32px; height:32px; border-radius:10px }
+.dept-route .bot { transform:scale(.72) }
+.dept-agent > .row { flex:1 }
+.dept-tool, .dept-event { min-width:0 }
+.dept-tool + .dept-tool { padding-top:13px; border-top:1px solid var(--line) }
+.dept-tool > summary, .dept-event > summary { list-style:none }
+.dept-tool > summary::-webkit-details-marker, .dept-event > summary::-webkit-details-marker { display:none }
+.dept-tool[open] > summary > svg, .dept-event[open] > summary > svg { transform:rotate(90deg) }
+.dept-trace { list-style:none; padding:0; margin:0 0 0 5px }
+.dept-trace li { position:relative; padding:0 0 17px 22px }
+.dept-trace li:last-child { padding-bottom:0 }
+.dept-trace li:not(:last-child)::before { content:""; position:absolute; top:10px; bottom:-10px; left:0; width:1px; background:var(--line) }
+.dept-trace li::after { content:""; position:absolute; top:6px; left:-4px; width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 4px var(--tint) }
+.dept-trace p { margin-top:4px }
+@container(max-width:480px) {
+  .department .row > .copy { min-width:0 }
+  .dept-event > summary, .dept-tool > summary { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px }
+  .department summary .tag { grid-column:2; justify-self:start; max-width:100% }
+  .department .row > button { flex-shrink:0 }
+  .department .row.wrap > button { max-width:100% }
+}
+
+.department .dept-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;flex:1}
+.dept-filters select{min-width:0}
+@container(max-width:620px){
+  .department .dept-filters{flex-basis:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dept-filters select{font-size:13px;padding-inline:7px}
+  .dept-filters button{grid-column:1/-1;justify-self:start}
+}

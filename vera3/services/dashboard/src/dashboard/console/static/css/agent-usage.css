@@ -1,0 +1,61 @@
+.au-screen { color:var(--ink); container-type:inline-size; overflow:auto; height:100%; padding:16px; background:var(--bg);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.au-screen :is(h2,h3,h4,p) { margin:0; }
+.au-screen h2 { font-size:20px; }
+.au-screen h3 { font-size:16px; }
+.au-screen small { color:var(--muted); line-height:1.5; }
+.au-line,.au-controls,.au-filters { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.au-line { justify-content:space-between; }
+.au-content,.au-stack,.au-ranks,.au-review { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
+.au-content { margin-top:16px; }
+.au-controls button,.au-refresh { background:var(--control); border:1px solid var(--line);
+  min-height:var(--target); border-radius:var(--radius-control); padding:7px 10px; color:inherit; }
+.au-controls button:hover,.au-refresh:hover { background:var(--hover); border-color:var(--line-strong); }
+.au-refresh { display:flex; gap:6px; align-items:center; }
+.au-filters select { flex:1 1 140px; max-width:100%; min-width:0; }
+.au-screen .au-line select { min-width:0; max-width:100%; }
+.au-screen .au-coverage { border-left:3px solid var(--accent); padding-left:10px; color:var(--ink); }
+.au-link { color:var(--accent); padding:6px 8px; font-weight:600; justify-self:start; }
+.au-tiles,.au-reviews { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; }
+.au-tiles button,.au-chart,.au-review { padding:var(--space-3); text-align:left; border:1px solid var(--line);
+  border-radius:var(--radius-card); background:var(--surface); }
+.au-tiles button:hover { background:var(--hover); border-color:var(--line-strong); }
+.au-screen .au-tiles button { display:grid; min-width:0; padding:10px; grid-template-columns:minmax(0,1fr);
+  align-content:space-between; justify-items:start; gap:7px; }
+.au-tiles strong { font-size:clamp(15px,2.25cqi,22px); line-height:1.2; }
+.au-tiles small { font-size:12px; white-space:normal; }
+.au-tiles small:first-child { font-weight:600; color:var(--ink); }
+.au-screen button[aria-pressed=true] { color:var(--accent); background:var(--tint); border-color:var(--accent); }
+.au-chart .au-line strong { color:var(--accent); font-size:13px; }
+.au-bars { display:flex; gap:3px; margin-top:18px; }
+.au-screen .au-bars button { flex:1; min-width:0; display:grid; grid-template-columns:minmax(0,1fr);
+  gap:6px; justify-items:center; background:none; border:0; padding:0; }
+.au-track { height:115px; width:100%; max-width:52px; display:flex; align-items:end; background:var(--pane); border-radius:5px; }
+.au-bars small { height:20px; font-size:11px; white-space:nowrap; }
+.au-track i,.au-scale i { background:var(--accent); opacity:.55; display:block; width:100%; border-radius:5px; }
+.au-active .au-track i,.au-bars button:hover i,.au-ranks button:hover i { opacity:1; }
+.au-active .au-track { box-shadow:0 0 0 1px var(--accent); }
+.au-ranks { gap:0; }
+.au-screen .au-ranks button { display:grid; grid-template-columns:minmax(0,1fr); border-radius:0;
+  background:transparent; border:none; border-bottom:1px solid var(--line); padding:10px 4px; text-align:left; }
+.au-ranks button:hover { background:var(--hover); }
+.au-scale { height:5px; background:var(--pane); margin:6px 0; border-radius:5px; }
+.au-scale i { height:100%; }
+.au-reviews { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.au-review { align-content:start; gap:8px; }
+.au-review .au-line { font-size:13px; }
+@container (max-width:1050px) {
+  .au-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .au-screen .au-tiles button { padding:8px; }
+}
+@container (max-width:480px) {
+  .au-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .au-screen .au-tiles button { gap:3px; }
+  .au-content,.au-stack {gap:10px;}
+  .au-screen .au-filters select {min-width:0;flex-basis:110px;}
+  .au-screen .au-track {height:94px;}
+  .au-reviews { grid-template-columns:minmax(0,1fr); }
+  .au-controls button { padding:6px 8px; font-size:13px; }
+  .au-bars { gap:1px; }
+  .au-screen h2 { font-size:17px; }
+}

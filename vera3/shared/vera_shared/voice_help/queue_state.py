@@ -73,10 +73,6 @@ async def mark_escalated(command_id: str, now: datetime) -> None:
     await _set(command_id, now, help_state="escalated", escalated_at=now)
 
 
-async def mark_reminded(command_id: str, now: datetime) -> None:
-    await _set(command_id, now, help_state="reminded", reminded_at=now)
-
-
 async def mark_closed(command_id: str, now: datetime) -> None:
     """Задачу закрыли, так никто и не взяв (отменил владелец) — следить нечего."""
     await _set(command_id, now, help_state="closed")

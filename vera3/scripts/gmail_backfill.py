@@ -26,11 +26,11 @@ sys.path.insert(0, "/app/src")
 sys.path.insert(0, "/work/services/ingestor-gmail/src")
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import select
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session, init_engine
-from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
 
 logging.basicConfig(
@@ -93,6 +93,7 @@ async def fetch_message(access_token: str, mid: str) -> dict | None:
 
 
 # Импорт _format_event из ingestor-gmail
+from ingestor_gmail.gmail_store import load_known_message_ids
 from ingestor_gmail.poller import _format_event
 
 
@@ -132,36 +133,21 @@ async def backfill_account(acc: GmailAccountRow) -> int:
 
         for mid in ids:
             await asyncio.sleep(PACE_BETWEEN_REQ_S)
-            # Skip if already in DB
-            async with get_session() as s:
-                exists = (await s.execute(
-                    select(EventRow.id).where(
-                        EventRow.source == "gmail",
-                        EventRow.source_event_id == mid,
-                    )
-                )).scalar_one_or_none()
-                if exists:
-                    continue
+            if await load_known_message_ids([mid], acc.email):
+                continue
 
             msg = await fetch_message(access, mid)
             if not msg:
                 continue
 
             spec = _format_event(acc.email, msg)
-            async with get_session() as s:
-                s.add(EventRow(triage_status="pending", **spec))
-                total_inserted += 1
+            total_inserted += len(await insert_events([spec]))
 
         if not page_token:
             break
 
     log.info("DONE %s: %d new events", acc.email, total_inserted)
-    async with get_session() as s:
-        await s.execute(
-            update(GmailAccountRow)
-            .where(GmailAccountRow.id == acc.id)
-            .values(last_polled_at=utc_naive_now())
-        )
+    # Only the live poller owns the recovery cursor.
     return total_inserted
 
 

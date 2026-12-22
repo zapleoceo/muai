@@ -35,14 +35,15 @@ async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
     now = utc_naive_now()
     async with get_session() as s:
         waiting = await shadow_repo.candidates(s, room=room, since=now - WINDOW, now=now,
-                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH)
+                                               dispatcher_agent=DISPATCHER_AGENT, limit=BATCH,
+                                               shadow_due=True)
     written = 0
     for task in waiting:
         written += await _record_due(router, task)
     return written
 
 
-async def _decide(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:
+async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:
     try:
         return await asyncio.wait_for(router.decide(ctx, now), ROUTER_TIMEOUT_S)
     except TimeoutError:
@@ -60,7 +61,7 @@ async def _record_due(router: Router, task: shadow_repo.Candidate) -> int:
         done = await shadow_repo.recorded_rounds(s, task.room, task.task_id, epoch)
         now = utc_naive_now()
         for round_no in due_rounds(task.created_at, now, done):
-            outcome = await _decide(router, RouteContext(
+            outcome = await decide_bounded(router, RouteContext(
                 task.room, task.task_id, task.project, DEFAULT_TASK_TYPE, epoch), now)
             written += await shadow_repo.record(
                 s, room=task.room, task_id=task.task_id, offer_epoch=epoch, round=round_no,
@@ -69,15 +70,3 @@ async def _record_due(router: Router, task: shadow_repo.Candidate) -> int:
                 policy_version=outcome.policy_version,
                 executor_ids=list(outcome.executor_ids), legacy_holder=task.legacy_holder)
     return written
-
-
-async def run_forever(router: Router) -> None:
-    """Запускается только при OFFICE_DISPATCH=shadow (проверка — у вызывающего)."""
-    while True:
-        try:
-            await shadow_pass(router)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("office shadow dispatcher: pass failed")
-        await asyncio.sleep(PASS_INTERVAL_S)

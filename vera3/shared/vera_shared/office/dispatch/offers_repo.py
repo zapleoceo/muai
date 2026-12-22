@@ -1,0 +1,147 @@
+"""SQL боевых оферов: эпоха задачи, оферы раунда, открытые оферы исполнителя."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
+from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch.canary import canary_projects
+from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.executors.broker_marks import open_mark, submitter_of
+from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.review_guard import review_condition
+from vera_shared.room.task_queue import _still_eligible
+from vera_shared.timeutil import utc_naive_now
+
+#: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
+SUBMITTER_SILENT = timedelta(minutes=3)
+_GONE = ("offline", "disabled", "archived")
+
+
+async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str) -> bool:
+    """Apply Room's automatic-pickup rules to the locked task at issue and acceptance.
+    A card with an unfinished broker run stays eligible here: live, retry and office_accept
+    themselves limit it to broker executors."""
+    if task.pending_handoff_to or (task.waiting_until and task.waiting_until > now):
+        return False
+    return await _still_eligible(s, task, now, agent, broker_offer=True)
+
+
+async def dispatch_row(s: AsyncSession, room: str, task_id: str) -> OfficeTaskDispatchRow:
+    """Строка эпохи для боевого прохода: заводится при первом офере (эпоха 1)."""
+    row = await s.get(OfficeTaskDispatchRow, (room, task_id), populate_existing=True)
+    if row is None:
+        row = OfficeTaskDispatchRow(room=room, task_id=task_id, offer_epoch=START_EPOCH)
+        s.add(row)
+        await s.flush()
+    return row
+
+
+async def dispatch_epoch(s: AsyncSession, room: str, task_id: str, *,
+                         create: bool) -> int | None:
+    """Текущая эпоха оферов; create=True — боевой проход заводит строку (эпоха 1)."""
+    if create:
+        return (await dispatch_row(s, room, task_id)).offer_epoch
+    row = await s.get(OfficeTaskDispatchRow, (room, task_id), populate_existing=True)
+    return row.offer_epoch if row else None
+
+
+def advance_epoch(row: OfficeTaskDispatchRow, now: datetime) -> int:
+    """Новая эпоха с момента now: оферы и Accepted прошлой эпохи больше не действуют."""
+    row.offer_epoch += 1
+    row.updated_at = now
+    return row.offer_epoch
+
+
+async def reopened(s: AsyncSession, room: str, *, since: datetime, now: datetime,
+                   limit: int) -> list[str]:
+    """Returned leases, current recovery rounds and outstanding offers needing expiry."""
+    task, dispatch, offer = RoomTaskRow, OfficeTaskDispatchRow, OfficeOfferRow
+    pending = exists().where(
+        offer.room == dispatch.room, offer.task_id == dispatch.task_id,
+        offer.offer_epoch == dispatch.offer_epoch, offer.state.in_(("accepted", "sent")))
+    rows = await s.execute(select(task.task_id, task.project).join(dispatch, and_(
+        dispatch.room == task.room, dispatch.task_id == task.task_id)).where(
+        task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
+        task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        or_(task.lease_until.is_(None), task.lease_until <= now),
+        or_(task.waiting_until.is_(None), task.waiting_until <= now),
+        or_(pending, and_(dispatch.offer_epoch > START_EPOCH, dispatch.updated_at >= since)),
+    ).order_by(dispatch.updated_at, task.task_id))
+    projects = canary_projects()
+    return [key for key, project in rows if project_key_or_none(project) in projects][:limit]
+
+
+async def offer_candidates(s: AsyncSession, room: str, *, since: datetime, now: datetime,
+                           projects: frozenset[str], limit: int) -> list[str]:
+    """Apply the batch size after the canary filter, within the first offer window."""
+    task = RoomTaskRow
+    rows = await s.execute(select(task.task_id, task.project).where(
+        task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
+        task.created_at >= since, task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        or_(task.lease_until.is_(None), task.lease_until <= now),
+        or_(task.waiting_until.is_(None), task.waiting_until <= now),
+    ).order_by(task.priority, task.created_at, task.task_id))
+    return [key for key, project in rows if project_key_or_none(project) in projects][:limit]
+
+
+async def task_offers(s: AsyncSession, room: str, task_id: str,
+                      epoch: int) -> Sequence[OfficeOfferRow]:
+    return (await s.execute(select(OfficeOfferRow).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
+        OfficeOfferRow.offer_epoch == epoch).order_by(OfficeOfferRow.round)
+        .with_for_update())).scalars().all()
+
+
+async def submitter_first(s: AsyncSession, room: str, task_id: str,
+                          ranked: tuple[str, ...]) -> tuple[str, ...]:
+    """Карточка с незакрытой постановкой: пока на связи тот, кто её ставил, она идёт только ему.
+    Другому исполнителю брокер на тот же ключ ответит 409, и карточка встанет до сверки. Прежний
+    занят или на паузе — пусто: карточка ждёт его."""
+    if (mark := await open_mark(s, room, task_id)) is None:
+        return ranked
+    ex = OfficeExecutorRow
+    own = {ident: ex_status not in _GONE and seen > utc_naive_now() - SUBMITTER_SILENT
+           for ident, ex_status, seen in await s.execute(
+               select(ex.executor_id, ex.status, ex.last_seen_at).where(
+                   ex.principal == submitter_of(mark)))}
+    first = tuple(e for e in ranked if e in own)
+    return first or (() if any(own.values()) else ranked)
+
+
+async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,
+                            after: int = 0) -> set[str]:
+    """after — эпоха, после которой человек вернул карточку: прежние возвраты уже не в счёт."""
+    return set((await s.execute(select(OfficeOfferRow.executor_id).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
+        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.offer_epoch > after,
+        OfficeOfferRow.state == "accepted"))).scalars())
+
+
+async def offer_address(s: AsyncSession, offer_id: str) -> tuple[str, str, str] | None:
+    """(room, task_id, executor_id) без загрузки объекта: сам офер читается под блокировкой."""
+    row = (await s.execute(select(OfficeOfferRow.room, OfficeOfferRow.task_id,
+                                  OfficeOfferRow.executor_id)
+                           .where(OfficeOfferRow.offer_id == offer_id))).one_or_none()
+    return (row[0], row[1], row[2]) if row is not None else None
+
+
+async def offer_for_update(s: AsyncSession, offer_id: str) -> OfficeOfferRow | None:
+    return await s.get(OfficeOfferRow, offer_id, with_for_update=True,
+                       populate_existing=True)
+
+
+async def withdraw_open(s: AsyncSession, room: str, task_id: str, now: datetime,
+                        reason: str) -> int:
+    """Отзывает ещё не отвеченные оферы задачи (задачу взяли иначе или канарейку сняли)."""
+    result = await s.execute(update(OfficeOfferRow).where(
+        OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
+        OfficeOfferRow.state == "sent").values(state="withdrawn", reason=reason,
+                                                answered_at=now))
+    return result.rowcount or 0

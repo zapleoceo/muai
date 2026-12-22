@@ -21,6 +21,19 @@ def test_buttons_use_theme_classes_and_cancel_is_danger():
     assert all(cls.startswith("sm ") for cls, _ in classes)
 
 
+def test_broker_run_button_is_shown_only_for_an_open_run():
+    assert "broker-run/close" not in _bar()
+    row = SimpleNamespace(room="main", task_id="T-1", status="blocked", fencing_token=7)
+    html = owner_actions_bar(SimpleNamespace(row=row, broker_run="прогон 101"))
+    form = html[html.index('action="/tasks/main/T-1/broker-run/close"'):].split("</form>")[0]
+    assert 'name="expected_fencing_token" value="7"' in form and "прогон 101" in form
+    assert 'name="reason" required' in form and 'class="sm secondary"' in form
+    assert "Закрытие прогон не останавливает" in form and "run_ended" not in form
+    html = owner_actions_bar(SimpleNamespace(row=row, broker_run="прогон 101",
+                                             broker_run_unfinished=True))
+    assert '<input type="checkbox" name="run_ended">' in html
+
+
 def test_action_css_sets_no_own_button_colors():
     assert "#fff" not in ACTIONS_CSS and "--panel" not in ACTIONS_CSS
     assert ".kb-act button" not in ACTIONS_CSS

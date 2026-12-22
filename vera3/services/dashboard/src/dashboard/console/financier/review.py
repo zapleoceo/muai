@@ -1,0 +1,136 @@
+"""Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
+
+Порядок: объяснение по коду F5 (правило владельца первым) → кандидат платежа плана (сумма и окно —
+это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
+модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
+сверки без текста и идентификаторов кандидатов). Результаты сохраняются в `financier_suggestions`.
+"""
+from __future__ import annotations
+
+from calendar import monthrange
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+from vera_shared.inbox.policy import load_policy
+
+from dashboard.console.financier import agent, deps, deps_plan, resume, suggestions
+from dashboard.console.financier.deps import Unavailable
+from dashboard.console.financier.matching import plan_item_for
+from dashboard.console.financier.minimal import plan_fields, tx_fields
+from dashboard.console.financier.tools import Ctx, plain
+
+PLAN_HORIZON = timedelta(days=45)
+PLAN_CONFIDENCE = 0.6
+RECEIPT_CONFIDENCE = 0.5
+
+
+def tx_print(tx: dict[str, Any]) -> str:
+    return suggestions.fingerprint(tx["id"], tx["amount"], tx.get("currency"), tx.get("counterparty_raw"),
+                                   tx.get("description"))
+
+
+async def _plan_candidate(tx: dict[str, Any], ctx: Ctx, out: dict[str, Any]) -> Any:
+    feed = await deps_plan.open_plan(ctx.refs, ctx.today - PLAN_HORIZON, ctx.today + PLAN_HORIZON)
+    if isinstance(feed, Unavailable):
+        out["missing"].append(feed.dep)
+        return None
+    return plan_item_for(tx, feed)
+
+
+async def _vera_check(tx: dict[str, Any], out: dict[str, Any]) -> tuple[list[dict], list[dict], dict]:
+    linked = await deps.linked_receipts(tx["id"])
+    if isinstance(linked, Unavailable):
+        out["missing"].append(linked.dep)
+        return [], [], {"status": "unavailable", "confirmed": 0}
+    if linked:
+        return linked, [], {"status": "confirmed", "confirmed": len({e["event_id"] for e in linked})}
+    amount, currency, at = Decimal(str(tx["amount"])), tx.get("currency"), tx["at"]
+    if not currency or not amount:
+        return [], [], {"status": "missing_transaction_fields", "confirmed": 0}
+    events = await deps.money_near(amount, currency, at, tx_id=tx["id"])
+    if isinstance(events, Unavailable):
+        out["missing"].append(events.dep)
+        return [], [], {"status": "unavailable", "confirmed": 0}
+    check = {"status": "candidate" if len(events) == 1 else "ambiguous" if events else "not_found",
+             "window": "operation", "days_each_side": 3, "matches": len(events), "confirmed": 0}
+    if events:
+        return [], events, check
+    day = tx.get("day") or at.date()
+    if isinstance(day, str):
+        day = date.fromisoformat(day)
+    start = day.replace(day=1)
+    end = start + timedelta(days=monthrange(day.year, day.month)[1])
+    context = await deps.money_near(amount, currency, at, tx_id=tx["id"], period=(start, end))
+    if isinstance(context, Unavailable):
+        check["month_available"] = False
+        return [], [], check
+    check = {"status": "candidate" if len(context) == 1 else "ambiguous" if context else "not_found",
+             "window": "calendar_month", "from": start, "through": end - timedelta(days=1),
+             "matches": len(context), "confirmed": 0}
+    # Broad matches may inform a question. They never create a receipt-link proposal.
+    return [], context, check
+
+
+async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], explained: bool) -> int:
+    made = []
+    if item is not None:
+        made.append(await suggestions.suggest(
+            "plan_paid", f"{tx['id']}:{item['id']}", {"title": item.get("title"), "amount": item.get("amount"),
+                                                      "due_on": item.get("due_on")},
+            tx_id=tx["id"], target_id=item["id"], confidence=PLAN_CONFIDENCE))
+        if not explained:
+            made.append(await suggestions.suggest(
+                "explanation", str(tx["id"]), {"explanation": f"Платёж по плану: {item.get('title')}",
+                                               "source": "plan_candidate"},
+                tx_id=tx["id"], confidence=PLAN_CONFIDENCE))
+    if len(events) == 1:
+        event = events[0]
+        made.append(await suggestions.suggest(
+            "event_link", f"{tx['id']}:{event['event_id']}", {"origin": event.get("origin"),
+                                                              "excerpt": (event.get("excerpt") or "")[:300]},
+            tx_id=tx["id"], target_id=event["event_id"], confidence=RECEIPT_CONFIDENCE))
+    return sum(1 for m in made if m is True)
+
+
+async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
+                           "agent": None, "model": None, "missing": []}
+    policy = await load_policy("personal", "finance")
+    if not policy.allowed:
+        raise RuntimeError("finance policy unavailable")
+    rule = await deps_plan.rule_explanation(tx)
+    if isinstance(rule, Unavailable):
+        out["missing"].append(rule.dep)
+    out["explained"] = isinstance(rule, dict)
+    item = await _plan_candidate(tx, ctx, out)
+    linked, events, vera = await _vera_check(tx, out)
+    receipt_ids = {e["event_id"] for e in linked}
+    full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], vera,
+                                   sorted(e["event_id"] for e in events),
+                                   sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
+                                           str(e.get("currency")), str(e.get("origin"))) for e in linked))
+    subject = f"tx:{tx['id']}"
+    previous = await suggestions.seen(subject)
+    if suggestions.settled(previous, full):
+        out["skipped"] = True
+        await suggestions.remember_receipts(tx["id"], receipt_ids, full)
+        return out
+    out["suggested"] = await _suggest(tx, item, events if vera.get("window") == "operation" else [], out["explained"])
+    if not out["explained"] and ask is not None:
+        event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(linked)),
+                 "candidate_plan_item": plan_fields(item), "vera_reconciliation": vera}
+        if isinstance(ask, resume.Broker):
+            ask.context = suggestions.fingerprint(ask.context, full, linked)
+        result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"], reconciliation=plain(vera)),
+                                 ask, rules=policy.prompt)
+        if result.outcome != "done" or not result.summary.strip():
+            raise RuntimeError("financier model review did not produce a result")
+        out["agent"], out["model"] = result.outcome, result.model
+        out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
+    await suggestions.remember(subject, full, "done")
+    await suggestions.remember_receipts(tx["id"], receipt_ids, full)
+    if previous and previous["outcome"] == "done":
+        await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
+    return out

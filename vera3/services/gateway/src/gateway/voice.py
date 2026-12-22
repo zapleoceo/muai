@@ -24,12 +24,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.graph.voice_names import load_voice_names
 from vera_shared.text_chunks import clip_content, clip_transcript
 
@@ -149,6 +150,18 @@ def body_text(d: dict, app: str | None, title: str | None) -> str:
     if where:
         parts.append(f"Где: {where}")
     return "\n\n".join(p for p in parts if p)
+
+
+@router.post("/v1/voice/status", status_code=204)
+async def listener_presence(request: Request, x_internal_secret: str | None = Header(default=None)) -> None:
+    """One server timestamp for all unpaired clients. Never provision a device or voice event."""
+    check_internal_secret(x_internal_secret)
+    if await request.body():
+        raise HTTPException(400, "Expected an empty status request")
+    body = {"seen": datetime.now(timezone.utc).isoformat()}
+    stmt = pg_insert(ConsoleStudioItemRow).values(kind="connector", id="listener", body=body)
+    async with get_session() as db:
+        await db.execute(stmt.on_conflict_do_update(index_elements=["kind", "id"], set_={"body": body}))
 
 
 @router.post("/v1/voice/session", response_model=VoiceSessionResult)

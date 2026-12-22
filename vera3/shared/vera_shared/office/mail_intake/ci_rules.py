@@ -1,0 +1,83 @@
+"""Чистые правила ветки CI: будить ли, какие ссылки ищем в карточках, что написать."""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from typing import Any
+
+from vera_shared.office.mail_intake.ci_github import FAILED, RunFacts
+
+PROJECTS = {"zapleoceo/muai": "Vera", "zapleoceo/sim": "SIM", "zapleoceo/aibroker": "AIbroker"}
+LIVE_STATUSES = ("open", "in_progress", "blocked")
+
+
+def skip_reason(run: RunFacts, newest: RunFacts | None) -> str | None:
+    """None — падение актуально и его надо разнести; иначе причина, почему не будим."""
+    if run.status != "completed":
+        return "pending"
+    if run.conclusion not in FAILED:
+        return "not_failure"
+    if newest is not None and newest.run_id != run.run_id and newest.conclusion == "success":
+        return "superseded_by_green"
+    return None
+
+
+def ci_key(run: RunFacts) -> str:
+    return f"ci:{run.repo}:{run.run_id}:{run.run_attempt}"
+
+
+def targets(run: RunFacts, prs: Iterable[int]) -> set[str]:
+    base = f"https://github.com/{run.repo}"
+    found = {run.url, f"{run.url}/attempts/{run.run_attempt}", f"{base}/commit/{run.head_sha}"}
+    found.update(f"{base}/pull/{n}" for n in prs)
+    return found
+
+
+def _normal(url: str) -> str:
+    url = url.partition("#")[0].partition("?")[0].removesuffix("/").lower()
+    return re.sub(r"(/pull/\d+)/(files|commits|checks)$", r"\1", url)
+
+
+def refers_to(refs: Iterable[Mapping[str, Any]] | None, wanted: set[str]) -> bool:
+    for ref in refs or ():
+        value = ref.get("ref") if isinstance(ref, Mapping) else None
+        if isinstance(value, str) and _normal(value) in wanted:
+            return True
+    return False
+
+
+def live_holder(holder: str | None, lease_until: datetime | None, now: datetime) -> str | None:
+    return holder if holder and lease_until and lease_until > now else None
+
+
+def project_of(repo: str) -> str:
+    return PROJECTS.get(repo, repo.split("/", 1)[1])
+
+
+def task_id_for(run: RunFacts, prs: tuple[int, ...]) -> str:
+    name = re.sub(r"[^a-z0-9]+", "-", run.repo.split("/", 1)[1])[:24].strip("-")
+    where = f"pr{prs[0]}" if prs else re.sub(r"[^a-z0-9]+", "-", (run.head_branch or "push")
+                                              .lower())[:32].strip("-")
+    return f"ci-{name}-{where}-{run.run_id}"
+
+
+def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...]) -> str:
+    """Только факты GitHub API: репозиторий, PR, workflow, SHA, упавшие задания, ссылка."""
+    where = ", ".join(f"PR #{n}" for n in prs) or (run.head_branch or run.event)
+    return (f"Упал CI · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
+            f"{run.conclusion}\nУпавшие задания: {', '.join(jobs) or '—'}\n"
+            f"{run.url}/attempts/{run.run_attempt}")
+
+
+def card_title(run: RunFacts, prs: tuple[int, ...]) -> str:
+    where = f"PR #{prs[0]}" if prs else (run.head_branch or run.event)
+    return f"Упал CI: {run.repo} {where} — {run.name or run.event}"[:500]
+
+
+def card_refs(run: RunFacts, prs: tuple[int, ...]) -> list[dict[str, str]]:
+    base = f"https://github.com/{run.repo}"
+    refs = [{"kind": "url", "ref": f"{base}/pull/{n}"} for n in prs]
+    refs.append({"kind": "url", "ref": f"{run.url}/attempts/{run.run_attempt}"})
+    refs.append({"kind": "url", "ref": f"{base}/commit/{run.head_sha}"})
+    return refs

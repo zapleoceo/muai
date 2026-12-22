@@ -12,11 +12,30 @@ def test_mcp_environment_has_office_vars() -> None:
     env = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["mcp"]["environment"]
     assert env["OFFICE_SERVICE_TOKENS"] == "${OFFICE_SERVICE_TOKENS:-}"
     assert env["OFFICE_ROOM"] == "${OFFICE_ROOM:-main}"
-    assert env["OFFICE_AUTO_PICKUP"] == "${OFFICE_AUTO_PICKUP:-0}"
+    assert env["OFFICE_AUTO_PICKUP"] == "${OFFICE_AUTO_PICKUP:-1}"
+    dashboard = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["dashboard"]
+    assert dashboard["environment"]["OFFICE_AUTO_PICKUP"] == env["OFFICE_AUTO_PICKUP"]
+    dispatcher = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["dispatcher"]
+    assert dispatcher["environment"]["OFFICE_AUTO_PICKUP"] == env["OFFICE_AUTO_PICKUP"]
     assert env["OWNER_TELEGRAM_ID"] == "${OWNER_TELEGRAM_ID:-0}"
     assert env["OFFICE_OWNER_DISPATCH_CHATS"] == "${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}"
     bot_env = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["bot-telegram"]["environment"]
     assert bot_env["OFFICE_OWNER_DISPATCH_CHATS"] == env["OFFICE_OWNER_DISPATCH_CHATS"]
+
+
+def test_dispatcher_name_keeps_its_default_everywhere() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for name in ("mcp", "dashboard", "dispatcher"):
+        assert services[name]["environment"]["DISPATCHER_NAME"] == "${DISPATCHER_NAME:-Acer_Dispatcher}"
+
+
+def test_broker_executor_settings_are_opt_in_and_only_on_bot():
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):
+        name = f"OFFICE_BROKER_{key}"
+        default = "none" if key == "PROJECT_ACCESS" else ""
+        assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
+        assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
 
 
 def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:

@@ -108,7 +108,7 @@ _VOICE_KINDS = ("voice", "audio")
 
 
 async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[dict]:
-    """Claim media_pending whose retry window is due.
+    """Claim Telegram media_pending whose retry window is due.
 
     media_next_retry_at lives in metadata (jsonb) — NULL means never tried.
     Filtering by it means a failed event with a future retry time is SKIPPED,
@@ -137,7 +137,7 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
             )
             WHERE id IN (
                 SELECT id FROM events
-                WHERE triage_status = 'media_pending'
+                WHERE source = 'telegram' AND triage_status = 'media_pending'
                   AND (
                     metadata->>'media_next_retry_at' IS NULL
                     OR (metadata->>'media_next_retry_at')::timestamp < NOW()
@@ -171,7 +171,7 @@ async def _on_success(event_id: int, append: str, extra_meta: dict | None = None
                 triage_error = NULL,
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
                            - 'media_job_id'
-            WHERE id = :id AND triage_status = 'media_pending'
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
                "id": event_id})
     if (res.rowcount or 0) == 0:
@@ -240,7 +240,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
                     )
-                WHERE id = :id AND triage_status = 'media_pending'
+                WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
             """), {"err": err[:300], "id": event_id,
                    "perm": "true" if _is_permanent(err) else "false"})
         return plan["action"]
@@ -265,7 +265,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     (NOW() + make_interval(mins => CAST(:backoff AS integer)))::text
                   )
                 )
-            WHERE id = :id AND triage_status = 'media_pending'
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
                "carry": json.dumps(carry_meta or {})})

@@ -38,27 +38,27 @@ function vitals(data) {
 export function sitesView(root) {
   let host = "zapleo.com";
   let days = 7;
-  const view = liveView(root, () => api.sites(host, days), (data) => {
-    const connection = () => cloudflareSection(() => view.refresh());
-    if (!data.available) return [h("div", { class: "page" }, h("p", { class: "muted" }, data.hint), connection())];
+  // Управление подключением доступно независимо от ответа аналитики.
+  const analytics = h("div", {});
+  const view = liveView(analytics, () => api.sites(host, days), (data) => {
+    if (!data.available) return [h("p", { class: "muted" }, data.hint)];
     const select = h("select", { "aria-label": "Сайт", onchange: () => { host = select.value; view.refresh(); } },
       ...[...new Set([host, ...data.hosts])].map((name) =>
         h("option", { value: name, selected: name === host }, name)));
     const periods = h("div", { class: "toolbar", role: "group", "aria-label": "Период" }, select,
       ...PERIODS.map((n) => h("button", {
-        type: "button", "aria-pressed": n === days,
+        type: "button", class: "plain", "aria-pressed": n === days,
         onclick: () => { days = n; view.refresh(); },
       }, `${n} дн`)));
     return [h("div", { class: "page" },
-      periods,
-      h("div", { class: "figures" },
-        figure(String(data.visits), "визиты"), figure(String(data.views), "просмотры")),
-      top("Страницы", data.pages),
-      top("Источники", data.referrers),
-      top("Страны", data.countries),
+      h("div", { class: "row between wrap" }, periods, h("div", { class: "figures" },
+        figure(String(data.visits), "визиты"), figure(String(data.views), "просмотры"))),
+      h("div", { class: "site-tables" }, top("Страницы", data.pages),
+        top("Источники", data.referrers), top("Страны", data.countries)),
       h("section", {}, h("h2", {}, "Скорость загрузки"), vitals(data)),
-      h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`),
-      connection())];
+      h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`))];
   });
-  return view;
+  const connection = cloudflareSection(() => view.refresh());
+  root.replaceChildren(h("div", { class: "page" }, connection, analytics));
+  return { refresh: options => Promise.all([connection.refresh(options), view.refresh(options)]) };
 }

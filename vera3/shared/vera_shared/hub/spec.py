@@ -5,11 +5,13 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from vera_shared.hub.names import PROJECTS, HubNameError, valid_slug
+from vera_shared.hub.names import PROJECTS, HubNameError, valid_category, valid_slug
 
 HTTP_AUTH = ("none", "bearer", "header", "url")
 STDIO_AUTH = ("none", "env")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
+MAX_SUMMARY = 200
+MAX_TOPICS = 20
 _ENV = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 # эти заголовки ставит сам хаб: подмена ломала бы протокол или маршрутизацию
 _RESERVED_HEADERS = {"host", "content-type", "content-length", "accept", "connection",
@@ -30,6 +32,10 @@ class UpstreamSpec:
     hint: str = ""
     timeout_s: int = 30
     max_concurrency: int = 4
+    category_id: str | None = None
+    summary: str = ""
+    direct_for: list[str] = field(default_factory=list)
+    cache_ttl_s: int = 60
 
     def validate(self) -> UpstreamSpec:
         if self.project not in PROJECTS:
@@ -40,6 +46,7 @@ class UpstreamSpec:
             raise HubNameError("timeout_s must be 1..120")
         if not 1 <= self.max_concurrency <= 16:
             raise HubNameError("max_concurrency must be 1..16")
+        self._check_catalog()
         if self.transport == "http":
             self._check_http()
         elif self.transport == "stdio":
@@ -47,6 +54,17 @@ class UpstreamSpec:
         else:
             raise HubNameError("transport must be http or stdio")
         return self
+
+    def _check_catalog(self) -> None:
+        if self.category_id is not None and not valid_category(self.category_id):
+            raise HubNameError("category: 2-16 chars, a-z and digits, starts with a letter")
+        if len(self.summary) > MAX_SUMMARY:
+            raise HubNameError(f"summary: at most {MAX_SUMMARY} chars")
+        self.direct_for = [t.strip() for t in self.direct_for if t and t.strip()]
+        if len(self.direct_for) > MAX_TOPICS or any(len(t) > 64 for t in self.direct_for):
+            raise HubNameError(f"direct_for: at most {MAX_TOPICS} topics of 64 chars")
+        if not 0 <= self.cache_ttl_s <= 3600:
+            raise HubNameError("cache_ttl_s must be 0..3600")
 
     def _check_http(self) -> None:
         if self.auth_kind not in HTTP_AUTH:

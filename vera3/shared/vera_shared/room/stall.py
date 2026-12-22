@@ -8,12 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room.owner_block import owner_block
-from vera_shared.room.owner_task_actions import SNOOZE_ACTION
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.owner_block import owner_block, snooze_until
 from vera_shared.room.stall_rules import ACTIVE_STATUSES, StallFacts, is_stalled
 from vera_shared.room.stall_scope import excluded_projects, off_board
-from vera_shared.timeutil import parse_iso_naive, utc_naive_now
+from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 
@@ -34,20 +33,6 @@ def last_activity(row: RoomTaskRow) -> datetime:
     return max(marks)
 
 
-async def _snooze_until(s: AsyncSession, room: str, task_id: str) -> datetime | None:
-    data = (await s.execute(select(RoomTaskEventRow.data).where(
-        RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id,
-        RoomTaskEventRow.kind == "watchdog_action").order_by(RoomTaskEventRow.id.desc())
-    )).scalars().all()
-    for item in data:
-        if item and item.get("action") == SNOOZE_ACTION:
-            try:
-                return parse_iso_naive(str(item.get("until")))
-            except ValueError:
-                return None  # битая отметка не прячет задачу с пульта
-    return None
-
-
 async def facts_of(s: AsyncSession, row: RoomTaskRow, now: datetime) -> StallFacts:
     return StallFacts(
         status=row.status,
@@ -57,7 +42,7 @@ async def facts_of(s: AsyncSession, row: RoomTaskRow, now: datetime) -> StallFac
         attested=await attestation_for(s, row.room, row.task_id) is not None,
         waiting_until=row.waiting_until,
         last_activity=last_activity(row),
-        snooze_until=await _snooze_until(s, row.room, row.task_id))
+        snooze_until=await snooze_until(s, row.room, row.task_id))
 
 
 def _view(row: RoomTaskRow, now: datetime) -> Stalled:

@@ -94,9 +94,19 @@ async def test_failed_update_leaves_no_event(sqlite_db):
 
 
 async def test_unknown_kind_rejected_and_all_kinds_accepted(sqlite_db):
+    expected = {
+        "created", "claimed", "progress", "heartbeat", "paused", "resumed", "review",
+        "blocked", "unblocked", "question", "answered", "ack_answer", "handoff_offer",
+        "handoff_accept", "released", "done", "lease_expired", "watchdog_action",
+        "waiting", "delegated_attestation", "metadata_updated", "cancelled", "recovered",
+        "start_approved", "wait_resolved", "rebind", "run_unverified", "question_closed",
+        "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
+        "ci_failed", "qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed",
+    }
+    assert sorted(EVENT_KINDS) == sorted(expected)
     async with sqlite_db() as s:
         with pytest.raises(ValueError, match="unknown"):
             await record_event(s, room="main", task_id="T", kind="bogus")
-        for k in EVENT_KINDS:
-            await record_event(s, room="main", task_id="T", kind=k)
-    assert len(EVENT_KINDS) == 28
+        for kind in sorted(expected):
+            await record_event(s, room="main", task_id="T", kind=kind)
+    assert await kinds(sqlite_db) == sorted(expected)

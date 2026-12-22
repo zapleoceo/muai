@@ -20,6 +20,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import OWNER, question_message_id
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.tasks import TaskNotFound, _locked
@@ -53,6 +54,7 @@ async def ask_owner_once(room: str, task_id: str) -> bool:
         s.add(q)
         await s.flush()
         await record_event(s, room=room, task_id=task_id, kind="question", agent=AGENT,
+                           source_kind=SERVICE,
                            text=UNCERTAIN_QUESTION, data={"qid": q.qid})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=AGENT, task_id=task_id, status="question",
@@ -113,6 +115,7 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
             task.pending_handoff_to = None
             task.updated_at = utc_naive_now()
             await record_event(s, room=room, task_id=task_id, kind="cancelled", agent=AGENT,
+                               source_kind=SERVICE,
                                fencing_token=task.fencing_token, text=task.note,
                                data={"status": "cancelled", "prior_status": prior,
                                      "reason": "owner_denied_source"})
@@ -126,6 +129,7 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
         task.auto_pickup = True
         task.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=AGENT,
+                           source_kind=SERVICE,
                            text=CONFIRMED_NOTE, data={"ref": SOURCE_CONFIRMED})
         return True
 
@@ -145,4 +149,5 @@ async def lift_attested(s: AsyncSession, task: RoomTaskRow, reply: str) -> None:
     task.next_action = attested_action(reply)
     task.updated_at = utc_naive_now()
     await record_event(s, room=task.room, task_id=task.task_id, kind="progress", agent=AGENT,
+                       source_kind=SERVICE,
                        text=ATTESTED_ACTION, data={"ref": SOURCE_ATTESTED})

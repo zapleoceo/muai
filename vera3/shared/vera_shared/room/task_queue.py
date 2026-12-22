@@ -1,15 +1,21 @@
 """Очередь задач комнаты: список с вниманием и атомарный подбор следующей задачи."""
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any, Literal
 
-from sqlalchemy import String, cast, exists, or_, select
+from sqlalchemy import String, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_office import RoomTaskOriginRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import require_instance_if_canary
@@ -72,7 +78,8 @@ async def _deps_done(s: AsyncSession, row: RoomTaskRow) -> bool:
     return len(set(done)) == len(deps)
 
 
-async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str) -> bool:
+async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str, *,
+                          broker_offer: bool = False) -> bool:
     if await attestation_for(s, row.room, row.task_id):
         return False
     if _unconfirmed_voice(row.refs):
@@ -80,10 +87,58 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     if (row.status != "open" or not row.auto_pickup
             or (row.lease_holder and row.lease_until and row.lease_until > now)):
         return False
+    if (row.pending_handoff_to or (row.waiting_until and row.waiting_until > now)
+            or await under_review(s, row)):
+        return False
     if not await _deps_done(s, row):
         return False
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос open/answered, ожидание владельца
-    return await check_new_lease(s, row, now, agent=agent, via="next") is None
+    return await check_new_lease(s, row, now, agent=agent, via="next",
+                                 broker_offer=broker_offer) is None
+
+
+async def _delivery_reserved(s, row, now, identity) -> bool:
+    if not row.responsible:
+        return False
+    body = ConsoleStudioItemRow.body
+    reserved = await s.scalar(select(body).where(
+        ConsoleStudioItemRow.kind == "inbox_delivery",
+        body["room"].as_string() == row.room, body["task"].as_string() == row.task_id,
+        body["state"].as_string() == "sent", body["target"].as_string() == row.responsible,
+        body["deadline"].as_string() > now.isoformat(timespec="microseconds"),
+    ).order_by(body["deadline"].as_string().desc()).limit(1))
+    if not reserved:
+        return False
+    registered = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
+    if not registered or (registered.client_info or {}).get("session") != row.responsible:
+        return True
+    recipient = reserved.get("recipient")
+    if not recipient:
+        key = sha256(row.task_id.encode()).hexdigest()
+        recipient = await s.scalar(select(RoomMessageRow.to_agent).where(
+            RoomMessageRow.room == row.room, RoomMessageRow.task_id == row.task_id,
+            RoomMessageRow.from_agent == "office_dashboard", RoomMessageRow.status == "request",
+            RoomMessageRow.message_id == f"inbox-issue-{key}-{reserved.get('attempt', 0)}",
+        ).limit(1))
+    return registered.principal != recipient
+
+
+async def _candidate_ids(query, *, sqlite):
+    # Page in stable order. An entire page may belong to projects this instance cannot enter.
+    created = RoomTaskRow.created_at
+    # SQLite CURRENT_TIMESTAMP lacks fractional seconds, unlike a rebound datetime.
+    order = (RoomTaskRow.priority, cast(created, String) if sqlite else created, RoomTaskRow.task_id)
+    page = query.add_columns(*order[:2]).order_by(*order).limit(CANDIDATES)
+    cursor = None
+    while True:
+        current = page if cursor is None else page.where(tuple_(*order) > cursor)
+        async with get_session() as s:
+            rows = (await s.execute(current)).all()
+        for ident, priority, created in rows:
+            cursor = (priority, created, ident)
+            yield ident
+        if len(rows) < CANDIDATES:
+            return
 
 
 async def next_task(*, room: str, agent: str, project: str | None, lease_seconds: int,
@@ -91,18 +146,30 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     skip_ref_prefix: str | None = None,
                     required_ref: str | None = None,
                     created_by: str | None = None,
-                    instance: str | None = None) -> dict[str, Any] | None:
+                    skip_origin: tuple[str, str] | None = None,
+                    skip_office_intake: bool = False,
+                    instance: str | None = None, visit=None,
+                    probe_only: bool = False) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
     q = (select(RoomTaskRow.task_id).where(
         RoomTaskRow.room == room, RoomTaskRow.status == "open",
         RoomTaskRow.auto_pickup.is_(True), _no_live_lease(utc_naive_now()),
-        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question())
-        .order_by(RoomTaskRow.priority, RoomTaskRow.created_at).limit(CANDIDATES))
+        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
+        RoomTaskRow.pending_handoff_to.is_(None),
+        or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
+    )
     if project is not None:
         q = q.where(RoomTaskRow.project == project)
+    if skip_office_intake:
+        q = q.where(~exists().where(RoomTaskOriginRow.room == RoomTaskRow.room,
+                                    RoomTaskOriginRow.task_id == RoomTaskRow.task_id))
     if created_by is not None:
         q = q.where(RoomTaskRow.created_by == created_by)
+    if skip_origin:
+        creator, prefix = skip_origin
+        q = q.where(or_(RoomTaskRow.created_by != creator,
+                        ~RoomTaskRow.task_id.startswith(prefix, autoescape=True)))
     if skip_ref_prefix:
         # в SQL, иначе первые CANDIDATES уже обработанных задач прячут новые;
         # грубый LIKE по тексту refs, точная проверка префикса — ниже под блокировкой
@@ -111,31 +178,56 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
     async with get_session() as s:
         require_instance_if_canary(agent, await resolve_instance(s, agent, instance))
-        candidates = (await s.execute(q)).scalars().all()
-    for task_id in candidates:
+        sqlite = s.get_bind().dialect.name == "sqlite"
+    async for task_id in _candidate_ids(q, sqlite=sqlite):
         async with get_session() as s:
-            identity = await resolve_instance(s, agent, instance)
+            if visit:
+                identity = await visit.check(s)
+                if visit.result:
+                    return None
+            else:
+                identity = await resolve_instance(s, agent, instance)
             row = (await s.execute(
                 select(RoomTaskRow).where(RoomTaskRow.room == room,
                                           RoomTaskRow.task_id == task_id)
                 .with_for_update(skip_locked=True))).scalar_one_or_none()
             now = utc_naive_now()  # после блокировки: ожидание могло занять время
             if row is None or not await _still_eligible(s, row, now, agent):
+                if visit:
+                    visit.reasons.add("ограничения задачи или незавершённые зависимости")
+                continue
+            if project is not None and row.project != project:
+                continue
+            if skip_office_intake and await s.get(RoomTaskOriginRow, (room, task_id)):
                 continue
             if skip_ref_prefix and any(str(r.get("ref", "")).startswith(skip_ref_prefix)
                                        for r in row.refs or []):
                 continue
             if created_by is not None and row.created_by != created_by:
                 continue
+            if skip_origin and row.created_by == skip_origin[0] and task_id.startswith(skip_origin[1]):
+                continue
             if required_ref and not any(
                     r.get("ref") == required_ref
                     for r in row.refs or []):
                 continue
+            if (await pm_models.owner_assigned(s, row)
+                    or await _delivery_reserved(s, row, now, identity)):
+                if visit:
+                    visit.reasons.add("адресные назначения")
+                continue
+            if await pm_models.refusal(s, row, now, agent, session, identity):
+                if visit:
+                    visit.reasons.add("требования к сессии и доступу")
+                continue
+            if probe_only:
+                return {"available": True}
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
-                               fencing_token=row.fencing_token, data={"via": "next"})
+                               fencing_token=row.fencing_token,
+                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {})})
             await s.refresh(row)
             return task_dict(row)
     return None

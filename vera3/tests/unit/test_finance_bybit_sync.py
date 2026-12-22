@@ -1,0 +1,109 @@
+"""Bybit integration with synthetic results, no exchange connection."""
+from datetime import date, datetime
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console.finance import bybit, ledger
+from dashboard.console.studio_team import state as st
+
+BASE = "/console/api/finance"
+SYNC = BASE + "/bybit/sync"
+STATUS = BASE + "/bybit/status"
+MONTH = {"month": "2026-01"}
+URL = BASE + "/suggestions?month=2026-01"
+BALANCES = BASE + "/balances?month=2026-01"
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def exchange(monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 7))
+    monkeypatch.setattr(bybit, "account_scope", lambda: "a"*64)
+    monkeypatch.setattr(bybit, "configured", lambda: True)
+    monkeypatch.delenv("VERA_FINANCE_SOURCES", raising=False)
+    at = int(datetime(2026, 1, 1, tzinfo=st.TZ).timestamp()*1000)
+    card = {"id": "c"*64, "kind": "expense", "amount": "12.50", "currency": "USD", "at": at}
+    result = {"configured": True, "scope": "all", "total_usd": "100.40",
+              "transactions": [card, card, {**card, "kind": "refund", "id": "d"*64, "amount": "9"},
+                               {**card, "kind": "pending"}, {**card, "at": at-1}],
+              "pending": 1, "declined": 1, "ignored": 0, "errors": []}
+    calls = []
+
+    async def snapshot(left, right):
+        calls.append((left, right))
+        assert left == at
+        return result
+
+    monkeypatch.setattr(bybit, "snapshot", snapshot)
+    return result, calls
+
+
+async def test_authenticated_sync_without_automatic_posting(sqlite_db, exchange, monkeypatch):
+    app = console_app()
+    result, calls = exchange
+    async with client(app, signed_in=False) as c:
+        assert (await c.get(STATUS)).status_code == 401
+        assert (await c.post(SYNC, json=MONTH)).status_code == 401
+    async with client(app) as c:
+        assert (await c.post(SYNC, json=MONTH, headers={"origin": "https://bad.invalid"})).status_code == 403
+        assert (await c.post(SYNC, json={"month": "2026-04"})).status_code == 422
+        assert (await c.get(STATUS)).json()["last_sync"] is None
+        assert not calls
+        first = (await c.post(SYNC, json=MONTH)).json()
+        assert first["snapshot_saved"] and first["scope"] == "all"
+        assert first["counts"] == {"received": 5, "added": 2, "pending": 1, "declined": 1, "ignored": 2}
+        assert first == (await c.get(STATUS)).json()
+        assert (await c.post(SYNC, json=MONTH)).json()["counts"]["added"] == 0
+        report = (await c.get(BALANCES)).json()["currencies"]["USD"]
+        assert report["totals"] == [None]*6 + ["100.40"]
+        assert report["rev"] == 1
+        assert not (await c.get(BASE + "?month=2026-01")).json()["items"]
+        page = (await c.get(URL)).json()
+        assert page["channels"] == ["Bybit Card"]
+        assert len(page["items"]) == 2
+        assert {item["kind"] for item in page["items"]} == {"expense", "refund"}
+        history = BASE + "/history?month=2026-01"
+        review = (await c.get(history)).json()
+        assert review["enabled"] and len(review["items"]) == 2
+        assert all(not r["posted"] and r["reason"] for r in review["items"])
+        assert {r["id"] for r in review["items"]} == {r["id"] for r in page["items"]}
+        key = page["items"][0]["id"]
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 200
+        payload = {"kind": "expense", "amount": "12.50", "title": "Тест", "day": "2026-01-01",
+                   "account": "Bybit", "currency": "USD", "rev": 0, "payer": "self", "account_owner": "self"}
+        assert (await c.post(BASE + "/" + key, json=payload)).status_code == 200
+        assert len((await c.get(URL)).json()["items"]) == 1
+        rows = (await c.get(history)).json()["items"]
+        assert len(rows) == 2 and [r["id"] for r in rows if r["posted"]] == [key]
+        assert (await c.post(BASE + "/" + key + "/undo", json={"rev": 1})).status_code == 200
+        assert len((await c.get(URL)).json()["items"]) == 2
+        assert not any(r["posted"] for r in (await c.get(history)).json()["items"])
+        assert len(calls) == 2
+        monkeypatch.setattr(bybit, "account_scope", lambda: "b"*64)
+        assert not (await c.get(URL)).json()["items"]
+        assert not (await c.get(history)).json()["items"]
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 404
+        assert (await c.get(STATUS)).json()["last_sync"] is None
+        monkeypatch.setattr(bybit, "account_scope", lambda: "")
+        monkeypatch.setattr(bybit, "configured", lambda: False)
+        assert (await c.post(SYNC, json=MONTH)).json()["errors"] == ["config"]
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 404
+        assert len(calls) == 2
+
+
+async def test_partial_scope_and_manual_balance_not_overwritten(sqlite_db, exchange):
+    result, _ = exchange
+    async with client(console_app()) as c:
+        result.update(scope="unified", errors=["portfolio"])
+        assert not (await c.post(SYNC, json=MONTH)).json()["snapshot_saved"]
+        assert not (await c.get(BALANCES)).json()["currencies"]
+        result.update(scope="all", errors=[])
+        await c.post(SYNC, json=MONTH)
+        result["total_usd"] = "0"
+        assert (await c.post(SYNC, json=MONTH)).json()["snapshot_saved"]
+        saved = (await c.get(BALANCES)).json()["currencies"]["USD"]
+        assert saved["rev"] == 2 and saved["totals"][-1] == "0"
+        payload = {**MONTH, "day": "2026-01-07", "account": "BYBIT", "currency": "USD", "rev": 2, "balance": "70"}
+        assert (await c.post(BASE + "/balances/snapshot", json=payload)).status_code == 200
+        assert (await c.post(SYNC, json=MONTH)).json()["errors"] == ["manual_snapshot"]
+        assert (await c.get(BALANCES)).json()["currencies"]["USD"]["totals"][-1] == "70"

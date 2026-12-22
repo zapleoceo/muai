@@ -161,7 +161,7 @@ async def test_claim_batch_returns_empty_on_zero_limit():
 
 def test_claim_batch_voice_only_filters_kind():
     # voice_only=True добавляет фильтр по kind, чтобы при капе vision
-    # разбирать только whisper-события; без него — весь media_pending
+    # разбирать только whisper-события; без него — весь Telegram media_pending
     import inspect
     src = inspect.getsource(repo._claim_batch)
     assert "voice_only" in inspect.signature(repo._claim_batch).parameters
@@ -185,6 +185,17 @@ class _FakeClaimSession:
         res = MagicMock()
         res.mappings.return_value.all.return_value = []
         return res
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice_only", [False, True])
+async def test_claim_limits_telegram_before_lease(voice_only):
+    """The download contract requires Telegram IDs, even for voice-only batches."""
+    sess = _FakeClaimSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._claim_batch(1, voice_only=voice_only)
+    selection = sess.sql.split("SELECT id FROM events")[1].split("FOR UPDATE")[0]
+    assert "source = 'telegram'" in selection.split("ORDER BY")[0]
 
 
 @pytest.mark.asyncio
@@ -267,6 +278,7 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     assert txt == "на фото кот"
     assert captured["capability"] == "vision"
     assert captured["event_id"] == 42
+    assert captured["kw"]["queue"] == "agent.media-vision"
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
     # бы локальную vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S
@@ -306,9 +318,12 @@ class _FakeResp:
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_returns_text():
+async def test_recognize_audio_returns_text(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         assert "transcribe" in url
+        assert headers["X-Agent-Id"] == "media_transcribe"
+        assert headers["X-Prompt-Version"] == "0"
+        assert all(kw["data"][field] for field in ("task", "context", "prompt"))
         assert files is not None
         return _FakeResp(200, {"text": "привет это голосовое"})
 
@@ -318,7 +333,7 @@ async def test_recognize_audio_returns_text():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_placeholder_on_silence():
+async def test_recognize_audio_placeholder_on_silence(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(200, {"text": ""})
 
@@ -328,7 +343,7 @@ async def test_recognize_audio_placeholder_on_silence():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_raises_on_http_error():
+async def test_recognize_audio_raises_on_http_error(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(503, {"detail": "no key"})
 
@@ -338,7 +353,7 @@ async def test_recognize_audio_raises_on_http_error():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_rejects_oversize():
+async def test_recognize_audio_rejects_oversize(sqlite_db):
     big = b"x" * (rec._MAX_AUDIO_BYTES + 1)
     with pytest.raises(RuntimeError, match="413"):
         await rec._recognize_audio(big, "audio/ogg")

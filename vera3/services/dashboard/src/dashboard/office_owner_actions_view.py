@@ -1,4 +1,5 @@
-"""Кнопки владельца в карточке `/office/hourly`: продолжить, ждать, пауза, отменить.
+"""Кнопки владельца в карточке `/office/hourly`: продолжить, ждать, пауза, отменить,
+закрыть сверенный прогон брокера (только если он не закрыт).
 
 Формы шлют POST на существующие маршруты `/tasks/...` (ворота владельца и same-origin там).
 Скрипт страницы перехватывает отправку, чтобы не уходить со страницы, и после ответа
@@ -23,6 +24,24 @@ def _form(url: str, label: str, reason: str, confirm: str = "", kind: str = "sec
             f'<button type="submit" class="sm {kind}">{esc(label)}</button></form>')
 
 
+def _run_form(base: str, run: str, fencing: int, unfinished: bool) -> str:
+    """Закрытие прогона брокера, который Офис довести не может: причину пишет сам владелец.
+    Незаконченный по записи Офиса прогон закрывается только с отметкой о его конце."""
+    ask = (f"Проверили у брокера, что {run} больше не работает? Закрытие прогон не останавливает: "
+           "если он идёт, сначала отмените его у брокера. После закрытия карточку можно взять "
+           "снова, и рядом может пойти второй прогон.")
+    ended = ('<label><input type="checkbox" name="run_ended"> У брокера прогон уже закончен, '
+             'отменён или его там нет (запись Офиса может отставать)</label> '
+             if unfinished else "")
+    return (f'<form class="kb-act" method="post" action="{esc(base)}/broker-run/close" '
+            f'data-owner-action data-confirm="{esc(ask)}">'
+            f'<input type="hidden" name="expected_fencing_token" value="{fencing}">'
+            '<input type="text" name="reason" required maxlength="2000" '
+            'aria-label="Что показала сверка прогона" placeholder="Что показала сверка"> '
+            f'{ended}'
+            '<button type="submit" class="sm secondary">Прогон сверен, закрыть</button></form>')
+
+
 def owner_actions_bar(item) -> str:
     row = item.row
     if row.status in FINAL:
@@ -32,12 +51,15 @@ def owner_actions_bar(item) -> str:
     snooze = f"Ждать {SNOOZE.days} {days_word(SNOOZE.days)}"
     pause = (_form(f"{base}/resume", "Снять паузу", "Снять паузу: кнопка страницы офиса")
              if paused else _form(f"{base}/pause", "Пауза", "Пауза: кнопка страницы офиса"))
+    run = getattr(item, "broker_run", None)
     return ('<div class="kb-actions" role="group" aria-label="Действия владельца">'
             + _form(f"{base}/move/continue", "Продолжить", "Продолжить: кнопка страницы офиса")
             + _form(f"{base}/move/snooze", snooze, "Ждать: кнопка страницы офиса")
             + pause
             + _form(f"{base}/move/cancel", "Отменить", "Отмена: кнопка страницы офиса",
                     confirm="Отменить задачу насовсем? Взять её снова будет нельзя.", kind="danger")
+            + (_run_form(base, run, row.fencing_token,
+                         getattr(item, "broker_run_unfinished", False)) if run else "")
             + '<p class="kb-act-result" aria-live="polite"></p></div>')
 
 

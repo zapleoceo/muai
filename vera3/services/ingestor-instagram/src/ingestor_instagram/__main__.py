@@ -58,8 +58,9 @@ async def load_client() -> tuple[Client, str]:
 
 async def post_event(payload: dict) -> None:
     async with httpx.AsyncClient(timeout=15) as c:
-        await c.post(f"{GATEWAY_URL}/event/instagram", json=payload,
-                     headers={"X-Internal-Secret": INTERNAL_SECRET})
+        response = await c.post(f"{GATEWAY_URL}/event/instagram", json=payload,
+                                headers={"X-Internal-Secret": INTERNAL_SECRET})
+        response.raise_for_status()
 
 
 async def _existing_sids(sids: list[str]) -> set[str]:
@@ -74,6 +75,17 @@ async def _existing_sids(sids: list[str]) -> set[str]:
             )
         )).scalars().all()
     return set(rows)
+
+
+def _author(sender_id, owner_id, username: str, users) -> tuple[str, str, str | None]:
+    """Missing membership is never evidence that the account holder wrote a message."""
+    if not sender_id or not owner_id:
+        return "unknown", "unknown", None
+    if str(sender_id) == str(owner_id):
+        return "sent", "self", username
+    peer = next((u for u in users if str(u.pk) == str(sender_id)), None)
+    name = (getattr(peer, "username", None) or "").strip()
+    return "received", "counterparty", name or None
 
 
 async def poll_once(cl: Client, username: str) -> int:
@@ -92,7 +104,7 @@ async def poll_once(cl: Client, username: str) -> int:
             log.warning("thread %s msgs fetch failed: %s", t.id, e)
             continue
 
-        chat_title = ", ".join(u.username for u in t.users) or t.thread_title or "(no users)"
+        chat_title = ", ".join(u.username for u in t.users if u.username) or t.thread_title or "(no users)"
         is_group = len(t.users) > 1
 
         seen = await _existing_sids([f"ig:{t.id}:{m.id}" for m in msgs])
@@ -102,8 +114,7 @@ async def poll_once(cl: Client, username: str) -> int:
                 continue
 
             sender_id = getattr(m, "user_id", None)
-            direction = "sent" if sender_id == cl.user_id else "received"
-            sender_username = next((u.username for u in t.users if u.pk == sender_id), None) or username
+            direction, author_role, sender_username = _author(sender_id, cl.user_id, username, t.users)
 
             text = (m.text or "").strip()
             if not text:
@@ -118,12 +129,12 @@ async def poll_once(cl: Client, username: str) -> int:
                 else:
                     text = "[non-text message]"
 
-            author_role = "self" if direction == "sent" else "counterparty"
-            author_label = "Я" if author_role == "self" else f"@{sender_username}"
+            sender_label = f"@{sender_username}" if sender_username else "Неизвестный автор"
+            author_label = "Я" if author_role == "self" else sender_label
 
             content = (
                 f"Author: {author_label} [{author_role}]\n"
-                f"From: @{sender_username}\n"
+                f"From: {sender_label}\n"
                 f"Chat: {chat_title}\n"
                 f"Date: {m.timestamp.isoformat() if m.timestamp else ''}\n"
                 f"Direction: {direction}\n"
@@ -159,7 +170,7 @@ async def poll_once(cl: Client, username: str) -> int:
 
             # Identity graph: собеседник DM → person entity с alias
             # (instagram, user:<pk>). Свои исходящие не сущность.
-            if direction == "received" and sender_id is not None:
+            if direction == "received" and sender_username:
                 try:
                     await upsert_entity(
                         type="person", name=sender_username,

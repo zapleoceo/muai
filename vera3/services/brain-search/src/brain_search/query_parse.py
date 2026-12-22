@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from vera_shared.llm.templates_search import SOURCE_PROMPT_NOTE as SOURCE_PROMPT_NOTE
 from vera_shared.projects.rules import QUERY_TRIGGERS, project_from_query
 from vera_shared.timeutil import utc_naive_now
 
@@ -75,15 +76,6 @@ SOURCE_WEIGHTS: dict[str, float] = {
 #: с людьми и рабочими письмами, но не выбрасываем: в «Veranda transactions»
 #: единственный автор — бот оплат.
 BOT_AUTHOR_WEIGHT = 0.4
-
-SOURCE_PROMPT_NOTE = (
-    "4) События с source=perplexity — это ЗАПРОСЫ Димы к Perplexity AI "
-    "(его намерения и вопросы), а НЕ выполненная работа и не факты. "
-    "НИКОГДА не описывай их как «сделано/выполнено/подготовлено». "
-    "События source=vera_chat — прошлые разговоры с тобой, тоже не факты мира.\n"
-    "5) Если в вопросе есть период («вчера», «сегодня», «за неделю») — "
-    "опирайся ТОЛЬКО на события с датами внутри периода; даты указаны в скобках."
-)
 
 
 def source_weight(source: str) -> float:

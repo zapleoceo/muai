@@ -61,7 +61,7 @@ def make_vera(scripted: ScriptedModel) -> VeraAgentRunner:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", CASES, ids=[c.__name__ for c in CASES])
-async def test_vera_runner_passes_the_shared_suite(case):
+async def test_vera_runner_passes_the_shared_suite(case, sqlite_db):
     await case(make_vera)
 
 

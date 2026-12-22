@@ -121,14 +121,15 @@ async def inferred_partner_ids(entity_id: int) -> list[int]:
 
 
 def edge_payload(conn: Connection) -> dict[str, Any]:
-    """Ребро графа: одна на пару; направление — от «над» к «под», у симметричных a→b."""
+    """Ребро графа: одна на пару; направление — от «над» к «под», у симметричных a→b.
+    `source` и `target` — всегда номера узлов; роль, выведенная из переписки, помечена `origin`."""
     main = conn.main
     source = main.subject_id if main.subject_id is not None else conn.a
     target = conn.b if source == conn.a else conn.a
     return {"source": source, "target": target, "predicate": main.predicate,
             "weight": round(conn.weight, 2), "confidence": round(conn.weight, 2),
             "support": main.support, "inferred": main.inferred,
-            **({"source": "history"} if isinstance(main, HistoryRole) else {}),
+            **({"origin": "history"} if isinstance(main, HistoryRole) else {}),
             "also": [r.predicate for r in conn.also]}
 
 

@@ -4,21 +4,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from functools import partial
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
-from vera_shared.office.dispatch import shadow as office_shadow
+from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
+from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
-from vera_shared.office.dispatch.wiring import shadow_router
+from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
+from vera_shared.telegram_react import settings as react_settings
 from vera_shared.voice_help.result_state import log_delivery_mode
 
-from bot_telegram import dispatcher, office_notice_worker, stall_worker, voice_worker
+from bot_telegram import (
+    dispatcher,
+    duet_approval,
+    office_notice_worker,
+    office_questions,
+    office_waiting,
+    react_loop,
+    stall_worker,
+    voice_worker,
+)
 from bot_telegram.brain import BrainError, ask_brain, save_event
 from bot_telegram.formatting import format_error, format_reply, plain_fallback
 
@@ -100,12 +112,18 @@ async def on_message(message: Message):
     if not query.strip():
         return
 
+    if message.reply_to_message and await office_questions.handle_reply(message, OWNER_ID, bot.id):
+        return
+
     chat_id = message.chat.id
     user_id = message.from_user.id
 
     # Сохраняем вопрос Димы как событие (попадёт в триаж/embed/search)
+    private = message.chat.type == "private" and chat_id == OWNER_ID
+    original = message.reply_to_message
     await save_event(chat_id, message.message_id, "user", query,
-                     sender_id=user_id, occurred_at=message.date)
+                     sender_id=user_id, occurred_at=message.date, private=private,
+                     reply_to_msg_id=original.message_id if original and original.chat.id == chat_id else None)
 
     placeholder = await message.reply("🤔 Думаю…")
 
@@ -132,7 +150,8 @@ async def on_message(message: Message):
 
         # Сохраняем ответ Веры тоже как событие (сырой текст, без escape)
         reply_msg_id = sent.message_id if hasattr(sent, "message_id") else placeholder.message_id
-        await save_event(chat_id, reply_msg_id, "vera", raw_answer)
+        await save_event(chat_id, reply_msg_id, "vera", raw_answer,
+                         private=private, reply_to_msg_id=message.message_id)
     except Exception as e:
         log.exception("Reply failed: %s", e)
         try:
@@ -141,15 +160,19 @@ async def on_message(message: Message):
             log.exception("Failed to deliver error message to Telegram")
 
 
-async def send_to_owner(html: str, plain: str) -> int:
+async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
+    options: dict[str, Any] = {}
+    if question:
+        options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
+        options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
-        sent = await bot.send_message(OWNER_ID, html)
+        sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
-        log.warning("HTML message rejected by Telegram (%s) — plain fallback", e)
-        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None)
+        log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
+        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
 
 
@@ -181,6 +204,15 @@ async def on_stall_board(callback: CallbackQuery):
     await callback.answer(toast)
 
 
+@dp.callback_query(F.data.startswith(duet_approval.PREFIX))
+async def on_duet_approval(callback: CallbackQuery):
+    message_id = callback.message.message_id if isinstance(callback.message, Message) else None
+    toast = await duet_approval.press(bot, OWNER_ID, callback.data or "",
+                                      callback.from_user.id if callback.from_user else None,
+                                      message_id)
+    await callback.answer(toast)
+
+
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info("Vera 3.0 bot starting, owner=%s", OWNER_ID)
@@ -194,15 +226,28 @@ async def main():
     dispatch_worker = asyncio.create_task(dispatcher.run_forever(OWNER_ID),
                                           name="office-dispatcher")
     workers = [worker, dispatch_worker]
+    if OWNER_ID:
+        sender = partial(send_to_owner, question=True)
+        workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
+                                           name="office-questions"))
+        workers.append(asyncio.create_task(office_waiting.waiting_loop(send_to_owner),
+                                           name="office-waiting-cards"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
     if office_mode == "shadow":
-        workers.append(asyncio.create_task(office_shadow.run_forever(shadow_router()),
+        workers.append(asyncio.create_task(office_dispatch.run_forever(pick_router()),
                                            name="office-dispatch-shadow"))
-    if stall_worker.enabled():
-        workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
-                                           name="stall-board"))
+        from bot_telegram import office_broker
+
+        if office_broker.configured():
+            workers.append(asyncio.create_task(office_broker.run_forever(), name="office-broker"))
+    if duet_approval.enabled():
+        workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
+                                           name="duet-approval"))
+    if react_settings.enabled():
+        workers.append(asyncio.create_task(react_loop.run_forever(bot, OWNER_ID),
+                                           name="telegram-react"))
     try:
         await dp.start_polling(bot)
     finally:

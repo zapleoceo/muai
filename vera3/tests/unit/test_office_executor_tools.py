@@ -1,6 +1,7 @@
 """Инструменты реестра включаются поимённо: OFFICE_EXECUTOR_TOOLS — список принципалов."""
 from __future__ import annotations
 
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -35,3 +36,78 @@ async def test_only_listed_principals_may_call(monkeypatch) -> None:
     with pytest.raises(PermissionError, match="not enabled for codex"):
         await tools.office_wait(_ctx("codex"), "li_x~s")
     assert calls == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_verified_account_uses_authenticated_principal(sqlite_db, monkeypatch):
+    from vera_shared.room.lease_instances import register_instance
+
+    monkeypatch.setenv(tools.ENV, "claude,codex")
+    issued = await register_instance(principal="claude")
+    args = (_ctx("claude"), issued["instance"], "test", "box")
+    for invalid in (None, "", "codex", " claude", "claude\n", "user@example.invalid"):
+        with pytest.raises(ValueError, match="account unavailable"):
+            await tools.office_hello(*args, account=invalid, registration_version=2)
+    legacy = await tools.office_hello(*args)
+    assert not legacy["account_checked"]
+    with pytest.raises(ValueError, match="new instance epoch"):
+        await tools.office_hello(*args, account="claude", registration_version=2)
+    new = await register_instance(principal="claude", resume=issued["instance"])
+    args = (_ctx("claude"), new["instance"], "test", "box")
+    verified = await tools.office_hello(*args, account="claude", registration_version=2)
+    assert verified["rules"] == legacy["rules"]
+    assert verified["account_checked"] and verified["status"] == "enrolling"
+    with pytest.raises(ValueError, match="downgrade"):
+        await tools.office_hello(*args)
+    assert (await tools.office_state(_ctx("claude"), new["instance"], "offline"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_hello_includes_rules_only_after_authorized_enrollment(monkeypatch) -> None:
+    monkeypatch.setenv(tools.ENV, "claude")
+    calls = []
+
+    async def hello(principal, instance, claim):
+        calls.append(principal)
+        return {"executor_id": "e", "status": "enrolling", "epoch": 1}
+
+    monkeypatch.setattr(tools.enrollment, "office_hello", hello)
+    with pytest.raises(PermissionError):
+        await tools.office_hello(_ctx("codex"), "li_x~s", "cli", "test")
+    reply = await tools.office_hello(_ctx("claude"), "li_x~s", "cli", "test")
+    assert calls == ["claude"]
+    rules = reply.pop("rules")
+    assert reply == {"ok": True, "executor_id": "e", "status": "enrolling", "epoch": 1}
+    assert rules["version"] >= 1 and rules["text"]
+    assert rules["sha256"] == sha256(rules["text"].encode("utf-8")).hexdigest()
+    assert "in_reply_to" in rules["text"] and "fencing_token" in rules["text"]
+
+
+def test_inbox_policy_precedes_project_work_in_both_entry_points():
+    from vera_mcp import office_rules
+    from vera_mcp.server import ROOM_INSTRUCTIONS
+
+    policy = office_rules.INBOX_POLICY
+    rules = office_rules.snapshot()
+    assert rules["version"] >= 5
+    assert "owner_result" in rules["text"] and "доказательства оставь в note" in rules["text"]
+    assert f"Версия {rules['version']}." in rules["text"]
+    assert ROOM_INSTRUCTIONS.startswith(policy)
+    assert rules["text"].count(policy) == 1
+    assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
+    assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
+    assert "до вывода текста" in policy and "только в своём курсоре" in policy
+    assert "по прямому поручению владельца" in policy
+
+
+def test_reserve_preserves_recovery_order_and_live_leases():
+    from vera_mcp import office_rules
+
+    text = office_rules.snapshot()["text"]
+    assert "После восстановления лимита" in text
+    rule = text.split("DOT и Claude Duet координируют резерв", 1)[1]
+    assert "Молчание само по себе не подтверждает" in rule
+    assert rule.index("невзятые входящие") < rule.index("зависшим карточкам")
+    assert "отсутствие активной аренды" in rule and "действующий допуск" in rule
+    assert "Результат проверяют до закрытия" in rule
+    assert "не расширяет существующие полномочия" in rule

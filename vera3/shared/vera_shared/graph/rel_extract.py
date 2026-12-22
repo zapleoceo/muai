@@ -66,9 +66,11 @@ async def extract_and_store(event_id: int, body: str) -> RelExtractOutcome:
     out = RelExtractOutcome()
     if not body or not body.strip():
         return out
-    prompt = PROMPT.format(preds=", ".join(PREDICATES), body=body[:2000])
+    template_vars = {"preds": ", ".join(PREDICATES), "body": body[:2000]}
+    prompt = PROMPT.format(**template_vars)
     try:
         raw, _meta = await chat_async(
+            agent="rel-extract", template_vars=template_vars,
             messages=[{"role": "user", "content": prompt}],
             capability="structured",
             response_format=REL_EXTRACT_JSON_SCHEMA,
