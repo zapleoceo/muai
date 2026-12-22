@@ -47,11 +47,9 @@ from dashboard.console.inbox.policy import (
     VERANDA_REASON,
     Row,
     channel,
-    linked_history,
     signals,
+    skip_outcome,
     veranda_mail,
-    visible,
-    work,
 )
 from dashboard.console.studio_team import state as st
 
@@ -122,7 +120,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):
         return {"route": "specialist", "reaction": "ci"}
-    if not row.get("owner_answer") and payments.payment_notice(row):
+    if not row.get("owner_answer") and not row.get("_no_handler") and payments.payment_notice(row):
         meta = row.get("meta") or {}
         if meta.get("is_channel") is True and meta.get("is_group") is False:
             explicit = await gate.prepare(row)
@@ -295,10 +293,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             jobs.finish(job, "manual", manual_review=True)
             return None
         previous = await st.find(repo.RECEIPT, str(ident))
-        if previous and not jobs.resume_pending(previous, ticket):
+        settling = not result and row.get("_skip") and previous and previous["decision"] == "pending"
+        if previous and not jobs.resume_pending(previous, ticket) and not settling:
             jobs.finish_input(job, "specialist" if previous["decision"] == "pending" else "existing")
             return None
         if not result:
+            if skip := row.get("_skip"):
+                await jobs.settle(ident, skip)
             jobs.finish(job, "excluded")
             return None
         fresh = await db.get(EventRow, ident, with_for_update=True)
@@ -307,6 +308,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             or fresh.triage_status == "hidden"
             or load_rules().is_work_project(fresh.project)
         ):
+            work_project = bool(fresh) and load_rules().is_work_project(fresh.project)
+            await jobs.settle(ident, ("work", "IT STEP · рабочие поручения ведутся в Jira") if work_project
+                              else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
         route = "ask" if result.get("review") else result["route"]
@@ -429,16 +433,11 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
                 jobs.finish(item, "manual", manual_review=True)
                 return None
     rows = await repo.events(ident=ident)
-    if (
-        not rows
-        or linked_history(rows[0])
-        or not visible(rows[0])
-        or work(rows[0], await repo.work_chats())
-    ):
+    if skip := skip_outcome(rows[0] if rows else None, await repo.work_chats()):
         if ticket.get("revisit"):
             await revisits.finish(ticket, {})
         else:
-            await _commit(ticket, {"id": ident}, {})
+            await _commit(ticket, {"id": ident, "_skip": skip}, {})
         return None
     row = rows[0]
     if ticket.get("revisit"):
@@ -466,6 +465,10 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await _commit(ticket, row, archived,
                       target_ms=int(target_s * 1000))
         return None
+    if ticket.get("manual_retry") or ticket.get("tail"):
+        # The queued handler never reads pre-cutover inputs, so delegating to it would loop forever.
+        boundary = (await st.find("inbox", "recovery") or {}).get("since")
+        row["_no_handler"] = bool(boundary) and jobs.stamp(row["received_at"]) < boundary
     started = utc_naive_now()
     age = (started - row["received_at"]).total_seconds()
     if retrying or ticket.get("rechecks") or age >= target_s - 3:
