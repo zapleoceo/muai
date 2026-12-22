@@ -19,7 +19,7 @@ from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import pm_engine
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -174,8 +174,25 @@ async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch
     assert (key, status) == ("c", "failed") and reason in why
     receipt = await st.require(repo.RECEIPT, "c")
     assert not receipt["pm_preparing"] and reason in receipt["reason"]
+    for _ in range(2):
+        async with st.atomic():
+            await office_pm.give_up("c", "Ещё раз")
+    async with get_session() as db:
+        sent = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
+    assert [m.to_agent for m in sent] == ["claude-duet", "dot"]
+    assert all("ТЗ c " in m.body and "muai" in m.body and reason in m.body for m in sent)
+    assert not any("Пульт" in m.body or "Добавить поле" in m.body for m in sent)  # no text of the assignment
     await order("again")  # the owner repeats the assignment
     assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]
+
+
+async def test_the_stop_and_its_messages_are_one_transaction(broker, monkeypatch):
+    await order()
+    monkeypatch.setattr(office_pm, "add_message", AsyncMock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):
+        async with st.atomic():
+            await office_pm.give_up("c", "Лимит")
+    assert (await shown())[0][1] == "queued"
 
 
 async def test_a_waiting_brief_shows_what_it_waits_for(broker):

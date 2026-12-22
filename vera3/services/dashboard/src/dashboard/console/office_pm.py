@@ -25,6 +25,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import by_owner
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
+from vera_shared.room.messages import add_message
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
@@ -237,7 +238,9 @@ async def issue(db, live: dict) -> None:
 
 
 async def give_up(key: str, reason: str) -> None:
-    """No brief: the preparation stops and shows why. Joins the caller's `st.atomic()`."""
+    """No brief: the preparation stops, shows why and tells Duet and DOT once. Joins the caller's `st.atomic()`.
+
+    There is no Room card yet, so without the message the lost assignment is seen only in the console."""
     live = await st.require(KIND, key)
     if live["state"] not in ACTIVE:
         return
@@ -246,6 +249,13 @@ async def give_up(key: str, reason: str) -> None:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
+    async with st._use() as db:
+        for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
+            await add_message(
+                db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="blocked",
+                message_id=f"pm-brief-failed-{key}-{principal}",
+                body=(f"{name}, подготовка ТЗ {key} остановлена, карточки в Room нет. Проект: {live['project']}. "
+                      f"Причина: {reason}. Поручение нужно повторить."))
 
 
 async def _publish(row: dict) -> None:

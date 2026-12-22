@@ -33,7 +33,6 @@ from dashboard.console.studio_team import state as st
 QUESTION = "question"
 FAILURES = 3  # repeats of writing a ready answer, under two minutes with the pauses of the engine
 _DOWN = "PM недоступен, вопрос передан владельцу"
-PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 _FINAL = ("done", "cancelled")
 Row = dict[str, Any]
 
@@ -67,7 +66,7 @@ async def _pass_on(db: AsyncSession, question: Question, to: str, *, owner_only:
         return
     await _mark(question, pm_role.PRIVATE, until=pm_engine.private_until(utc_naive_now()))
     # The question itself is in the card. Its text is not repeated: the matter may be private.
-    for principal, name in PRIVATE_RECIPIENTS.items():
+    for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
         await add_message(
             db, room=question.room, task_id=question.task_id, from_agent=pm_engine.PM, to_agent=principal,
             message_id=f"pm-question-{question.qid}-{principal}", status="question",

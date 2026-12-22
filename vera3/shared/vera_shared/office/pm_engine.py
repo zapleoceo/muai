@@ -21,6 +21,8 @@ DELIVERY = "office_tg_question"  # the bot has claimed the question for the owne
 WITH_PM, WITH_PRIVATE, WITH_OWNER, CLOSED = "pm", "private", "owner", "closed"
 #: How the holders are named on the board.
 HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot"}
+#: Who acts for the owner in Room: the principal and the name in a message.
+PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 #: PM answers in this time or the owner gets the question, so a stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
 #: The same for a private matter or a dispute that waits for Duet or DOT.
