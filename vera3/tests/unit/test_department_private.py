@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from dashboard.console.department import roles, routing, store
 from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
 from sqlalchemy import text
 from test_department_sending import (  # noqa: F401
     broker,
@@ -76,6 +78,50 @@ async def test_failed_and_cancelled_are_erased_too(sqlite_db, broker, way):  # n
     assert row["state"] == ("cancelled" if way == "stop" else "failed")
     _kept(row, await store.last_call(event["id"]))
     assert SECRET not in await _raw(sqlite_db)
+
+
+async def test_an_unconfirmed_turn_keeps_what_a_person_needs(sqlite_db, broker):  # noqa: F811
+    _role()
+    broker.text = SECRET
+    event = await _event()
+    await tick()
+    broker.jobs.clear()
+    await tick()
+    row, call = await store.require(event["id"]), await store.last_call(event["id"])
+    assert (row["state"], call["state"]) == ("failed", "unconfirmed")
+    _kept(row, call)
+    assert "№1 " in row["error"] and call["ticket"] and row["jobs"] == [1]
+
+
+async def test_a_turn_without_a_number_keeps_the_ticket_and_the_reason(sqlite_db, broker):  # noqa: F811
+    _role()
+    broker.fail = [refusal(409, None)]
+    event = await _event()
+    await tick()
+    row, call = await store.require(event["id"]), await store.last_call(event["id"])
+    assert (row["state"], call["state"], call["request"]) == ("failed", "unconfirmed", None)
+    assert call["ticket"] and "Сверьте" in row["error"] and SECRET not in await _raw(sqlite_db)
+
+
+@pytest.mark.parametrize("error", [RuntimeError(SECRET), HTTPException(409, SECRET), HTTPException(503, SECRET)])
+@pytest.mark.parametrize("place", ["prepare", "apply", "effect", "intake"])
+async def test_the_text_of_an_exception_is_never_recorded(sqlite_db, broker, caplog, error, place):  # noqa: F811
+    caplog.set_level("INFO")
+
+    async def broken(*_args):
+        raise error
+
+    async def effect(row, answer):
+        return roles.Done("Готово", broken)
+
+    role = _role(apply={"apply": broken, "effect": effect}.get(place))
+    changed = {"prepare": {"prepare": broken}, "intake": {"intake": broken}}.get(place, {})
+    roles.ROLES["finance"] = replace(role, **changed)
+    event = await _event()
+    await tick(2)
+    row = await store.require(event["id"])
+    told = json.dumps([row["trace"], row.get("error")], ensure_ascii=False)
+    assert SECRET not in told and SECRET not in caplog.text and type(error).__name__ in told + caplog.text
 
 
 async def test_an_unfinished_event_keeps_the_exact_request(sqlite_db, broker):  # noqa: F811

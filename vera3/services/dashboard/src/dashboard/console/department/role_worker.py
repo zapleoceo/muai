@@ -82,7 +82,7 @@ async def _ready(role: roles.Role) -> bool:
 
 async def _refused(row: Row, exc: Exception) -> None:
     """The first POST was not accepted. An invalid request stays invalid, any other refusal may pass."""
-    message = f"Запрос не отправлен. {reason(exc)}"
+    message = f"Запрос не отправлен. {reason(row, exc)}"
     if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY:
         await _again(row, message)
         return
@@ -180,7 +180,10 @@ async def _permit(row: Row) -> None:
         raise sending.Superseded
 
 
-def reason(exc: Exception) -> str:
+def reason(row: Row, exc: Exception) -> str:
+    """A private event names the kind of the error only: its text may quote the data. Broker refusals are our words."""
+    if row.get("private") and not isinstance(exc, studio_broker.BrokerError):
+        return f"Ошибка шага ({type(exc).__name__})"
     detail = getattr(exc, "detail", None)
     return detail if isinstance(detail, str) else f"Ошибка шага ({type(exc).__name__})"
 
@@ -199,7 +202,7 @@ async def step(row: Row) -> None:
         raise
     except Exception as exc:
         log.warning("Role %s, event %s: %s", role.id, row["id"], type(exc).__name__)
-        await failed(row, reason(exc))
+        await failed(row, reason(row, exc))
 
 
 async def intake() -> None:
