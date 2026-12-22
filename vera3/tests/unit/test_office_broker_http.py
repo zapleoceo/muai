@@ -81,6 +81,27 @@ async def test_capacity_503_is_disabled_and_declines_as_other_not_busy() -> None
     assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "other"
 
 
+async def test_workspace_check_sends_the_nonce_and_a_bad_body_is_a_refusal() -> None:
+    seen: list[httpx.Request] = []
+    reply = {"project_key": "office", "repo": "o/r", "branch": "master", "local_head": "a" * 40,
+             "remote_head": "a" * 40, "nonce": "n1"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json=reply)
+
+    check = await _client(handler).workspace_check("agent:codex", "office", "n1")
+    assert (seen[0].method, seen[0].url.path) == ("POST", "/v1/agent/executor/workspace-check")
+    assert json.loads(seen[0].content) == {
+        "capability": "agent:codex", "project_key": "office", "nonce": "n1"}
+    assert (check.repo, check.local_head, check.nonce) == ("o/r", "a" * 40, "n1")
+    for response, code in ((httpx.Response(200, text="<html>"), "unavailable"),
+                           (httpx.Response(404), "unavailable"), (httpx.Response(409), "busy")):
+        with pytest.raises(BrokerRefused) as caught:
+            await _client(lambda req, r=response: r).workspace_check("agent:codex", "office", "n1")
+        assert caught.value.code == code
+
+
 async def test_plain_http_or_missing_key_is_refused(monkeypatch) -> None:
     monkeypatch.delenv("OFFICE_BROKER_EXECUTOR_KEY", raising=False)
     with pytest.raises(ValueError):

@@ -7,6 +7,7 @@ from vera_shared.office.executors.broker_port import (
     BrokerEvents,
     BrokerRefused,
     BrokerRunRequest,
+    WorkspaceCheck,
 )
 
 
@@ -22,6 +23,9 @@ class FakeBroker:
         self.cancelled: list[int] = []
         self.queued: dict[int, list[BrokerEvent]] = {}
         self._seq: dict[int, int] = {}
+        self.checked: list[str] = []
+        self.check_refusal: str | None = None
+        self.checkout: dict[str, str] = {}
 
     async def capacity(self, capability: str) -> BrokerCapacity:
         if self.down:
@@ -52,3 +56,12 @@ class FakeBroker:
 
     async def cancel(self, run_id: int) -> None:
         self.cancelled.append(run_id)
+
+    async def workspace_check(self, capability: str, project_key: str,
+                              nonce: str) -> WorkspaceCheck:
+        self.checked.append(project_key)
+        if self.check_refusal:
+            raise BrokerRefused(self.check_refusal)  # type: ignore[arg-type]
+        return WorkspaceCheck(**{
+            "project_key": project_key, "repo": "zapleoceo/muai", "branch": "master",
+            "local_head": "a" * 40, "remote_head": "a" * 40, "nonce": nonce, **self.checkout})

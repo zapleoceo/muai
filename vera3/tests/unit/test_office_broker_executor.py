@@ -184,6 +184,7 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
 @pytest.mark.parametrize(("broker", "reason"), [
     (FakeBroker(free=0), "busy"),
     (FakeBroker(free=0, waiting_quota=1), "quota"),
+    (FakeBroker(free=0, enabled=False), "other"),  # agent:claude у брокера сейчас выключен
 ])
 async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -196,6 +197,9 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
     assert broker.submitted == []
+    await ex.tick()
+    async with sqlite_db() as s:
+        assert len((await s.execute(select(OfficeOfferRow))).all()) == 1
 
 
 @pytest.mark.parametrize(("code", "reason"), [
@@ -296,7 +300,7 @@ async def test_events_become_fenced_progress_and_workspace_evidence(sqlite_db, e
     assert "secret" not in task.last_progress_text
     (seen,) = sink.seen
     assert (seen.principal, seen.instance_id, seen.workspace_id, seen.broker_run_id) == (
-        PRINCIPAL, ex.holder.instance_id, "aibroker:agent:claude:office", 101)
+        PRINCIPAL, ex.holder.instance_id, "aibroker-claude-office", 101)
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, ("main", "t1"))).fencing_token += 1  # аренду перехватили
         await s.commit()
@@ -372,16 +376,19 @@ async def test_run_end_releases_with_a_checkpoint(sqlite_db, env, kind, payload,
     assert "released" in kinds
 
 
-async def test_submit_refusal_returns_the_task(sqlite_db, env) -> None:
+@pytest.mark.parametrize("code", ["busy", "disabled"])
+async def test_submit_refusal_returns_the_task_once(sqlite_db, env, code) -> None:
     from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import live
 
     broker = FakeBroker()
-    broker.refuse_submit = "busy"
+    broker.refuse_submit = code
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     assert (task.status, task.lease_holder, ex.runs) == ("open", None, {})
-    assert "broker refused the run (busy)" in task.note
+    assert f"broker refused the run ({code})" in task.note
+    assert await live.offer_due(router(), "main", "t1") == 0  # этому же экземпляру не вернётся
 
 
 async def test_empty_flag_registers_nothing_and_removal_stops(sqlite_db, env, monkeypatch) -> None:

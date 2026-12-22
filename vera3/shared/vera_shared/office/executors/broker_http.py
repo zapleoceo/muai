@@ -20,6 +20,7 @@ from vera_shared.office.executors.broker_port import (
     BrokerRefused,
     BrokerRunRequest,
     RefusalCode,
+    WorkspaceCheck,
 )
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,8 @@ log = logging.getLogger(__name__)
 URL_ENV = "OFFICE_BROKER_URL"
 KEY_ENV = "OFFICE_BROKER_EXECUTOR_KEY"
 TIMEOUT_S = 20.0
+#: брокер обновляет каталог из GitHub; nonce Office живёт 60 секунд
+CHECK_TIMEOUT_S = 50.0
 _REFUSALS: dict[int, RefusalCode] = {403: "not_allowed", 409: "busy", 422: "no_repo",
                                      429: "quota", 503: "disabled"}
 
@@ -59,7 +62,10 @@ class HttpBrokerJobs:
         if r.status_code >= 400:
             log.warning("broker %s %s -> %s", method, path, r.status_code)
             raise BrokerRefused(refusal_for(r.status_code))
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            raise BrokerRefused("unavailable") from None
         if not isinstance(data, dict):
             raise BrokerRefused("unavailable")
         return data
@@ -101,3 +107,11 @@ class HttpBrokerJobs:
 
     async def cancel(self, run_id: int) -> None:
         await self._call("POST", f"/v1/agent/runs/{int(run_id)}/cancel")
+
+    async def workspace_check(self, capability: str, project_key: str,
+                              nonce: str) -> WorkspaceCheck:
+        d = await self._call("POST", "/v1/agent/executor/workspace-check", json={
+            "capability": capability, "project_key": project_key, "nonce": nonce},
+            timeout=CHECK_TIMEOUT_S)
+        return WorkspaceCheck(*(str(d.get(k) or "") for k in (
+            "project_key", "repo", "branch", "local_head", "remote_head", "nonce")))

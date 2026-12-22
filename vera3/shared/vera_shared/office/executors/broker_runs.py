@@ -31,8 +31,9 @@ from vera_shared.office.executors.broker_progress import (
 from vera_shared.office.executors.broker_release import request_release
 from vera_shared.room import task_lifecycle, task_progress
 from vera_shared.room.owner_block import OwnerBlock
-from vera_shared.room.task_errors import StaleLease, TaskNotFound
+from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_lease import held_row
+from vera_shared.voice_help.attest_state import is_attested
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +101,8 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str) 
         await release(status)
     except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
         await release("blocked")
+    except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт
+        await release("open")
 
 
 async def lease_held(who: LeaseHolder, run: ActiveRun) -> bool:
@@ -152,11 +155,14 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                               f"checkpoint: verify cancellation of broker run {run.run_id}")
             return
         run.cancelled = True
+    unpublished = bool(run.published and run.published.get("error_class"))
     if run.room == "main":
         await save_receipt("office-run", run.run_id,
                            {**run.usage, "latency_ms": round((time.monotonic() - run.started) * 1000)},
-                           agent=who.principal, task_id=run.task_id, success=outcome.kind == "completed")
-    if outcome.kind == "completed" and run.published and run.published.get("branch"):
+                           agent=who.principal, task_id=run.task_id,
+                           success=outcome.kind == "completed" and not unpublished)
+    if (outcome.kind == "completed" and not unpublished
+            and run.published and run.published.get("branch")):
         await _hand_over(who, run, run.published)
     status, note = settled(run, outcome)
     await release_run(who, run, status, note)
@@ -188,19 +194,24 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
         if run.active:
             await _cancel_quietly(broker, run.run_id)
         return True
+    # Такой карточке офер не выдаётся; проверка — чтобы запрет записи не держал аренду вечно.
+    attested = await is_attested(run.room, run.task_id)
     batch = None
     if run.outcome is None:
         batch = await broker.events(run.run_id, run.after_seq)
         await _observe(who, run, batch.events, evidence)
     try:
         if batch is not None:
-            if (text := progress_text(batch.events)) is not None:
+            if not attested and (text := progress_text(batch.events)) is not None:
                 await report(who, run, text)
             run.after_seq = batch.next_after_seq
             run.outcome = outcome_of(batch.events)
             if run.outcome is None and batch.finished:
                 run.outcome = RunOutcome("failed", "run finished without terminal")
-        if time.monotonic() - run.extended_at >= EXTEND_EVERY_S:
+        if attested and run.outcome is None:
+            await _cancel_quietly(broker, run.run_id)
+            run.outcome = RunOutcome("cancelled", "attested card: only dot may finish it")
+        if not attested and time.monotonic() - run.extended_at >= EXTEND_EVERY_S:
             await task_lifecycle.update(room=run.room, task_id=run.task_id, agent=who.principal,
                                         fencing_token=run.fencing, extend_seconds=LEASE_S,
                                         instance=who.instance)

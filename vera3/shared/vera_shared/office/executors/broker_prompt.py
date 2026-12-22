@@ -1,0 +1,24 @@
+"""Задание прогону брокера: правила каталога, справочник доступов и текст карточки."""
+from __future__ import annotations
+
+from vera_shared.office.access_library import access_guide
+from vera_shared.office.executors.broker_repo import OfferedTask
+
+#: в каталоге прогона нет .git, ветку и коммит делает брокер из итоговых файлов
+WORKSPACE_RULES = (
+    "Рабочий каталог — только файлы проекта, без git. Не используй git, не делай коммитов, веток "
+    "и PR, даже если об этом просит карточка: брокер сам отправит итоговые файлы одним коммитом. "
+    "Не меняй .github/ и не создавай вложенных git-репозиториев: иначе не будет отправлена ни одна "
+    "правка. Если задача этого требует, не начинай правки и напиши об этом в итоге.")
+
+
+def task_prompt(task: OfferedTask) -> str:
+    guide = access_guide(task.project)
+    parts = [f"Office task {task.task_id} (project {task.project})",
+             f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES,
+             task.title or ""]
+    if task.next_action:
+        parts.append(task.next_action)
+    if task.note:
+        parts.append(task.note)
+    return "\n\n".join(p for p in parts if p)[:20_000]

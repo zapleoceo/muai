@@ -197,17 +197,69 @@ async def test_card_awaiting_the_owner_is_released_to_blocked(sqlite_db, env) ->
     assert (task.status, task.lease_holder, ex.runs) == ("blocked", None, {})
 
 
+async def _attest(db) -> None:
+    from vera_shared.room.task_events import record_event
+
+    async with db() as s:
+        await record_event(s, room="main", task_id="t1", kind="delegated_attestation", agent="dot")
+        await s.commit()
+
+
+async def test_attested_card_is_never_offered(sqlite_db, env) -> None:  # noqa: F811
+    from office_e4_synthetic import open_task, router
+    from vera_shared.office.dispatch import live
+
+    await _ready(sqlite_db, FakeBroker())
+    await open_task(sqlite_db, "t1")
+    await _attest(sqlite_db)
+    assert await live.offer_due(router(), "main", "t1") == 0
+
+
+@pytest.mark.parametrize("finished", [True, False])
+async def test_run_on_an_attested_card_ends_visibly_without_retry(
+        sqlite_db, env, finished) -> None:  # noqa: F811
+    from office_e4_synthetic import router
+    from vera_shared.office.dispatch import live
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    await _attest(sqlite_db)  # в проде событие ставится только на свободную карточку
+    broker.emit(101, "run.started")
+    if finished:
+        broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder, ex.runs) == ("open", None, {})
+    assert ("completed" if finished else "only dot may finish it") in task.note
+    assert broker.cancelled == ([] if finished else [101])
+    assert await live.offer_due(router(), "main", "t1") == 0
+    assert len(broker.submitted) == 1
+
+
 @pytest.mark.parametrize(("published", "line"), [
     ({"branch": None, "head_sha": None, "error_class": "publish_failed"},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed)"),
+    ({"branch": None, "head_sha": None, "error_class": "workspace_path_refused"},
+     "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (workspace_path_refused): ветки и PR нет. "
+     "Брокер отказал: правки затронули .github/"),
     ({"branch": None, "head_sha": None}, "изменений в репозитории нет"),
 ])
 async def test_card_says_plainly_when_no_branch_was_pushed(
-        sqlite_db, env, opened, published, line) -> None:  # noqa: F811
-    ex, _ = await _completed(sqlite_db, **published)
+        sqlite_db, env, opened, monkeypatch, published, line) -> None:  # noqa: F811
+    receipts: list[bool] = []
+
+    async def receipt(*_, success, **__) -> None:
+        receipts.append(success)
+
+    monkeypatch.setattr(broker_runs, "save_receipt", receipt)
+    ex, broker = await _completed(sqlite_db, **published)
     await ex.pump()
     task = await _task(sqlite_db)
     assert task.status == "blocked" and task.note.startswith(line) and opened == []
+    assert receipts == ["error_class" not in published]
+    assert ("изменений в репозитории нет" in task.note) == ("error_class" not in published)
+    assert ex.runs == {} and len(broker.submitted) == 1
 
 
 @pytest.fixture

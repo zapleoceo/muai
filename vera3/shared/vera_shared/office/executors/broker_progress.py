@@ -13,6 +13,7 @@ from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEven
 
 MAX_REPORT_CHARS = 3500
 MAX_FINAL_CHARS = 1500
+PATH_REFUSED = "workspace_path_refused"
 
 
 @dataclass(frozen=True)
@@ -86,8 +87,10 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
     if published is None:
         return None
     if error := published.get("error_class"):
-        return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет, "
-                "проверь рабочий каталог брокера")
+        why = (" Брокер отказал: правки затронули .github/ или создали вложенный git-репозиторий."
+               if error == PATH_REFUSED else "")
+        return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет.{why} "
+                "Задача не выполнена, следующий прогон проекта удалит эти правки")
     if not published.get("branch"):
         return "изменений в репозитории нет"
     head = f"ветка {published['branch']}, SHA {full_sha(published) or 'неизвестен'}"

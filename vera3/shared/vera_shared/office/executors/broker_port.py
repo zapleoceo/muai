@@ -62,6 +62,17 @@ class BrokerEvents:
     finished: bool
 
 
+@dataclass(frozen=True)
+class WorkspaceCheck:
+    """Что брокер увидел в каталоге проекта после обновления; nonce выдал Office."""
+    project_key: str
+    repo: str
+    branch: str
+    local_head: str
+    remote_head: str
+    nonce: str
+
+
 @runtime_checkable
 class BrokerJobs(Protocol):
     async def capacity(self, capability: str) -> BrokerCapacity: ...
@@ -71,3 +82,6 @@ class BrokerJobs(Protocol):
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents: ...
 
     async def cancel(self, run_id: int) -> None: ...
+
+    async def workspace_check(self, capability: str, project_key: str,
+                              nonce: str) -> WorkspaceCheck: ...

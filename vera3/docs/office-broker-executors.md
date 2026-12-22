@@ -33,8 +33,8 @@
 
 - `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
   `not_allowed`, прогон не ставится. Так в проде.
-- `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`) из PR
-  проверяющего (`office-v2-workspace-verifier`, `docs/office-workspace-access.md` в той ветке).
+- `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`,
+  [office-workspace-access.md](./office-workspace-access.md)) и проверки `WorkspaceChecks`.
   Статического импорта нет: класс грузится лениво через `importlib`
   (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
   `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
@@ -58,7 +58,8 @@
    Устаревший handle (`StaleInstance`) — новый экземпляр; `HelloRequired` — повтор hello.
 3. Офер → `consider`. Офер непрозрачен (id и эпоха, Dot #8939), поэтому до accept задача
    не читается, а `capacity_decline` сверяет только свободный слот брокера:
-   - профиль выключен — `office_decline other`;
+   - профиль выключен (`enabled: false`, сейчас так отвечает `agent:claude`) —
+     `office_decline other`. Повторов не больше, чем раундов офера в эпохе;
    - свои прогоны заняли `max_parallel` или у брокера `free == 0` — `busy`, а если при
      этом `waiting_quota > 0` — `quota`;
    - среди незанятых проектов брокера нет ни одного из `OFFICE_DISPATCH_CANARY` — `busy`:
@@ -97,6 +98,10 @@
      Итог прогона хранится до удачного release (`settled`): сбой при открытии PR или записи
      в базу повторяет завершение, а не прогон. Второй PR и второй запрос не создаются.
    Если карточка ждёт решения владельца, вместо `open` ставится `blocked`.
+   Карточку с `delegated_attestation` исполнитель брокера не получает: `_still_eligible`
+   отсекает её при офере и в accept, а заверить можно только свободную карточку. На случай
+   нарушения этого правила прогон всё равно завершается один раз: незаконченный отменяется,
+   карточка возвращается в `open` с итогом в заметке, автоподбор её не выдаёт.
    Потерянная аренда (`StaleLease`) — прогон брокера отменяется, в задачу ничего не пишется.
    Тихий прогон без событий в задачу не пишет и `StaleLease` бы не увидел, поэтому
    `pump_run` на каждом такте до чтения событий сверяет аренду `lease_held` — тем же
@@ -108,7 +113,9 @@
 
 После успешного прогона брокер отправляет правки новой веткой `office/<project_key>/run-<id>`
 и сообщает её событием `workspace.published`. В задание исполнителю входят заголовок, `next_action` и заметка
-карточки (`task_prompt`).
+карточки (`broker_prompt.py`: `task_prompt`). Перед ними стоят `WORKSPACE_RULES`: в каталоге прогона нет `.git`,
+поэтому исполнитель не пользуется git и не делает коммитов. Итоговые файлы брокер отправляет
+одним коммитом.
 
 Репозиторий может быть публичным, поэтому сообщение коммита, заголовок и текст PR
 (`broker_public.py`: `publish_message`, `pull_request_body`) не содержат текста карточки.
@@ -132,7 +139,10 @@
 `internal_error` или `executor_stopped`. Токен и ответ GitHub в журнал не пишутся.
 
 Строка о правках в заметке (`publication_line`) всегда называет ветку и полный SHA (`full_sha`).
-Если брокер не смог отправить ветку, она начинается с «ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub».
+Если брокер не смог отправить ветку (`error_class`), она начинается с «ПРАВКИ НЕ ОТПРАВЛЕНЫ в
+GitHub», хотя сам прогон `completed`. Карточка остаётся `blocked`, PR и запроса на выпуск нет, а
+квитанция прогона записывается как неуспешная. `workspace_path_refused` значит, что правки
+затронули `.github/` или создали вложенный git-репозиторий: не отправлена ни одна правка.
 
 ## Запрос на выпуск
 
@@ -152,7 +162,8 @@
 
 `broker_port.py`: `BrokerJobs` (`capacity`, `submit`, `events`, `cancel`),
 `BrokerCapacity`, `BrokerRunRequest`, `BrokerEvent`, `BrokerEvents`, `BrokerRefused`
-(только код: busy/quota/not_allowed/no_repo/disabled/unavailable).
+(только код: busy/quota/not_allowed/no_repo/disabled/unavailable). `workspace_check`
+возвращает `WorkspaceCheck` — см. «Доказательство доступа к проекту».
 
 `HttpBrokerJobs` (`broker_http.py`) ходит в `/v1/agent/runs` брокера с
 `profile=agent-executor` и `project_key`, а не в `/v1/jobs`: у прогона есть журнал
@@ -163,20 +174,87 @@
 `refusal_for` (403 not_allowed, 409 busy, 422 no_repo, 429 quota, 503 disabled); ни ключ,
 ни текст ответа в журнал и в отказ не попадают.
 
-## Доказательство доступа к проекту (шов)
+## Доказательство доступа к проекту
 
-Проверяющий для D — рабочий каталог, которым управляет брокер. Событие прогона
+Проверка идёт до прогона и без модели (`broker_access.py`, `WorkspaceChecks`), только при
+`OFFICE_BROKER_PROJECT_ACCESS=attested`. `poke` на такте исполнителя запускает `refresh`
+отдельной задачей не чаще раза в 30 с, `close` останавливает её вместе с исполнителем. Для
+каждого проекта канарейки, чьё подтверждение отозвано или истечёт в ближайшие 15 минут:
+
+1. Принципал есть в текущем допуске проекта (иначе `not_granted`), и владелец завёл для него
+   ровно одну живую запись workspace на машине `server` (`live_workspace_id`, иначе
+   `no_registered_workspace`). В обоих случаях брокер не вызывается.
+2. `PgAccessProbes.issue` выдаёт одноразовый nonce на 60 с и сам заполняет `AccessBinding`.
+3. `POST /v1/agent/executor/workspace-check` брокера (`workspace_check`): `capability`,
+   `project_key`, `nonce`. Брокер обновляет каталог своим ключом и возвращает `project_key`,
+   `repo`, `branch`, `local_head`, `remote_head`, `nonce`.
+4. `check_problem` сверяет nonce, проект, репозиторий с записью владельца и то, что оба
+   полных SHA совпадают. Иначе `wrong_nonce`, `wrong_project`, `wrong_repo`, `stale_checkout`.
+5. `PgAccessProbes.answer` ещё раз сверяет серверную правду и хранит результат 45 минут
+   (предел контракта — час). Обновление — за 15 минут до срока.
+
+Отказ брокера или несовпадение сразу снимает прежнее подтверждение (`forget_project_result`),
+следующая попытка через 2 минуты. Исключение — проверка не проводилась: 409 (каталог занят
+прогоном) и 429 (не чаще раза в 10 с на проект, в том числе для двух исполнителей). Тогда
+прежнее подтверждение живёт до своего срока. Смена эпохи, версии допуска, workspace или машины
+отзывает результат при чтении (`binding_holds`). Нет подтверждения — нет офера и accept.
+Записи workspace и допуски проверка не создаёт. Исход меняется — в журнале строка
+`workspace check of <проект>: <код>`.
+
+### Что включает владелец
+
+1. На брокере: профиль `agent-executor` с репозиторием в `AGENT_EXECUTOR_REPOS`, deploy key,
+   `project_ids` проекта ключа Офиса, разрешённая модель, версия с `workspace-check`.
+2. Настройки Офиса, `<project>` совпадает с ключом в `AGENT_EXECUTOR_REPOS`:
+
+```
+OFFICE_DISPATCH=shadow
+OFFICE_DISPATCH_CANARY=<project>
+OFFICE_EXECUTOR_TIERS=<прежние записи>,broker-codex:primary
+OFFICE_BROKER_EXECUTORS=broker-codex=codex:<model>@<account>
+OFFICE_BROKER_PROJECT_ACCESS=attested
+OFFICE_BROKER_URL=https://<брокер>
+OFFICE_BROKER_EXECUTOR_KEY=<отдельный ключ>
+OFFICE_BROKER_GITHUB_REPOS=<project>=<owner>/<name>
+OFFICE_BROKER_RELEASE_OWNER=<принципал>
+```
+
+3. Допуск. `set` заменяет весь список, поэтому сначала `show` и затем все прежние принципалы:
+
+```
+docker exec vera3-bot-telegram python -m vera_shared.office.routing.grants_cli \
+    show --project <project>
+docker exec vera3-bot-telegram python -m vera_shared.office.routing.grants_cli \
+    set --project <project> --principals <прежние>,broker-codex --by <кто> --reason "…"
+```
+
+4. Tier исполнителя входит в действующее правило `default` (`grants_cli rule`).
+5. Запись workspace. Машина всегда `server`, путь — каталог проекта на брокере:
+
+```
+docker exec vera3-bot-telegram python -m vera_shared.office.registry.access_workspaces_cli \
+    register --workspace aibroker-codex-<project> --project <project> --repo <owner>/<name> \
+    --principal broker-codex --machine server \
+    --path /var/lib/aibroker/executor-workspaces/<project> --by <кто> --reason "…"
+```
+
+6. Пересоздать `mcp` и `bot-telegram` с новым `.env` и дождаться `workspace check of <project>: ok`.
+
+Отключение: `access_workspaces_cli revoke` или пустой `OFFICE_BROKER_EXECUTORS`. Отозванный id
+повторно не регистрируется, для новой записи нужен другой, например `aibroker-codex-<project>-2`.
+
+### Событие workspace.ready
+
+Рабочим каталогом управляет брокер. Событие прогона
 `workspace.ready` (`project_key`, `head_sha`, `branch`) переводится `evidence_from` в
 `WorkspaceEvidence` (принципал, экземпляр, эпоха, `workspace_id_of` =
-`aibroker:<capability>:<project>` — один каталог на воркер и проект) и отдаётся
+`aibroker-<claude|codex>-<project>`, в форме `WORKSPACE_RE`) и отдаётся
 `WorkspaceEvidenceSink`. `binding_for` строит из него `AccessBinding` контракта
 ([office-registry-adapter.md](./office-registry-adapter.md#контракт-доверенной-проверки-черновик-синтетическая-заглушка)).
 
 Само событие доступом не является: оно не подписано и не привязано к nonce сервера.
-Принимать и подписывать результат будет PG-проверяющий из параллельного PR
-(`office-v2-workspace-verifier`): он реализует `WorkspaceEvidenceSink`, выдаёт
-`AccessChallenge` под привязку и отдаёт проект в `ProjectAccess.verified`. Здесь он не
-дублируется. В проде — `DiscardEvidence` и `NoVerifiedAccess`.
+Доступ даёт только проверка выше, событие остаётся справкой. По умолчанию — `DiscardEvidence`
+и `NoVerifiedAccess`.
 
 ## Подключение в bot-telegram
 
@@ -225,5 +303,7 @@ progress и свидетельство рабочего каталога, пер
 `tests/unit/test_office_broker_publication.py` — нейтральный текст коммита и PR, поиск PR после
 обрыва и 422, запрос на выпуск без повторов, сбой release и PR без второго прогона, остановка
 во время открытия PR, ветка не отправлена.
+`tests/unit/test_office_broker_access.py` — доступ только после проверки, чужой репозиторий,
+просроченный nonce, отказ брокера, смена эпохи, допуска, workspace и машины.
 `tests/unit/test_office_broker_http.py` — HTTP-клиент на `httpx.MockTransport` и перевод
 событий.

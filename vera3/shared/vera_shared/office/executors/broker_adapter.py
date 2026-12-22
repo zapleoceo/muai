@@ -15,9 +15,9 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.inbox.policy import load_policy
-from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.dispatch.canary import canary_projects
+from vera_shared.office.executors.broker_access import WorkspaceChecks
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
 from vera_shared.office.executors.broker_decline import (
     capacity_decline,
@@ -30,6 +30,7 @@ from vera_shared.office.executors.broker_port import (
     BrokerRefused,
     BrokerRunRequest,
 )
+from vera_shared.office.executors.broker_prompt import task_prompt
 from vera_shared.office.executors.broker_public import publish_message
 from vera_shared.office.executors.broker_repo import OfferedTask, offered_task
 from vera_shared.office.executors.broker_runs import (
@@ -54,24 +55,15 @@ log = logging.getLogger(__name__)
 MACHINE = "server"
 
 
-def task_prompt(task: OfferedTask) -> str:
-    guide = access_guide(task.project)
-    parts = [f"Office task {task.task_id} (project {task.project})",
-             f"Справочник доступов — {guide['url']}\n{guide['request']}", task.title or ""]
-    if task.next_action:
-        parts.append(task.next_action)
-    if task.note:
-        parts.append(task.note)
-    return "\n\n".join(p for p in parts if p)[:20_000]
-
-
 class BrokerExecutor:
     def __init__(self, worker: BrokerWorker, broker: BrokerJobs, *,
                  access: ProjectAccess | None = None,
-                 evidence: WorkspaceEvidenceSink | None = None) -> None:
+                 evidence: WorkspaceEvidenceSink | None = None,
+                 checks: WorkspaceChecks | None = None) -> None:
         self.worker, self._broker = worker, broker
         self._access = access if access is not None else configured_access()
         self._evidence = evidence or DiscardEvidence()
+        self._checks = checks
         self.holder: LeaseHolder | None = None
         self.runs: dict[tuple[str, str], ActiveRun] = {}
         self._quota_until: datetime | None = None
@@ -112,6 +104,8 @@ class BrokerExecutor:
         except HelloRequired:
             await self._hello()
             return {"status": "rehello"}
+        if self._checks is not None:
+            self._checks.poke(self._held())
         for probe in waited["probes"]:
             await self._answer(probe)
         for offer in waited["offers"]:
@@ -227,6 +221,8 @@ class BrokerExecutor:
         Уже законченный прогон освобождается со своим итогом, а не как прерванный."""
         if self.holder is None:
             return
+        if self._checks is not None:
+            await self._checks.close()
         h = self.holder
         for run in list(self.runs.values()):
             if run.outcome is not None and not run.active:
