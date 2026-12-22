@@ -7,9 +7,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from dashboard.console import activity_repo
+from dashboard.console import activity_repo, studio_tasks
 from dashboard.console import office_pm as pm
-from dashboard.console import studio_tasks
 from dashboard.console.department import adapters
 from office_pm_helpers import subscription
 from sqlalchemy import select, update
