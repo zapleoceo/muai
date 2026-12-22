@@ -153,9 +153,10 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     if not job:
         job = Item(kind="inbox_job", id=key, body={"id": key, "at": now})
         db.add(job)
+    # The owner's answer is an owner action, not automatic history replay: it must not
+    # inherit the tail flag, or protected projects park the answered message forever.
+    job.body = {k: v for k, v in job.body.items() if k not in {"fence", "revisit", "tail", "manual_review"}}
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
-    job.body.pop("fence", None)
-    job.body.pop("revisit", None)
     receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:
         receipt.body = {**receipt.body, "decision": "pending", "review": False,

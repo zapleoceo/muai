@@ -288,8 +288,9 @@ async def _dispatch_one() -> bool:
     if task is None:
         task = await task_queue.next_task(
             room=help_room(), agent=AGENT, project=DEFAULT_PROJECT, lease_seconds=LEASE_S,
-            # Inbox already issued the request atomically. Do not lease it for a second route.
-            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
+            # Only voice-help cards. Agent cards go to their own responsible through the
+            # Office delivery; leasing them here pinged dot and blocked them after an hour.
+            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT,
             skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True)
     if task is None:
         return False

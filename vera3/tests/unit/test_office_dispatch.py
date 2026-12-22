@@ -78,6 +78,17 @@ async def test_office_intake_not_leased_by_voice_fallback(monkeypatch):
 
 
 @uses_db
+@pytest.mark.parametrize("creator", ["claude", "dot", "claude-duet"])
+async def test_agent_card_is_left_to_its_responsible(creator):
+    await _open("AGENT-1", agent=creator)
+    assert not await dispatch_one()
+    assert not _dispatch_msgs(await messages_in(ROOM))
+    held = await next_task(room=ROOM, agent=creator, project="Vera", session=None,
+                           account=None, lease_seconds=60)
+    assert held["task_id"] == "AGENT-1"
+
+
+@uses_db
 @pytest.mark.parametrize("ack", [True, False])
 async def test_legacy_office_receipt_wait(monkeypatch, ack):
     task_id = await _office_card(monkeypatch)
