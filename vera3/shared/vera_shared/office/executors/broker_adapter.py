@@ -74,16 +74,20 @@ PICK_EVERY_S = 15.0
 #: лимиты учётки брокера пишутся не чаще отчёта паспорта, если процент не менялся
 ACCOUNT_REPORT_EVERY_S = 30 * 60.0
 LIMITS_SOURCE = "broker_spend"
+#: лимиты неизвестны: причина брокера → limits_source (колонка на 16 знаков)
+UNKNOWN_SOURCES = {"login_unconfirmed": "broker_login", "not_measured": "broker_unread",
+                   "provider_no_data": "broker_no_data"}
 
-AccountKey = tuple[str, str | None, tuple[tuple[str, float, str], ...]]
+AccountKey = tuple[str, str | None, tuple[tuple[str, float, str], ...], str | None]
 
 
 def account_key(account: BrokerAccount | None) -> AccountKey | None:
-    """Что меняет отчёт сразу: учётка, тариф, процент и срок сброса окон."""
+    """Что меняет отчёт сразу: учётка, тариф, процент и срок сброса окон, причина их отсутствия."""
     if account is None:
         return None
     return (account.account_id, account.plan,
-            tuple((w.window, w.percent_used, w.resets_at) for w in account.quota_windows))
+            tuple((w.window, w.percent_used, w.resets_at) for w in account.quota_windows),
+            account.quota_unknown)
 
 
 def account_limits(account: BrokerAccount | None) -> list[dict[str, Any]] | None:
@@ -92,6 +96,15 @@ def account_limits(account: BrokerAccount | None) -> list[dict[str, Any]] | None
         return None
     return [{"window": w.window, "percent_used": w.percent_used, "resets_at": w.resets_at,
              "measured_at": w.measured_at} for w in account.quota_windows]
+
+
+def limits_source(account: BrokerAccount | None) -> str:
+    """broker_spend, когда окна есть; иначе почему их нет, без причины брокера — unknown."""
+    if account is None:
+        return "unknown"
+    if account.quota_windows:
+        return LIMITS_SOURCE
+    return UNKNOWN_SOURCES.get(account.quota_unknown or "", "unknown")
 
 
 def account_profile(worker: BrokerWorker, account: BrokerAccount | None) -> Profile:
@@ -164,11 +177,12 @@ class BrokerExecutor:
         if not changed and (key is None or not key[2]
                             or now - self._reported_at < ACCOUNT_REPORT_EVERY_S):
             return False
-        h, limits = self._held(), account_limits(self._account)
+        h = self._held()
         try:
             await office_report(h.principal, h.instance, UsageReport(
-                profile=account_profile(self.worker, self._account), limits=limits,
-                limits_source=LIMITS_SOURCE if limits else "unknown"))
+                profile=account_profile(self.worker, self._account),
+                limits=account_limits(self._account),
+                limits_source=limits_source(self._account)))
         except Exception as exc:  # отчёт — справка: такт прогонов важнее, повтор на следующем
             log.warning("%s: broker account not reported: %s", h.principal, type(exc).__name__)
             return False

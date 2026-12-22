@@ -119,6 +119,16 @@ async def test_repeated_window_keeps_the_latest_measurement() -> None:
     assert [w.percent_used for w in account.quota_windows] == [20.0]
 
 
+async def test_reason_of_unknown_limits_is_kept_only_without_windows() -> None:
+    raw = {"account_id": "owner", "quota_windows": [],
+           "quota_unknown": "not_measured"}
+    assert parse_account(raw).quota_unknown == "not_measured"
+    known = parse_account({**raw, "quota_windows": [_window("5h", 30)]})
+    assert known.quota_unknown is None
+    for reason in (None, "", 5, ["not_measured"], "что-то новое"):
+        assert parse_account({**raw, "quota_unknown": reason}).quota_unknown is None
+
+
 # --- адаптер: hello и office_report ----------------------------------------------------
 
 @pytest.fixture
@@ -201,6 +211,28 @@ async def test_lost_windows_are_cleared_once_and_not_shown_as_fresh(sqlite_db, e
     assert row.broker_account == "owner"
     ex._account_at = float("-inf")
     assert await ex.sync_account() is False
+
+
+@pytest.mark.parametrize("reason, source", [
+    ("login_unconfirmed", "broker_login"), ("not_measured", "broker_unread"),
+    ("provider_no_data", "broker_no_data"), (None, "unknown")])
+async def test_report_says_why_the_limits_are_unknown(
+        sqlite_db, env, reason, source) -> None:
+    broker = FakeBroker()
+    broker.account = BrokerAccount("owner", "Max", (), reason)
+    ex = _executor(broker)
+    await ex.register()
+    assert await ex.sync_account() is True
+    row = await _reg(sqlite_db, ex)
+    assert (row.limits, row.limits_measured_at) == (None, None)
+    assert row.limits_source == source
+    assert len(source) <= 16  # office_executors.limits_source
+    ex._account_at = float("-inf")
+    assert await ex.sync_account() is False  # та же причина второй раз не пишется
+    broker.account = _account("owner", 40)
+    ex._account_at = float("-inf")
+    assert await ex.sync_account() is True
+    assert (await _reg(sqlite_db, ex)).limits_source == "broker_spend"
 
 
 async def test_old_broker_reports_nothing(sqlite_db, env) -> None:
@@ -287,6 +319,28 @@ async def test_two_broker_accounts_are_two_groups_without_email(sqlite_db, env) 
     same = build_groups([rows[0], _registered(row_a, "ref-c")], {}, {},
                         datetime.now(UTC).replace(tzinfo=None))
     assert len(same) == 1 and len(same[0].sessions) == 2
+
+
+async def test_group_source_is_that_of_the_shown_windows(sqlite_db, env) -> None:
+    from dashboard.console.agents_screen import build_groups
+
+    broker = FakeBroker()
+    broker.account = _account("owner", 40)
+    ex = _executor(broker)
+    await ex.register()
+    await ex.sync_account()
+    live = _registered(await _reg(sqlite_db, ex), "ref-live")
+    unread, unknown = (
+        live.passport.model_copy(update={"limits": None, "limits_source": x})
+        for x in ("broker_unread", "unknown"))
+    old = live.model_copy(update={"reference": "ref-old", "status": "offline",
+                                  "passport": unknown})
+    now = datetime.now(UTC).replace(tzinfo=None)
+    (group,) = build_groups([live, old], {}, {}, now)
+    assert (group.limits_source, len(group.windows)) == ("broker_spend", 2)
+    waiting = live.model_copy(update={"passport": unread})
+    (group,) = build_groups([waiting, old], {}, {}, now)
+    assert (group.limits_source, group.windows) == ("broker_unread", [])
 
 
 async def test_broker_account_name_is_not_an_email() -> None:

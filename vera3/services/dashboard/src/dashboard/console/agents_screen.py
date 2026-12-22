@@ -117,6 +117,15 @@ def _windows(members: list[RegisteredExecutor]) -> list[LimitBar]:
     return list(best.values())
 
 
+def _limits_source(members: list[RegisteredExecutor]) -> str | None:
+    """Источник показанных окон; окон нет — причина у сессий на связи, а не у прежних."""
+    for group in ([r for r in members if r.passport.limits],
+                  [r for r in members if r.status != "offline"], members):
+        if sources := {r.passport.limits_source for r in group if r.passport.limits_source}:
+            return next(iter(sources)) if len(sources) == 1 else "mixed"
+    return None
+
+
 GroupId = tuple[str, str, str] | None
 
 
@@ -161,13 +170,12 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
         sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now,
                                     (leases or {}).get(r.reference), (settings or {}).get(r.reference))
                            for r in members), key=lambda x: (not x.alive, x.label))
-        sources = {r.passport.limits_source for r in members if r.passport.limits_source}
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
         groups.append(AccountGroup(
             key=_public_key(key), label=heads[key][0], provider=heads[key][1],
             broker_account=key[2] if key is not None and key[0] == "broker" else None,
             plan=", ".join(plans) or None,
-            limits_source=next(iter(sources)) if len(sources) == 1 else ("mixed" if sources else None),
+            limits_source=_limits_source(members),
             windows=_windows(members), sessions=sessions))
     return sorted(groups, key=lambda g: (g.key is None, g.provider or "", g.label or "",
                                          g.broker_account or ""))
