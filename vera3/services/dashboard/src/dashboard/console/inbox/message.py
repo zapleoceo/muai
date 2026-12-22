@@ -7,6 +7,7 @@ from urllib.parse import quote
 import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request, Response
+from vera_shared.room import privacy
 
 from dashboard.console import whatsapp
 from dashboard.console.inbox import mail_parts, repo
@@ -84,7 +85,8 @@ async def detail(request: Request, event_id: int) -> dict:
             "source": source, "at": row["at"].isoformat() + "Z",
             "text": text,
             "transcript": media.display(row["transcript_text"] or ""),
-            "attachments": [file.public() for file in files], "problem": problem}
+            "attachments": [file.public() for file in files], "problem": problem,
+            "personal": not await privacy.event_open(event_id)}
 
 
 def _image(data: bytes, mime: str) -> bool:

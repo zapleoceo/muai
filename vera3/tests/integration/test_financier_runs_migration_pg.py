@@ -158,7 +158,7 @@ async def test_postgres_event_before_posting(db, monkeypatch):
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (clarification, policy, event_queue, event_review):
+    for module in (clarification, policy, event_queue, event_review, st):
         monkeypatch.setattr(module, "get_session", factory.begin)
     monkeypatch.setenv("FINANCIER", "on")
     try:

@@ -573,8 +573,8 @@ async def test_nearest_neighbour_by_index_matches_python_cosine(pg_db):
     # та же величина, что дал бы питоновский перебор — знак не перепутан
     assert row[1] == pytest.approx(_cosine(query, corpus["почти то же"]), abs=1e-3)
     # и она проходит порог дедупа, ради которого всё это и считается
-    from vera_shared.memory.remember import SEMANTIC_DEDUP_THRESHOLD
-    assert row[1] >= SEMANTIC_DEDUP_THRESHOLD
+    from vera_shared.memory.neighbour import AMBIGUOUS_THRESHOLD
+    assert row[1] >= AMBIGUOUS_THRESHOLD
 
 
 def _backfill_module():
@@ -706,7 +706,7 @@ async def test_recall_check_matches_exact_search_on_small_corpus(pg_db, monkeypa
 
 @pytest.mark.asyncio
 async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
-    """`_find_semantic_neighbour` на колонке vector: тот же вердикт, что и
+    """`find_neighbour` на колонке vector: тот же вердикт, что и
     питоновский перебор, но одним обращением к индексу."""
     from sqlalchemy import text as sa_text
     from vera_shared.db.engine import get_session
@@ -716,7 +716,7 @@ async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
     if not await _apply_pgvector_migration():
         pytest.skip("расширение vector недоступно в этой сборке Postgres")
 
-    from vera_shared.memory import remember as gc
+    from vera_shared.memory import neighbour as nb
 
     near, far = [0.999, 0.026, 0.0], [0.0, 1.0, 0.0]
     now = utc_naive_now()
@@ -737,14 +737,14 @@ async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
     async def _embed(_t):
         return [[1.0, 0.0, 0.0]]
 
-    monkeypatch.setattr(gc, "embed", _embed)
+    monkeypatch.setattr(nb, "embed", _embed)
 
-    q_vec, match = await gc._find_semantic_neighbour("почти тот же факт")
+    q_vec, match = await nb.find_neighbour("почти тот же факт", ("claude",))
 
     assert q_vec == [1.0, 0.0, 0.0]
     assert match is not None, "почти-дубль не найден через индекс"
-    assert match[0] == near_id
-    assert match[1] >= gc.SEMANTIC_DEDUP_THRESHOLD
+    assert match.event_id == near_id
+    assert match.similarity >= nb.AMBIGUOUS_THRESHOLD
 
 
 @pytest.mark.asyncio
@@ -758,7 +758,7 @@ async def test_remember_dedup_returns_none_when_nothing_is_close(pg_db, monkeypa
     if not await _apply_pgvector_migration():
         pytest.skip("расширение vector недоступно в этой сборке Postgres")
 
-    from vera_shared.memory import remember as gc
+    from vera_shared.memory import neighbour as nb
 
     now = utc_naive_now()
     async with get_session() as s:
@@ -772,9 +772,9 @@ async def test_remember_dedup_returns_none_when_nothing_is_close(pg_db, monkeypa
             " VALUES (:i, CAST(:v AS halfvec))"),
             {"i": ev.id, "v": as_pg_vector([0.0, 1.0, 0.0])})
 
-    monkeypatch.setattr(gc, "embed", lambda _t: _one([[1.0, 0.0, 0.0]]))
+    monkeypatch.setattr(nb, "embed", lambda _t: _one([[1.0, 0.0, 0.0]]))
 
-    _q, match = await gc._find_semantic_neighbour("совсем про другое")
+    _q, match = await nb.find_neighbour("совсем про другое", ("claude",))
     assert match is None
 
 

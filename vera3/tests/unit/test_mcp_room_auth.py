@@ -157,11 +157,11 @@ async def test_room_token_sees_only_room_tools(room_client):
     async with room_client() as c:
         names = await _tool_names(c, ROOM_CODEX)
     assert names == {"room_post", "room_inbox", "room_ack", "room_history",
-                     "room_message_get", "room_inbox_event", "room_task_open",
+                     "room_message_get", "room_inbox_event", "room_task_personal", "room_task_open",
                      "room_task_claim", "room_task_update", "room_task_progress",
                      "room_task_state", "room_task_history", "room_task_wait",
                      "room_task_qa_available", "room_task_qa_take", "room_task_qa_submit", "room_task_qa_verdict",
-                     "room_task_qa_no_code",
+                     "room_task_qa_no_code", "room_task_outgoing",
                      "room_task_next", "room_task_release", "room_tasks", "room_task_ask",
                      "room_task_answer_ack", "room_task_questions", "room_task_handoff",
                      "room_task_handoff_accept", "room_task_handoff_decline",
@@ -169,7 +169,9 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_task_cancel", "room_task_inventory", "room_task_image",
                      "room_task_changes", "room_family_add",
                      "room_inbox_wait", "room_closure_notice", "room_task_intake",
-                     "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check"}
+                     "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check",
+                     "hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
+                     "task_list", "task_update", "task_finish", "ask_owner"}
 
 
 @pytest.mark.asyncio

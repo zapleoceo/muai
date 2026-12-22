@@ -32,12 +32,15 @@ class SearchProxyRequest(BaseModel):
     use_agent: bool = False
 
 
-def _redact_search(data: dict[str, Any]) -> dict[str, Any]:
+def redact_search(data: dict[str, Any]) -> dict[str, Any]:
     out = redact_fields(data, text_keys=("answer",), tree_keys=("agent_trace",))
     if isinstance(out.get("results"), list):
         out["results"] = [redact_fields(r, text_keys=("content_preview",))
                           if isinstance(r, dict) else r for r in out["results"]]
     return out
+
+
+_redact_search = redact_search
 
 
 @router.post("/v1/search")
@@ -52,7 +55,7 @@ async def search_proxy(
                                   body.q, body.limit, body.use_agent)
     except SearchUnavailable as e:
         raise HTTPException(e.status, e.detail) from e
-    return _redact_search(data)
+    return redact_search(data)
 
 
 @router.get("/v1/events/recent")

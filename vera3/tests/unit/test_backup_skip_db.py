@@ -34,7 +34,7 @@ def _setup(tmp: Path) -> tuple[Path, Path, Path]:
         "#!/usr/bin/env bash\n"
         'if [ "$1" = ps ]; then printf "%s\n" '
         + " ".join(CONTAINERS)
-        + "; exit 0; fi\n"
+        + "; exit ${FAKE_PS_RC:-0}; fi\n"
         'echo "fake-pg_dump $*"\n',
         encoding="utf-8",
     )
@@ -42,7 +42,7 @@ def _setup(tmp: Path) -> tuple[Path, Path, Path]:
     return dest, www, bindir
 
 
-def _run(tmp: Path, **extra: str) -> tuple[Path, str]:
+def _run(tmp: Path, rc: int = 0, **extra: str) -> tuple[Path, str]:
     dest, www, bindir = _setup(tmp)
     env = dict(
         os.environ,
@@ -61,8 +61,8 @@ def _run(tmp: Path, **extra: str) -> tuple[Path, str]:
         encoding="utf-8",
         env=env,
         timeout=60,
-        check=True,
     )
+    assert r.returncode == rc, r.stderr
     return dest, r.stdout
 
 
@@ -109,3 +109,14 @@ def test_skip_list_accepts_comma_and_spaces(tmp_path: Path) -> None:
         "secrets.tar.gz",
         "SHA256SUMS",
     }
+
+
+def test_docker_failure_is_an_error_keeps_secrets_and_old_copies(tmp_path: Path) -> None:
+    old = tmp_path / "dest" / "vera" / "daily" / "2020-01-01"
+    old.mkdir(parents=True)
+    os.utime(old, (0, 0))
+    dest, out = _run(tmp_path, rc=1, SKIP_DB_PROJECTS="", FAKE_PS_RC="1", RETAINED_REQUIRED="0")
+    assert "docker ps failed" in out and "ROTATION SKIPPED" in out
+    assert old.is_dir()
+    (today,) = (dest / "aibroker" / "daily").iterdir()
+    assert _names(today) == {"secrets.tar.gz", "SHA256SUMS"}

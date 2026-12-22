@@ -53,6 +53,7 @@ async def test_inbox_items_is_the_truth_and_gaps_are_visible(pg_schema_reset, mo
         for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
             sql = (MIGRATIONS / name).read_text(encoding="utf8")
             await conn.execute("\n".join(x for x in sql.splitlines() if not x.startswith("\\")))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")  # 124
         await worker.configure(True)
         assert await jobs.activate()
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.jira_only import require_not_jira_only
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import ASSIGNED, validate_open_fields
 from vera_shared.room.task_store import _locked
@@ -53,12 +54,13 @@ async def open_in_session(
         depends_on=depends_on, next_action=next_action, refs=refs,
         responsible=responsible, waiting_reason=waiting_reason,
         require_assignment=require_assignment)
+    personal = await initial_mark(db, extra.get("project"), task_id, extra.get("refs"))
     # A concurrent opener may win after the empty SELECT. A unique conflict
     # must not invalidate the caller's transaction or emit a second event.
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     row = (await db.execute(
         insert(RoomTaskRow).values(room=room, task_id=task_id, title=title, created_by=agent,
-                                   status="open", fencing_token=0, paths=paths or [], **extra)
+                                   status="open", fencing_token=0, paths=paths or [], personal=personal, **extra)
         .on_conflict_do_nothing(index_elements=["room", "task_id"])
         .returning(RoomTaskRow)
     )).scalar_one_or_none()

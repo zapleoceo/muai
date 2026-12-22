@@ -2,6 +2,7 @@
  * Ресурс `inboxFeed` хранилища, правка строк по ключу; один узел на всё приложение, поэтому
  * перерисовка дашборда его не пересоздаёт. Единственная точка подключения: `inboxFeedWidget()`. */
 import { api } from "../api.js";
+import { loadArea } from "../area.js";
 import { h } from "../dom.js";
 import { parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
@@ -63,15 +64,24 @@ function line(item) {
       details(item)));
 }
 
-let widget = null;
+let widget = null, unsubscribe = null;
+
+export function suspendInboxFeed() {
+  unsubscribe?.();
+  unsubscribe=null;
+  widget?.remove();
+  widget=listNode=null;
+  savedTop=0;
+}
 
 /** Дашборд при перерисовке переносит узел в новое дерево: список после этого теряет прокрутку. */
 let savedTop = 0;
 let listNode = null;
 
 export function inboxFeedWidget() {
+  if (loadArea()!=="all") return null;
   if (widget) {
-    queueMicrotask(() => { if (listNode.scrollTop !== savedTop) listNode.scrollTop = savedTop; });
+    queueMicrotask(() => { if (listNode && listNode.scrollTop !== savedTop) listNode.scrollTop = savedTop; });
     return widget;
   }
   const list = h("ol", { class: "feed-list", "aria-live": "off" });
@@ -98,7 +108,7 @@ export function inboxFeedWidget() {
   };
   more.onclick = () => { list.scrollTop = 0; draw(true); };
   list.addEventListener("scroll", () => { if (list.scrollTop < 4 && latest && waiting) draw(true); });
-  store.subscribe("inboxFeed", (state, diff) => {
+  unsubscribe=store.subscribe("inboxFeed", (state) => {
     const first = latest === null;
     latest = state;
     if (first || list.scrollTop < 4) return draw(true);
