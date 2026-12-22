@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from dashboard.console.department import roles, routing
+from dashboard.console.department import roles, store
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 
@@ -35,7 +35,7 @@ async def test_enqueue_keeps_one_receipt(sqlite_db, role):
     with pytest.raises(HTTPException) as err:
         await roles.enqueue("pm", "office", "brief", "t1", {"goal": "y"})
     assert err.value.status_code == 409
-    assert len(await st.rows(routing.EVENT)) == 1
+    assert len(await store.rows()) == 1
 
 
 async def test_enqueue_joins_the_callers_transaction(sqlite_db, role):
@@ -43,4 +43,4 @@ async def test_enqueue_joins_the_callers_transaction(sqlite_db, role):
         async with st.atomic():
             await roles.enqueue("pm", "office", "brief", "t2", {"goal": "x"})
             raise RuntimeError
-    assert await st.rows(routing.EVENT) == []
+    assert await store.rows() == []

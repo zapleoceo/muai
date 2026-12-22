@@ -16,7 +16,6 @@ from fastapi import HTTPException
 from dashboard.console.department import factories
 
 Row = dict[str, Any]
-MEMO = "dep_prefetch"  # last fingerprint answered by the model, per agent and duty text
 LIMIT = 12  # reads per scheduled run
 ROUNDS = 1  # extra model-requested rounds after the prefetched data
 UNCHANGED = "Без изменений: данные совпадают с прошлым запуском. Модель не вызывалась"

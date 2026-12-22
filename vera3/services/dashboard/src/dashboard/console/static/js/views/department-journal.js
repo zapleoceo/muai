@@ -123,6 +123,6 @@ function report(ctx, data, e) {
       unmatched && button(missing ? "К участникам" : "Обязанности",
         () => ctx.open("team", missing ? "people" : "duties"), "plain", missing ? "team" : "links"),
       unmatched && !["schedule", "owner"].includes(e.source) && control(ctx, e, "retry", "Назначить повторно", "refresh"),
-      ["queued", "running"].includes(e.state) && control(ctx, e, "stop", "Остановить", "pause"),
+      ["queued", "sending", "running"].includes(e.state) && control(ctx, e, "stop", "Остановить", "pause"),
       ...(e.jobs || []).map(job => button("Запрос · " + job, () => ctx.job(job), "text", "broker"))));
 }

@@ -91,12 +91,12 @@ async def recent_runs() -> list[Row]:
 
 
 async def scheduled_duty_runs(duties: list[str]) -> dict[str, Row]:
+    """The latest run of each duty that reached the Broker."""
     async with _use() as s:
-        rows = await repo.department_runs(s, duties)
-    return {key: {"id": row["id"], "state": row["state"], "started_at": row.get("started_at") or next(
-        (entry["at"] for entry in row["trace"] if entry["stage"] == "agent" and entry["message"].startswith("Запрос №")),
-        None,
-    )} for key, row in rows.items()}
+        found = await repo.department_runs(s, duties)
+    return {row.duty: {"id": row.id, "state": row.state,
+                       "started_at": row.started_at and row.started_at.replace(tzinfo=UTC).isoformat()}
+            for row in found}
 
 
 async def put(kind: str, key: str, body: Row) -> Row:

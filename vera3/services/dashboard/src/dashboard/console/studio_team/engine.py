@@ -76,7 +76,8 @@ async def _recheck_run(run: str) -> None:
 
 async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: str | None = None,
                index: int = 0, previous: int | None = None, revision: int | None = None,
-               before_submit: Callable[[], Awaitable[object]] | None = None) -> st.Row:
+               before_submit: Callable[[], Awaitable[object]] | None = None,
+               before_post: studio_broker.Hold | None = None) -> st.Row:
     key = agent["agent_def_id"]
     rev = (await st.policy(key))["rev"] if revision is None else revision
     policy = await check_agent(agent, agent["version"], rev)
@@ -114,7 +115,7 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
         if before_submit:
             await before_submit()
         result = await studio_broker.submit({**agent, "persona": instruction}, model, prompt,
-                                            priority, ticket)
+                                            priority, ticket, **({"before_post": before_post} if before_post else {}))
     except Exception as error:
         reason = error.detail if isinstance(error, HTTPException) else "Не удалось получить подтверждение"
         await _settle(ticket, {"status": "error", "error": reason})
@@ -128,6 +129,18 @@ async def _settle(ticket: str, values: st.Row) -> None:
         current = await st.find("attempt", ticket)
         if current and current["status"] == "sending":
             await st.put("attempt", ticket, {**current, **values})
+
+
+async def accept(ticket: str, job: int) -> None:
+    """The job of an attempt became known later than its POST."""
+    async with st.atomic():
+        if current := await st.find("attempt", ticket):
+            values = {k: v for k, v in current.items() if k != "error"}
+            await st.put("attempt", ticket, {**values, "status": "accepted", "job_id": job})
+
+
+async def drop(ticket: str, reason: str) -> None:
+    await _settle(ticket, {"status": "error", "error": reason})
 
 
 async def enqueue(plan: st.Row, key: str, trigger: str) -> st.Row:

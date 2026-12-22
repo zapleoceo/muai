@@ -15,12 +15,15 @@ from dashboard.console.department import (
     factories,
     listener,
     routing,
+    store,
+    worker,
 )
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/department", dependencies=[Depends(session.require_console)])
+STOPPABLE = ("queued", "sending", "running")
 WRITE = [Depends(require_same_origin)]
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
 Kind = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -71,7 +74,7 @@ def _factory(source: str) -> None:
 
 
 def _summary(row: st.Row) -> st.Row:
-    result = {k: v for k, v in row.items() if k not in {"data", "prompt", "digest", "actions", "pending"}}
+    result = {k: v for k, v in row.items() if k not in {"data", "prompt", "digest", "actions", "pending", "memo"}}
     result["actions"] = [{"tool": a["tool"], "status": a["status"]} for a in row["actions"]]
     return result
 
@@ -83,8 +86,8 @@ async def department() -> st.Row:
     members = [{**{k: a[k] for k in ("agent_def_id", "name", "version", "active")}, "role": a["policy"]["role"]}
                for a in team["agents"] if a["agent_def_id"] not in hidden]
     docs = [{k: d[k] for k in ("id", "title", "rev")} for d in await st.rows("document")]
-    latest = await st.rows(routing.EVENT, 80)
-    active = await st.rows(routing.EVENT, states=("unmatched", "queued", "running", "sending", "executing"))
+    latest = await store.rows(80)
+    active = await store.rows(states=("unmatched", *worker.ACTIVE))
     rows = {e["id"]: e for e in [*latest, *active]}
     return {"factories": factories.catalog(), "subscriptions": listener.events(), "agents": members,
             "duties": team["duties"], "grants": team["grants"],
@@ -157,7 +160,7 @@ async def manual(body: Manual) -> st.Row:
 
 @router.get("/events/{key}")
 async def event_detail(key: Key) -> st.Row:
-    row = await st.require(routing.EVENT, key)
+    row = await store.require(key)
     return {k: v for k, v in row.items() if k not in {"digest", "pending"}}
 
 
@@ -169,8 +172,8 @@ async def route_again(key: Key) -> st.Row:
 @router.post("/events/{key}/stop", dependencies=WRITE)
 async def stop_event(key: Key) -> st.Row:
     async with st.atomic():
-        row = await st.require(routing.EVENT, key)
-        if row["state"] not in ("queued", "running"):
+        row = await store.require(key)
+        if row["state"] not in STOPPABLE:
             raise HTTPException(409, "Этап изменился, обновите журнал")
         saved = await routing.record(row, "cancelled", "control", "Владелец остановил обработку")
     if row["state"] == "running":
