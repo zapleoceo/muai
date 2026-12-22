@@ -87,7 +87,7 @@ async def _offer(sqlite_db, text, project="Vera"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("project", ["Vera", "Office", "academy"])
+@pytest.mark.parametrize("project", ["Vera", "Office", "academy", "SIM", "Veranda"])
 @pytest.mark.parametrize("text", ["Проверить звук на Acer", "У Acer нет звука"])
 async def test_pool_is_not_offered_a_device_card(sqlite_db, project, text):
     await _join(sqlite_db, "claude", "Fresh")

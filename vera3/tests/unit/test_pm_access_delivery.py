@@ -1,4 +1,4 @@
-"""New PM assignments require current project evidence, not historical watchers."""
+"""New PM assignments go to live sessions. A project grant only decides who is asked first."""
 from datetime import timedelta
 
 import pytest
@@ -9,7 +9,6 @@ from office_pm_helpers import listen, listening, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_pm import retry
 from test_pm_complexity import SONNET, _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
@@ -36,7 +35,7 @@ def _reg(name, runtime="Room MCP"):
 
 @pytest.mark.parametrize(("project", "principal", "name"), [
     ("personal", "dot", "Dev_Terra"), ("family", "dot", "Acer_Inbox"),
-    ("family", "codex", "Developer"), ("personal", "dot", "DOT"),
+    ("family", "codex", "Developer"),
 ])
 async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, principal, name):
     key = "private-test"
@@ -51,10 +50,10 @@ async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, 
         task = await db.get(RoomTaskRow, ("main", key))
         item = Item(kind="inbox_delivery", id=key, body={
             "room": "main", "task": key, "at": now.isoformat(), "target": name, "state": "sent",
-            "sent_at": now.isoformat(), "recipient": principal, "verify_access": True,
+            "sent_at": now.isoformat(), "recipient": principal,
             "deadline": (now + delivery.ACK).isoformat()})
         db.add(item)
-        assert not await selection.pm_routes(db, now, project, "test", access_required=True, skip_task=key)
+        assert not await selection.pm_routes(db, now, project, "test", skip_task=key)
         assert not await pm_models.eligible(db, task, now, [instance["instance_id"]])
         await delivery._advance(db, item, task, now, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor" and "deadline" not in item.body
@@ -67,18 +66,14 @@ async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, 
         await tasks.claim(**args, task_id=key)
 
 
-async def test_project_grant_reroutes_without_waking_old_sessions(sqlite_db, monkeypatch):
+async def test_project_grant_ranks_first_without_waking_old_sessions(sqlite_db, monkeypatch):
     broker = subscription(monkeypatch, registered=False)
     await add(sqlite_db, _grant(1, "claude"), here("Acer_Panel"), _profile("Acer_Panel", SONNET),
-              here("Archive", "claude", minutes=16), _profile("Archive", SONNET, "claude"))
+              here("Archive", "claude", minutes=16), _profile("Archive", SONNET, "claude"),
+              here("Live", "claude"), listening(_profile("Live", SONNET, "claude"), utc_naive_now()))
     key = await pm.enqueue(task_id="access-demo", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
     await pm.tick()
-    wait = await st.require(pm.KIND, key)
-    assert wait["state"] == "retry" and "доступ" in wait["reason"]
-    await add(sqlite_db, here("Live", "claude"),
-              listening(_profile("Live", SONNET, "claude"), utc_naive_now()))
-    await retry(key)
     ready = await st.require(pm.KIND, key)
     assert ready["responsible"] == "Live" and ready["executor_principal"] == "claude"
     await add(sqlite_db, _grant(2, "dot"))
@@ -127,8 +122,7 @@ async def test_rank_and_decline(sqlite_db, monkeypatch):
 async def test_external_assessment_does_not_need_a_checkout(sqlite_db):
     await add(sqlite_db, _grant(1, "other"), _profile("Acer_Vera", SONNET), here("Acer_Vera"))
     async with sqlite_db() as db:
-        routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Оценить сигнал",
-                                           access_required=False)
+        routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Оценить сигнал")
         assert list(routes) == ["Acer_Vera"]
 
 
@@ -179,15 +173,14 @@ async def test_server_routes_existing_vera_card_to_a_granted_session(sqlite_db):
         db.add(ticket)
         await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
         assert task.responsible == "NewVeraExecutor" and not task.lease_holder
-        assert ticket.body["state"] == "sent" and ticket.body["verify_access"]
+        assert ticket.body["state"] == "sent"
         await delivery._advance(db, ticket, task, utc_naive_now(), server_dispatcher=True)
         assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 3
         await db.commit()
     args = {"room": "main", "project": "Vera", "lease_seconds": 120, "agent": "claude",
             "session": "NewVeraExecutor", "account": None, "instance": instance["instance"]}
+    # A later change of the list does not take the offer back.
     await add(sqlite_db, _grant(2, "other"))
-    assert await task_queue.next_task(**args) is None
-    await add(sqlite_db, _grant(3, "claude"))
     claimed = await task_queue.next_task(**args)
     assert claimed and claimed["task_id"] == key
     async with sqlite_db() as db:
@@ -197,23 +190,19 @@ async def test_server_routes_existing_vera_card_to_a_granted_session(sqlite_db):
         assert ticket.body["state"] == "accepted"
 
 
-async def test_server_retries_a_personal_card_when_its_granted_executor_reconnects(sqlite_db):
-    name, key = "InboxReplacement", "vera-inbox-42"
-    await register_instance(principal="claude", label=name, session=name,
+async def test_server_retries_a_personal_card_when_dot_reconnects(sqlite_db):
+    name, key = "DOT", "vera-inbox-42"
+    await register_instance(principal="dot", label=name, session=name,
                             client_info={"executor_model": SONNET})
-    await add(sqlite_db,
-              Grant(room="main", project="personal", principals=["claude"], version=1,
-                    changed_by="owner", reason="synthetic"),
-              here(name, "claude"), RoomTaskRow(
-                  room="main", task_id=key, title="Личные дела · Telegram · №42",
-                  created_by="office_dashboard", project="personal",
-                  responsible=name, auto_pickup=True))
+    await add(sqlite_db, here(name, "dot"), RoomTaskRow(
+        room="main", task_id=key, title="Личные дела · Telegram · №42", created_by="office_dashboard",
+        project="personal", responsible=name, auto_pickup=True))
     now = utc_naive_now()
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", key))
         item = Item(kind="inbox_delivery", id=key, body={
             "room": "main", "task": key, "at": (now - delivery.ACK).isoformat(),
-            "target": name, "state": "sent", "recipient": "claude",
+            "target": name, "state": "sent", "recipient": "dot",
             "sent_at": (now - delivery.ACK).isoformat(), "deadline": now.isoformat(),
         })
         db.add(item)
@@ -222,7 +211,7 @@ async def test_server_retries_a_personal_card_when_its_granted_executor_reconnec
         assert "deadline" not in item.body
         await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor"
-        fresh = here(name, "claude")
+        fresh = here(name, "dot")
         fresh.message_id = "reconnected"
         fresh.created_at = now + timedelta(seconds=30)
         db.add(fresh)
@@ -230,5 +219,5 @@ async def test_server_retries_a_personal_card_when_its_granted_executor_reconnec
         await db.flush()
         await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
         assert row.responsible == name and not row.lease_holder
-        assert item.body["state"] == "sent" and item.body["verify_access"]
+        assert item.body["state"] == "sent" and item.body["recipient"] == "dot"
         assert item.body["unanswered"] == [] and "reason" not in item.body

@@ -12,7 +12,7 @@ from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 
 async def deliver_device(db, item, task, now, machine):
     busy: set[str] = set()
-    routes = await selection.pm_routes(db, now, task.project, task.title, access_required=True,
+    routes = await selection.pm_routes(db, now, task.project, task.title,
                                        skip_task=task.task_id, busy=busy)
     profiles = await pm_models.profiles(db, now)
     regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}

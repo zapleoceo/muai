@@ -9,15 +9,15 @@ from vera_shared.office import pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import office_rules
 
-PRINCIPALS = frozenset({"claude", "claude-duet", "codex", "dot"})
 _SERVICE_NAMES = ("pm_", "acer_inbox", "server_")
 
 
-def admits(instance: Instance | None, principal: str, label: str, now: datetime) -> bool:
+def admits(instance: Instance | None, label: str, now: datetime) -> bool:
     """Consent to pool work, current rules and a private passport, all in this registration epoch.
 
-    The caller checks project access, pauses, limits and load. Cards are checked by common_pool."""
-    if not instance or principal not in PRINCIPALS or label.casefold().startswith(_SERVICE_NAMES):
+    Any account may join. The caller checks pauses, limits and load, and keeps server executors out.
+    Cards are checked by common_pool."""
+    if not instance or label.casefold().startswith(_SERVICE_NAMES):
         return False
     info = instance.client_info or {}
     poll = info.get(pm_presence.POLL_KEY)

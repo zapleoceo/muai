@@ -128,7 +128,7 @@ async def machine_access(db, task, machine, ident, epoch, label, now):
     key = project_key_or_none(task.project)
     proof = await db.get(Proof, (task.room, ident, key))
     if (not proof or not proof.workspace_id or not await pm_access.can_execute(
-            db, task.project, ident, now, trusted=True, workspace_id=proof.workspace_id)):
+            db, task.project, ident, now, workspace_id=proof.workspace_id)):
         return False
     # can_execute refreshes and locks the executor and proof. Compare the locked values.
     reg = await db.get(OfficeExecutorRow, ident)
