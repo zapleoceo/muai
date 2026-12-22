@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import logging
-import os
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import date, datetime
 from hashlib import sha256
 
-from vera_shared.office.executors.broker_config import ACCESS_ROOM, ENV
+from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_progress import QUOTA_EXHAUSTED
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.room.messages import already_posted, post_message
@@ -16,6 +16,8 @@ from vera_shared.room.messages import already_posted, post_message
 log = logging.getLogger(__name__)
 
 ALERT_TO = "dot"
+#: столько карточек сводка называет поимённо
+NAMED_CARDS = 20
 _WHY = {
     QUOTA_EXHAUSTED: "лимит подписки исчерпан",
     "workspace_disk_full": "на диске сервера брокера кончилось место",
@@ -72,34 +74,45 @@ async def alert_pause(who: LeaseHolder, run: ActiveRun, code: str, until: dateti
 
 async def alert_stopped(who: LeaseHolder, run: ActiveRun, code: str, faults: int) -> None:
     """Предел сбоев или возвратов по квоте: дальше карточку вернёт только человек."""
+    # у отказа в постановке номера прогона нет, а ключ у каждой попытки свой
+    which = run.run_id or sha256(run.key.encode()).hexdigest()[:32]
     await post_alert(
-        f"broker-stop:{run.run_id}", who.principal,
-        f"Карточка {run.task_id} остановлена: прогонов, кончившихся не из-за неё, — {faults}, "
+        f"broker-stop:{which}", who.principal,
+        f"Карточка {run.task_id} остановлена: попыток, сорвавшихся не из-за неё, — {faults}, "
         f"последняя причина: {_WHY.get(code, 'ошибка на стороне брокера')} (код {code}). Сама она "
         "больше не предлагается. Когда причина устранена, верните её кнопкой «Продолжить».",
         room=run.room, task_id=run.task_id)
 
 
 async def alert_refused(who: LeaseHolder, room: str, task_id: str, project: str, code: str,
-                        now: datetime, until: datetime | None) -> None:
-    """Прогон не поставлен, и сама карточка исполнителю не вернётся; until — конец его паузы."""
+                        now: datetime, until: datetime | None, *, run_open: bool) -> None:
+    """Прогон не поставлен. until — конец паузы исполнителя после 403, такая карточка вернётся
+    сама. run_open — прежний прогон не закрыт: до этого карточку не взять и вручную."""
+    if run_open:
+        fate = ("Она остановлена: прежний прогон не закрыт, и отдать её пока нельзя. Сначала "
+                "сверьте его у брокера и нажмите на странице карточки «Прогон сверен, закрыть», "
+                "потом отдайте карточку.")
+    elif until:
+        fate = ("Она вернётся в подбор сама, а после нескольких таких сбоев остановится до "
+                "решения человека.")
+    else:
+        fate = ("Сама она ему больше не предлагается, причина в её заметке. После исправления "
+                "отдайте карточку вручную.")
     others = (f"Исполнитель на паузе до {until:%d.%m %H:%M} UTC, потом попробует ещё одну."
               if until else f"Другие карточки проекта {project or 'без ключа'} застрянут так же.")
     await post_alert(
         alert_id(code, who.principal, now, "" if until else project), who.principal,
-        f"{who.principal} не начал карточку {task_id}: {_WHY[code]} (код {code}). Сама она ему "
-        f"больше не предлагается, причина в её заметке. {others} После исправления отдайте "
-        "карточку вручную. Об этой причине сегодня больше не напишу.",
+        f"{who.principal} не начал карточку {task_id}: {_WHY[code]} (код {code}). {fate} "
+        f"{others} Об этой причине сегодня больше не напишу.",
         room=room, task_id=task_id)
 
 
-async def alert_gave_up(sender: str, room: str, task_id: str, epoch: int, why: str) -> None:
-    """Автоподбор остановлен; why — готовая фраза Офиса. Одно сообщение на эпоху оферов."""
-    if not os.environ.get(ENV, "").strip():
-        return  # исполнители брокера выключены, в реестре остались только старые записи
-    key = sha256(f"{room}:{task_id}:{epoch}".encode()).hexdigest()[:32]
+async def alert_gave_up(sender: str, room: str, day: date, task_ids: Sequence[str]) -> None:
+    """Сводка за день (UTC): автоподбор этих карточек остановлен."""
+    more = len(task_ids) - NAMED_CARDS
+    names = ", ".join(f"«{task_id}»" for task_id in task_ids[:NAMED_CARDS])
     await post_alert(
-        f"broker-giveup:{key}", sender,
-        f"Автоподбор исполнителя брокера для карточки {task_id} остановлен: {why}. "
-        "Сама она больше не предлагается, её нужно взять вручную.",
-        room=room, task_id=task_id)
+        f"broker-giveup:{day:%Y-%m-%d}", sender,
+        f"Автоподбор исполнителя брокера за {day:%d.%m} UTC остановлен, карточек — "
+        f"{len(task_ids)}: {names}{f' и ещё {more}' if more > 0 else ''}. Сами они больше не "
+        "предлагаются, их берут вручную. Причина — в заметке каждой карточки.", room=room)

@@ -6,19 +6,24 @@
 перезапуска их снова включит первая же такая ошибка. Сбои карточки считаются по базе."""
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from vera_shared.db.engine import get_session
-from vera_shared.office.dispatch import retry_repo
+from vera_shared.office.dispatch import retry_repo, waits_repo
 from vera_shared.office.executors.broker_alerts import alert_pause, alert_refused
-from vera_shared.office.executors.broker_decline import quota_until
+from vera_shared.office.executors.broker_decline import named_reset, quota_until
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.executors.broker_progress import QUOTA_EXHAUSTED, RunOutcome
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.registry.rows import naive_at
+
+log = logging.getLogger(__name__)
 
 DISK_FULL = "workspace_disk_full"
 #: 403 на постановку: ключ или модель исполнителя, а не карточка
 SUBMIT_DENIED = "submit_not_allowed"
-#: исход submit_run, после которого карточка этому исполнителю сама не вернётся → код сообщения
+#: исход submit_run, о котором узнаёт владелец → код сообщения
 _REFUSED = {"refused:not_allowed": SUBMIT_DENIED, "refused:no_repo": "submit_no_repo",
             "policy_unavailable": "policy_unavailable"}
 #: следующий прогон этого исполнителя кончится так же, каким бы ни был проект
@@ -126,6 +131,18 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
     return code, OFFERED_AGAIN
 
 
+async def _keep_reset(who: LeaseHolder, outcome: RunOutcome, now: datetime) -> None:
+    """Названный сброс — в базу: ожидание до него не идёт в счёт предела автоподбора."""
+    if (until := named_reset(outcome.not_before, now)) is None:
+        return
+    try:
+        async with get_session() as s:
+            waits_repo.record_quota_pause(s, who.instance_id, naive_at(now), naive_at(until))
+            await s.commit()
+    except Exception as exc:  # без записи пауза считается ожиданием, как обычная занятость
+        log.warning("%s: quota pause not recorded: %s", who.principal, type(exc).__name__)
+
+
 async def note_end(pauses: FaultPauses, who: LeaseHolder, run: ActiveRun) -> None:
     """После освобождения карточки: пауза и сообщение о её причине. Другая причина во время паузы
     паузу не меняет, но сообщение о ней уходит."""
@@ -133,8 +150,9 @@ async def note_end(pauses: FaultPauses, who: LeaseHolder, run: ActiveRun) -> Non
         return
     now, code = datetime.now(UTC), str(outcome.error_class)
     pauses.note(outcome, run.project_key, now)
-    if code == QUOTA_EXHAUSTED:
-        await alert_pause(who, run, code, quota_until(outcome.not_before, now), now)
+    if outcome.out_of_quota:  # у run.waiting_quota своего кода ошибки нет
+        await _keep_reset(who, outcome, now)
+        await alert_pause(who, run, QUOTA_EXHAUSTED, quota_until(outcome.not_before, now), now)
     elif (scope := fault_scope(outcome, run.project_key)) is not None:
         await alert_pause(who, run, code, pauses.until(scope), now,
                           "" if scope == WHOLE else scope)
@@ -142,8 +160,8 @@ async def note_end(pauses: FaultPauses, who: LeaseHolder, run: ActiveRun) -> Non
 
 async def note_refusal(pauses: FaultPauses, who: LeaseHolder, room: str, task_id: str,
                        project: str, result: str) -> None:
-    """После отказа, который для карточки постоянный: сообщение, а на 403 ещё и пауза исполнителя,
-    иначе так же застряла бы каждая следующая карточка."""
+    """После отказа в постановке: сообщение, а на 403 ещё и пауза исполнителя, иначе тот же отказ
+    получила бы каждая следующая карточка."""
     if (code := _REFUSED.get(result)) is None:
         return
     now = datetime.now(UTC)
@@ -151,4 +169,6 @@ async def note_refusal(pauses: FaultPauses, who: LeaseHolder, room: str, task_id
     if code == SUBMIT_DENIED:
         pauses.note(RunOutcome("failed", "", error_class=code), project, now)
         until = pauses.until(WHOLE)
-    await alert_refused(who, room, task_id, project, code, now, until)
+    async with get_session() as s:
+        run_open = await unresolved(s, room, task_id)
+    await alert_refused(who, room, task_id, project, code, now, until, run_open=run_open)

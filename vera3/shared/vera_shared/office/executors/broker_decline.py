@@ -32,15 +32,20 @@ def capacity_decline(cap: BrokerCapacity, active: int,
     return None
 
 
-def quota_until(not_before: str | None, now: datetime) -> datetime:
+def named_reset(not_before: str | None, now: datetime) -> datetime | None:
     """Названный брокером сброс лимита (без зоны — UTC). Срока нет, он непонятен, уже
-    прошёл или дальше QUOTA_MAX — короткая пауза."""
+    прошёл или дальше QUOTA_MAX — None."""
     try:
         at = datetime.fromisoformat(not_before or "")
     except ValueError:
-        return now + QUOTA_RETRY
+        return None
     at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    return at if now < at <= now + QUOTA_MAX else now + QUOTA_RETRY
+    return at if now < at <= now + QUOTA_MAX else None
+
+
+def quota_until(not_before: str | None, now: datetime) -> datetime:
+    """Конец паузы: названный сброс, а без него — короткая."""
+    return named_reset(not_before, now) or now + QUOTA_RETRY
 
 
 def refusal_decline(code: RefusalCode) -> DeclineReason:

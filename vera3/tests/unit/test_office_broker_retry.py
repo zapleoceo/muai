@@ -25,13 +25,18 @@ from test_office_broker_executor import (  # noqa: E402, F401
 )
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow  # noqa: E402
 from vera_shared.db.models_office_offers import OfficeOfferRow  # noqa: E402
-from vera_shared.db.models_office_registry import OfficeExecutorRow  # noqa: E402
+from vera_shared.db.models_office_registry import (  # noqa: E402
+    OfficeExecutorEventRow,
+    OfficeExecutorRow,
+)
 from vera_shared.db.models_room import (  # noqa: E402
     RoomMessageRow,
     RoomTaskEventRow,
     RoomTaskRow,
 )
 from vera_shared.office.dispatch import live, retry, retry_repo  # noqa: E402
+from vera_shared.office.dispatch.give_up_summary import summarise_give_ups  # noqa: E402
+from vera_shared.office.dispatch.waits_repo import QUOTA_PAUSE  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 KEY = ("main", "t1")
@@ -178,7 +183,7 @@ async def test_temporary_return_comes_back_after_the_delay(sqlite_db, env, code)
 
 
 @pytest.mark.parametrize(("code", "status"), [
-    ("not_allowed", "open"), ("no_repo", "open"),
+    ("no_repo", "open"),
     ("unavailable", "blocked"),  # прогон мог начаться: сначала ручная сверка
 ])
 async def test_permanent_or_unclear_return_is_never_repeated(
@@ -396,9 +401,80 @@ async def test_long_wait_for_a_busy_project_ends_with_a_reason(
     assert await retry.retry_pass(router()) == 0
     task = await _row(sqlite_db, RoomTaskRow, KEY)
     assert "свободного исполнителя брокера нет уже 24 ч" in task.note
-    assert len(await _gave_up(sqlite_db)) == int(enabled)
+    assert await _gave_up(sqlite_db) == []  # сводка уходит, когда день кончился
     await _claim(ex, broker, frozenset({"office"}))
+    await _age(sqlite_db, timedelta(days=1))
+    for _ in range(2):
+        assert await retry.retry_pass(router()) == 0
+    summary = await _gave_up(sqlite_db)
+    assert len(summary) == int(enabled)
+    assert all((m.to_agent, m.status, m.task_id) == ("dot", "info", None) and "«t1»" in m.body
+               for m in summary)
+
+
+async def test_one_summary_names_all_the_cards_still_waiting(sqlite_db, env) -> None:  # noqa: F811
+    from vera_shared.room.task_events import record_event
+    from vera_shared.timeutil import utc_naive_now
+
+    now = utc_naive_now()
+    for task_id in ("t1", "t2", "t3"):
+        await open_task(sqlite_db, task_id)
+        async with sqlite_db() as s:
+            await record_event(s, room="main", task_id=task_id, kind="watchdog_action",
+                               data={"action": retry_repo.EXHAUSTED})
+            await s.flush()
+            for event in await s.scalars(select(RoomTaskEventRow).where(
+                    RoomTaskEventRow.task_id == task_id)):
+                event.at = now - timedelta(days=1)
+            if task_id == "t3":  # её уже взяли вручную и закрыли
+                (await s.get(RoomTaskRow, ("main", task_id))).status = "done"
+            await s.commit()
+    for _ in range(2):
+        await summarise_give_ups("main", now)
+    (summary,) = await _gave_up(sqlite_db)
+    assert "карточек — 2: «t1», «t2»." in summary.body
+
+
+async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> None:  # noqa: F811
+    from datetime import UTC, datetime
+
+    async def pass_time(by: timedelta) -> None:
+        await _age(sqlite_db, by)
+        async with sqlite_db() as s:
+            for event in await s.scalars(select(OfficeExecutorEventRow).where(
+                    OfficeExecutorEventRow.kind == QUOTA_PAUSE)):
+                until = datetime.fromisoformat(event.data["until"]) - by
+                event.at, event.data = event.at - by, {"until": until.isoformat()}
+            await s.commit()
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    reset = datetime.now(UTC) + timedelta(days=3)
+    broker.emit(101, "run.waiting_quota", not_before=reset.isoformat(), attempt=1)
+    await ex.tick()
+    async with sqlite_db() as s:
+        (alert,) = await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-alert:")))
+    assert "лимит подписки исчерпан" in alert.body
+    assert await live.offer_due(router(), "main", "t1") == 0
+    await pass_time(timedelta(days=3, hours=23))
     assert await retry.retry_pass(router()) == 0
+    assert retry_repo.GAVE_UP not in (await _row(sqlite_db, RoomTaskRow, KEY)).note
+    await pass_time(timedelta(hours=2))
+    assert await retry.retry_pass(router()) == 0
+    note = (await _row(sqlite_db, RoomTaskRow, KEY)).note
+    assert "нет уже 25 ч, не считая пауз до сброса лимита" in note
+
+
+async def test_overlapping_pauses_are_subtracted_once() -> None:
+    from datetime import datetime
+
+    start, hour = datetime(2026, 12, 1), timedelta(hours=1)
+    plan = retry.RetryPlan(1, start, 0, 0, frozenset(), (
+        (start - hour, start + 2 * hour), (start + hour, start + 4 * hour),
+        (start + 2 * hour, start + 3 * hour), (start + 9 * hour, start + 90 * hour)))
+    assert plan.waited(start + 10 * hour) == 5 * hour
 
 
 async def test_a_held_card_waits_without_using_up_attempts(sqlite_db, env) -> None:  # noqa: F811

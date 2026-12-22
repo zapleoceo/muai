@@ -272,6 +272,46 @@ async def test_refused_submission_is_told_and_only_403_pauses(
     assert alert.message_id.startswith(f"broker-alert:{code}:broker-claude:")
     assert (alert.to_agent, alert.status, alert.task_id) == ("dot", "request", "t1")
     assert ("на паузе до" in alert.body) is paused and broker.submitted == []
+    assert ("вернётся в подбор сама" in alert.body) is paused
+    assert ("отдайте карточку вручную" in alert.body) is not paused
+
+
+async def test_card_returns_after_403_until_the_fault_limit(sqlite_db, env) -> None:  # noqa: F811
+    broker = FakeBroker()
+    broker.refuse_submit = "not_allowed"
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    for number in range(1, FAULT_LIMIT + 1):
+        task = await _row(sqlite_db, RoomTaskRow, KEY)
+        assert task.status == ("open" if number < FAULT_LIMIT else "blocked")
+        assert await live.offer_due(router(), "main", "t1") == 0
+        await _due(sqlite_db, number - 1)
+        await _after_the_pause(ex)
+        assert await retry.retry_pass(router()) == int(number < FAULT_LIMIT)
+        await ex.tick()
+    assert "last submit_not_allowed" in task.note and broker.submitted == []
+    assert [o.reason for o in await _offers(sqlite_db)] == ["returned_host_fault"] * FAULT_LIMIT
+    async with sqlite_db() as s:
+        (stopped,) = await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-stop:")))
+    assert "код submit_not_allowed" in stopped.body
+
+
+async def test_refusal_over_an_open_run_says_to_close_it_first(sqlite_db, env) -> None:  # noqa: F811
+    from vera_shared.room.owner_task_actions import continue_by_owner
+
+    broker = FakeBroker()
+    broker.lose_answer = True  # прогон начался, но номера Офис не узнал
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    broker.refuse_submit = "not_allowed"
+    await continue_by_owner(room="main", task_id="t1", reason="Проверить")
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "blocked"
+    (alert,) = await _alerts(sqlite_db)
+    assert "Сначала сверьте его у брокера" in alert.body
+    assert "«Прогон сверен, закрыть»" in alert.body and "вручную" not in alert.body
 
 
 async def test_scope_of_the_refused_settings_and_models() -> None:

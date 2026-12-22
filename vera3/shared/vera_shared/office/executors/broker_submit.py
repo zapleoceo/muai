@@ -13,13 +13,20 @@ import logging
 from dataclasses import replace
 
 from vera_shared.inbox.policy import load_policy
+from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_config import BrokerWorker
-from vera_shared.office.executors.broker_faults import server_side
+from vera_shared.office.executors.broker_faults import (
+    FAULT_LIMIT,
+    SUBMIT_DENIED,
+    card_faults,
+    server_side,
+    temporary_return,
+)
 from vera_shared.office.executors.broker_guard import registered_repo
 from vera_shared.office.executors.broker_journal import journal, read_rest
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
 from vera_shared.office.executors.broker_pr import PullRequest
-from vera_shared.office.executors.broker_progress import outcome_of
+from vera_shared.office.executors.broker_progress import RunOutcome, outcome_of
 from vera_shared.office.executors.broker_prompt import RETAKEN, task_prompt
 from vera_shared.office.executors.broker_public import publish_message
 from vera_shared.office.executors.broker_repo import (
@@ -106,6 +113,18 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     return "adopted", old
 
 
+async def _denied(who: LeaseHolder, run: ActiveRun, note: str) -> None:
+    """403 — о ключе или модели, а не о карточке: она возвращается как после сбоя сервера и
+    останавливается на том же пределе."""
+    outcome = RunOutcome("failed", "", error_class=SUBMIT_DENIED)
+    faults = await card_faults(run, outcome)
+    temporary, why = temporary_return(run, outcome, faults)
+    stopped = faults >= FAULT_LIMIT
+    await release_run(who, run, "blocked" if stopped else "open", note + why, temporary)
+    if stopped:
+        await alert_stopped(who, run, SUBMIT_DENIED, faults)
+
+
 async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: bool) -> Result:
     if again:  # с прежним ключом любой отказ неоднозначен: 409 бывает и при живом прогоне
         await release_run(who, run, "blocked", "checkpoint: an earlier submission may have started "
@@ -116,8 +135,11 @@ async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: 
                           f"retry, key {run.key}{CLOSE_HINT}")
     else:
         await _journal_quietly(who, run, "refused")
-        await release_run(who, run, "open",
-                          f"checkpoint: broker refused the run ({exc.code})", exc.code)
+        note = f"checkpoint: broker refused the run ({exc.code})"
+        if exc.code == "not_allowed":
+            await _denied(who, run, note)
+        else:
+            await release_run(who, run, "open", note, exc.code)
     return f"refused:{exc.code}", None
 
 
