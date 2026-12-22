@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 from vera_shared.inbox.sla import DECISION_SLA_MS
+from vera_shared.office.registry.passport import RuntimeSettings
 
 from dashboard.console.overview_contracts import TaskBrief
 
@@ -74,6 +75,7 @@ class AgentSession(BaseModel):
     active_until: datetime | None = None
     next_sync_at: datetime | None = None
     reported_at: datetime | None = None
+    runtime_settings: RuntimeSettings | None = None
     stale: bool = True
     cards_in_work: int = 0
     current_task: TaskBrief | None = None

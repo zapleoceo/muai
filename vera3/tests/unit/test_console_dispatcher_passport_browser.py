@@ -133,7 +133,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                                    "session_name": "acer-office-session",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
-                                                   "stale": False, "reported_at": "2026-12-20T03:15:00"},
+                                                   "stale": False, "reported_at": "2026-12-20T03:15:00",
+                                                   "runtime_settings": {"client": "codex-desktop", "prompt": "local",
+                                                                        "tools": "unavailable", "connectors": "unknown"}},
                                                   {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "backup-fixture", "cards_in_work": 0,
@@ -361,6 +363,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(identity.locator('dt:text-is("Модель или версия клиента") + dd')).to_have_text("codex-fixture")
         await expect(identity.locator('dt:text-is("Машина") + dd')).to_have_text("Acer")
         await expect(identity.locator('dt:text-is("Среда") + dd')).to_have_text("Windows")
+        await expect(identity.get_by_text("Самоотчёт · Codex Desktop")).to_be_visible()
+        await expect(identity.locator('dt:text-is("Промпт") + dd')).to_have_text("Настраивается в клиенте")
+        await expect(identity.locator('dt:text-is("Инструменты") + dd')).to_have_text("Недоступно в клиенте")
+        await expect(identity.locator('dt:text-is("Коннекторы") + dd')).to_have_text("Не сообщено")
+        await expect(identity.get_by_text("Редактирование настроек внешнего клиента здесь недоступно", exact=False)).to_be_visible()
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
         await expect(panel.locator(".ag-session:visible")).to_contain_text("Синтетическая проверка")
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("codex-fixture")
