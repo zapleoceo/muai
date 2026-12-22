@@ -52,7 +52,7 @@ async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, 
 
 
 def _eligible(row: Task, now: datetime) -> bool:
-    return (row.status == "blocked" and not is_self_pickup(row.project) and not row.pending_handoff_to
+    return (row.status == "blocked" and not row.pending_handoff_to
             and not any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
             and not row.recovery_hold and row.waiting_decision_owner not in {"owner", "dima"}
             and not (row.waiting_decision_owner and not row.waiting_until)
@@ -77,7 +77,9 @@ async def _send(room: str, key: str, now: datetime) -> bool:
         pick = await coordinator.choose(db, now, DISPATCHER)
         target = pick.name
         due = now + _CONTROL
-        if not (row.responsible or "").strip():
+        # Self-pickup: the signal must not name an owner or delay a dependency recovery.
+        own = is_self_pickup(row.project)
+        if not own and not (row.responsible or "").strip():
             row.responsible = pick.owner
         if is_personal(row):
             # The coordinators share the developer account. The card keeps one visible reason instead.
@@ -87,11 +89,12 @@ async def _send(room: str, key: str, now: datetime) -> bool:
                                data={"action": "blocked_dispatch", "state": "blocked", "due": due.isoformat(),
                                      "parked": pm_waiting.PRIVATE, "responsible": row.responsible})
             return True
-        if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
-            row.next_checkpoint_at = due
-        else:
-            due = min(due, row.next_checkpoint_at)
-        row.updated_at = now
+        if not own:
+            if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
+                row.next_checkpoint_at = due
+            else:
+                due = min(due, row.next_checkpoint_at)
+            row.updated_at = now
         body = (f"{target}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
                 "помоги ответственному или передай задачу свободному исполнителю. "
                 "Запиши результат и следующий шаг в этой карточке.")
