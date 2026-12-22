@@ -141,12 +141,17 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
   const current = confirmedExecutors(people);
   const byReference = linkedExecutors(current);
   const registered = new Set(accounts.flatMap(account => account.sessions.map(s => s.reference)));
+  const activeWork = brief => {
+    const deadline = presenceDeadline(brief?.lease_until, generated_at, pulseReceivedAt);
+    return deadline != null && deadline > performance.now() ? {...brief, deadline} : null;
+  };
   const agents = accounts.map(accountView).flatMap(account => account.sessions.filter(connectedSession).map(s => {
     const person = byReference.get(s.reference);
     const cards = person?.tasks?.length || (!s.stale && s.cards_in_work) || 0;
     const status = cards > 0 ? "busy" : s.status;
     const pulseDeadline = presenceDeadline(s.active_until, generated_at, pulseReceivedAt);
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
+      currentTask:activeWork(s.current_task),
       cards_in_work: cards, status, pulseDeadline, pulseWindow: s.next_sync_at && stale_after_s
         ? stale_after_s * 1000 + (parseUtc(s.active_until) - parseUtc(s.next_sync_at)) : pulse_ttl_s * 1000,
       room_at: person?.last_seen_at };
@@ -158,6 +163,7 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
     session_name:p.session,
     machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
     work: p.tasks, cards_in_work: p.tasks?.length, room_at: p.last_seen_at, actor: p,
+    currentTask:activeWork(p.tasks?.find(t=>t.brief)?.brief),
   }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
@@ -168,6 +174,7 @@ function sessionCard(s, now, open) {
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
     h("summary", { class: "ag-node-head" }, face(s.reference),
       h("span", { class: "ag-node-copy" }, h("strong", {}, s.label),
+        s.currentTask && h("small", {}, s.currentTask.label),
         h("small", {}, environment || "Окружение не указано"),
         h("small", { class: "ag-state", "data-alive": String(s.alive) },
           s.alive ? (STATUS[s.status] || "На связи") : "Вне сети"),
@@ -279,6 +286,8 @@ function developerInfo(person, now, open) {
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
       account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
       h("h3",{},"В работе · "+(p.cards_in_work || 0)),
+      p.currentTask && h("button",{class:"text",type:"button","data-key":"current-task",
+        onclick:()=>open("task",{room:p.currentTask.room,taskId:p.currentTask.task_id})},p.currentTask.label),
       ...(p.work || []).map(t=>h("button",{class:"text",type:"button","data-key":JSON.stringify([t.room,t.task_id]),
         onclick:()=>open("task",{room:t.room,taskId:t.task_id})},t.title || t.task_id)),
       p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
@@ -383,7 +392,8 @@ export function agentsView(root, ctx) {
     if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
-    const deadline = Math.min(...people.map(person => person.pulseDeadline ?? Infinity));
+    const deadline = Math.min(...people.map(person =>
+      Math.min(person.pulseDeadline ?? Infinity, person.currentTask?.deadline ?? Infinity)));
     clearTimeout(expiryTimer);
     if (Number.isFinite(deadline)) expiryTimer = setTimeout(redraw, Math.max(1, deadline - performance.now()));
     const directory = mapData(data, registry);

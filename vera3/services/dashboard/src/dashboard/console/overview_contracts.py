@@ -13,12 +13,20 @@ class HourFlow(BaseModel):
     done: int
 
 
+class TaskBrief(BaseModel):
+    room: str
+    task_id: str
+    label: str
+    lease_until: datetime
+
+
 class ActiveTask(BaseModel):
     room: str
     task_id: str
     title: str
     responsible: str | None = None
     last_progress_at: datetime | None = None
+    brief: TaskBrief | None = None
 
 
 class Executor(BaseModel):

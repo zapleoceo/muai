@@ -149,7 +149,8 @@ export function groupPassport(actor, data, choose, open, status) {
   const children = actor.children || [];
   const people = children.filter(a => a.person?.alive);
   const services = children.filter(a => a.profile || a.service || a.hub);
-  const button = a => h("button", {type:"button", class:"text", onclick:() => choose(a.id)}, a.label);
+  const button = a => h("button", {type:"button", class:"text", onclick:() => choose(a.id)},
+    a.label, a.person?.currentTask && " · " + a.person.currentTask.label);
   const members = developmentGroups(people).flatMap(({family,account,members})=>members.map((a,i) => {
     const p = a.person;
     return h("li", {"data-key":a.id},

@@ -70,7 +70,6 @@ export function accountMap(nodes, make) {
         p.status==="quota" ? "Пауза по квоте" : p.status==="busy" ? "Занят" : "На связи";
       node.append(h("small",{},[p.model,p.machine || p.runtime].filter(Boolean).join(" · ") || "Нет данных об устройстве"),
         h("small",{class:"am-occupation"},tasks));
-      if (p.work?.[0]?.title) node.append(h("small",{class:"am-work-brief"},p.work[0].title));
     }
     return node;
   }));

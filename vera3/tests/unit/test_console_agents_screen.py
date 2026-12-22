@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from console_kit import client, console_app
 from dashboard.console import agents_screen as screen
+from dashboard.console.registrations import registration_reference
 from sqlalchemy import select, update
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.auth import CLIENT_SCOPE_KEY
@@ -359,6 +360,55 @@ async def test_same_account_key_of_different_providers_is_not_merged(sqlite_db):
     assert sorted((g["provider"], g["windows"][0]["percent_used"]) for g in groups) == [
         ("anthropic", 11), ("openai", 99)]
     assert len({g["key"] for g in groups}) == 2
+
+
+async def test_current_task_is_bound_to_registration_and_redacts_private_titles(sqlite_db):
+    one = await _session("Same", "one@example.invalid", work=0)
+    two = await _session("Other", "two@example.invalid", work=0)
+    now = utc_naive_now()
+    first = registration_reference(one["instance_id"], one["epoch"])
+    second = registration_reference(two["instance_id"], two["epoch"])
+
+    async def read():
+        response = await _get()
+        return {row["reference"]: row["current_task"]
+                for group in response.json()["accounts"] for row in group["sessions"]}
+
+    async with sqlite_db() as db:
+        await db.execute(update(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.instance_id == two["instance_id"])
+                         .values(label="Same"))
+        db.add_all([
+            RoomTaskRow(room="main", task_id="assigned", title="Офис · Только назначенная задача",
+                        project="Office", created_by="owner", responsible="office-Same"),
+            RoomTaskRow(room="main", task_id="legacy", title="Неоднозначная рабочая карточка", project="Vera",
+                        created_by="owner", status="in_progress", lease_holder="claude", holder_session="unregistered-session",
+                        lease_until=now + timedelta(hours=1), updated_at=now),
+        ])
+        await db.commit()
+    assert (await read()) == {first: None, second: None}
+
+    async with sqlite_db() as db:
+        db.add_all([
+            RoomTaskRow(room="main", task_id="one", title="Офис · Проверить доступы серверного диспетчера",
+                        project="Office", created_by="owner", status="in_progress", lease_holder="claude",
+                        holder_instance=one["instance_id"], holder_epoch=one["epoch"],
+                        lease_until=now + timedelta(hours=1)),
+            RoomTaskRow(room="main", task_id="two", title="Имя и подробности личного сообщения",
+                        project="personal", created_by="owner", status="in_progress", lease_holder="claude",
+                        holder_instance=two["instance_id"], holder_epoch=two["epoch"],
+                        lease_until=now + timedelta(hours=1)),
+        ])
+        await db.commit()
+    current = await read()
+    assert (current[first]["task_id"], current[first]["label"]) == ("one", "Проверить доступы серверного")
+    assert (current[second]["task_id"], current[second]["label"]) == ("two", "Личная задача")
+    async with sqlite_db() as db:
+        await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "one")
+                         .values(lease_until=now - timedelta(seconds=1)))
+        await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "two")
+                         .values(status="open", lease_holder=None))
+        await db.commit()
+    assert (await read()) == {first: None, second: None}
 
 
 async def test_group_key_with_colons_does_not_collide(sqlite_db):
