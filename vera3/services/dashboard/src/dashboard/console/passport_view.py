@@ -1,6 +1,7 @@
 """Паспорт v3 в сводке: самоотчёт сессии о модели, тарифе, аккаунте, железе и лимитах."""
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,6 +16,13 @@ def _text(value: Any, limit: int = 128) -> str | None:
     if not isinstance(value, str) or not value or len(value) > limit or not value.isprintable():
         return None
     return redact_view(value)
+
+
+def broker_account_name(value: Any) -> str | None:
+    """Имя учётки брокера в форме account_id (owner, claude-2); иное, в том числе email, — None."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", value):
+        return None
+    return value if redact_view(value) == value else None
 
 
 def _number(value: Any) -> float | None:
@@ -61,6 +69,7 @@ def passport_view(reg: OfficeExecutorRow | None) -> PassportView:
     return PassportView(
         account_key=f"{provider}:{label}" if label and provider else None,
         account_label=label, account_provider=provider,
+        broker_account=broker_account_name(getattr(reg, "broker_account", None)),
         plan=_text(reg.plan, 64), declared_model=_text(model.get("declared")),
         model_effort=_text(model.get("effort"), 32), hardware=_hardware(reg.hardware),
         limits=_limits(reg.limits), limits_source=_text(reg.limits_source, 16),

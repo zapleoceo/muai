@@ -86,7 +86,7 @@ export function topBar(ctx) {
   function paintTheme(dark) {
     document.body.classList.toggle("dark", dark);
     theme.setAttribute("aria-pressed", String(dark));
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#08090c" : "#e4e8f0");
+    window.paintThemeColor?.();
   }
 
   function toggleTheme() {

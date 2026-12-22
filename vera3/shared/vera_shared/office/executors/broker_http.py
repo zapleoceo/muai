@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -15,9 +18,11 @@ import httpx
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.office.executors.broker_port import (
     PROFILE,
+    BrokerAccount,
     BrokerCapacity,
     BrokerEvent,
     BrokerEvents,
+    BrokerQuotaWindow,
     BrokerRefused,
     BrokerRunRequest,
     RefusalCode,
@@ -42,6 +47,60 @@ _CHECK_REFUSALS: dict[int, RefusalCode] = {**_REFUSALS, 422: "bad_request", 502:
 
 def refusal_for(status: int, codes: Mapping[int, RefusalCode] = _REFUSALS) -> RefusalCode:
     return codes.get(status, "unavailable")
+
+
+#: как account в OFFICE_BROKER_EXECUTORS: короткое имя, не email и не ключ
+_ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+_PLAN_MAX = 64
+QUOTA_WINDOWS = ("5h", "week")
+
+
+def _iso_utc(raw: Any) -> str | None:
+    """ISO-время с поясом → ISO в UTC; без пояса или не время — None."""
+    if not isinstance(raw, str) or not raw or len(raw) > 64:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at.astimezone(UTC).isoformat() if at.utcoffset() is not None else None
+
+
+def _quota_window(raw: Any) -> BrokerQuotaWindow | None:
+    if not isinstance(raw, dict) or raw.get("window") not in QUOTA_WINDOWS:
+        return None
+    used = raw.get("percent_used")
+    if isinstance(used, bool) or not isinstance(used, int | float) or not math.isfinite(used) \
+            or used < 0:
+        return None
+    resets, measured = _iso_utc(raw.get("resets_at")), _iso_utc(raw.get("measured_at"))
+    if resets is None or measured is None:
+        return None
+    return BrokerQuotaWindow(raw["window"], float(used), resets, measured)
+
+
+def parse_account(raw: Any) -> BrokerAccount | None:
+    """Поле account из capacity. Нет поля, null, не объект или неверный account_id — None.
+    Неверный plan — plan=None; неверное окно отбрасывается, остальные остаются."""
+    if not isinstance(raw, dict):
+        return None
+    account_id = raw.get("account_id")
+    if not isinstance(account_id, str) or not _ACCOUNT_ID_RE.fullmatch(account_id):
+        return None
+    plan = raw.get("plan")
+    if not (isinstance(plan, str) and 0 < len(plan.strip()) <= _PLAN_MAX and plan.isprintable()):
+        plan = None
+    windows = raw.get("quota_windows")
+    parsed = [w for w in (_quota_window(x) for x in windows) if w is not None] \
+        if isinstance(windows, list) else []
+    latest: dict[str, BrokerQuotaWindow] = {}
+    for w in parsed:  # повтор окна — берётся самый свежий замер
+        old = latest.get(w.window)
+        if old is None or (datetime.fromisoformat(w.measured_at)
+                           > datetime.fromisoformat(old.measured_at)):
+            latest[w.window] = w
+    return BrokerAccount(account_id, plan.strip() if plan else None,
+                         tuple(latest[k] for k in QUOTA_WINDOWS if k in latest))
 
 
 def _retry_after(r: httpx.Response) -> int | None:
@@ -91,7 +150,8 @@ class HttpBrokerJobs:
                               slots=int(d.get("slots", 0)), in_flight=int(d.get("in_flight", 0)),
                               waiting_quota=int(d.get("waiting_quota", 0)),
                               free=int(d.get("free", 0)),
-                              projects=frozenset(str(p) for p in d.get("projects") or ()))
+                              projects=frozenset(str(p) for p in d.get("projects") or ()),
+                              account=parse_account(d.get("account")))
 
     async def submit(self, req: BrokerRunRequest) -> int:
         body: dict[str, Any] = {

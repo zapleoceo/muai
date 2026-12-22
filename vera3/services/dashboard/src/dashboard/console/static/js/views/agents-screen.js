@@ -176,6 +176,10 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
   }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
+// Учётка брокера — короткое имя, не email: подписывается отдельно, email не подставляется.
+const accountTitle = g => [g?.label, g?.provider, g?.broker_account && "Брокер · " + g.broker_account, g?.plan]
+  .filter(Boolean).join(" · ");
+
 function sessionCard(s, now, open) {
   const g = s.account;
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
@@ -195,7 +199,7 @@ function sessionCard(s, now, open) {
       ["Модель или версия клиента", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не передана"],
       ["Машина", s.machine || "Не указана"],
       ["Среда", s.runtime || "Не указана"],
-      ["Аккаунт", [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Не подтверждён"],
+      ["Аккаунт", accountTitle(g) || "Не подтверждён"],
       ...(!g?.windows?.length ? [["Остаток лимита", "Нет данных"]] : []),
       ["Карточки в работе", String(s.cards_in_work ?? 0)],
       ...(s.room_at ? [["Активность в Офисе", ago(s.room_at, now)]] : []),
@@ -236,13 +240,15 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
-      const g = p.account?.provider && p.account.label && p.account.key!==null ? p.account : { ...p.account };
+      const a = p.account;
+      const shared = (a?.provider && a.label && a.key!==null) || (a?.broker_account && a.key);
+      const g = shared ? a : { ...a };
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(p);
     }
     return h("div", { class: "ag-groups" }, ...Array.from(groups, ([g, members]) =>
       h("section", { class: "ag-group", "data-key": "group:"+members[0].reference },
-        h("h3", {}, [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Аккаунт не подтверждён"),
+        h("h3", {}, accountTitle(g) || "Аккаунт не подтверждён"),
         g?.limits_source && h("small", { class: "muted" }, SOURCE[g.limits_source] || g.limits_source),
         ...(g?.windows || []).map(bar),
         h("div", { class: "ag-people-grid" }, ...members.map(p => sessionCard(p, now, open))))));
@@ -275,7 +281,8 @@ function developerInfo(person, now, open) {
   const p=person, account=p.account;
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
-  const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
+  const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label,
+    account?.broker_account && "Брокер · "+account.broker_account].filter(Boolean).join(" · ");
   const runtime = p.stale ? null : p.runtime_settings;
   const clients = {"codex-desktop":"Codex Desktop", "codex-cli":"Codex CLI", "claude-code":"Claude Code",
     "claude-desktop":"Claude Desktop", other:"Другой клиент"};

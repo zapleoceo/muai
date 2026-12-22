@@ -6,7 +6,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import listening, subscription
 from sqlalchemy import select
 from test_device_delivery import _setup
 from test_inbox_delivery_recovery import task
@@ -15,6 +15,7 @@ from test_open_pool import _grant, _join
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -295,10 +296,11 @@ async def test_brief_of_the_model_does_not_choose_the_device(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_pm_card_with_a_device_never_moves_to_the_pool(sqlite_db):
-    await _join(sqlite_db, "dot", "Acer_Vera")
+    joined = await _join(sqlite_db, "dot", "Acer_Vera")
     await _publish(sqlite_db, goal="Проверить звук на Acer")
     await _join(sqlite_db, "claude", "Fresh")
     async with sqlite_db() as db:
+        listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1))
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Acer_Vera"
     later = utc_naive_now() + delivery.ACK + timedelta(seconds=1)
     assert await _step(sqlite_db, later, "studio-1") == (SERVER_DISPATCHER, "waiting_model")

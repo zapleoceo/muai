@@ -63,13 +63,24 @@ async def preserve_review_lease(db, row, previous):
             row.lease_until = previous
 
 
+def no_code(event) -> bool:
+    """A reviewer's confirmation reuses the qa_required kind: no migration, never a code verdict."""
+    return bool(event and event.kind == "qa_required" and (event.data or {}).get("no_code") is True)
+
+
+REVIEW_REQUIRED = ("ОТК: сдайте PR и SHA через room_task_qa_submit и дождитесь заключения о коде. "
+                   "Если задача выполнена без изменения кода, попросите DOT или Duet "
+                   "подтвердить это через room_task_qa_no_code.")
+
+
 async def require_review(db, row):
     event = await latest(db, row)
     if not event or event.kind == "qa_required" and (event.data or {}).get("qa_required") is False:
         return
-    if (event.kind not in ("qa_passed", "qa_deployed") or event.fencing_token != row.fencing_token
+    if ((event.kind not in ("qa_passed", "qa_deployed") and not no_code(event))
+            or event.fencing_token != row.fencing_token
             or event.data.get("project") != row.project or event.data.get("developer") != row.lease_holder):
-        raise TaskBusy("ОТК: сдайте PR и SHA через room_task_qa_submit и дождитесь заключения о коде.")
+        raise TaskBusy(REVIEW_REQUIRED)
 
 
 async def _write(db, row, kind, data, text, agent=WORKER, to=None):
@@ -104,6 +115,48 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
         event = await _write(db, row, "qa_submitted", data, f"ОТК {repo} #{pr} {sha}", agent)
         return {"status": event.kind, "revision": event.id, "urgent": row.priority == 0}
+
+
+NO_CODE = "no_code_confirmed"
+
+
+async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
+    """An independent reviewer confirms the work was done without code changes and without a PR."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("Нужно обоснование: что проверено и почему изменения кода не требовались")
+    if reviewer not in REVIEWERS:
+        raise TaskBusy("Подтвердить задачу без кода может только независимый ОТК: DOT или Duet")
+    async with get_session() as db:
+        row = await _locked(db, room, task_id)
+        if not row:
+            raise TaskBusy("Карточка не найдена")
+        if (row.status not in ("in_progress", "blocked") or not row.lease_holder
+                or not row.lease_until or row.lease_until <= utc_naive_now()):
+            raise TaskBusy("Нет действующей аренды разработчика по карточке")
+        if reviewer == row.lease_holder:
+            raise TaskBusy("Свою работу подтвердить нельзя: нужен другой проверяющий")
+        previous = await latest(db, row)
+        if not previous:
+            raise TaskBusy("ОТК по карточке не назначен")
+        if (previous.data or {}).get("qa_required") is False:
+            return {"status": "qa_not_required"}
+        submitted = await db.scalar(select(Event.id).where(
+            Event.room == row.room, Event.task_id == row.task_id, Event.kind == "qa_submitted").limit(1))
+        if previous.kind != "qa_required" or submitted:
+            raise TaskBusy("По карточке уже сдан PR. Нужен обычный ОТК кода, "
+                           "подтверждение без кода недоступно.")
+        await _guard(db, row)
+        if (no_code(previous) and previous.fencing_token == row.fencing_token
+                and previous.data.get("developer") == row.lease_holder
+                and previous.data.get("project") == row.project):
+            return {"status": NO_CODE, "revision": previous.id}
+        note = redact_view(reason)[:1500]
+        data = {"no_code": True, "reason": note, "reviewer": reviewer, "reviewer_instance": instance,
+                "developer": row.lease_holder, "project": row.project}
+        text = f"ОТК: задача выполнена без изменения кода, PR не требуется. Подтвердил {reviewer}. {note}"
+        event = await _write(db, row, "qa_required", data, text, reviewer, row.lease_holder)
+        return {"status": NO_CODE, "revision": event.id}
 
 
 async def pending(room: str, after: int = 0, *, review_only: bool = False, urgent_only=False,
@@ -247,7 +300,8 @@ async def instructions(room, tasks):
             Event.room == room, Event.task_id.in_([t["task_id"] for t in tasks]),
             Event.kind.in_(KINDS)).group_by(Event.task_id)
         events = await db.scalars(select(Event).where(Event.id.in_(ids)))
-        return {e.task_id: {"state": e.kind, "revision": e.id, "sha": (e.data or {}).get("sha")}
+        return {e.task_id: {"state": e.kind, "revision": e.id, "sha": (e.data or {}).get("sha"),
+                            **({"no_code": True} if no_code(e) else {})}
                 for e in events}
 
 
