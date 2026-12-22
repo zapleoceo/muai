@@ -18,7 +18,14 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.areas import AreaRules, area_of, load_rules
 from dashboard.console.contracts import QueueItem
 from dashboard.console.financier.event_queue import event_results
-from dashboard.console.inbox import ci, clarifications, finance_rows, marks, repo
+from dashboard.console.inbox import (
+    ci,
+    clarifications,
+    finance_rows,
+    marks,
+    recovery,
+    repo,
+)
 from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.policy import (
     CHANNELS,
@@ -29,8 +36,10 @@ from dashboard.console.inbox.policy import (
     channel,
     classify,
     describe_preview,
+    skip_outcome,
     veranda_mail,
     visible,
+    work,
 )
 from dashboard.console.inbox.problem_details import explain_problems
 from dashboard.console.inbox.sources import tiles
@@ -46,6 +55,8 @@ DECISIONS = ("pending", "action", "memory", "noise", "work")
 
 
 TASK_FILTERS = ("open", "unclaimed", "working", "waiting", "stuck")
+UNDECIDED = "undecided"
+BACKLOG_PAGES = 10
 
 
 def security_view(receipt: Row | None) -> Row:
@@ -165,7 +176,7 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
 
 
 async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope, *,
-                  include_archive: bool, link_messages: bool) -> tuple[list, dict]:
+                  include_archive: bool, link_messages: bool, cards: bool = True) -> tuple[list, dict]:
     tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
     decisions = await repo.direct_decisions()
     rows, lookup, problems, free = [], {}, {}, {}
@@ -185,7 +196,7 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                 last["office"] = max(at, last.get("office", at))
                 if at >= now - timedelta(days=1):
                     count["office"] += 1
-                    count["action"] += 1
+                    count["action"] += cards
             if tab == "done" and not include_archive:
                 # Resolve only closed tasks linked from the actual message page, after pagination.
                 if link_messages and row.room == room:
@@ -222,20 +233,49 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
     return rows, lookup
 
 
+async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int]) -> list[int]:
+    """Единый отбор «Ждут решения»: по нему считается счётчик и выводятся строки."""
+    backlog: set[int] = set()
+    before = 0
+    for _ in range(BACKLOG_PAGES):
+        page = await recovery.backlog(before)
+        backlog.update(item["event_id"] for item in page["items"])
+        before = page.get("next") or 0
+        if not before:
+            break
+    ids = await marks.undecided_ids(asked | backlog)
+    if not ids:
+        return []
+    found = []
+    for row in await repo.events(ids=sorted(ids), sources=CHANNELS + SYSTEM, scope=scope):
+        if (not visible(row) or work(row, chats) or (row["receipt"] or {}).get("task_id")
+                or not scope.matches(_display_project(row, ""))):
+            continue
+        # История и служебные события решений не ждут, пока по ним нет вопроса владельцу.
+        if row["id"] not in asked and (row["source"] in SYSTEM or skip_outcome(row, chats)):
+            continue
+        found.append(row["id"])
+    linked = await repo.existing(found)
+    _, _, cards = await repo.details([], [f"vera-inbox-{ident}" for ident in found])
+    taken = {key for key, card in cards.items() if card["state"] != "cancelled"}
+    return [ident for ident in found if ident not in linked and f"vera-inbox-{ident}" not in taken]
+
+
 async def _messages(source: str, decision: str, q: str, before: str, chats: set[str],
                     wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                    oldest: bool = False, scope: DisplayScope, tg: str | None = None) -> tuple[list, str | None]:
+                    oldest: bool = False, scope: DisplayScope, tg: str | None = None,
+                    ids: list[int] | None = None) -> tuple[list, str | None]:
     bound = _cursor(before)
-    if source == "office" or decision in ("unclaimed", "stuck"):
+    if source == "office" or decision in ("unclaimed", "stuck") or ids == []:
         return [], None
     streams = {"vera": VERA, "system": SYSTEM}.get(source, (source,) if source else CHANNELS + SYSTEM)
-    history = decision == "history"
+    history = decision in ("history", UNDECIDED)
     out = []
     ident = _number(q)
     start = (bound[0] if bound and not oldest else utc_naive_now()) - timedelta(days=7)
     for _ in range(4):
         page = await repo.events(since=None if history or ident else start, before=bound, sources=streams,
-                                 term="" if ident else q, ident=ident, limit=175,
+                                 term="" if ident else q, ident=ident, ids=ids, limit=175,
                                  pending_only=decision == "pending", wa=wa, oldest=oldest, scope=scope, tg=tg)
         found = await marks.marks([r["id"] for r in page]) if (reaction or waiting) else {}
         for row in page:
@@ -317,7 +357,9 @@ async def _enrich(items: list, lookup: dict) -> None:
 
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
-                oldest: bool = False, project: str = "", tg: str | None = None, area: str = "") -> Row:
+                oldest: bool = False, project: str = "", tg: str | None = None, area: str = "",
+                cards: bool = True) -> Row:
+    """`cards=False` убирает карточки Офиса из ленты и её счётчиков: их место на доске «Задачи»."""
     scope = await display_scope(area, project)
     now = utc_naive_now()
     chats = await repo.work_chats()
@@ -325,11 +367,12 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
     last = {}
     projects = set()
     rules = load_rules()
-    include_archive = source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
+    include_archive = cards and source in ("", "office") and decision in ("", "action") and not (reaction or waiting)
     # Independent reads, each with its own short-lived session. Never share a session between tasks.
     daily, (office, lookup) = await asyncio.gather(
         repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM),
-        _office(now, counts, last, scope, include_archive=include_archive, link_messages=decision not in TASK_FILTERS),
+        _office(now, counts, last, scope, include_archive=include_archive,
+                link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards),
     )
     for row in daily:
         if visible(row):
@@ -356,10 +399,15 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
         if ids:
             originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
             original_matches = {str(row["id"]) for row in originals if visible(row)}
+    questions = await clarifications.pending(scope, chats)
+    undecided = await _undecided(scope, chats, {int(question["event_id"]) for question in questions})
+    counts[UNDECIDED] = len(undecided)
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
-        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg)
+        source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg,
+        ids=undecided if decision == UNDECIDED else None)
     await close_expected(items)
-    if source in ("", "office") and decision in ("", "action", *TASK_FILTERS) and not (reaction or waiting):
+    if (source in ("", "office") and decision in (("", "action", *TASK_FILTERS) if cards else TASK_FILTERS)
+            and not (reaction or waiting)):
         for m in office:
             task = m["task"]
             if decision in TASK_FILTERS:
@@ -399,7 +447,6 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
             if visible(raw):
                 party = describe_preview(raw)[2]
                 linked[raw["id"]]["origin"] = _origin(raw, party)
-    questions = await clarifications.pending(scope, chats)
     pending = {question["event_id"]: question for question in questions}
     for item in items:
         if item.get("event_number") in pending:
@@ -412,6 +459,6 @@ async def inbox(source: str, decision: str, q: str, before: str, owner: str = ""
         sources.append({"id": "finance", "title": "Финансы", "connected": True, "detail": "Операции Mono и Bybit личного контура",
                         "last_at": last["finance"].isoformat() + "Z", "count_24h": counts["finance"]})
     return {"restricted_work": bool(counts["restricted"]), "clarifications": questions, "items": items, "next": cursor, "owners": dict(owners), "sources": sources, "projects": sorted(projects),
-            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS)}, "sla": sla,
+            "counts": {k: counts[k] for k in (*DECISIONS, *TASK_FILTERS, UNDECIDED)}, "sla": sla,
             "automation": {"enabled": bool(config.get("enabled")),
                            "detail": config.get("detail", "Автопостановка выключена")}}

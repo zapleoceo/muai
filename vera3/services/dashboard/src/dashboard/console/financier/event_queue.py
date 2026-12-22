@@ -70,6 +70,31 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
         select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
 
 
+async def progress() -> dict[str, int]:
+    """Финансовые события всех дат: сколько всего, решено, ждёт владельца и осталось."""
+    count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
+    before = None
+    while True:
+        async with get_session() as db:
+            query = select(Item.id, Item.source_ref).where(
+                Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
+                Item.task_id.is_(None))
+            if before is not None:
+                query = query.where(Item.id < before)
+            page = (await db.execute(query.order_by(Item.id.desc()).limit(500))).all()
+            if not page:
+                return count
+            before = page[-1].id
+            ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
+            items = await handoffs(db, ids=ids) if ids else []
+            docs = await decisions(db, items)
+        for item in items:
+            body = docs.get(item["event_id"], {})
+            decided = body.get("decision") if body.get("revision") == item["revision"] else None
+            count["total"] += 1
+            count["left" if not decided else "waiting_owner" if decided == "clarify" else "done"] += 1
+
+
 async def event_results(ids: list[int]) -> dict[int, str]:
     if not ids or not flag.enabled():
         return {}

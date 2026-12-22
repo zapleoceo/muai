@@ -5,12 +5,14 @@ import pytest
 from dashboard.console.inbox import selection
 from sqlalchemy import func, select
 from test_room_passport_poll import ctx
+from vera_mcp import room_tools
 from vera_mcp.office_passport_types import ModelClaim
 from vera_mcp.room_enrollment import room_rules_ack
 from vera_mcp.room_inbox_wait import room_inbox_wait
 from vera_mcp.room_instance_tools import room_executor_register
 from vera_mcp.room_passport import room_executor_report
 from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.pm_presence import LISTENER, listening_at
 from vera_shared.room import passport_poll as poll
 from vera_shared.room.lease_instances import _clean_info
@@ -57,6 +59,34 @@ async def test_silent_listener_presence_expires(sqlite_db, monkeypatch):
         await _check(sqlite_db, now + timedelta(seconds=2), listening=True)
         await _check(sqlite_db, now + timedelta(seconds=179), listening=True)
         await _check(sqlite_db, now + timedelta(seconds=180), listening=False)
+
+
+async def test_declared_poll_cycle_keeps_the_listener_until_its_next_return(sqlite_db, monkeypatch):
+    """A session that walks its work once per 10 minutes stays a listener between its polls."""
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        now = utc_naive_now()
+        monkeypatch.setattr(poll, "utc_naive_now", lambda: now)
+        await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1, poll_interval_s=600)
+        await _check(sqlite_db, now + timedelta(seconds=600 + 179), listening=True)
+        await _check(sqlite_db, now + timedelta(seconds=600 + 180), listening=False)
+
+
+async def test_answer_with_messages_is_recorded_at_once(sqlite_db, monkeypatch):
+    """Otherwise a listener that starts a turn right after the request looks like one that never read it."""
+    monkeypatch.setattr(room_tools.room_push, "schedule_push", lambda _message: None)
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        now = utc_naive_now()
+        for delay, body in ((0, None), (5, None), (10, "work")):
+            monkeypatch.setattr(poll, "utc_naive_now", lambda delay=delay: now + timedelta(seconds=delay))
+            if body:
+                await room_tools.room_post(body, ctx("claude"), to="dot")
+            reply = await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1)
+            assert bool(reply["messages"]) == bool(body)
+            async with sqlite_db() as db:
+                info = await db.scalar(select(Instance.client_info))
+            assert info[LISTENER]["at"] == (now + timedelta(seconds=delay if body else 0)).isoformat()
 
 
 async def test_silent_listener_routes_ordinary_task(sqlite_db, monkeypatch):

@@ -91,7 +91,10 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
                                       visit=visit)
     if task:
         return {"action": "claimed", "task": task,
-                "reason": "Задача принята. Проверьте условия и начните работу."}
+                "reason": "Задача принята. " + (
+                    "Прочитайте ответ владельца в answered_questions и подтвердите его "
+                    "через room_task_answer_ack." if task.get("answered_questions")
+                    else "Проверьте условия и начните работу.")}
     if visit.result:
         return visit.result
     reason = "Нет свободных задач для автоматической выдачи в выбранной очереди."

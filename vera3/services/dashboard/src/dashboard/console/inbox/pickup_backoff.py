@@ -20,10 +20,18 @@ from dashboard.console.inbox import coordinator, jobs, selection
 from dashboard.console.inbox.policy import Row
 
 MISSES = "pickup_misses"
+#: Ticket field. Until then an unread request stays with its session, though its deadline has passed.
+WAIT = "wait_until"
 EXHAUSTED = "exhausted"
 PAUSES = (timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30))
 LIMIT = len(PAUSES)
-RETRY = timedelta(hours=3)
+#: An excluded session is asked again this often. Short on purpose: an exclusion must not hold a
+#: live executor for hours.
+RETRY = timedelta(minutes=30)
+#: How long a request may stay unread without a declared poll interval. Covers a visit every 10 minutes.
+UNREAD = timedelta(minutes=15)
+#: Time to answer after the visit that a declared interval promises.
+MARGIN = timedelta(minutes=2)
 _CLAIMS = ("claimed", "handoff_accept", "offer_accepted")
 
 
@@ -47,23 +55,76 @@ async def _bindings(db: AsyncSession, labels: Collection[str]) -> dict[str, list
     return {label: [found[name] for name in sorted(found)] for label, found in latest.items()}
 
 
+def _poll(insts: list[Instance], room: str) -> timedelta:
+    """The longest poll interval that the session declared under any of its accounts."""
+    return timedelta(seconds=max(
+        (pm_presence.declared_poll(inst.client_info or {}, inst.epoch, room) for inst in insts), default=0))
+
+
+def _visit(insts: list[Instance], room: str) -> timedelta:
+    """The time in which the session is expected to visit Room and answer."""
+    declared = _poll(insts, room)
+    return declared + MARGIN if declared else UNREAD
+
+
+def _read_since(insts: list[Instance], room: str, since: datetime, now: datetime) -> bool:
+    """A verified Room poll after this moment. A poll returns every unread message, so the request was read."""
+    return any((at := pm_presence.listening_at(inst.client_info or {}, inst.epoch, room, now)) and at > since
+               for inst in insts)
+
+
+def _unread_until(insts: list[Instance], room: str, details: Row, now: datetime) -> datetime | None:
+    """When to give up on a request that the session has not read yet. None if it was read or time is up.
+
+    A session that declared its interval works in cycles, so it keeps the whole cycle even after reading."""
+    if not insts or not details.get("sent_at"):
+        return None
+    sent = datetime.fromisoformat(details["sent_at"])
+    asked = [inst for inst in insts if inst.principal == details.get("recipient")] or insts
+    if not _poll(asked, room) and _read_since(asked, room, sent, now):
+        return None
+    until = sent + _visit(asked, room)
+    return until if now < until else None
+
+
+async def unread_until(db: AsyncSession, room: str, details: Row, now: datetime) -> datetime | None:
+    """The same for the current target of a delivery ticket."""
+    label = details.get("target")
+    if not label:
+        return None
+    return _unread_until((await _bindings(db, [label])).get(label, []), room, details, now)
+
+
+def closes_at(details: Row) -> datetime | None:
+    """The end of an outstanding request: the extended wait if there is one, else the deadline."""
+    value = details.get(WAIT) or details.get("deadline")
+    return datetime.fromisoformat(value) if value else None
+
+
 def _binding(insts: list[Instance]) -> list:
     """Changes on a new registration, not when another account of the same session becomes more active."""
     pairs = [[inst.instance_id, inst.epoch] for inst in insts]
     return pairs[0] if len(pairs) == 1 else pairs
 
 
-async def _claimed_since(db: AsyncSession, room: str, label: str, insts: list[Instance],
+async def _contact_since(db: AsyncSession, task: Task, label: str, insts: list[Instance],
                          since: datetime) -> bool:
+    """The session claimed any task or posted an ack on this card. Polling alone proves no readiness."""
     if not insts:
         return False
     idents = [inst.instance_id for inst in insts]
+    principals = [inst.principal for inst in insts]
+    if await db.scalar(select(Message.id).where(
+            Message.room == task.room, Message.task_id == task.task_id, Message.status == "ack",
+            Message.from_session == label, Message.from_agent.in_(principals),
+            Message.created_at > since).limit(1)):
+        return True
     # An accepted offer names only the instance. A claim may omit the session.
-    author = or_(and_(Event.session == label, Event.agent.in_([inst.principal for inst in insts])),
+    author = or_(and_(Event.session == label, Event.agent.in_(principals)),
                  Event.data["executor_id"].as_string().in_(idents),
                  Event.data["instance_id"].as_string().in_(idents))
     return bool(await db.scalar(select(Event.id).where(
-        Event.room == room, Event.kind.in_(_CLAIMS), Event.at > since, author).limit(1)))
+        Event.room == task.room, Event.kind.in_(_CLAIMS), Event.at > since, author).limit(1)))
 
 
 async def assigned_at(db: AsyncSession, task: Task) -> datetime | None:
@@ -80,7 +141,7 @@ async def assigned_at(db: AsyncSession, task: Task) -> datetime | None:
 def forget(details: Row, label: str, since: datetime) -> Row:
     """A new choice by a person starts clean. Requests missed before it must not delay this one."""
     moment = jobs.stamp(since)
-    old = {key for key in ("deadline", "sent_at") if (details.get("deadline") or moment) <= moment}
+    old = {key for key in ("deadline", "sent_at", WAIT) if (details.get("deadline") or moment) <= moment}
     kept = {key: value for key, value in details.items() if key not in old}
     at = details.get("unanswered_at", {}).get(label) or details.get("deadline") or moment
     if at <= moment:
@@ -92,17 +153,21 @@ def forget(details: Row, label: str, since: datetime) -> Row:
     return kept
 
 
-async def _next(db: AsyncSession, room: str, label: str, insts: list[Instance], record: Row | None,
-                binding: list | None, at: datetime, manual: bool, account: str | None) -> Row:
-    fresh = {"count": 1, "at": jobs.stamp(at), "binding": binding, "accounts": [account] if account else []}
+async def _next(db: AsyncSession, task: Task, label: str, insts: list[Instance], record: Row | None,
+                binding: list | None, at: datetime, manual: bool, account: str | None,
+                unread: bool) -> Row:
+    """An unread request starts a pause, but it is not a miss of the session."""
+    step = 0 if unread else 1
+    fresh: Row = {"count": step, "at": jobs.stamp(at), "binding": binding,
+                  "accounts": [account] if account else [], "unread": unread}
     if not record or record["binding"] != binding:
         return fresh
     if (record["count"] >= LIMIT and not manual
-            and await _claimed_since(db, room, label, insts, datetime.fromisoformat(record["at"]))):
+            and await _contact_since(db, task, label, insts, datetime.fromisoformat(record["at"]))):
         return fresh
     # A missed slow retry continues the same exclusion, so its alert is not repeated.
     accounts = sorted({*record.get("accounts", ()), *fresh["accounts"]})
-    return {**record, **fresh, "accounts": accounts, "count": min(record["count"] + 1, LIMIT)}
+    return {**record, **fresh, "accounts": accounts, "count": min(record["count"] + step, LIMIT)}
 
 
 def _asked(label: str, record: Row, insts: list[Instance], room: str, now: datetime,
@@ -119,9 +184,14 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
                  dots: Collection[str] | None = None) -> _Backoff:
     """Count each missed deadline once. Return the sessions that must not be asked yet.
 
-    A third miss excludes the session until it registers again or claims any task. Until then it is
-    asked once per RETRY, because it may be the only suitable one. An owner's manual choice has no
-    alternative recipient, so it is only slowed down.
+    A third miss excludes the session until it registers again, claims any task or acknowledges this
+    card in a message. Until then it is asked once per RETRY, because it may be the only suitable one.
+    Such a contact shortens any pause to the first one. Without it no pause is shorter than the
+    declared poll interval. An owner's manual choice has no alternative recipient, so it is only
+    slowed down.
+
+    A request that moved to somebody else before the session read it is not a miss. The session is
+    asked again after its next poll or after the time of one visit.
 
     DOT keeps one count, but a pause does not hold back its other account that was not asked yet.
     dots names the accounts of DOT that fit the card, None means any."""
@@ -141,13 +211,25 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
         at = missed.get(label)
         if at and (not record or jobs.stamp(at) > record["at"]):
             account = details.get("recipient") if label == details.get("target") else None
-            record = await _next(db, task.room, label, insts, record, binding, at, manual, account)
+            unread = label == details.get("target") and bool(_unread_until(insts, task.room, details, now))
+            record = await _next(db, task, label, insts, record, binding, at, manual, account, unread)
         misses[label] = record
         since = datetime.fromisoformat(record["at"])
         renewed = record["binding"] != binding
-        out = (record["count"] >= LIMIT and not renewed and not manual
-               and not await _claimed_since(db, task.room, label, insts, since))
-        pause = RETRY if out else PAUSES[0] if renewed else PAUSES[min(record["count"], LIMIT) - 1]
+        proven = renewed or await _contact_since(db, task, label, insts, since)
+        out = record["count"] >= LIMIT and not proven and not manual
+        polled = _read_since(insts, task.room, since, now)
+        if out:
+            pause = RETRY
+        elif proven or record.get("unread") and polled:
+            pause = PAUSES[0]
+        elif record.get("unread"):
+            pause = _visit(insts, task.room)
+        else:
+            pause = PAUSES[max(min(record["count"], LIMIT), 1) - 1]
+        if not proven and not polled:
+            # The next request lands after the next declared poll, never hours later.
+            pause = max(pause, _poll(insts, task.room))
         if now < since + pause and (asked := _asked(label, record, insts, task.room, now, dots)):
             avoid = asked
             continue
@@ -168,8 +250,8 @@ def unavailable(backoff: _Backoff, busy: Collection[str]) -> list[str]:
 
 def reason(names: Collection[str]) -> str:
     return (f"Три запроса подряд остались без ответа: {', '.join(names)}. Следующий запрос им не раньше чем "
-            f"через {RETRY // timedelta(hours=1)} ч, если они на связи. Новая регистрация или взятая задача снимает "
-            "паузу раньше. Нужен другой исполнитель на связи.")
+            f"через {RETRY // timedelta(minutes=1)} мин, если они на связи. Новая регистрация или взятая задача "
+            "снимает паузу раньше. Нужен другой исполнитель на связи.")
 
 
 async def settle(db: AsyncSession, task: Task, body: Row, exhausted: list[str]) -> Row:

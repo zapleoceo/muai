@@ -1,6 +1,6 @@
 ﻿@import url("./agent-accounts.css");
 .am-orbit {
-  color-scheme:dark;
+  color-scheme:dark; line-height:1.45;
   --am-sphere:
     radial-gradient(ellipse 31% 16% at 37% 13%,#ffffffc4,transparent 96%),
     radial-gradient(ellipse 55% 33% at 48% 82%,#71dfffad,transparent),
@@ -13,6 +13,8 @@
   --accent:#b9d7ff; --accent-fill:#b5d4ff; --on-accent:#101f32; --focus:#a2cdff;
   --green:#89e4ba; --green-soft:#18362d; --red:#ffacb8; --red-soft:#472731;
   --serious:#f6c582; --warn-soft:#3e3020; --line:#ffffff20; --line-strong:#ffffff45;
+  --field:#20232b; --control-line:#ffffff2e; --thumb:#343b48;
+  --glass-card:#ffffff0a; --glass-track:#ffffff0d; --glass-rail:#00000028;
   --am-height:clamp(340px,100dvh - 24px,720px); --am-link:#a5cafa;
   display:grid; grid-template-columns:minmax(0,1.48fr) minmax(300px,1fr);
   color:var(--ink); background:linear-gradient(118deg,#151820e8,#08090bef 66%),#08090d;

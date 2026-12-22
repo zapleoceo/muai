@@ -127,3 +127,21 @@ async def test_fts_over_budget_degrades_to_recent_rows(pg_db, monkeypatch):
         q_vec=None, limit=15, budget=SearchBudget(fts_timeout_ms=100))
     assert found.mode == "recent"
     assert [r.id for r in found.rows] == ids
+
+
+@pytest.mark.asyncio
+async def test_frequent_term_is_estimated_by_the_planner_and_dropped(pg_db):
+    """EXPLAIN с привязанным параметром через asyncpg и статистика GIN-выражения:
+    слово из каждой строки уходит из запроса, редкое остаётся (прод 12.12.2026,
+    «такое» → `так:*`)."""
+    from brain_search.frequent_terms import drop_frequent_terms
+
+    await _events(pg_db, [("userbot", f"такое сообщение номер {i}", 1) for i in range(199)]
+                  + [("userbot", "такое wizardium", 1)])
+    async with pg_db() as s:
+        await s.execute(sa_text(
+            "CREATE INDEX IF NOT EXISTS ix_events_fts_russian "
+            "ON events USING gin (to_tsvector('russian', content_text))"))
+        await s.execute(sa_text("ANALYZE events"))
+    assert await drop_frequent_terms("такое:* | wizardium:*") == "wizardium:*"
+    assert await drop_frequent_terms("wizardium:* | номер:*") == "wizardium:*"

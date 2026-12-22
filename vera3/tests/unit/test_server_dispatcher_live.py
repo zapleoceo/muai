@@ -360,6 +360,37 @@ async def test_owner_reread_after_archive_window_uses_current_project_rules(sqli
     assert ordinary.decided_by == "rule:archive" and len(queue.calls) == 1
 
 
+@pytest.mark.parametrize(("pulse", "expected"), [
+    ({"last_result_at": T0.isoformat(), "last_item_id": 7}, (T0, 7)),
+    ({"last_result_at": None, "last_item_id": None}, (None, None)),
+    ({"last_result_at": "вчера", "last_item_id": 7}, (None, None)),
+    (None, (None, None)),
+])
+def test_restart_keeps_the_last_finished_input(pulse, expected):
+    assert live._last_done(pulse) == expected
+
+
+@pytest.mark.asyncio
+async def test_first_pulse_after_a_restart_repeats_the_last_result(owner_control, monkeypatch, tmp_path):
+    stop, seen = asyncio.Event(), []
+
+    async def find(kind, key):
+        if kind == live_dispatcher.KIND:
+            return {"last_result_at": T0.isoformat(), "last_item_id": 7}
+        return {"enabled": True, "fast_dispatch": True}
+
+    async def put(kind, key, body):
+        seen.append(body)
+        stop.set()
+
+    monkeypatch.setattr(live.studio, "find", find)
+    monkeypatch.setattr(live.studio, "put", put)
+    monkeypatch.setattr(live.jobs, "reserve", AsyncMock(return_value=None))
+    async with asyncio.timeout(5):
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
+    assert (seen[0]["last_item_id"], seen[0]["last_result_at"]) == (7, T0.isoformat())
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("over,route,reaction,outcome", [
     # The dispatcher finished the input itself and says what came out of it.

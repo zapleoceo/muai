@@ -59,6 +59,8 @@ class OfficeExecutorRow(Base):
     plan: Mapped[str | None] = mapped_column(String(64), nullable=True)
     account_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
     account_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 121: имя учётки AIbroker у серверного исполнителя (owner, claude-2); email сюда не пишется
+    broker_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
     model: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
     hardware: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
     limits: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
