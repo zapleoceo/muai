@@ -192,3 +192,14 @@ async def test_bybit_other_key_is_not_live(sqlite_db):
         await s.commit()
     found = explain_repo.Explained("x", "rule", 0.9, "r")
     assert await explain_repo._save(2, found, REFS) is False  # счёт bybit:S больше не текущий ключ
+
+
+async def test_owner_answer_returns_only_the_owners_own_words(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE fin_transactions SET status='explained', explanation='Продукты',"
+                             " explained_by=CASE id WHEN 4 THEN 'owner' ELSE 'rule' END WHERE id IN (4, 5)"))
+        await s.commit()
+    assert await explain_repo.owner_answer(4) == {"status": "explained", "explanation": "Продукты",
+                                                  "explained_by": "owner", "rule": None}
+    assert [await explain_repo.owner_answer(n) for n in (5, 1)] == [None, None]
