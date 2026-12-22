@@ -181,8 +181,8 @@ async def settle(db: AsyncSession, task: Task, body: Row, exhausted: list[str]) 
     fresh = [name for name in exhausted if not misses[name].get("notified")]
     # The coordinator shares the developer account. The owner sees the reason of a private card in Office.
     if fresh and not pm_models.private_project(task.project):
-        target, _ = await coordinator.choose(db, utc_naive_now(), selection.PM)
-        request = selection.pickup_request(task.room, task.task_id, target, coordinator.RECIPIENT,
+        pick = await coordinator.choose(db, utc_naive_now(), selection.PM)
+        request = selection.pickup_request(task.room, task.task_id, pick.name, pick.recipient,
                                            attempt=body.get("attempt", 0), reserve=True)
         request["message_id"] += "-exhausted"
         if not await db.scalar(select(Message.id).where(

@@ -58,7 +58,8 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
     """Return the account that the request went to. The ticket must name the same one."""
     target = task.responsible
     if reserve:
-        target, _ = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
+        pick = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
+        target, recipient = pick.name, recipient or pick.recipient
     if not target or not recipient and target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
     recipient = recipient or await selection._account(db, task.room, target, utc_naive_now())
@@ -526,7 +527,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         if not task.auto_pickup:
             jobs.finish(item, "manual")
             return False
-        task.responsible, _ = await coordinator.choose(db, now, selection.PM)
+        task.responsible = (await coordinator.choose(db, now, selection.PM)).owner
     if details.get("escalated_at"):
         if not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
             return False

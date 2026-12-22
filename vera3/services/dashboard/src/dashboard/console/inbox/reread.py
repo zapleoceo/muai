@@ -193,8 +193,8 @@ async def complete(ticket, row, result, commit):
             item.body = {**item.body, "status": "resolved", "project": marker["project"]}
             if receipt:
                 receipt.body = {**receipt.body, "decision": route, "review": False, "clarification": False,
-                                "project": marker["project"], "question": None, "dispatcher_reaction": "no_action",
-                                "reason": "Повторный разбор · действия не требуются"}
+                                "project": marker["project"], "question": None,
+                                **revisits.closing(result)}
         elif (valid and (route == "ask" or result.get("review")) and (question := _question(result))):
             item.body = {**item.body, "question": question, "project": marker["project"],
                          "initial_question": item.body.get("initial_question") or item.body["question"]}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.office import pm_models
@@ -21,13 +22,27 @@ RECIPIENT = "dot"
 _NAMES = [name for name in dict.fromkeys((selection.PM, DISPATCHER, LEGACY_DISPATCHER)) if name != SERVER_DISPATCHER]
 
 
-async def choose(db: AsyncSession, now: datetime, first: str) -> tuple[str, bool]:
-    """The preferred coordinator if it listens, else another listening one, else the usual name and False."""
+class Pick(NamedTuple):
+    name: str
+    live: bool
+    recipient: str = RECIPIENT
+    # The name for the card itself. A stand-in only answers the message.
+    owner: str = selection.PM
+
+
+async def choose(db: AsyncSession, now: datetime, first: str) -> Pick:
+    """The preferred coordinator if it listens, else another one, else a listening Duet or DOT.
+
+    Without any listener it is the usual name with live=False."""
     names = sorted(_NAMES, key=lambda name: name != first)
     registrations = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     live = await selection._listeners(
         db, office_room(), now, await pm_models.profiles(db, now), registrations)
     for name in names:
         if (name, RECIPIENT) in live:
-            return name, True
-    return names[0], False
+            return Pick(name, True, owner=name)
+    stand_ins = {key: at for key, at in live.items() if pm_models.private_recipient(key[1], key[0])}
+    if stand_ins:
+        name, principal = max(stand_ins, key=lambda key: (stand_ins[key], key))
+        return Pick(name, True, principal, names[0])
+    return Pick(names[0], False, owner=names[0])
