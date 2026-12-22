@@ -59,6 +59,11 @@ def _token() -> str | None:
         return None
 
 
+def github_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
 def _pr_url(item: Any) -> str | None:
     url = item.get("html_url") if isinstance(item, dict) else None
     return url if isinstance(url, str) and url.startswith("https://") else None
@@ -102,11 +107,10 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
         return PullRequest(None, "token_missing")
     body = {"title": publish_message(task_id), "head": branch, "base": base_branch,
             "body": pull_request_body(task_id), "draft": False}
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-               "X-GitHub-Api-Version": "2022-11-28"}
     pr = PullRequest(None, "github_unavailable")
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport, headers=headers,
+        async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport,
+                                     headers=github_headers(token),
                                      follow_redirects=False) as client:
             pr = await _create(client, repo, body)
             if pr.url is None and pr.reason in LOOKUP_REASONS:

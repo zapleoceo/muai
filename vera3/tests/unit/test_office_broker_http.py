@@ -102,6 +102,36 @@ async def test_workspace_check_sends_the_nonce_and_a_bad_body_is_a_refusal() -> 
         assert caught.value.code == code
 
 
+@pytest.mark.parametrize(("status", "headers", "code", "after"), [
+    (422, {}, "bad_request", None), (429, {"Retry-After": "7"}, "quota", 7),
+    (429, {"Retry-After": "soon"}, "quota", None), (502, {}, "git_failed", None),
+    (503, {}, "unavailable", None), (504, {}, "timeout", None),
+])
+async def test_workspace_check_refusals_keep_their_own_meaning(status, headers, code,
+                                                               after) -> None:
+    c = _client(lambda req: httpx.Response(status, headers=headers, text=KEY))
+    with pytest.raises(BrokerRefused) as caught:
+        await c.workspace_check("agent:codex", "office", "n1")
+    assert (caught.value.code, caught.value.retry_after_s) == (code, after)
+    assert KEY not in str(caught.value)
+
+
+async def test_publishing_is_progress_but_never_an_outcome() -> None:
+    made = {"branch": "office/office/run-5", "head_sha": "b" * 40, "files": 1}
+    events = [BrokerEvent(1, "workspace.publishing", made)]
+    assert "результата ещё нет" in (progress_text(events) or "")
+    assert outcome_of(events) is None
+    lost = BrokerEvent(2, "workspace.published",
+                       {**made, "error_class": "workspace_publish_unconfirmed"})
+    assert "неизвестно" in (progress_text([lost]) or "")
+
+
+async def test_terminal_event_wins_over_an_earlier_quota_wait() -> None:
+    out = outcome_of([BrokerEvent(1, "run.waiting_quota", {"not_before": "x"}),
+                      BrokerEvent(2, "run.completed", {"final_text": "done"})])
+    assert out is not None and out.kind == "completed"
+
+
 async def test_plain_http_or_missing_key_is_refused(monkeypatch) -> None:
     monkeypatch.delenv("OFFICE_BROKER_EXECUTOR_KEY", raising=False)
     with pytest.raises(ValueError):

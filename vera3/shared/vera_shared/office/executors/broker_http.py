@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -32,10 +33,18 @@ TIMEOUT_S = 20.0
 CHECK_TIMEOUT_S = 50.0
 _REFUSALS: dict[int, RefusalCode] = {403: "not_allowed", 409: "busy", 422: "no_repo",
                                      429: "quota", 503: "disabled"}
+#: у workspace-check те же коды значат другое: 422 — форма nonce, 503 — воркер недоступен
+_CHECK_REFUSALS: dict[int, RefusalCode] = {**_REFUSALS, 422: "bad_request", 502: "git_failed",
+                                           503: "unavailable", 504: "timeout"}
 
 
-def refusal_for(status: int) -> RefusalCode:
-    return _REFUSALS.get(status, "unavailable")
+def refusal_for(status: int, codes: Mapping[int, RefusalCode] = _REFUSALS) -> RefusalCode:
+    return codes.get(status, "unavailable")
+
+
+def _retry_after(r: httpx.Response) -> int | None:
+    raw = r.headers.get("Retry-After", "")
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 6 else None
 
 
 class HttpBrokerJobs:
@@ -49,7 +58,8 @@ class HttpBrokerJobs:
             raise ValueError(f"{KEY_ENV} is required for broker executors")
         self._transport = transport
 
-    async def _call(self, method: str, path: str, **kw: Any) -> dict[str, Any]:
+    async def _call(self, method: str, path: str, *,
+                    codes: Mapping[int, RefusalCode] = _REFUSALS, **kw: Any) -> dict[str, Any]:
         async with httpx.AsyncClient(base_url=self._url, timeout=TIMEOUT_S,
                                      headers={"X-Project-Key": self._key},
                                      transport=self._transport,
@@ -61,7 +71,7 @@ class HttpBrokerJobs:
                 raise BrokerRefused("unavailable") from None
         if r.status_code >= 400:
             log.warning("broker %s %s -> %s", method, path, r.status_code)
-            raise BrokerRefused(refusal_for(r.status_code))
+            raise BrokerRefused(refusal_for(r.status_code, codes), _retry_after(r))
         try:
             data = r.json()
         except ValueError:
@@ -112,6 +122,6 @@ class HttpBrokerJobs:
                               nonce: str) -> WorkspaceCheck:
         d = await self._call("POST", "/v1/agent/executor/workspace-check", json={
             "capability": capability, "project_key": project_key, "nonce": nonce},
-            timeout=CHECK_TIMEOUT_S)
+            timeout=CHECK_TIMEOUT_S, codes=_CHECK_REFUSALS)
         return WorkspaceCheck(*(str(d.get(k) or "") for k in (
             "project_key", "repo", "branch", "local_head", "remote_head", "nonce")))

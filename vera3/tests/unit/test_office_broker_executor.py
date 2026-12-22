@@ -19,6 +19,7 @@ from office_e4_synthetic import (  # noqa: E402
     set_policy,
 )
 from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+    models_office_access,
     models_office_dispatch,
     models_office_offers,
     models_office_registry,
@@ -226,7 +227,9 @@ async def test_no_free_offered_project_is_declined_before_accept(sqlite_db, env)
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_room import RoomTaskRow
 
-    ex = await _ready(sqlite_db, FakeBroker(projects=frozenset({"sim"})))
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    broker.projects = frozenset({"sim"})  # заняли после последней заявки
     await _offered(sqlite_db, ex)
     async with sqlite_db() as s:
         offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
@@ -264,13 +267,14 @@ async def test_project_busy_among_several_is_released_after_accept(sqlite_db, en
     from vera_shared.db.models_room import RoomTaskRow
 
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office,Sim")
-    broker = FakeBroker(projects=frozenset({"sim"}))
+    broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
+    broker.projects = frozenset({"sim"})
     await _offered(sqlite_db, ex)
     async with sqlite_db() as s:
         offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert offer.state == "accepted" and broker.submitted == []
+    assert (offer.state, offer.reason, broker.submitted) == ("accepted", "returned_busy", [])
     assert (task.status, task.lease_holder) == ("open", None)
 
 

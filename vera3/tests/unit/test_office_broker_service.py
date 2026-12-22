@@ -19,6 +19,9 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def enabled(env, monkeypatch):  # noqa: F811
+    from vera_shared.office.executors import broker_adapter
+
+    monkeypatch.setattr(broker_adapter, "STOP_WAIT_S", 0)
     monkeypatch.setenv("OFFICE_DISPATCH", "shadow")
     monkeypatch.setenv("OFFICE_ROOM", "main")
     monkeypatch.setenv("OFFICE_BROKER_PROJECT_ACCESS", "attested")

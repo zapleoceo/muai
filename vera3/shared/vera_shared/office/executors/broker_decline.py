@@ -10,6 +10,8 @@ from vera_shared.office.ports.executor import DeclineReason
 _REFUSAL_DECLINES: dict[RefusalCode, DeclineReason] = {
     "disabled": "other", "not_allowed": "other", "quota": "quota"}
 QUOTA_RETRY = timedelta(minutes=15)
+#: чуть дольше пятичасового окна подписки: неверная дата не выключит исполнителя надолго
+QUOTA_MAX = timedelta(hours=6)
 
 
 def capacity_decline(cap: BrokerCapacity, active: int,
@@ -30,12 +32,13 @@ def capacity_decline(cap: BrokerCapacity, active: int,
 
 
 def quota_until(not_before: str | None, now: datetime) -> datetime:
-    """Срок из run.waiting_quota (без зоны — UTC); непонятный — короткая пауза."""
+    """Срок из run.waiting_quota (без зоны — UTC), не дальше QUOTA_MAX; непонятный — короткая
+    пауза."""
     try:
         at = datetime.fromisoformat(not_before or "")
     except ValueError:
         return now + QUOTA_RETRY
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
+    return min(at if at.tzinfo else at.replace(tzinfo=UTC), now + QUOTA_MAX)
 
 
 def refusal_decline(code: RefusalCode) -> DeclineReason:

@@ -25,6 +25,10 @@ class FakeBroker:
         self._seq: dict[int, int] = {}
         self.checked: list[str] = []
         self.check_refusal: str | None = None
+        self.check_retry_after: int | None = None
+        self.events_refusal: str | None = None
+        self.ends_on_cancel = True
+        self._keys: dict[str, int] = {}
         self.checkout: dict[str, str] = {}
 
     async def capacity(self, capability: str) -> BrokerCapacity:
@@ -38,8 +42,10 @@ class FakeBroker:
     async def submit(self, req: BrokerRunRequest) -> int:
         if self.refuse_submit:
             raise BrokerRefused(self.refuse_submit)  # type: ignore[arg-type]
+        if req.idempotency_key in self._keys:  # как брокер: тот же ключ — тот же прогон
+            return self._keys[req.idempotency_key]
         self.submitted.append(req)
-        run_id = 100 + len(self.submitted)
+        run_id = self._keys[req.idempotency_key] = 100 + len(self.submitted)
         self.queued[run_id], self._seq[run_id] = [], 0
         return run_id
 
@@ -48,6 +54,8 @@ class FakeBroker:
         self.queued[run_id].append(BrokerEvent(self._seq[run_id], type_, dict(payload)))
 
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents:
+        if self.events_refusal:
+            raise BrokerRefused(self.events_refusal)  # type: ignore[arg-type]
         out = tuple(e for e in self.queued[run_id] if e.seq > after_seq)
         last = out[-1].seq if out else after_seq
         finished = any(e.type.startswith("run.") and e.type not in (
@@ -55,13 +63,18 @@ class FakeBroker:
         return BrokerEvents(out, last, finished)
 
     async def cancel(self, run_id: int) -> None:
+        """Брокер отвечает 200 и на отмену законченного прогона, итог при этом не меняется."""
         self.cancelled.append(run_id)
+        ended = {"run.completed", "run.failed", "run.cancelled", "run.timed_out"}
+        if self.ends_on_cancel and not ended & {e.type for e in self.queued[run_id]}:
+            self.emit(run_id, "run.cancelled")
 
     async def workspace_check(self, capability: str, project_key: str,
                               nonce: str) -> WorkspaceCheck:
         self.checked.append(project_key)
         if self.check_refusal:
-            raise BrokerRefused(self.check_refusal)  # type: ignore[arg-type]
+            raise BrokerRefused(self.check_refusal,  # type: ignore[arg-type]
+                                self.check_retry_after)
         return WorkspaceCheck(**{
             "project_key": project_key, "repo": "zapleoceo/muai", "branch": "master",
             "local_head": "a" * 40, "remote_head": "a" * 40, "nonce": nonce, **self.checkout})

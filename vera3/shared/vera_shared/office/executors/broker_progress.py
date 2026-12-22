@@ -14,6 +14,16 @@ from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEven
 MAX_REPORT_CHARS = 3500
 MAX_FINAL_CHARS = 1500
 PATH_REFUSED = "workspace_path_refused"
+UNCONFIRMED = "workspace_publish_unconfirmed"
+_PR_REFUSED = {
+    "grant_revoked": "допуск исполнителя к проекту отозван",
+    "workspace_revoked": "запись владельца о рабочей папке отозвана",
+    "repo_mismatch": "репозиторий для PR не совпал с проверенным",
+}
+_LOOKED_UP = {
+    "other_commit": "на GitHub есть ветка с этим именем, но с другим коммитом",
+    "absent": "GitHub проверен: такой ветки нет, правки не отправлены",
+}
 
 
 @dataclass(frozen=True)
@@ -31,7 +41,12 @@ def _line(e: BrokerEvent) -> str | None:
         case "workspace.ready":
             return (f"broker: рабочий каталог {p.get('project_key')} "
                     f"@ {str(p.get('head_sha') or '?')[:12]}")
+        case "workspace.publishing":
+            return (f"broker: отправляет ветку {p.get('branch')} "
+                    f"@ {str(p.get('head_sha') or '?')[:12]}, результата ещё нет")
         case "workspace.published":
+            if p.get("error_class") == UNCONFIRMED:
+                return f"broker: неизвестно, дошла ли ветка {p.get('branch')} до GitHub"
             if p.get("error_class"):
                 return f"broker: ветка не опубликована ({p.get('error_class')})"
             if not p.get("branch"):
@@ -58,7 +73,8 @@ def progress_text(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> str | 
 
 def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcome | None:
     """Терминал прогона или ожидание квоты (для Офиса тоже конец: задача уходит дальше)."""
-    for e in events:
+    # прогон мог дождаться квоты и закончиться: терминал важнее, где бы он ни стоял
+    for e in sorted(events, key=lambda e: e.type not in TERMINAL_EVENTS):
         if e.type in TERMINAL_EVENTS:
             p = e.payload
             detail = {"run.completed": str(p.get("final_text") or "")[:MAX_FINAL_CHARS],
@@ -82,10 +98,16 @@ def full_sha(published: dict[str, Any]) -> str | None:
 
 
 def publication_line(published: dict[str, Any] | None, pr_url: str | None,
-                     pr_reason: str | None, request: str | None) -> str | None:
-    """Что стало с правками завершённого прогона; None — брокер о ветке не сообщил."""
+                     pr_reason: str | None, request: str | None,
+                     looked_up: str | None = None) -> str | None:
+    """Что стало с правками прогона; None — брокер о ветке не сообщил.
+    looked_up — что показал GitHub о неподтверждённой ветке (broker_branch.BranchState)."""
     if published is None:
         return None
+    if published.get("error_class") == UNCONFIRMED:
+        found = _LOOKED_UP.get(looked_up or "", "проверить GitHub не удалось, ветка может там быть")
+        return (f"ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА: ветка {published.get('branch')}, "
+                f"SHA {full_sha(published) or 'неизвестен'}. Итог: {found}. PR не открыт")
     if error := published.get("error_class"):
         why = (" Брокер отказал: правки затронули .github/ или создали вложенный git-репозиторий."
                if error == PATH_REFUSED else "")
@@ -97,4 +119,5 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
     if pr_url:
         sent = request or "Запрос на выпуск не отправлен: executor_stopped"
         return f"PR {pr_url}, {head}. {sent}"
-    return f"PR не открыт ({pr_reason or 'executor_stopped'}), {head}"
+    reason = pr_reason or "executor_stopped"
+    return f"PR не открыт ({_PR_REFUSED.get(reason, reason)}), {head}"

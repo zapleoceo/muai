@@ -111,7 +111,7 @@ async def test_failed_check_withdraws_the_earlier_proof(
 
 @pytest.mark.parametrize(("code", "kept"), [
     ("busy", True), ("quota", True), ("disabled", False), ("not_allowed", False), ("no_repo", False),
-    ("unavailable", False),
+    ("unavailable", False), ("timeout", False), ("git_failed", False), ("bad_request", False),
 ])
 async def test_refusal_withdraws_the_proof_unless_nothing_was_checked(
         sqlite_db, env, code, kept) -> None:  # noqa: F811
@@ -124,6 +124,45 @@ async def test_refusal_withdraws_the_proof_unless_nothing_was_checked(
     assert await checks.refresh(ex.holder) == {}  # повтор — после паузы
     clock.now += timedelta(minutes=15)
     assert await _verified(ex, clock) == frozenset()
+
+
+async def test_first_check_that_times_out_is_retried_and_proves_nothing(
+        sqlite_db, env) -> None:  # noqa: F811
+    broker, clock, checks, ex = await _world(sqlite_db)
+    broker.check_refusal = "timeout"  # 504: брокер ещё докачивает большой репозиторий
+    assert await checks.refresh(ex.holder) == {"office": "broker_timeout"}
+    assert await _verified(ex, clock) == frozenset()
+    broker.check_refusal = None
+    assert await checks.refresh(ex.holder) == {}
+    clock.now += timedelta(minutes=2, seconds=1)
+    assert await checks.refresh(ex.holder) == {"office": "ok"}
+    assert await _verified(ex, clock) == {"office"}
+
+
+async def test_longer_retry_after_is_respected(sqlite_db, env) -> None:  # noqa: F811
+    broker, clock, checks, ex = await _world(sqlite_db)
+    broker.check_refusal, broker.check_retry_after = "quota", 300
+    assert await checks.refresh(ex.holder) == {"office": "broker_quota"}
+    broker.check_refusal = None
+    clock.now += timedelta(minutes=4)
+    assert await checks.refresh(ex.holder) == {}
+    clock.now += timedelta(minutes=1, seconds=1)
+    assert await checks.refresh(ex.holder) == {"office": "ok"}
+
+
+async def test_nonce_fits_the_broker_pattern(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    import re
+
+    broker, _, checks, ex = await _world(sqlite_db)
+    real, seen = broker.workspace_check, []
+
+    async def spy(capability, project, nonce):
+        seen.append(nonce)
+        return await real(capability, project, nonce)
+
+    monkeypatch.setattr(broker, "workspace_check", spy)
+    await checks.refresh(ex.holder)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{16,200}", seen[0])
 
 
 async def test_nonce_answer_after_sixty_seconds_is_refused(
@@ -171,6 +210,14 @@ async def test_new_owner_record_after_a_revoke_is_found(sqlite_db, env) -> None:
     _, clock, checks, ex = await _world(sqlite_db)
     await revoke_workspace(WORKSPACE, by="owner", reason="тест")
     await _register(f"{WORKSPACE}-2")
+    assert await checks.refresh(ex.holder) == {"office": "ok"}
+    assert await _verified(ex, clock) == {"office"}
+
+
+async def test_repo_matches_whatever_the_letter_case(sqlite_db, env) -> None:  # noqa: F811
+    broker, clock, checks, ex = await _world(sqlite_db, workspace=False)
+    await _register(repo="Zapleoceo/AIbroker")
+    broker.checkout = {"repo": "zapleoceo/AIBroker"}
     assert await checks.refresh(ex.holder) == {"office": "ok"}
     assert await _verified(ex, clock) == {"office"}
 

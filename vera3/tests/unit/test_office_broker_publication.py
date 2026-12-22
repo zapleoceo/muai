@@ -3,11 +3,17 @@ the release request, and a completed outcome that survives failures up to the re
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
 from sqlalchemy import select
-from test_office_broker_executor import (  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from office_access_kit import REPO  # noqa: E402
+from test_office_broker_executor import (  # noqa: E402, F401
     PRINCIPAL,
     FakeBroker,
     _offered,
@@ -15,14 +21,24 @@ from test_office_broker_executor import (  # noqa: F401
     _row,
     env,
 )
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
-from vera_shared.office.executors import broker_pr, broker_release, broker_runs
-from vera_shared.office.executors.broker_pr import PullRequest
-from vera_shared.office.executors.broker_public import (
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow  # noqa: E402
+from vera_shared.office.executors import (  # noqa: E402
+    broker_branch,
+    broker_pr,
+    broker_release,
+    broker_runs,
+)
+from vera_shared.office.executors.broker_pr import PullRequest  # noqa: E402
+from vera_shared.office.executors.broker_public import (  # noqa: E402
     public_ref,
     publish_message,
     pull_request_body,
 )
+from vera_shared.office.registry.access_workspaces_service import (  # noqa: E402
+    WorkspaceGrant,
+    register_workspace,
+)
+from vera_shared.office.routing.grants_service import set_project_grants  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 SHA = "b" * 40
@@ -44,10 +60,26 @@ def opened(monkeypatch) -> list[tuple]:
     return seen
 
 
-async def _completed(db, **published) -> tuple:
+async def _grant(*principals: str) -> None:
+    await set_project_grants(room="main", project="Office", principals=list(principals),
+                             changed_by="owner", reason="тест")
+
+
+async def _running(db) -> tuple:
+    """Прогон 101 идёт; запись владельца о рабочей папке и допуск получателя выпуска есть."""
     broker = FakeBroker()
     ex = await _ready(db, broker)
+    await _grant(PRINCIPAL, OWNER)
+    await register_workspace(WorkspaceGrant(
+        workspace_id="aibroker-claude-office", room="main", project="Office", repo=REPO,
+        principal=PRINCIPAL, machine="server", path="/var/lib/aibroker/office"),
+        by="owner", reason="тест")
     await _offered(db, ex)
+    return ex, broker
+
+
+async def _completed(db, **published) -> tuple:
+    ex, broker = await _running(db)
     broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="main")
     broker.emit(101, "workspace.published", **{
         "project_key": "office", "branch": BRANCH, "head_sha": SHA, "files": 1, **published})
@@ -117,8 +149,8 @@ async def test_completed_run_opens_a_pr_and_asks_the_release_owner_once(
     await ex.pump()
     task = await _task(sqlite_db)
     assert (task.status, task.lease_holder, ex.runs) == ("blocked", None, {})
-    assert task.note.startswith(
-        f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}. Запрос на выпуск отправлен: {OWNER}")
+    assert task.note.startswith(f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}. "
+                                f"Запрос на выпуск получит {OWNER} после освобождения")
     assert opened == [(BRANCH, "main", "t1")]
     assert len(broker.submitted) == 1 and broker.cancelled == []
     (msg,) = await _requests(sqlite_db)
@@ -132,11 +164,10 @@ async def test_release_request_is_idempotent(sqlite_db, env, monkeypatch) -> Non
 
     await _owner_online(monkeypatch)
     await open_task(sqlite_db, "t1")
-    args = {"sender": PRINCIPAL, "room": "main", "task_id": "t1", "run_id": 101, "fencing": 1,
+    args = {"owner": OWNER, "sender": PRINCIPAL, "room": "main", "task_id": "t1", "run_id": 101,
             "pr_url": PR_URL, "sha": SHA}
-    first = await broker_release.request_release(**args)
-    assert await broker_release.request_release(**args) == first
-    assert first == f"Запрос на выпуск отправлен: {OWNER}"
+    assert await broker_release.request_release(**args)
+    assert await broker_release.request_release(**args)
     assert len(await _requests(sqlite_db)) == 1
 
 
@@ -329,3 +360,137 @@ async def test_reason_of_the_refusal_survives_the_lookup(github, status, lookup,
 
     assert await _open(handler) == PullRequest(None, reason)
     assert len(seen) == calls
+
+UNCONFIRMED = "workspace_publish_unconfirmed"
+
+
+def _lookup(monkeypatch, state: str) -> list[str]:
+    seen: list[str] = []
+
+    async def fake(published):
+        seen.append(published["branch"])
+        return state
+
+    monkeypatch.setattr(broker_runs, "look_up_branch", fake)
+    return seen
+
+
+@pytest.mark.parametrize(("state", "line"), [
+    ("unknown", "ветка может там быть"), ("other_commit", "с другим коммитом"),
+    ("absent", "такой ветки нет"),
+])
+async def test_unconfirmed_branch_is_looked_up_and_the_result_is_stated(
+        sqlite_db, env, opened, monkeypatch, state, line) -> None:  # noqa: F811
+    seen = _lookup(monkeypatch, state)
+    ex, broker = await _completed(sqlite_db, error_class=UNCONFIRMED)
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert (task.status, seen, opened, len(broker.submitted)) == ("blocked", [BRANCH], [], 1)
+    assert task.note.startswith(f"ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА: ветка {BRANCH}, SHA {SHA}")
+    assert line in task.note and "ветки и PR нет" not in task.note
+
+
+async def test_branch_found_on_github_gets_its_pull_request(
+        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
+    _lookup(monkeypatch, "confirmed")
+    ex, _ = await _completed(sqlite_db, error_class=UNCONFIRMED)
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert opened == [(BRANCH, "main", "t1")]
+    assert task.status == "blocked" and task.note.startswith(f"PR {PR_URL}, ветка {BRANCH}")
+
+
+async def _ended(db, kind: str, *events: str) -> tuple:
+    ex, broker = await _running(db)
+    for type_ in events:
+        broker.emit(101, type_, project_key="office", branch=BRANCH, head_sha=SHA, files=1)
+    if kind:
+        broker.emit(101, f"run.{kind}", error_class="worker_lost", message="m")
+    return ex, broker
+
+
+async def _not_rerun(db, broker: FakeBroker) -> None:
+    from datetime import timedelta
+
+    from office_e4_synthetic import router
+    from vera_shared.office.dispatch import live, retry
+
+    async with db() as s:
+        (await s.get(RoomTaskRow, ("main", "t1"))).created_at -= timedelta(hours=30)
+        await s.commit()
+    assert await live.offer_due(router(), "main", "t1") == 0
+    assert await retry.retry_pass(router()) == 0 and len(broker.submitted) == 1
+
+
+@pytest.mark.parametrize("kind", ["failed", "cancelled"])
+async def test_branch_of_a_lost_or_cancelled_run_goes_to_review_and_is_not_rerun(
+        sqlite_db, env, opened, kind) -> None:  # noqa: F811
+    ex, broker = await _ended(sqlite_db, kind, "workspace.publishing", "workspace.published")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder) == ("blocked", None)
+    assert opened == [(BRANCH, "master", "t1")]
+    assert task.note.startswith(f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}") and kind in task.note
+    await _not_rerun(sqlite_db, broker)
+
+
+async def test_worker_lost_right_after_the_push_is_unconfirmed(
+        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
+    seen = _lookup(monkeypatch, "unknown")
+    ex, broker = await _ended(sqlite_db, "failed", "workspace.publishing")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert task.status == "blocked" and seen == [BRANCH] and opened == []
+    assert "НЕ ПОДТВЕРЖДЕНА" in task.note and BRANCH in task.note and "worker_lost" in task.note
+    await _not_rerun(sqlite_db, broker)
+
+
+async def test_lost_run_whose_branch_is_absent_returns_the_card(
+        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
+    _lookup(monkeypatch, "absent")
+    ex, _ = await _ended(sqlite_db, "failed", "workspace.publishing")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert task.status == "open" and "такой ветки нет" in task.note
+
+
+async def test_publishing_alone_does_not_end_the_run(sqlite_db, env) -> None:  # noqa: F811
+    ex, _ = await _ended(sqlite_db, "", "workspace.publishing")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert list(ex.runs) == [("main", "t1")] and task.lease_holder == PRINCIPAL
+    assert "отправляет ветку" in task.last_progress_text
+
+
+@pytest.mark.parametrize(("answer", "state"), [
+    ((200, [{"ref": "refs/heads/office/vera3/run-50", "object": {"sha": SHA}},
+            {"ref": "refs/heads/office/vera3/run-5", "object": {"sha": SHA}}]), "confirmed"),
+    ((200, [{"ref": "refs/heads/office/vera3/run-5", "object": {"sha": "c" * 40}}]),
+     "other_commit"),
+    ((200, [{"ref": "refs/heads/office/vera3/run-50", "object": {"sha": SHA}}]), "absent"),
+    ((200, []), "absent"), ((200, {}), "unknown"), ((404, {}), "unknown"), ((403, {}), "unknown"),
+    ("timeout", "unknown"),
+])
+async def test_exact_branch_lookup(github, answer, state) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == (
+            "GET", "/repos/zapleo/muai/git/matching-refs/heads/office/vera3/run-5")
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(answer[0], json=answer[1])
+
+    assert await broker_branch.look_up_branch(
+        {**PUBLISHED, "head_sha": SHA}, transport=httpx.MockTransport(handler)) == state
+
+
+async def test_branch_lookup_needs_a_repo_a_token_and_a_plain_name(github, monkeypatch) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request expected")
+
+    transport = httpx.MockTransport(handler)
+    for changes in ({"project_key": "other"}, {"branch": "a..b"}, {"branch": "a?b"}):
+        assert await broker_branch.look_up_branch({**PUBLISHED, "head_sha": SHA, **changes},
+                                                  transport=transport) == "unknown"
+    monkeypatch.delenv(broker_pr.TOKEN_FILE_ENV)
+    assert await broker_branch.look_up_branch({**PUBLISHED, "head_sha": SHA},
+                                              transport=transport) == "unknown"

@@ -1,0 +1,152 @@
+"""SQL повторов для исполнителей брокера: заявка о свободных проектах, история отказов
+карточки, карточки с временным отказом. Обычные исполнители v2 здесь не участвуют.
+
+Отдельной таблицы нет. Временный возврат помечен причиной принятого офера (`returned_*`),
+пропуск занятого проекта — событием offer_declined с причиной project_busy, номер повтора —
+полем retry события offer_sent, предел — событием watchdog_action offers_exhausted."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
+from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.room.review_guard import review_condition
+from vera_shared.room.task_events import record_event
+
+BROKER_PREFIX = "broker-"
+TEMPORARY = ("busy", "quota")
+RETURNED = tuple(f"returned_{code}" for code in TEMPORARY)
+PROJECT_BUSY = "project_busy"
+EXHAUSTED = "offers_exhausted"
+
+
+@dataclass(frozen=True)
+class RetryHistory:
+    attempts: int
+    retry_epochs: frozenset[int]
+    skipped_epochs: frozenset[int]
+    barred: frozenset[str]
+    ended: bool
+
+
+async def free_projects(s: AsyncSession, executor_ids: Iterable[str]) -> dict[str, frozenset[str]]:
+    """Свободные проекты по последней заявке — только исполнители брокера."""
+    ex = OfficeExecutorRow
+    rows = await s.execute(select(ex.executor_id, ex.projects_available).where(
+        ex.executor_id.in_(list(executor_ids)), ex.principal.startswith(BROKER_PREFIX)))
+    return {ident: frozenset(filter(None, map(project_key_or_none, claimed or ())))
+            for ident, claimed in rows}
+
+
+async def has_free_broker(s: AsyncSession, project: str | None) -> bool:
+    """Дешёвая проверка до Router: готов ли хоть один исполнитель брокера с этим проектом."""
+    ex, key = OfficeExecutorRow, project_key_or_none(project)
+    claims = await s.scalars(select(ex.projects_available).where(
+        ex.principal.startswith(BROKER_PREFIX), ex.status == "ready"))
+    return any(key in map(project_key_or_none, claimed or ()) for claimed in claims)
+
+
+async def split_busy(s: AsyncSession, project: str | None, ranked: tuple[str, ...]
+                     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(кому можно предложить, исполнители брокера с занятым проектом). Заявка только
+    убирает кандидата: допуск и доступ она не даёт."""
+    key, free = project_key_or_none(project), await free_projects(s, ranked)
+    busy = tuple(e for e in ranked if e in free and key not in free[e])
+    return tuple(e for e in ranked if e not in busy), busy
+
+
+async def record_busy(s: AsyncSession, task: RoomTaskRow, epoch: int,
+                      executor_ids: Iterable[str]) -> None:
+    for executor_id in executor_ids:
+        await record_event(s, room=task.room, task_id=task.task_id, kind="offer_declined",
+                           data={"offer_epoch": epoch, "executor_id": executor_id,
+                                 "reason": PROJECT_BUSY})
+
+
+async def mark_returned(s: AsyncSession, room: str, task_id: str, executor_id: str,
+                        fencing: int, code: str) -> None:
+    """Причина возврата принятой карточки; без пометки возврат считается постоянным."""
+    if code not in TEMPORARY:
+        raise ValueError(f"{code!r} is not a temporary refusal")
+    offer = OfficeOfferRow
+    await s.execute(update(offer).where(
+        offer.room == room, offer.task_id == task_id, offer.executor_id == executor_id,
+        offer.state == "accepted", offer.accepted_fencing == fencing,
+    ).values(reason=f"returned_{code}"))
+
+
+async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
+    offer, ex, ev = OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
+    offers = (await s.execute(select(offer.executor_id, offer.state, offer.reason).join(
+        ex, ex.executor_id == offer.executor_id).where(
+        offer.room == room, offer.task_id == task_id,
+        ex.principal.startswith(BROKER_PREFIX)))).all()
+    barred = {ident for ident, state, reason in offers
+              if (state == "declined" and reason not in TEMPORARY)
+              or (state == "accepted" and reason not in RETURNED)}
+    events = (await s.execute(select(ev.kind, ev.data).where(
+        ev.room == room, ev.task_id == task_id,
+        ev.kind.in_(("offer_sent", "offer_declined", "watchdog_action"))))).all()
+    retries: set[int] = set()
+    skipped: set[int] = set()
+    ended = False
+    for kind, raw in events:
+        data = raw or {}
+        if kind == "offer_sent" and data.get("retry") is not None:
+            retries.add(int(data["offer_epoch"]))
+        elif kind == "offer_declined" and data.get("reason") == PROJECT_BUSY:
+            skipped.add(int(data["offer_epoch"]))
+        elif kind == "watchdog_action" and data.get("action") == EXHAUSTED:
+            ended = True
+    return RetryHistory(len(retries), frozenset(retries), frozenset(skipped),
+                        frozenset(barred), ended)
+
+
+async def epoch_start(s: AsyncSession, task: RoomTaskRow) -> tuple[int, datetime] | None:
+    """Эпоха оферов и начало её раундов; None — карточку ещё не предлагали."""
+    row = await s.get(OfficeTaskDispatchRow, (task.room, task.task_id), populate_existing=True)
+    if row is None:
+        return None
+    return row.offer_epoch, task.created_at if row.offer_epoch == START_EPOCH else row.updated_at
+
+
+async def with_open_offer(s: AsyncSession, executor_ids: Iterable[str],
+                          now: datetime) -> frozenset[str]:
+    offer = OfficeOfferRow
+    return frozenset(await s.scalars(select(offer.executor_id).where(
+        offer.executor_id.in_(list(executor_ids)), offer.state == "sent",
+        offer.expires_at > now)))
+
+
+async def candidates(s: AsyncSession, room: str, *, now: datetime,
+                     projects: frozenset[str]) -> list[str]:
+    """Свободные карточки канарейки, которые исполнитель брокера не взял по временной причине."""
+    task, offer, ex, ev = RoomTaskRow, OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
+    refused = exists().where(
+        offer.room == task.room, offer.task_id == task.task_id,
+        ex.executor_id == offer.executor_id, ex.principal.startswith(BROKER_PREFIX),
+        or_(offer.state == "expired",
+            and_(offer.state == "declined", offer.reason.in_(TEMPORARY)),
+            and_(offer.state == "accepted", offer.reason.in_(RETURNED))))
+    own = and_(ev.room == task.room, ev.task_id == task.task_id)
+    skipped = exists().where(own, ev.kind == "offer_declined",
+                             ev.data["reason"].as_string() == PROJECT_BUSY)
+    ended = exists().where(own, ev.kind == "watchdog_action",
+                           ev.data["action"].as_string() == EXHAUSTED)
+    rows = await s.execute(select(task.task_id, task.project).where(
+        task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
+        task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        or_(task.lease_until.is_(None), task.lease_until <= now),
+        or_(task.waiting_until.is_(None), task.waiting_until <= now),
+        or_(refused, skipped), ~ended,
+    ).order_by(task.priority, task.created_at, task.task_id))
+    return [key for key, project in rows if project_key_or_none(project) in projects]

@@ -6,7 +6,9 @@ workspace владельца, текущий допуск, экземпляр и
 репозиторий совпал с записью владельца. Заявка исполнителя о проектах здесь не участвует.
 
 Отказ проверки снимает прежнее подтверждение. Исключение — проверка не проводилась: каталог
-занят прогоном (409) или брокер ограничил частоту (429). Тогда оно доживает свой срок. Записи workspace и допуски здесь не создаются."""
+занят прогоном (409) или брокер ограничил частоту (429). Тогда оно доживает свой срок.
+Срок ожидания (504) — тоже отказ: брокер докачивает репозиторий, доказательства ещё нет,
+проверка повторится. Записи workspace и допуски здесь не создаются."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +22,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, WorkspaceCheck
-from vera_shared.office.executors.broker_runs import LeaseHolder
+from vera_shared.office.executors.broker_run_state import LeaseHolder
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import access_repo as repo
 from vera_shared.office.registry.access_contract import AccessChallenge, AttestationRejected
@@ -119,6 +121,8 @@ class WorkspaceChecks:
                 return "ok"
         except BrokerRefused as exc:
             problem = f"broker_{exc.code}"
+            pause = max(RETRY_AFTER, timedelta(seconds=exc.retry_after_s or 0))
+            self._retry_at[(who.instance_id, project)] = self._clock() + pause
             if exc.code in NOT_CHECKED:
                 return problem
         except AttestationRejected as exc:
