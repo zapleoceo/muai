@@ -191,19 +191,36 @@ async def test_the_mark_names_one_existing_object(sqlite_db):
 
 
 @pytest.mark.parametrize(("item", "project", "expected"), [
-    (True, "Vera", True), (False, "personal", False), (None, "Vera", False), (None, "family", True),
+    (True, "Vera", True), (False, "personal", False), (None, "Vera", True), (None, "family", True),
     (None, None, True)])
 async def test_a_card_inherits_the_mark_of_its_item(sqlite_db, item, project, expected):
     async with sqlite_db() as db:
         db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=item))
     assert (await _open("from-ref", project, 7))["personal"] is expected
     assert (await _open("vera-inbox-7", project))["personal"] is expected
-    assert (await _open("no-item", project, 8))["personal"] is (project != "Vera")
+    assert (await _open("no-item", project, 8))["personal"] is True
+
+
+async def test_mixed_visible_and_missing_input_refs_remain_private(sqlite_db):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=False))
+    assert (await _open("vera-inbox-7", "Vera", 8))["personal"] is True
+
+
+@pytest.mark.parametrize("bad_ref", ["bad", " 7 ", "007"])
+async def test_malformed_input_refs_remain_private_even_if_other_ref_is_open(sqlite_db, bad_ref):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=False))
+    assert (await _open("malformed-ref", "Vera", bad_ref))["personal"] is True
+    assert (await _open("vera-inbox-7", "Vera", bad_ref))["personal"] is True
 
 
 async def test_closing_an_item_closes_every_card_made_from_it_and_no_other(sqlite_db):
     async with sqlite_db() as db:
-        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", task_id="linked"))
+        db.add_all([
+            InboxItemRow(source_kind="event", source_ref="7", status="new", task_id="linked", personal=False),
+            InboxItemRow(source_kind="event", source_ref="77", status="new", personal=False),
+        ])
     for room, key, ref in (("main", "vera-inbox-7", None), ("main", "linked", None), ("main", "second", 7),
                            ("main", "longer-number", 77), ("other", "linked", None), ("other", "vera-inbox-7", None)):
         refs = [{"kind": "event", "ref": str(ref)}] if ref else None

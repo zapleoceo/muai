@@ -103,17 +103,12 @@ def _items(events: set[str]) -> ColumnElement[bool]:
 
 async def initial_mark(db: AsyncSession, project: str | None, task_id: str,
                        refs: list[Any] | None) -> bool:
-    """A new card takes the mark of its incoming items. Without one it follows the project it was sorted into.
-
-    An item nobody has decided about and no project: the card stays closed."""
+    """Linked inputs stay private unless every referenced event was explicitly opened."""
+    if any(not _EVENT_ID.fullmatch(ref) for ref in _ref_events(refs)):
+        return True
     if events := _event_ids(task_id, refs):
         marks = (await db.scalars(select(Item.personal).where(_items(events)))).all()
-        if True in marks:
-            return True
-        if len(marks) == len(events) and None not in marks:
-            return False
-        if not (project or "").strip():
-            return True
+        return len(marks) != len(events) or any(mark is not False for mark in marks)
     return private_project(project)
 
 

@@ -53,9 +53,11 @@ async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db
 
 async def test_original_mail_link_is_delivery_only_and_replies_still_work(sqlite_db):
     from vera_shared.db.models import EventRow
+    from vera_shared.db.models_inbox import InboxItemRow
     from vera_shared.timeutil import utc_naive_now
 
     async with get_session() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="38", status="new", personal=False))
         db.add(EventRow(id=38, source="gmail", account="owner@example.invalid",
                         source_event_id="abcdef1234567890", occurred_at=utc_naive_now(), triage_status="done"))
     await tasks.open_task(room="main", task_id="vera-inbox-38", agent="office_dashboard", title="Письмо",

@@ -28,6 +28,7 @@ from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.ingest import insert_events
 from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
@@ -89,6 +90,9 @@ async def _exercise(conn, monkeypatch):
     await _event("one", project="vera")
     assert not await _event("one", project="vera")
     ident = await conn.fetchval("SELECT id FROM events WHERE source_event_id='one'")
+    # The owner's choice must precede routing: a protected delivery is terminal.
+    async with get_session() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref=str(ident), status="new", personal=False))
     assert sorted(await asyncio.gather(server.run_one(jobs.INPUT), server.run_one(jobs.INPUT))) == [
         False,
         True,

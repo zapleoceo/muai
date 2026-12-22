@@ -41,6 +41,7 @@ MESSAGE = Message("k1", "d1", "email", "Иван")
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, sqlite_db):
+    monkeypatch.setattr(outbound, "_COORDINATOR_SEND_ENABLED", True)
     monkeypatch.setenv("ROOM_NAMES", ROOM)
     monkeypatch.delenv("OFFICE_ROOM", raising=False)
     monkeypatch.setenv("OWNER_TELEGRAM_ID", OWNER_ID)
@@ -425,3 +426,18 @@ async def test_the_console_feed_shows_the_send_text(sqlite_db):
 async def test_link_only_for_channels_and_supergroups():
     assert outbound.telegram_link(-1001234567890, 7) == "https://t.me/c/1234567890/7"
     assert outbound.telegram_link(42, 7) is None and outbound.telegram_link(-1001234567890, None) is None
+
+
+async def test_coordinator_cannot_check_or_start_when_rollout_is_disabled(monkeypatch):
+    task_id = await card()
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    await outbound.check(ROOM, task_id, MESSAGE.key, MESSAGE.digest, DUET_ACTOR, ok=True)
+    monkeypatch.setattr(outbound, "_COORDINATOR_SEND_ENABLED", False)
+    with pytest.raises(SendRefused, match="owner_confirmation_required"):
+        await outbound.start(ROOM, task_id, MESSAGE.key, AUTHOR)
+    other = Message("k2", "d2", "email", "Иван")
+    assert not await outbound.prepare(ROOM, task_id, other, AUTHOR)
+    with pytest.raises(SendRefused, match="owner_confirmation_required"):
+        await outbound.check(ROOM, task_id, other.key, other.digest, DUET_ACTOR, ok=True)
+    with pytest.raises(SendRefused, match="owner_answer_not_found"):
+        await outbound.start(ROOM, task_id, other.key, AUTHOR, by_answer=True)

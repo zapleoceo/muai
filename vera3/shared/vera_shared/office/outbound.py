@@ -32,6 +32,9 @@ from vera_shared.timeutil import utc_naive_now
 KIND = "metadata_updated"
 DUET, DOT = "claude-duet", "dot"
 CHECKERS = (DUET, DOT)
+# Rollout hold: do not expose a setting that can enable this unsafe shortcut.
+# Re-enable only after exact server-bound owner recipient/action authorization exists.
+_COORDINATOR_SEND_ENABLED = False
 CHECK_LIFE = timedelta(hours=24)
 PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started"
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
@@ -147,7 +150,8 @@ async def _one_at_a_time(db: AsyncSession, digest: str) -> None:
 
 async def _agent_may(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -> None:
     """Проверки хватит, только если карточка владельца, получатель не бот и нет неясной попытки."""
-    if send.get("owner_only") or await _open_words(db, row) is None:
+    if (not _COORDINATOR_SEND_ENABLED or send.get("owner_only")
+            or await _open_words(db, row) is None):
         raise SendRefused("owner_confirmation_required")
     await _one_at_a_time(db, send["digest"])
     if await _uncertain(db, row.room, row.task_id, send["key"], send["digest"]):
