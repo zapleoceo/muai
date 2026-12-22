@@ -35,12 +35,6 @@ def _verdict(raw: str) -> bool | None:
     return same if isinstance(same, bool) else None
 
 
-def allowed_for(scope: str) -> bool:
-    """Тексты фактов уходят в модель только для областей из `MEMORY_JUDGE_SCOPES`; пусто — ни для кого."""
-    raw = os.environ.get("MEMORY_JUDGE_SCOPES", "")
-    return scope in {name.strip() for name in raw.split(",") if name.strip()}
-
-
 async def same_fact(new_text: str, old_text: str) -> bool | None:
     """True — то же утверждение, False — другое, None — модель не ответила."""
     payload = json.dumps({"old": old_text, "new": new_text}, ensure_ascii=False)

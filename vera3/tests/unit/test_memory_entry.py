@@ -28,7 +28,7 @@ def _near(similarity, text="старый факт"):
     return Neighbour(5, similarity, text)
 
 
-def _flow(*, exact=None, neighbour=None, verdict=None, allowed=True, unchanged=True):
+def _flow(*, exact=None, neighbour=None, verdict=None, unchanged=True):
     """Подменяет SQL и модель; возвращает моки записи для проверки решения."""
     insert = AsyncMock(return_value=rem.RememberOutcome(10, False))
     update = AsyncMock(return_value=rem.RememberOutcome(5, True, "updated", 5, 0.95))
@@ -38,10 +38,9 @@ def _flow(*, exact=None, neighbour=None, verdict=None, allowed=True, unchanged=T
     patches = [
         patch.object(rem, "find_exact", AsyncMock(return_value=exact)),
         patch.object(rem, "get_session", _Session),
-        patch.object(rem, "lock_scope", AsyncMock()),
+        patch.object(rem, "lock_facts", AsyncMock()),
         patch.object(rem, "find_neighbour", embed_search),
         patch.object(rem, "_unchanged", AsyncMock(return_value=unchanged)),
-        patch.object(judge, "allowed_for", lambda _scope: allowed),
         patch.object(judge, "same_fact", same),
         patch.object(rem, "_insert", insert),
         patch.object(rem, "_update", update),
@@ -57,7 +56,7 @@ async def _run(text="Дима живёт в Джакарте", **kw):
     for p in patches:
         p.start()
     try:
-        outcome = await rem.remember_fact(text, scope="claude", trusted=trusted, confidence=0.7)
+        outcome = await rem.remember_fact(text, trusted=trusted, confidence=0.7)
     finally:
         for p in patches:
             p.stop()
@@ -122,7 +121,7 @@ async def test_busy_neighbour_falls_back_to_a_linked_record():
     for p in patches:
         p.start()
     try:
-        await rem.remember_fact("Дима живёт в Джакарте", scope="claude")
+        await rem.remember_fact("Дима живёт в Джакарте")
     finally:
         for p in patches:
             p.stop()
@@ -149,21 +148,13 @@ async def test_untrusted_exact_repeat_is_not_written():
 
 @pytest.mark.asyncio
 async def test_trusted_repeat_of_hidden_own_fact_unhides_it():
-    with patch.object(rem, "get_session", _Session), patch.object(rem, "lock_scope", AsyncMock()), \
+    with patch.object(rem, "get_session", _Session), patch.object(rem, "lock_facts", AsyncMock()), \
          patch.object(rem, "find_exact", AsyncMock(return_value=(8, "hidden"))), \
          patch.object(rem, "_revive", AsyncMock(return_value=rem.RememberOutcome(
              8, True, "exact", unhidden=True))) as revive:
-        outcome = await rem.remember_fact("текст", scope="claude")
+        outcome = await rem.remember_fact("текст")
     revive.assert_awaited_once()
     assert outcome.unhidden
-
-
-@pytest.mark.asyncio
-async def test_model_is_not_called_for_a_scope_without_permission():
-    _outcome, m = await _run(neighbour=_near(0.9), verdict=True, allowed=False)
-    m["judge"].assert_not_awaited()
-    m["update"].assert_not_awaited()
-    m["insert"].assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -171,22 +162,6 @@ async def test_candidate_changed_while_the_model_was_thinking_is_not_overwritten
     _outcome, m = await _run(neighbour=_near(0.9), verdict=True, unchanged=False)
     m["update"].assert_not_awaited()
     assert m["insert"].await_args.kwargs["superseded_by"] is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["", " ", "unknown"])
-async def test_unknown_scope_is_refused_before_any_read_or_model(scope):
-    patches, m = _flow()
-    for p in patches:
-        p.start()
-    try:
-        with pytest.raises(rem.UnknownScope):
-            await rem.remember_fact("факт", scope=scope)
-        rem.find_exact.assert_not_awaited()
-    finally:
-        for p in patches:
-            p.stop()
-    m["search"].assert_not_awaited()
 
 
 # ─── judge ─────────────────────────────────────────────────────────────────
@@ -212,13 +187,6 @@ async def test_judge_refusal_is_none_and_goes_to_the_memory_queue(monkeypatch):
     # без потолков: ни бесплатного пула, ни своего лимита ожидания
     assert "free_only" not in kwargs and "poll_deadline_s" not in kwargs
     assert kwargs["messages"][0]["content"].startswith(judge.PROMPT)
-
-
-def test_judge_is_allowed_only_for_listed_scopes(monkeypatch):
-    monkeypatch.delenv("MEMORY_JUDGE_SCOPES", raising=False)
-    assert not judge.allowed_for("claude")
-    monkeypatch.setenv("MEMORY_JUDGE_SCOPES", "claude, dot")
-    assert judge.allowed_for("dot") and not judge.allowed_for("gateway")
 
 
 def test_memory_queue_defaults_from_settings(monkeypatch):

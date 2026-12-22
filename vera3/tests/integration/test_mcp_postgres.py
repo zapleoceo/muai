@@ -372,16 +372,15 @@ async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monk
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setattr(judge, "allowed_for", lambda _scope: True)
-    first = await rem.remember_fact("Дима выбрал вариант A", "decision", "ctx", ["t"], scope="claude")
+    first = await rem.remember_fact("Дима выбрал вариант A", "decision", "ctx", ["t"])
     assert first.deduped is False and first.event_id
 
-    exact = await rem.remember_fact("  Дима выбрал вариант A  ", scope="claude")
+    exact = await rem.remember_fact("  Дима выбрал вариант A  ")
     assert (exact.deduped, exact.dedup_reason, exact.event_id) == (True, "exact", first.event_id)
 
     # вектор первого факта уже записан самой remember_fact (закрывает «слепое окно»);
     # похожий факт обновляет ту же запись, а не копит рядом вторую
-    near = await rem.remember_fact("Дима остановился на варианте A", scope="claude")
+    near = await rem.remember_fact("Дима остановился на варианте A")
     assert near.dedup_reason == "updated" and near.event_id == first.event_id
     assert near.before["content_text"] == "Дима выбрал вариант A"
     async with get_session() as s:
@@ -406,17 +405,16 @@ async def test_remember_dedups_against_old_and_agent_facts(pg_db, monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setattr(judge, "allowed_for", lambda _scope: True)
-    old = await rem.remember_fact("Виза Димы до марта", scope="claude")
+    old = await rem.remember_fact("Виза Димы до марта")
     async with get_session() as s:
         await s.execute(text(
             "UPDATE events SET received_at = now() - interval '60 days' WHERE id = :i"),
             {"i": old.event_id})
-    hidden = await rem.remember_fact("Виза Димы до апреля", scope="claude", trusted=False)
+    hidden = await rem.remember_fact("Виза Димы до апреля", trusted=False)
     assert hidden.hidden and hidden.event_id != old.event_id
-    updated = await rem.remember_fact("Виза Димы продлена до мая", scope="claude")
+    updated = await rem.remember_fact("Виза Димы продлена до мая")
     assert updated.dedup_reason == "updated" and updated.event_id == old.event_id
-    again = await rem.remember_fact("Виза Димы до апреля", scope="claude", trusted=False)
+    again = await rem.remember_fact("Виза Димы до апреля", trusted=False)
     assert again.dedup_reason == "exact" and again.event_id == hidden.event_id
 
 
@@ -433,7 +431,6 @@ async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeyp
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setattr(judge, "allowed_for", lambda _scope: True)
     first = await write_tools.remember("Офис на Бали в Чангу", _Ctx())
     moved = await write_tools.remember("Офис на Бали переехал в Убуд", _Ctx())
     assert moved["dedup_reason"] == "updated" and moved["event_id"] == first["event_id"]
@@ -458,7 +455,6 @@ def every_fact_is_same(monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setattr(judge, "allowed_for", lambda _scope: True)
     return rem
 
 
@@ -473,9 +469,9 @@ async def _texts(session_factory, source: str) -> list[str]:
 async def test_fact_changed_back_to_the_old_text_is_not_lost(pg_db, every_fact_is_same):
     """A → B → A: ключ строки остался от A, но в ней уже B — это не повтор."""
     rem = every_fact_is_same
-    first = await rem.remember_fact("Дима живёт в Чангу", scope="claude")
-    await rem.remember_fact("Дима живёт в Убуде", scope="claude")
-    back = await rem.remember_fact("Дима живёт в Чангу", scope="claude")
+    first = await rem.remember_fact("Дима живёт в Чангу")
+    await rem.remember_fact("Дима живёт в Убуде")
+    back = await rem.remember_fact("Дима живёт в Чангу")
     assert (back.event_id, back.dedup_reason) == (first.event_id, "updated")
     assert await _texts(pg_db, "claude") == ["Дима живёт в Чангу"]
 
@@ -491,12 +487,12 @@ async def test_key_taken_by_an_edited_row_does_not_drop_the_fact(
         return []
 
     monkeypatch.setattr(neighbour, "embed", no_embed)
-    first = await rem.remember_fact("виза до марта", scope="claude", trusted=trusted)
+    first = await rem.remember_fact("виза до марта", trusted=trusted)
     async with pg_db() as s:
         await s.execute(text("UPDATE events SET content_text = 'виза до мая' WHERE id = :i"),
                         {"i": first.event_id})
         await s.commit()
-    again = await rem.remember_fact("виза до марта", scope="claude", trusted=trusted)
+    again = await rem.remember_fact("виза до марта", trusted=trusted)
     assert again.event_id not in (None, first.event_id) and not again.deduped
     assert await _texts(pg_db, source) == ["виза до мая", "виза до марта"]
 
@@ -546,14 +542,14 @@ async def test_parallel_same_fact_is_written_and_journaled_once(pg_db, monkeypat
 
     if key_taken:
         monkeypatch.setattr(rem, "find_neighbour", AsyncMock(return_value=(None, None)))
-        first = await rem.remember_fact(fact, scope="claude")
+        first = await rem.remember_fact(fact)
         async with pg_db() as s:
             await s.execute(text("UPDATE events SET content_text = 'виза до мая' WHERE id = :i"),
                             {"i": first.event_id})
             await s.commit()
     monkeypatch.setattr(rem, "find_neighbour", both_checked)
     outcomes = await asyncio.gather(*(
-        rem.remember_fact(fact, scope="claude", on_written=_journal(fact)) for _ in range(2)))
+        rem.remember_fact(fact, on_written=_journal(fact)) for _ in range(2)))
     assert sorted(o.deduped for o in outcomes) == [False, True]
     assert outcomes[0].event_id == outcomes[1].event_id
     assert (await _texts(pg_db, "claude")).count(fact) == 1
@@ -568,7 +564,7 @@ async def test_owner_change_during_the_model_check_is_kept(pg_db, every_fact_is_
     from vera_shared.memory import judge
 
     rem = every_fact_is_same
-    first = await rem.remember_fact("Офис в Чангу", scope="claude")
+    first = await rem.remember_fact("Офис в Чангу")
 
     async def owner_edits_meanwhile(_new, _old):
         async with pg_db() as s:
@@ -578,7 +574,7 @@ async def test_owner_change_during_the_model_check_is_kept(pg_db, every_fact_is_
         return True
 
     monkeypatch.setattr(judge, "same_fact", owner_edits_meanwhile)
-    new = await rem.remember_fact("Офис в Убуде", scope="claude")
+    new = await rem.remember_fact("Офис в Убуде")
     assert new.event_id != first.event_id and not new.deduped
     kept = "правка владельца" if "content_text" in change else "Офис в Чангу"
     assert await _texts(pg_db, "claude") == [kept, "Офис в Убуде"]
@@ -591,7 +587,7 @@ async def test_revived_fact_is_undone_only_while_nobody_changed_it(pg_db, every_
 
     rem = every_fact_is_same
     fact = "Офис в Чангу"
-    event_id = (await rem.remember_fact(fact, scope="claude")).event_id
+    event_id = (await rem.remember_fact(fact)).event_id
 
     async def hide_and_revive():
         async with pg_db() as s:
@@ -600,7 +596,7 @@ async def test_revived_fact_is_undone_only_while_nobody_changed_it(pg_db, every_
                 "'{\"hidden_prev_status\": \"done\"}' WHERE id = :i"), {"i": event_id})
             await s.commit()
         journal = _journal(fact)
-        outcome = await rem.remember_fact(fact, scope="claude", on_written=journal)
+        outcome = await rem.remember_fact(fact, on_written=journal)
         assert outcome.unhidden and outcome.event_id == event_id
         return journal.audit_id
 
@@ -624,22 +620,35 @@ async def test_revived_fact_is_undone_only_while_nobody_changed_it(pg_db, every_
 
 
 @pytest.mark.asyncio
-async def test_facts_of_other_scopes_are_neither_matched_nor_shown_to_the_model(
+async def test_rows_of_unknown_owner_are_neither_matched_nor_shown_to_the_model(
         pg_db, every_fact_is_same, monkeypatch):
     from vera_shared.memory import judge
 
     rem = every_fact_is_same
     seen = AsyncMock(return_value=True)
     monkeypatch.setattr(judge, "same_fact", seen)
-    mine = await rem.remember_fact("Офис в Чангу", scope="claude")
-    same_text = await rem.remember_fact("Офис в Чангу", scope="dot")
-    async with pg_db() as s:   # строка без области: чья она, неизвестно
-        await s.execute(text("UPDATE events SET account = NULL WHERE id = :i"),
-                        {"i": mine.event_id})
+    foreign = await rem.remember_fact("Офис в Чангу")
+    async with pg_db() as s:
+        await s.execute(text("UPDATE events SET account = 'someone' WHERE id = :i"),
+                        {"i": foreign.event_id})
         await s.commit()
-    similar = await rem.remember_fact("Офис в Убуде", scope="codex")
-    legacy = await rem.remember_fact("Офис в Чангу", scope="claude")
-    agent = await rem.remember_fact("Офис в Чангу", scope="vera", trusted=False)
-    ids = {mine.event_id, same_text.event_id, similar.event_id, legacy.event_id, agent.event_id}
-    assert len(ids) == 5
+    similar = await rem.remember_fact("Офис в Убуде")
     seen.assert_not_awaited()
+    same_text = await rem.remember_fact("Офис в Чангу", trusted=False)
+    assert len({foreign.event_id, similar.event_id, same_text.event_id}) == 3
+    assert await _texts(pg_db, "claude") == ["Офис в Чангу", "Офис в Убуде"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", [None, "vera", "dima"])
+async def test_confirmed_facts_of_the_owner_are_compared(pg_db, every_fact_is_same, account):
+    rem = every_fact_is_same
+    old = await rem.remember_fact("Офис в Чангу")
+    async with pg_db() as s:
+        await s.execute(text("UPDATE events SET source = 'vera_memory', account = :a, "
+                             "triage_status = 'done' WHERE id = :i"),
+                        {"a": account, "i": old.event_id})
+        await s.commit()
+    assert (await rem.remember_fact("Офис в Чангу")).dedup_reason == "exact"
+    moved = await rem.remember_fact("Офис в Убуде")
+    assert (moved.event_id, moved.dedup_reason) == (old.event_id, "updated")

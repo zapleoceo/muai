@@ -384,7 +384,7 @@ async def test_agent_memory_carries_provenance():
     from vera_shared.memory import agent_memory, remember, store
     insert = AsyncMock(return_value=99)
     with (patch.object(remember, "get_session", _MemSession),
-          patch.object(remember, "lock_scope", AsyncMock()),
+          patch.object(remember, "lock_facts", AsyncMock()),
           patch.object(store, "insert_fact_row", insert)):
         obs = await agent_tools.execute_tool(
             MEMORY, {"fact": "X", "tags": ["a"], "confidence": 0.5})

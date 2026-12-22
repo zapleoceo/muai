@@ -121,14 +121,14 @@ async def test_find_semantic_neighbour_returns_none_on_embed_fail():
     NOT crash the endpoint — exact dedup still works."""
     with patch("vera_shared.memory.neighbour.embed",
                AsyncMock(side_effect=LLMCallFailed("broker down"))):
-        result = await find_neighbour("hello", MEMORY_SOURCES, "claude")
+        result = await find_neighbour("hello", MEMORY_SOURCES)
     assert result == (None, None)
 
 
 @pytest.mark.asyncio
 async def test_find_semantic_neighbour_returns_none_on_empty_vectors():
     with patch("vera_shared.memory.neighbour.embed", AsyncMock(return_value=[])):
-        result = await find_neighbour("hello", MEMORY_SOURCES, "claude")
+        result = await find_neighbour("hello", MEMORY_SOURCES)
     assert result == (None, None)
 
 
@@ -156,7 +156,7 @@ async def _neighbour(session, vector=None):
     with patch("vera_shared.memory.neighbour.embed",
                AsyncMock(return_value=[vector or [1.0, 0.0]])),          patch("vera_shared.memory.neighbour.get_session",
                MagicMock(return_value=_FakeSessionCtx(session))):
-        return await find_neighbour("hello", MEMORY_SOURCES, "claude")
+        return await find_neighbour("hello", MEMORY_SOURCES)
 
 
 @pytest.mark.asyncio
@@ -215,7 +215,7 @@ async def test_similar_facts_are_searched_among_all_memory_without_a_time_limit(
     query, params = session.execute.await_args_list[0].args
     sql = str(query)
     assert params["sources"] == ["claude", "vera_memory"]
-    assert "e.account = :scope" in sql and params["scope"] == "claude"
+    assert "COALESCE(e.account, '') = ANY(:accounts)" in sql
     assert "received_at" not in sql and ":since" not in sql
     assert params["skipped"] == ["hidden", "superseded"]
     assert ") + 0" in sql

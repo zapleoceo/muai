@@ -3,19 +3,18 @@
 Шлюз (`POST /v1/memory/remember`, прежний `/v1/claude/remember`), MCP-инструмент
 `remember` и агент поиска (`memory.remember`) зовут одну эту функцию:
 
-1. Точный повтор — тот же текст среди фактов той же области — не пишем,
+1. Точный повтор — тот же текст среди фактов памяти владельца — не пишем,
    возвращаем найденную запись.
-2. Похожее ищем среди видимых фактов той же области, без срока давности.
+2. Похожее ищем среди всех видимых фактов памяти владельца, без срока давности.
    Сходство ≥ `AMBIGUOUS_THRESHOLD` и те же слова — обновляем текст. Слова другие —
-   решает модель (`judge`, если области она разрешена): «то же» — обновляем, «другое» или отказ модели —
+   решает модель (`judge`): «то же» — обновляем, «другое» или отказ модели —
    простая запись нового факта.
 3. Иначе — новая запись.
 
-Область (`scope`) — имя клиента, которое сервер взял из проверенного ключа; лежит в
-`events.account`. Факты разных областей не сравниваются и не правят друг друга.
-Без области запись отклоняется.
+Память владельца — строки с известным `events.account` (`store.OWNER_ACCOUNTS`).
+Строка с другим значением не сравнивается, не правится и в модель не уходит.
 
-Сверка и запись идут под блокировкой области в одной транзакции; эмбеддинг и
+Сверка и запись идут под общей блокировкой в одной транзакции; эмбеддинг и
 модель зовутся до неё, поэтому под блокировкой повтор и кандидат проверяются заново.
 
 Недоверенный писатель (агент поиска читает чужие письма и чаты) видимые факты
@@ -42,26 +41,20 @@ from vera_shared.memory.store import (
     CLAUDE_SOURCE,
     SKIPPED_STATUSES,
     SUPERSEDED_STATUS,
+    content_hash,
     find_exact,
     insert_fact_row,
     insert_hidden,
-    lock_scope,
-    scope_key,
+    lock_facts,
 )
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
 MEMORY_SOURCES = (CLAUDE_SOURCE, AGENT_MEMORY_SOURCE)
-_UNKNOWN_SCOPES = ("", "unknown")
 
 Kind = Literal["fact", "decision", "todo", "preference"]
 Reason = Literal["exact", "semantic", "updated", None]
-
-
-class UnknownScope(ValueError):
-    def __init__(self) -> None:
-        super().__init__("memory scope is unknown: the fact was not written")
 
 
 @dataclass
@@ -92,7 +85,6 @@ def _metadata(kind: str, context: str | None, tags: list[str] | None) -> dict[st
 async def remember_fact(text: str, kind: Kind = "fact",
                         context: str | None = None,
                         tags: list[str] | None = None, *,
-                        scope: str,
                         on_written: WrittenHook | None = None,
                         trusted: bool = True,
                         confidence: float | None = None) -> RememberOutcome:
@@ -100,26 +92,24 @@ async def remember_fact(text: str, kind: Kind = "fact",
     обновление похожей или возврат из скрытия), но не при точном дубле: запись
     журнала MCP либо появляется вместе с фактом, либо не появляется вовсе.
     `trusted=False` — факт из недоверенного контекста, ложится скрытым."""
-    if scope.strip() in _UNKNOWN_SCOPES:
-        raise UnknownScope
     text = text.strip()
     meta = _metadata(kind, context, tags)
     async with get_session() as s:
-        await lock_scope(s, scope)
-        repeat = await _repeat(s, text, scope, on_written, trusted=trusted)
+        await lock_facts(s)
+        repeat = await _repeat(s, text, on_written, trusted=trusted)
         if repeat is not None:
             return repeat
         if not trusted:
             if confidence is not None:
                 meta["confidence"] = confidence
-            return RememberOutcome(await insert_hidden(s, text, meta, scope), False, hidden=True)
+            return RememberOutcome(await insert_hidden(s, text, meta), False, hidden=True)
 
-    q_vec, neighbour = await find_neighbour(text, MEMORY_SOURCES, scope)
-    if neighbour is not None and not await is_same(text, neighbour, scope):
+    q_vec, neighbour = await find_neighbour(text, MEMORY_SOURCES)
+    if neighbour is not None and not await is_same(text, neighbour):
         neighbour = None
     async with get_session() as s:
-        await lock_scope(s, scope)
-        repeat = await _repeat(s, text, scope, on_written, trusted=True)
+        await lock_facts(s)
+        repeat = await _repeat(s, text, on_written, trusted=True)
         if repeat is not None:
             return repeat
         superseded_by = None
@@ -128,13 +118,13 @@ async def remember_fact(text: str, kind: Kind = "fact",
             if updated is not None:
                 return updated
             superseded_by = neighbour
-        return await _insert(s, text, kind, meta, scope, q_vec, on_written,
+        return await _insert(s, text, kind, meta, q_vec, on_written,
                              superseded_by=superseded_by)
 
 
-async def _repeat(s: AsyncSession, text: str, scope: str, on_written: WrittenHook | None, *,
+async def _repeat(s: AsyncSession, text: str, on_written: WrittenHook | None, *,
                   trusted: bool) -> RememberOutcome | None:
-    exact = await find_exact(s, text, MEMORY_SOURCES, scope, trusted=trusted)
+    exact = await find_exact(s, text, MEMORY_SOURCES, trusted=trusted)
     if exact is None:
         return None
     event_id, status = exact
@@ -194,11 +184,11 @@ async def _update(s: AsyncSession, neighbour: Neighbour, text: str, meta: dict[s
     return outcome
 
 
-async def _insert(s: AsyncSession, text: str, kind: str, meta: dict[str, Any], scope: str,
+async def _insert(s: AsyncSession, text: str, kind: str, meta: dict[str, Any],
                   q_vec: list[float] | None, on_written: WrittenHook | None, *,
                   superseded_by: Neighbour | None = None) -> RememberOutcome:
     values: dict[str, Any] = {
-        "source": CLAUDE_SOURCE, "account": scope, "category": kind,
+        "source": CLAUDE_SOURCE, "category": kind,
         "content_text": text, "metadata_": meta,
         "occurred_at": utc_naive_now(), "triage_status": "pending",
     }
@@ -206,7 +196,7 @@ async def _insert(s: AsyncSession, text: str, kind: str, meta: dict[str, Any], s
         values["triage_status"] = SUPERSEDED_STATUS
         values["triage_metadata"] = {"superseded_by": superseded_by.event_id,
                                      "similarity": superseded_by.similarity}
-    event_id = await insert_fact_row(s, values, key=scope_key(scope, text))
+    event_id = await insert_fact_row(s, values, key=content_hash(text))
     if superseded_by is not None:
         outcome = RememberOutcome(event_id, True, "semantic", superseded_by.event_id,
                                   superseded_by.similarity)

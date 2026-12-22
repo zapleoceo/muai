@@ -24,8 +24,6 @@ from vera_shared.journal import audit
 log = logging.getLogger(__name__)
 
 AGENT_MEMORY_SOURCE = "vera_memory"
-#: Область фактов агента поиска (`events.account`): с фактами клиентов они не сравниваются.
-AGENT_SCOPE = "vera"
 #: Метка происхождения записи агента — по ней факт виден как агентский.
 AGENT_WRITER = "search_agent"
 VERIFIED_KEY = "verified"
@@ -38,8 +36,8 @@ async def write_agent_memory(fact: str, tags: list[str], confidence: float) -> i
     точный повтор не пишется (вернётся id прежней записи), новая — скрыта."""
     from vera_shared.memory.remember import remember_fact
 
-    outcome = await remember_fact(fact, "fact", tags=tags, scope=AGENT_SCOPE,
-                                  trusted=False, confidence=confidence)
+    outcome = await remember_fact(fact, "fact", tags=tags, trusted=False,
+                                  confidence=confidence)
     if outcome.event_id is None:
         raise RuntimeError("agent memory was not written")
     return outcome.event_id
