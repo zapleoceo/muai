@@ -48,6 +48,24 @@ export const button=(text,fn,cls="",symbol="")=>h("button",{type:"button",class:
 export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":label,title:label,class:"tool",onclick:fn},icon(symbol,17));
 export const mark=()=>h("img",{src:"static/img/mark.svg",alt:""});
 export const empty=msg=>box("empty",msg);
+const TONES=["neutral","accent","good","warning","serious","critical"];
+export const tag=(text,tone="neutral")=>span(text,"tag tone-"+(TONES.includes(tone)?tone:"neutral"));
+export const card=(title,...kids)=>box("tile",title&&h("h3",{},title),...kids);
+/** Таблица со своей горизонтальной прокруткой. rows=null — ещё загружается, [] — пусто. */
+export function table(name,heads,rows,emptyText="Нет данных"){
+  const note=text=>h("tr",{},h("td",{class:"kit-note",colSpan:heads.length},text));
+  const body=rows==null?[note("Загрузка…")]:rows.length?rows.map(cells=>h("tr",{},...cells.map(c=>h("td",{},c)))):[note(emptyText)];
+  return box("kit-scroll",h("table",{class:"kit-table","aria-label":name},
+    h("thead",{},h("tr",{},...heads.map(t=>h("th",{scope:"col"},t)))),h("tbody",{},...body)));
+}
+/** На время work кнопка заблокирована и подписана text; повторное нажатие ничего не запускает. */
+export async function pending(el,work,text="Отправка…"){
+  if(el.disabled)return;
+  const kids=[...el.childNodes];
+  el.disabled=true;el.setAttribute("aria-busy","true");el.replaceChildren(text);
+  try{return await work();}
+  finally{el.disabled=false;el.removeAttribute("aria-busy");el.replaceChildren(...kids);}
+}
 export const number=n=>n==null?"—":new Intl.NumberFormat("ru").format(n);
 export { usd };
 export const stamp=s=>s?new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s)?s:s+"Z").toLocaleString("ru",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}):"—";
@@ -72,8 +90,11 @@ export function getStored(k,def){
 }
 export function remember(k,v){try{localStorage.setItem("vera-os."+k,JSON.stringify(v));}catch{/* private tab */}}
 let timer;
-export function toast(msg){
-  const el=$("#toast"); el.textContent=msg;el.hidden=false;clearTimeout(timer);
+/** tone: info, success или error; незнакомое значение считается info. */
+export function toast(msg,tone="info"){
+  const el=$("#toast");
+  el.setAttribute("role",tone==="error"?"alert":"status");el.dataset.tone=tone==="error"||tone==="success"?tone:"info";
+  el.textContent=msg;el.hidden=false;clearTimeout(timer);
   timer=setTimeout(()=>el.hidden=true,3300);
 }
 const activePanel=()=>$(".win.front:not([hidden]) .inspector");
