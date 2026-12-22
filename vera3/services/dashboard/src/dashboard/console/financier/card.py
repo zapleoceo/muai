@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from dashboard.console.financier import (
+    backlog_queue,
     deps,
     deps_io,
     deps_plan,
@@ -42,6 +43,7 @@ class FinancierCard(BaseModel):
     nightly: dict[str, Any] = {}
     errors: list[FinancierError] = []
     dependencies: dict[str, bool] = {}
+    backlog: dict[str, Any] = {}
 
 
 async def dependencies() -> dict[str, bool]:
@@ -59,7 +61,7 @@ async def financier_card(now: datetime) -> FinancierCard:
     found = await runs.recent(limit=50)
     card = FinancierCard(enabled=flag.enabled(), available=not isinstance(found, Unavailable),
                          queue=await deps_io.inbox_count(), open_suggestions=await suggestions.count(),
-                         dependencies=await dependencies())
+                         dependencies=await dependencies(), backlog=await backlog_queue.state())
     if isinstance(found, Unavailable) or not found:
         return card
     last = found[0]

@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
+from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.lease_instances import resolve_instance
@@ -40,6 +41,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 title: str | None = None, paths: list[str] | None = None,
                 session: str | None = None, account: str | None = None,
                 instance: str | None = None, takeover: bool = False,
+                estimate_hours: float | str | None = None,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
@@ -71,7 +73,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
-            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+            if new_binding and (reason := await pm_models.refusal(
+                    s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
@@ -86,12 +89,15 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 row.title = title
             if paths is not None:
                 row.paths = paths
+            estimated = {} if attested else estimate.record(row, estimate_hours)
+            data = _claim_data(outcome, prev_instance, row, answered)
             await record_event(s, room=room, task_id=task_id, kind=claim_event(outcome),
                                agent=agent, session=session, account=account,
                                fencing_token=row.fencing_token,
-                               data=_claim_data(outcome, prev_instance, row, answered))
+                               data={**(data or {}), **estimated} if estimated else data)
             await s.refresh(row)
-            return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
+            return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
+                    **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None

@@ -1,13 +1,24 @@
-"""Переключатель FINANCIER: off | on. По умолчанию off — агент ничего не читает, не пишет и не зовёт модель.
+"""Переключатели Финансиста: off | on, по умолчанию off.
 
-Незнакомое значение = off (безопасная сторона): опечатка не включит агента.
+FINANCIER — весь агент: ничего не читает, не пишет и не зовёт модель.
+FINANCIER_BACKLOG — очередь старых операций, работает только вместе с FINANCIER.
+Незнакомое значение = off (безопасная сторона): опечатка ничего не включит.
 """
 from __future__ import annotations
 
 import os
 
 ENV = "FINANCIER"
+BACKLOG_ENV = "FINANCIER_BACKLOG"
+
+
+def _on(name: str) -> bool:
+    return (os.environ.get(name) or "off").strip().lower() == "on"
 
 
 def enabled() -> bool:
-    return (os.environ.get(ENV) or "off").strip().lower() == "on"
+    return _on(ENV)
+
+
+def backlog_enabled() -> bool:
+    return enabled() and _on(BACKLOG_ENV)

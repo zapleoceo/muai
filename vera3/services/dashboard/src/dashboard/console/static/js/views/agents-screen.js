@@ -37,6 +37,7 @@ const ROUTE_PROBLEM = {
   preflight_unavailable: "Проверка маршрута Брокера недоступна",
   queue_unready: "Готовность маршрута не подтверждена",
   queue_disabled: "Автоматический разбор Входящих выключен",
+  dispatcher_pulse_lost: "Серверный диспетчер не отвечает, работает запасной разбор",
 };
 
 const age = (iso, now) => (iso ? Math.max(0, (now - parseUtc(iso)) / 1000) : null);
@@ -112,6 +113,24 @@ export function dispatcherCard(d, now, chain = null) {
 
 const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
+const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
+  explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
+const BACKLOG_RESULT = {reviewed:"разобрано моделью", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
+  unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
+const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
+
+function backlogFacts(b) {
+  const failure = b?.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [];
+  if (!b?.at) return failure;
+  return [["Объяснено операций", `${b.done} из ${b.total}`],
+    ["Проверено, объяснения нет", String(b.unknown ?? 0)],
+    ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
+    ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
+    ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
+    ["Версия правил", b.rules_version],
+    ...failure];
+}
+
 function financierCard(financier, open, saved, inline = false) {
   if (!financier) return null;
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
@@ -124,8 +143,9 @@ function financierCard(financier, open, saved, inline = false) {
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
-      ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
+      ["Входящих в очереди", financier.available ? String(financier.queue) : "Нет данных"],
       ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
+      ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
     ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
@@ -348,7 +368,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
       person.next_sync_at && h("div", {}, h("small", {}, "Плановый отчёт · " + when(person.next_sync_at))),
       presenceClock(person, true)));
   return h("div", {class:"am-passport"},
-    facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
+    facts([["Имя", d.name || "Не подтверждён"], ["Сервер", d.host || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
       modelEvidence(d) || ["Модель ответа", "Не подтверждена"]]));
 }
 

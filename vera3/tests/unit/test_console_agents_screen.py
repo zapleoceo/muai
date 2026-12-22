@@ -515,6 +515,7 @@ async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch
     live.update(active=False, checked_at=(now - timedelta(minutes=5)).isoformat())
     card = (await _get()).json()["dispatcher"]
     assert (card["name"], card["mode"], card["alive"]) == ("Acer_Dispatcher", "legacy", True)
+    assert card["runtime_error"] == "dispatcher_pulse_lost"
     assert card["room_status"] is None and card["model"] is None
     assert card["model_served"] is None
 
