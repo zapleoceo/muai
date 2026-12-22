@@ -56,8 +56,8 @@ async def test_exact_repeat_is_not_written():
     m["update"].assert_not_awaited()
 
 
-async def test_close_neighbour_is_updated_without_the_model():
-    outcome, m = await _run(neighbour=(5, 0.95))
+async def test_same_words_are_updated_without_the_model():
+    outcome, m = await _run(neighbour=(5, 0.95), old_text="дима живёт в Джакарте.")
     assert outcome.dedup_reason == "updated"
     m["judge"].assert_not_awaited()
     assert m["update"].await_args.args[0] == (5, 0.95)
@@ -79,6 +79,14 @@ async def test_grey_zone_writes_a_new_fact_when_different_or_model_refused(verdi
     assert outcome.event_id == 10
 
 
+async def test_very_close_fact_about_another_person_is_not_overwritten():
+    _outcome, m = await _run("Телефон Анны 111", neighbour=(5, 0.98),
+                             old_text="Телефон Ольги 111", verdict=False)
+    m["judge"].assert_awaited_once()
+    m["update"].assert_not_awaited()
+    m["insert"].assert_awaited_once()
+
+
 async def test_no_neighbour_writes_new_without_the_model():
     _outcome, m = await _run(neighbour=None)
     m["judge"].assert_not_awaited()
@@ -86,7 +94,7 @@ async def test_no_neighbour_writes_new_without_the_model():
 
 
 async def test_busy_neighbour_falls_back_to_a_linked_record():
-    patches, m = _flow(neighbour=(5, 0.97))
+    patches, m = _flow(neighbour=(5, 0.97), old_text="Дима живёт в Джакарте!")
     m["update"].return_value = None
     for p in patches:
         p.start()

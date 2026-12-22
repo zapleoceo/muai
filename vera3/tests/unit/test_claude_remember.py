@@ -18,7 +18,6 @@ from gateway.claude import RememberRequest  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory.remember import (  # noqa: E402
     AMBIGUOUS_THRESHOLD,
-    SEMANTIC_DEDUP_THRESHOLD,
     _content_hash,
     _find_semantic_neighbour,
 )
@@ -195,14 +194,8 @@ async def test_semantic_dedup_queries_only_the_vector_column():
 # ─── Constants ─────────────────────────────────────────────────────────────
 
 
-def test_dedup_threshold_is_strict():
-    """0.92 chosen to balance 'Дима в Джакарте' / 'Дима живёт в Джакарте'
-    (sim ≈ 0.94) against unrelated facts (sim < 0.7)."""
-    assert 0.85 <= SEMANTIC_DEDUP_THRESHOLD <= 0.99
-
-
-def test_grey_zone_sits_below_the_update_threshold():
-    assert 0.5 < AMBIGUOUS_THRESHOLD < SEMANTIC_DEDUP_THRESHOLD
+def test_unrelated_facts_stay_below_the_threshold():
+    assert 0.7 < AMBIGUOUS_THRESHOLD < 0.94
 
 
 @pytest.mark.asyncio

@@ -6,9 +6,9 @@
 1. Точный повтор — тот же текст среди фактов памяти (`claude`, `vera_memory`) —
    не пишем, возвращаем найденную запись.
 2. Похожее ищем среди ВСЕХ видимых фактов памяти, без срока давности.
-   Сходство ≥ `SEMANTIC_DEDUP_THRESHOLD` — та же запись: обновляем её текст.
-   Серая зона `AMBIGUOUS_THRESHOLD`…порог — решает модель (`judge`); «то же» —
-   обновляем, «другое» или отказ модели — простая запись нового факта.
+   Сходство ≥ `AMBIGUOUS_THRESHOLD` и те же слова — обновляем текст. Слова другие —
+   решает модель (`judge`): «то же» — обновляем, «другое» или отказ модели —
+   простая запись нового факта.
 3. Иначе — новая запись.
 
 Недоверенный писатель (агент поиска читает чужие письма и чаты) видимые факты
@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -46,7 +47,6 @@ from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
-SEMANTIC_DEDUP_THRESHOLD = 0.92
 AMBIGUOUS_THRESHOLD = 0.80
 MEMORY_SOURCES = (CLAUDE_SOURCE, AGENT_MEMORY_SOURCE)
 _SKIPPED_STATUSES = (HIDDEN_STATUS, "superseded")
@@ -106,11 +106,16 @@ async def _find_semantic_neighbour(
     return q_vec, None
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
 async def _is_same(text: str, neighbour: tuple[int, float]) -> bool:
-    if neighbour[1] >= SEMANTIC_DEDUP_THRESHOLD:
-        return True
+    # Близкий вектор не доказывает тождество: «телефон Анны» и «телефон Ольги» почти совпадают.
     old = await text_of(neighbour[0])
-    return old is not None and await judge.same_fact(text, old) is True
+    if old is None:
+        return False
+    return _words(old) == _words(text) or await judge.same_fact(text, old) is True
 
 
 def _metadata(kind: str, context: str | None, tags: list[str] | None) -> dict[str, Any]:
