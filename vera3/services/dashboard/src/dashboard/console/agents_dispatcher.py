@@ -114,7 +114,7 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
             "item_id": state.get("last_item_id"),
         })
     elif legacy_enabled:
-        fallback_reason = _fault(state.get("error")) if requested == "live" else None
+        fallback_reason = (_fault(state.get("error")) or "dispatcher_pulse_lost") if requested == "live" else None
         result.update({
             "name": LEGACY_DISPATCHER, "host": "Vera 3 / vera3-dashboard", "mode": "legacy",
             "alive": legacy_alive if legacy_at else None, "pulse_at": legacy_at,

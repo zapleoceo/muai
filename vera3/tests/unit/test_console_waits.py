@@ -1,0 +1,240 @@
+"""Поле waits_for доски: кого ждёт карточка, что главнее и чего ответ не раскрывает."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console.areas import WORK_PROJECTS_ENV
+from dashboard.console.queue_changes import queue_changes
+from dashboard.console.queue_view import board_view
+from sqlalchemy import event
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
+from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+SECRET = "".join(["xo", "xb-", "1234567890-", "abcdefghijklmnop"])
+
+
+def _card(key: str, now, **fields) -> RoomTaskRow:
+    """Карточка в работе у claude/s-1, если поля не говорят иного."""
+    return RoomTaskRow(**{
+        "room": "main", "task_id": key, "title": f"Карточка {key}", "created_by": "codex",
+        "status": "in_progress", "lease_holder": "claude", "holder_session": "s-1",
+        "lease_until": now + timedelta(minutes=15), "last_progress_at": now - timedelta(minutes=5),
+        "updated_at": now - timedelta(minutes=5), **fields})
+
+
+def _event(key: str, kind: str, at, **fields) -> RoomTaskEventRow:
+    return RoomTaskEventRow(room="main", task_id=key, kind=kind, at=at,
+                            **{"agent": "claude", "session": "s-1", **fields})
+
+
+def _message(ident: str, at, **fields) -> RoomMessageRow:
+    return RoomMessageRow(**{"room": "main", "message_id": ident, "from_agent": "claude", "from_session": "s-1",
+                             "to_agent": "codex", "task_id": "T", "status": "question", "body": "Какой порт?",
+                             "created_at": at, **fields})
+
+
+async def _seed(db_factory, *rows) -> None:
+    async with db_factory() as db:
+        for row in rows:
+            db.add(row)
+            await db.flush()  # порядок id сообщений совпадает с порядком строк
+
+
+async def _board(now) -> dict:
+    return {item.task_id: item for item in (await board_view(now)).items}
+
+
+def _wait(item) -> dict | None:
+    return item.waits_for.model_dump(exclude_none=True) if item.waits_for else None
+
+
+async def test_working_card_waits_for_nobody_and_tells_since_when(sqlite_db):
+    now = utc_naive_now()
+    taken = now - timedelta(minutes=40)
+    await _seed(sqlite_db, _card("T", now), _event("T", "claimed", now - timedelta(days=1)),
+                _event("T", "claimed", taken), _card("done", now, status="done"),
+                _card("lost", now, lease_until=now - timedelta(minutes=1)), _event("lost", "claimed", taken))
+    board = await _board(now)
+    assert board["T"].waits_for is None
+    assert board["T"].held_since == taken
+    # Аренда кончилась: нынешнего держателя нет, время прежнего взятия не показываем.
+    assert board["lost"].holder is None and board["lost"].held_since is None
+
+
+async def test_owner_question(sqlite_db):
+    now = utc_naive_now()
+    asked = now - timedelta(minutes=48)
+    await _seed(sqlite_db, _card("T", now), RoomTaskQuestionRow(
+        room="main", task_id="T", asked_by="claude", question="Какой домен?", asked_at=asked))
+    item = (await _board(now))["T"]
+    assert item.asks_owner and _wait(item) == {"kind": "owner", "since": asked}
+
+
+@pytest.mark.parametrize("name", ["owner", "Dima"])
+async def test_declared_wait_for_the_owner_counts_from_its_event(sqlite_db, name):
+    now = utc_naive_now()
+    since = now - timedelta(minutes=30)
+    await _seed(sqlite_db, _card("T", now, waiting_decision_owner=name, waiting_reason="выбор",
+                                 waiting_until=now + timedelta(hours=1)), _event("T", "waiting", since))
+    assert _wait((await _board(now))["T"]) == {"kind": "owner", "since": since}
+
+
+async def test_recovery_and_owner_pause_wait_for_the_owner_and_snooze_waits_for_time(sqlite_db):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("hold", now, recovery_hold=True), _card("pause", now), _card("snooze", now))
+    await pause_by_owner(room="main", task_id="pause", reason="подождать")
+    await snooze_by_owner(room="main", task_id="snooze", reason="позже")
+    board = await _board(utc_naive_now())
+    assert board["hold"].waits_for.kind == "owner"
+    assert _wait(board["pause"]) == {"kind": "owner"}
+    assert _wait(board["snooze"]) == {"kind": "time"}
+
+
+async def test_handoff_names_the_receiver_until_the_lease_ends(sqlite_db):
+    now = utc_naive_now()
+    offered = now - timedelta(minutes=12)
+    await _seed(
+        sqlite_db, _card("T", now, pending_handoff_to="dot"),
+        _event("T", "handoff_offer", offered, data={"action": "offer", "to": "dot"}),
+        _event("T", "handoff_offer", now, data={"action": "cancel", "to": "codex"}),
+        _card("late", now, pending_handoff_to="dot", lease_until=now - timedelta(minutes=1)))
+    board = await _board(now)
+    assert _wait(board["T"]) == {"kind": "agent", "agent": "dot", "since": offered}
+    assert board["late"].waits_for is None
+
+
+async def test_question_to_an_agent_lasts_until_the_answer(sqlite_db):
+    now = utc_naive_now()
+    asked = now - timedelta(minutes=3)
+    await _seed(sqlite_db, _card("T", now), _message("q", asked),
+                _message("seen", now, from_agent="codex", from_session=None, to_agent="claude", status="ack",
+                         in_reply_to="q"))
+    assert _wait((await _board(now))["T"]) == {"kind": "agent", "agent": "codex", "since": asked}
+    await _seed(sqlite_db, _message("a", now, from_agent="codex", from_session=None, to_agent="claude",
+                                    status="info", task_id=None, in_reply_to="q"))
+    assert (await _board(now))["T"].waits_for is None
+
+
+@pytest.mark.parametrize("change", [
+    {"created_at_ago": 10},                        # после вопроса держатель сделал шаг
+    {"from_agent": "dot"},                         # спросил не держатель
+    {"from_session": "s-2"},                       # спросила другая сессия
+    {"to_agent": "claude"},                        # вопрос самому себе
+    {"to_agent": None},                            # вопрос всей комнате
+    {"status": "info"},                            # не вопрос
+])
+async def test_messages_that_are_not_an_open_question(sqlite_db, change):
+    now = utc_naive_now()
+    fields = dict(change)
+    ago = fields.pop("created_at_ago", 3)
+    await _seed(sqlite_db, _card("T", now), _message("q", now - timedelta(minutes=ago), **fields))
+    assert (await _board(now))["T"].waits_for is None
+
+
+async def test_time_and_card(sqlite_db):
+    now = utc_naive_now()
+    since = now - timedelta(minutes=20)
+    await _seed(sqlite_db, _card("time", now, waiting_until=now + timedelta(hours=1)),
+                _event("time", "waiting", since),
+                _card("passed", now, waiting_until=now - timedelta(minutes=1)),
+                _card("T", now, depends_on=["closed", "dep"]),
+                _card("dep", now, lease_holder="codex", holder_session="s-9"), _card("closed", now, status="done"),
+                _card("after-closed", now, depends_on=["closed", "missing"]),
+                _card("self", now, depends_on=["self"]))
+    board = await _board(now)
+    assert _wait(board["time"]) == {"kind": "time", "since": since}
+    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep", "agent": "codex", "session": "s-9"}
+    for key in ("passed", "after-closed", "self", "dep"):
+        assert board[key].waits_for is None, key
+
+
+async def test_precedence_owner_agent_time_card(sqlite_db):
+    now = utc_naive_now()
+    until = now + timedelta(hours=1)
+    every = {"depends_on": ["dep"], "waiting_until": until, "pending_handoff_to": "dot"}
+    await _seed(sqlite_db, _card("dep", now), _card("owner", now, **every), _card("agent", now, **every),
+                _card("time", now, **{**every, "pending_handoff_to": None}),
+                RoomTaskQuestionRow(room="main", task_id="owner", asked_by="claude", question="Да?",
+                                    asked_at=now))
+    board = await _board(now)
+    assert [board[key].waits_for.kind for key in ("owner", "agent", "time")] == ["owner", "agent", "time"]
+
+
+async def test_card_of_another_area_is_not_named(sqlite_db, monkeypatch):
+    monkeypatch.setenv(WORK_PROJECTS_ENV, "ClientWork")
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("hidden", now, project="ClientWork", lease_holder="codex", holder_session="s-9"),
+                _card("open", now), _card("T", now, depends_on=["hidden"]),
+                _card("both", now, depends_on=["hidden", "open"]),
+                _card("same", now, project="ClientWork", depends_on=["hidden"]))
+    board = await _board(now)
+    assert _wait(board["T"]) == {"kind": "task"}
+    assert board["both"].waits_for.task_id == "open"
+    assert board["same"].waits_for.task_id == "hidden"
+
+
+async def test_secret_like_names_are_dropped(sqlite_db):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("handoff", now, pending_handoff_to=SECRET),
+                _card("dep", now, holder_session=SECRET), _card("T", now, depends_on=["dep"]),
+                _card(SECRET, now), _card("masked", now, depends_on=[SECRET]))
+    board = await _board(now)
+    assert _wait(board["handoff"]) == {"kind": "agent"}
+    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep", "agent": "claude"}
+    assert _wait(board["masked"]) == {"kind": "task"}
+
+
+async def test_delta_agrees_with_the_board(sqlite_db):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("T", now, pending_handoff_to="dot"), _event("T", "claimed", now),
+                _event("T", "handoff_offer", now, data={"action": "offer", "to": "dot"}))
+    changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
+    same = (await _board(now))["T"]
+    assert changed.waits_for == same.waits_for and changed.waits_for.agent == "dot"
+    assert changed.held_since == same.held_since == now
+
+
+async def test_board_query_count_does_not_grow_with_cards(sqlite_db):
+    now = utc_naive_now()
+
+    def kinds(n: int) -> list:
+        """По карточке на каждый путь: вопрос агенту, передача, срок, зависимость."""
+        return [_card(f"q{n}", now), _message(f"m{n}", now, task_id=f"q{n}"),
+                _card(f"h{n}", now, pending_handoff_to="dot"),
+                _card(f"t{n}", now, waiting_until=now + timedelta(hours=1)),
+                _card(f"d{n}", now, depends_on=[f"q{n}"])]
+
+    async def count() -> int:
+        calls: list[str] = []
+
+        def capture(connection, cursor, statement, parameters, context, many):
+            calls.append(statement)
+
+        async with sqlite_db() as db:
+            engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            async with client(console_app()) as api:
+                reply = await api.get("/console/api/queue/board")
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert reply.status_code == 200
+        found = {i["task_id"]: i["waits_for"] for i in reply.json()["items"]}
+        assert [found[key]["kind"] for key in ("q0", "h0", "t0", "d0")] == ["agent", "agent", "time", "task"]
+        return len(calls)
+
+    await _seed(sqlite_db, *kinds(0))
+    await count()  # первый запрос может заполнять кэши процесса
+    small = await count()
+    await _seed(sqlite_db, *(row for n in range(1, 12) for row in kinds(n)))
+    assert await count() == small

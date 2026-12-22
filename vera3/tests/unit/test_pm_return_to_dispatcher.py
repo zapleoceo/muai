@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, pickup_backoff
-from office_pm_helpers import subscription
+from office_pm_helpers import listening, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -14,6 +14,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -37,6 +38,36 @@ async def _issued(sqlite_db, monkeypatch):
     return key, now + delivery.ACK
 
 
+async def _read(db, at):
+    """The session polls Room and gets the request, but does not take the card."""
+    listening(await db.get(Instance, "Acer_Panel"), at)
+    await db.flush()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_pm_request_waits_for_the_next_visit(sqlite_db, monkeypatch, manual):
+    key, deadline = await _issued(sqlite_db, monkeypatch)
+    until = deadline - delivery.ACK + pickup_backoff.UNREAD
+    async with sqlite_db() as db:
+        task = await db.get(Task, ("main", key))
+        ticket = await db.get(Item, (jobs.DELIVERY, key))
+        if manual:
+            await record_event(db, room="main", task_id=key, kind="metadata_updated", agent="owner",
+                               source_kind="human", data={"before": {"responsible": "Other"},
+                                                          "after": {"responsible": "Acer_Panel"}})
+            await db.flush()
+        for at in (deadline, until - timedelta(seconds=1)):
+            await delivery._advance(db, ticket, task, at)
+            assert task.responsible == "Acer_Panel" and ticket.body["state"] == "sent"
+            assert ticket.body["wait_until"] == jobs.stamp(until) and task.next_checkpoint_at == until
+            assert not ticket.body.get(pickup_backoff.MISSES)
+        requests = select(Message.message_id).where(Message.task_id == key, Message.status == "request")
+        assert len(list(await db.scalars(requests))) == 1
+        await delivery._advance(db, ticket, task, until)
+        assert ticket.body["state"] == "waiting_model"
+        assert task.responsible == ("Acer_Panel" if manual else SERVER_DISPATCHER)
+
+
 @pytest.mark.parametrize("state", ["sent", "waiting_model"])
 async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlite_db, monkeypatch, state):
     key, deadline = await _issued(sqlite_db, monkeypatch)
@@ -47,6 +78,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         pm = await db.get(Item, (office_pm.KIND, key))
         original = dict(pm.body)
         ticket.body = {**ticket.body, "state": state}
+        await _read(db, deadline - timedelta(seconds=30))
         for dt in (0, 15):
             await delivery._advance(db, ticket, task, deadline + timedelta(seconds=dt))
             assert task.responsible == ticket.body["target"] == pm.body["responsible"] == SERVER_DISPATCHER
@@ -104,6 +136,7 @@ async def test_pm_reconnect_keeps_the_original_request_before_ack_deadline(sqlit
         assert list(await db.scalars(requests)) == initial
         assert ticket.body["deadline"] == original["deadline"]
         assert not task.lease_holder
+        await _read(db, deadline - timedelta(seconds=30))
         await delivery._advance(db, ticket, task, deadline)
         assert task.responsible == SERVER_DISPATCHER
         assert ticket.body["unanswered"] == ["Acer_Panel"]
@@ -118,7 +151,7 @@ async def test_pm_explicit_assignment_remains_in_place(sqlite_db, monkeypatch):
         await record_event(db, room="main", task_id=key, kind="metadata_updated", agent="owner", source_kind="human",
                            data={"before": {"responsible": "Other"}, "after": {"responsible": "Acer_Panel"}})
         db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera")])
-        await db.flush()
+        await _read(db, deadline - timedelta(seconds=30))
         await delivery._advance(db, ticket, task, deadline)
         assert task.responsible == ticket.body["target"] == pm.body["responsible"] == "Acer_Panel"
         assert ticket.body["state"] == "waiting_model"
@@ -149,6 +182,7 @@ async def test_new_manual_assignment_is_not_delayed_by_old_misses(sqlite_db, mon
         requests = await db.scalars(select(Message).where(Message.task_id == key, Message.status == "request"))
         assert len(list(requests)) == 2
         # Only misses before the choice are forgotten.
+        await _read(db, now + timedelta(seconds=30))
         await delivery._advance(db, ticket, task, now + delivery.ACK)
         assert ticket.body["state"] == "waiting_model"
         assert ticket.body[pickup_backoff.MISSES]["Acer_Panel"]["count"] == 1

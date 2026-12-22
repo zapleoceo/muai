@@ -159,7 +159,7 @@ async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite
         msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
         row = await db.get(RoomTaskRow, ("main", key))
         assert msg.to_agent == "dot" and msg.body.startswith(name) and "Сохранённый ответ" not in msg.body
-        assert row.lease_holder is None and row.status == "blocked"
+        assert row.lease_holder is None and row.status == "open"
     lease = await tasks.claim(room="main", task_id=key, agent="dot", lease_seconds=600,
                               instance=instance["instance"], session=name)
     assert lease["answered_questions"][0]["qid"] == q["qid"]

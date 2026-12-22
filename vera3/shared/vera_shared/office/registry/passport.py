@@ -43,6 +43,8 @@ class Profile:
     account_label: str | None = None
     account_provider: str | None = None
     hardware: dict[str, Any] | None = None
+    #: имя учётки AIbroker (owner, claude-2) у серверного исполнителя; не email
+    broker_account: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,10 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
         if (row.account_label, row.account_provider) != (profile.account_label, profile.account_provider):
             row.limits = row.limits_source = row.limits_measured_at = None
         row.account_label, row.account_provider = profile.account_label, profile.account_provider
+    if profile.broker_account is not None:
+        if row.broker_account != profile.broker_account:  # лимиты другой учётки не наследуются
+            row.limits = row.limits_source = row.limits_measured_at = None
+        row.broker_account = profile.broker_account
 
 
 def passport_complete(row: OfficeExecutorRow) -> bool:
@@ -106,6 +112,7 @@ def _snapshot(row: OfficeExecutorRow) -> dict[str, Any]:
     сложением предыдущих строк, а удаление старых строк её не портит."""
     return {"model": row.model, "plan": row.plan,
             "account": {"provider": row.account_provider, "label": row.account_label},
+            "broker_account": row.broker_account,
             "hardware": row.hardware, "limits": row.limits,
             "limits_source": row.limits_source, "work": row.work}
 
@@ -129,7 +136,7 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
             else:
                 row.epoch = ident.epoch
                 row.model = row.hardware = row.plan = None
-                row.account_label = row.account_provider = None
+                row.account_label = row.account_provider = row.broker_account = None
                 row.machine = ""
             repo.add_event(s, row.executor_id, "room_report", at, {"epoch": ident.epoch})
         if row.runtime == "Room MCP" and await repo.report_only(s, row):

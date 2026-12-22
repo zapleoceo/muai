@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from legacy_cards import legacy_jira_cards
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room import (
@@ -216,8 +217,8 @@ async def test_jira_tasks_and_excluded_projects_stay_off_the_board(sqlite_db, mo
     monkeypatch.delenv("STALL_EXCLUDE_PROJECTS", raising=False)
     await make("MINE")
     await make("LAM-1")
-    await tasks.open_task(room=R, task_id="SINT", agent="dot", title="t", paths=None,
-                          project="sintegrum")
+    with legacy_jira_cards():
+        await tasks.open_task(room=R, task_id="SINT", agent="dot", title="t", paths=None, project="sintegrum")
     await tasks.open_task(room=R, task_id="REF", agent="dot", title="t", paths=None,
                           project="Orchestra", refs=[{"kind": "jira", "ref": "ORCH-9"}])
     async with get_session() as s:

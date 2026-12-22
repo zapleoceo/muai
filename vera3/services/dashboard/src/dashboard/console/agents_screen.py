@@ -64,7 +64,7 @@ def missing_passport(r: RegisteredExecutor) -> list[str]:
     p = r.passport
     checks = {"model": p.declared_model or r.configured_model,
               "hardware": p.hardware.get("name") or r.machine,
-              "account": p.account_label, "limits": p.limits}
+              "account": p.account_label or p.broker_account, "limits": p.limits}
     return [name for name, value in checks.items() if not value]
 
 
@@ -126,6 +126,9 @@ def _group_key(r: RegisteredExecutor) -> tuple[GroupId, str | None, str | None]:
     if p.account_label and p.account_provider:
         provider = p.account_provider.casefold()
         return ("provider", provider, p.account_label), p.account_label, provider
+    if p.broker_account:
+        # учётка брокера: email нет, группа — среда (claude/codex) и имя учётки
+        return ("broker", (r.runtime or "").casefold(), p.broker_account), None, None
     # Office principals are shared across independent subscriptions.
     if p.account_label or p.limits or p.plan or p.account_provider:
         return ("session", "", r.reference), p.account_label, p.account_provider
@@ -138,7 +141,9 @@ def _public_key(group: GroupId) -> str | None:
         return None
     kind, provider, label = group
     quoted = [quote(x, safe="@.+-_") for x in (provider, label)]
-    return f"provider:{quoted[0]}:{quoted[1]}" if kind == "provider" else f"session:{label}"
+    if kind in ("provider", "broker"):
+        return f"{kind}:{quoted[0]}:{quoted[1]}"
+    return f"session:{label}"
 
 
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
@@ -160,10 +165,12 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
         groups.append(AccountGroup(
             key=_public_key(key), label=heads[key][0], provider=heads[key][1],
+            broker_account=key[2] if key is not None and key[0] == "broker" else None,
             plan=", ".join(plans) or None,
             limits_source=next(iter(sources)) if len(sources) == 1 else ("mixed" if sources else None),
             windows=_windows(members), sessions=sessions))
-    return sorted(groups, key=lambda g: (g.key is None, g.provider or "", g.label or ""))
+    return sorted(groups, key=lambda g: (g.key is None, g.provider or "", g.label or "",
+                                         g.broker_account or ""))
 
 
 async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:

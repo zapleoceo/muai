@@ -3,13 +3,13 @@
 .content .page, .content .pad { gap: 14px; }
 .content .stack, .content .dual, .content .metrics { gap: 10px; }
 .content .dual { align-items: start; }
-.content .tile { padding: 12px; border-radius: 12px; }
+.content .tile { padding: var(--space-3); border-radius: var(--radius-card); }
 .content .record { min-height: 42px; gap: 9px; padding: 8px 3px; }
 .content .empty { padding: 12px 4px; text-align: left; }
-.content .pad h1, .content .lead.small h1 { font-size: 21px; line-height: 1.2; }
-.content .pad h2, .content .page h2 { font-size: 17px; }
+.content .pad h1, .content .lead.small h1 { font-size: var(--fs-xl); line-height: var(--lh-tight); }
+.content .pad h2, .content .page h2 { font-size: var(--fs-l); }
 .content .page h2 { margin-bottom: 6px; }
-.content .pad h3 { font-size: 15px; }
+.content .pad h3 { font-size: var(--fs-m); }
 .content .staff-row { padding-block: 8px; }
 .content .record .copy { min-width: 0; }
 .content .row.wrap { row-gap: 6px; }

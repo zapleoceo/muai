@@ -77,6 +77,29 @@ async def test_next_sql_filter_skips_open_answered_and_recovery_hold(pg_db):
     assert await task_queue.next_task(agent="codex", **PICK) is None
 
 
+async def test_racing_answers_requeue_the_card_once(pg_db):
+    from sqlalchemy import func, select
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.room import questions, task_queue, tasks
+
+    get_session = pg_db
+    tok = (await tasks.claim(room=R, task_id="rq", agent="claude", lease_seconds=600)
+           )["fencing_token"]
+    qids = [(await questions.ask(room=R, task_id="rq", agent="claude", fencing_token=tok,
+                                 question=f"q{n}?"))["qid"] for n in range(2)]
+    await expire(get_session, "rq")
+    await asyncio.gather(*[questions.answer(room=R, task_id="rq", qid=qid, text="a")
+                           for qid in (*qids, *qids)])
+    async with get_session() as s:
+        assert await s.scalar(select(func.count()).select_from(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "rq", RoomTaskEventRow.kind == "unblocked")) == 1
+        row = await s.get(RoomTaskRow, (R, "rq"))
+        assert (row.status, row.priority) == ("open", 1)
+    got = await task_queue.next_task(agent="codex", **PICK)
+    assert got["task_id"] == "rq" and [q["qid"] for q in got["answered_questions"]] == qids
+    assert await task_queue.next_task(agent="codex", **PICK) is None
+
+
 async def test_concurrent_claims_with_gate_give_exactly_one_lease(pg_db):
     from vera_shared.room import tasks
 

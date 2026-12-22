@@ -13,6 +13,7 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
+from vera_shared.room.jira_only import JIRA_ONLY_TEXT, is_jira_only
 from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, office_pm, routes, session
@@ -38,6 +39,8 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
     title, goal = redact_view(body.title.strip()), redact_view(body.goal.strip())
     if not title or not goal:
         raise HTTPException(422, "Заполните название и ожидаемый результат")
+    if is_jira_only(project=body.project):
+        raise HTTPException(409, JIRA_ONLY_TEXT)
     task_id = "studio-" + body.client_id
     room = office_room()
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
