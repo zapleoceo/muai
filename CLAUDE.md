@@ -37,6 +37,7 @@ gaps, and the migration log.
 ## Code conventions (binding)
 
 Full version: [`vera3/docs/conventions.md`](vera3/docs/conventions.md).
+Перед push: [`.claude/rules/before-push.md`](.claude/rules/before-push.md).
 
 - Python 3.12, `from __future__ import annotations`, async everywhere
 - One file = one responsibility, ~200 line ceiling per file
