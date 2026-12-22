@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from vera_shared.office.executors.broker_port import (
+    BrokerAccount,
     BrokerCapacity,
     BrokerEvent,
     BrokerEvents,
@@ -31,14 +32,18 @@ class FakeBroker:
         self.lose_answer = False
         self._keys: dict[str, tuple[int, BrokerRunRequest]] = {}
         self.checkout: dict[str, str] = {}
+        #: None — как старый брокер без поля account
+        self.account: BrokerAccount | None = None
+        self.capacity_calls = 0
 
     async def capacity(self, capability: str) -> BrokerCapacity:
+        self.capacity_calls += 1
         if self.down:
             raise BrokerRefused("unavailable")
         if self.capacity_refusal:
             raise BrokerRefused(self.capacity_refusal)  # type: ignore[arg-type]
         return BrokerCapacity(capability, self.enabled, 2, 2 - self.free, self.waiting_quota,
-                              self.free, self.projects)
+                              self.free, self.projects, self.account)
 
     async def submit(self, req: BrokerRunRequest) -> int:
         if self.refuse_submit:
