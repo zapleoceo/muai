@@ -270,7 +270,8 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         db, now, row.project, row.title or "", skip_task=row.task_id,
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
         account=(policy or {}).get("executor_principal"))
-    for name in sorted(routes, key=lambda name: name == previous):
+    # The dispatcher may have asked one of them already. A second session must not get the same card.
+    for name in sorted(routes, key=lambda name: (name == previous, name != row.responsible)):
         route = routes[name]
         if not policy or not policy.get("executor_principal") or (
                 policy.get("responsible") == name and policy["executor_principal"] == route.principal):

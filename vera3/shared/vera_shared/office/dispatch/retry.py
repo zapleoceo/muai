@@ -1,5 +1,6 @@
 """Повтор офера исполнителю брокера после временного отказа: занят, квота, выключен, брокер
-молчал, сбой сервера.
+молчал, сбой сервера. Сюда же попадает карточка, которую ему ни разу не предложили: пока шли
+её раунды, свободных не было. Она ждёт без паузы и получает офер первым же проходом.
 
 Обычные раунды эпохи идут как прежде. Если карточка после них свободна, а исполнитель
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
@@ -48,7 +49,7 @@ _seen: dict[str, set[str]] = {}
 @dataclass(frozen=True)
 class RetryPlan:
     epoch: int
-    since: datetime
+    since: datetime | None  # None — ещё не предлагали, предел ожидания не идёт
     attempts: int
     tries: int
     barred: frozenset[str]
@@ -60,6 +61,8 @@ class RetryPlan:
 
     def waited(self, now: datetime) -> timedelta:
         """Ожидание без пауз по лимиту; пересекающиеся паузы вычитаются один раз."""
+        if self.since is None:
+            return timedelta(0)
         total, edge = now - self.since, self.since
         for start, end in self.pauses:
             start, end = max(start, edge), min(end, now)
@@ -105,16 +108,13 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     """План повтора под блокировкой строки; None — рано, карточка занята или закрыта пределом."""
     if not awaits_executor(row, now) or not is_canary(row.project):
         return None
-    current = await retry_repo.epoch_start(s, row)
-    if current is None:
-        return None
-    epoch, start = current
+    epoch, start = await retry_repo.epoch_start(s, row)
     # sent и accepted текущей эпохи закрывает обычный проход: он же сдвигает эпоху возврата
     if any(o.state in ("sent", "accepted")
            for o in await offers_repo.task_offers(s, row.room, row.task_id, epoch)):
         return None
     past = await retry_repo.history(s, row.room, row.task_id)
-    pause = (timedelta(0) if past.attempts >= len(RETRY_DELAYS)
+    pause = (timedelta(0) if not past.offered or past.attempts >= len(RETRY_DELAYS)
              else RETRY_DELAYS[min(past.tries, len(RETRY_DELAYS) - 1)])
     if past.ended or now < offer_deadline(start, LAST_ROUND) + pause:
         return None
@@ -122,10 +122,11 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
             or await pm_models.owner_assigned(s, row)
             or await _delivery_reserved(s, row, now, None)):
         return None  # пауза, зависимость или адресное назначение повтор не тратят
-    since = past.since or start
+    # ожидание считается от первого предложения: старую карточку без него предел не закрывает
+    since = past.since or (start if past.offered else None)
     # до предела паузы ничего не решают, и журнал исполнителей не читается
     pauses = (await waits_repo.quota_pauses(s, since, past.barred)
-              if now - since >= WAIT_LIMIT else ())
+              if since and now - since >= WAIT_LIMIT else ())
     return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses)
 
 
