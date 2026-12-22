@@ -29,6 +29,7 @@ GOOD = ("Предложение со ссылкой на основание: п�
         "При недоступном источнике не утверждай, что сведений нет. Если после сверки остался существенный "
         "пробел, задай через owner.ask один конкретный вопрос о текущей операции. В прогнозе отделяй период "
         "прогноза от просроченного плана и называй пробелы в суммах или курсах.")
+GOAL_ABOVE = "Цель и роль заданы в начале этого сообщения."  # the engine adds the instruction itself
 PROTOCOL = ('Отвечай только JSON: {"tool": "<имя>", "args": {...}} — вызвать инструмент; '
             '{"done": {"summary": "<итог>", "sources": ["<инструмент>"]}} — закончить.')
 
@@ -43,15 +44,15 @@ class AgentResult:
     model: str | None = None
 
 
-def build_messages(event: dict[str, Any], rules: str = "") -> list[dict[str, str]]:
+def build_messages(event: dict[str, Any], rules: str = "", goal: str = GOAL) -> list[dict[str, str]]:
     """Неизменная часть первой (кеш провайдера), событие — в конце. H2 есть — его шаблон, нет — тот же порядок."""
     catalog = {"financier": tools.catalog(), "protocol": PROTOCOL}
     runtime = deps.prompt_runtime()
     if runtime is not None:
-        brief = runtime.AgentBrief(name="financier", goal=GOAL, good_result=GOOD)
+        brief = runtime.AgentBrief(name="financier", goal=goal, good_result=GOOD)
         return runtime.prompt_messages(runtime.build_prompt(brief, event, catalog=catalog, rules=rules))
     stable = "\n\n".join(f"## {t}\n{b}" for t, b in (
-        ("Цель", GOAL), ("Что у тебя есть", json.dumps(catalog, ensure_ascii=False, sort_keys=True)),
+        ("Цель", goal), ("Что у тебя есть", json.dumps(catalog, ensure_ascii=False, sort_keys=True)),
         ("Хороший результат", GOOD), ("Правила владельца", rules.strip() or "Отдельных правил нет.")))
     body = json.dumps(event, ensure_ascii=False, sort_keys=True, default=str)
     return [{"role": "system", "content": stable},
@@ -62,12 +63,28 @@ def broker_ask(capability: str, workflow: str) -> Ask:
     return resume.Broker(chat_async_via_broker, capability, workflow)
 
 
-def _parse(text: str) -> dict[str, Any] | None:
+def parse(text: str) -> dict[str, Any] | None:
     try:
         reply = json.loads(text)
     except (json.JSONDecodeError, TypeError):
         return None
     return reply if isinstance(reply, dict) else None
+
+
+def summary(reply: dict[str, Any]) -> str:
+    done = reply["done"] if isinstance(reply["done"], dict) else {"summary": str(reply["done"])}
+    return str(done.get("summary") or "")[:1000]
+
+
+def choice(reply: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    args = reply.get("args")
+    return str(reply.get("tool") or ""), args if isinstance(args, dict) else {}
+
+
+def exchange(text: str, name: str, answer: Any) -> list[dict[str, str]]:
+    return [{"role": "assistant", "content": text},
+            {"role": "user", "content": json.dumps({"tool": name, "result": answer},
+                                                   ensure_ascii=False, default=str)[:6000]}]
 
 
 async def run(event: dict[str, Any], ctx: tools.Ctx, ask: Ask, rules: str = "") -> AgentResult:
@@ -78,22 +95,18 @@ async def run(event: dict[str, Any], ctx: tools.Ctx, ask: Ask, rules: str = "") 
     for _ in range(MAX_STEPS):
         text, meta = await ask(messages)
         result.model = meta.get("model") or result.model
-        reply = _parse(text)
+        reply = parse(text)
         if reply is None:
             result.outcome = "bad_reply"
             return result
         if "done" in reply:
-            done = reply["done"] if isinstance(reply["done"], dict) else {"summary": str(reply["done"])}
-            result.outcome, result.summary = "done", str(done.get("summary") or "")[:1000]
+            result.outcome, result.summary = "done", summary(reply)
             return result
-        name = str(reply.get("tool") or "")
-        args = reply.get("args") if isinstance(reply.get("args"), dict) else {}
+        name, args = choice(reply)
         if isinstance(ask, resume.Broker):
             answer = await ask.tool(lambda name=name, args=args: tools.call(name, args, ctx), name)
         else:
             answer = await tools.call(name, args, ctx)
         result.calls.append(name)
-        messages = [*messages, {"role": "assistant", "content": text},
-                    {"role": "user", "content": json.dumps({"tool": name, "result": answer},
-                                                           ensure_ascii=False, default=str)[:6000]}]
+        messages = [*messages, *exchange(text, name, answer)]
     return result

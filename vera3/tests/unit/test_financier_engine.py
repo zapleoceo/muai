@@ -1,0 +1,330 @@
+"""The Financier as an engine role: the real engine over SQLite, only Broker HTTP is replaced."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import pytest_asyncio
+from dashboard.console import studio_broker
+from dashboard.console.department import roles, store, worker
+from dashboard.console.financier import (
+    agent,
+    card,
+    engine_role,
+    event_review,
+    passes,
+    resume,
+    runs,
+    service,
+    suggestions,
+)
+from dashboard.console.studio_team import repo
+from financier_support import NOW, REFS, TODAY, sql
+from test_financier_events import _body, _seed
+from test_financier_passes import CTX, _sim
+from vera_shared.llm.agent_registry import TEMPLATES
+
+pytestmark = pytest.mark.asyncio
+DONE = '{"done":{"summary":"Разобрано"}}'
+QUESTION = '{"tool":"owner.ask","args":{"question":"Что это за платёж?"}}'
+EXPLAIN = '{"tool":"suggest.explanation","args":{"explanation":"Подписка"}}'
+INCLUDE = '{"decision":"include","reason":"Оплата проекта"}'
+
+
+class Broker:
+    def __init__(self):
+        self.replies, self.jobs, self.posts, self.before_answer = [], {}, [], None
+
+    async def request(self, path, *, post=None, key=None, **params):
+        if path.startswith("queues/"):
+            return {"ready": True}
+        if path == "jobs":
+            number = len(self.jobs) + 1
+            self.posts.append({**post, **params})
+            text = self.replies.pop(0)
+            self.jobs[number] = {"job_id": number, "status": "done" if text else "error", "text": text, "provider": "free",
+                                 "model_served": "free-model", "labels": post["labels"], "trace_id": post["trace_id"]}
+            return {"job_id": number}
+        if self.before_answer:
+            change, self.before_answer = self.before_answer, None
+            await change()
+        return self.jobs[int(path.split("/")[1])]
+
+
+@pytest_asyncio.fixture
+async def broker(sqlite_db, monkeypatch):
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(engine_role.ROLE)
+    monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("FINANCIER_ENGINE", "on")
+    monkeypatch.setenv("FINANCIER_NIGHT_HOUR", str((datetime.now(service.ZONE).hour + 12) % 24))
+    monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
+
+    async def context(_now):
+        return CTX
+
+    async def refs():
+        return REFS
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("the old pass called the model")
+
+    monkeypatch.setattr(service, "context", context)
+    monkeypatch.setattr(service.scope, "confirmed_refs", refs)
+    monkeypatch.setattr(agent, "chat_async_via_broker", forbidden)
+    fake = Broker()
+    monkeypatch.setattr(studio_broker, "request", fake.request)
+    return fake
+
+
+async def _one_operation(db, monkeypatch):
+    await _sim(db, monkeypatch)
+    await sql(db, "DELETE FROM fin_transactions WHERE id<>1")
+
+
+async def _tick(times=1, *, intake=False):
+    engine_role._next_pass = 0.0 if intake else float("inf")
+    for _ in range(times):
+        await worker.tick(schedule=False)
+        engine_role._next_pass = float("inf")
+
+
+async def _events():
+    return await store.rows()
+
+
+async def _written(db):
+    return await sql(db, "SELECT kind, tx_id FROM financier_suggestions ORDER BY id")
+
+
+async def test_a_question_is_written_once_with_the_end_of_the_review(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [QUESTION, DONE]
+    await _tick(2, intake=True)
+    assert len(broker.posts) == 1 and ("question", 1) not in await _written(sqlite_db)
+    await _tick(3)
+    assert (await _written(sqlite_db)).count(("question", 1)) == 1
+    assert (await suggestions.seen("tx:1"))["outcome"] == "done"
+    assert (await suggestions.seen("tx:1"))["fingerprint"].startswith("m")
+    await _tick(3, intake=True)
+    assert len(await _events()) == 1 and len(broker.posts) == 2
+    assert await runs.last_value("daily", "cursor") == 1
+    assert (await card.financier_card(NOW)).model == "free-model"
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+
+
+async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [DONE]
+    await _tick(2, intake=True)
+    post, = broker.posts
+    system = post["messages"][0]["content"]
+    assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
+    assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office", "financier", 800)
+    assert "скрин перевода" not in json.dumps(post, ensure_ascii=False)
+
+
+async def test_failed_write_keeps_the_answer_and_repeats_without_the_model(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [EXPLAIN, DONE]
+    real, broken = suggestions.remember_receipts, [True]
+
+    async def fails_once(*args):
+        if broken:
+            broken.pop()
+            raise RuntimeError("database")
+        await real(*args)
+
+    await sql(sqlite_db, "DELETE FROM fin_plan_items")
+    await sql(sqlite_db, "DELETE FROM event_money")
+    monkeypatch.setattr(engine_role.review, "plan_item_for", lambda *_: None)
+    monkeypatch.setattr(suggestions, "remember_receipts", fails_once)
+    await _tick(4, intake=True)
+    row, = await _events()
+    assert row["state"] == "running" and row["failures"] == 1
+    assert await _written(sqlite_db) == [] and await suggestions.seen("tx:1") is None
+    await store.save({**row, "due": None})
+    await _tick()
+    assert await _written(sqlite_db) == [("explanation", 1)] and len(broker.posts) == 2
+
+
+async def test_owner_refusal_is_told_to_the_model_and_never_returns(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    await suggestions.ask_owner(1, {"question": "Прежний"})
+    await sql(sqlite_db, "UPDATE financier_suggestions SET status='rejected'")
+    broker.replies = [QUESTION, DONE]
+    await _tick(5, intake=True)
+    assert json.loads(broker.posts[1]["messages"][-1]["content"]) == {"tool": "owner.ask", "result": False}
+    assert await sql(sqlite_db, "SELECT count(*) FROM financier_suggestions WHERE kind='question'") == [(1,)]
+
+
+async def test_changed_operation_starts_the_review_again(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+
+    async def changed():
+        await sql(sqlite_db, "UPDATE fin_transactions SET description='новое' WHERE id=1")
+
+    broker.replies, broker.before_answer = [DONE, DONE], changed
+    await _tick(2, intake=True)
+    assert await suggestions.seen("tx:1") is None
+    await _tick(2)
+    assert (await suggestions.seen("tx:1"))["outcome"] == "done" and len(broker.posts) == 2
+
+
+async def test_unusable_answers_stop_after_the_same_three_attempts(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = ["мусор"] * 9
+    for _ in range(6):
+        await _tick(3, intake=True)
+    assert len(broker.posts) == suggestions.MAX_ATTEMPTS == len(await _events())
+    assert await runs.last_value("daily", "cursor") == 1
+
+
+async def test_failed_model_calls_stop_with_the_reason(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [None] * 9
+    for _ in range(6):
+        await _tick(2, intake=True)
+        for row in await store.rows(states=worker.ACTIVE):
+            await store.save({**row, "due": None})
+        await _tick()
+    events = await _events()
+    assert len(broker.posts) == suggestions.MAX_ATTEMPTS == len(events)
+    assert all("Брокер не завершил запрос" in row["answer"] for row in events)
+
+
+async def test_a_write_that_never_succeeds_stops_too(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+
+    async def fails(*_args):
+        raise RuntimeError("database")
+
+    monkeypatch.setattr(suggestions, "remember_receipts", fails)
+    broker.replies = [DONE]
+    await _tick(2, intake=True)
+    for _ in range(suggestions.MAX_ATTEMPTS):
+        row, = await _events()
+        await store.save({**row, "due": None})
+        await _tick()
+    row, = await _events()
+    assert row["state"] == "done" and "RuntimeError" in row["answer"] and len(broker.posts) == 1
+    assert (await suggestions.seen("tx:1"))["attempts"] == 1
+
+
+async def test_a_step_limit_is_kept(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = ['{"tool":"tx.get","args":{}}'] * 9
+    await _tick(2 * agent.MAX_STEPS, intake=True)
+    assert len(broker.posts) == agent.MAX_STEPS
+    assert (await suggestions.seen("tx:1"))["outcome"] == "error"
+
+
+async def test_an_explained_operation_needs_no_model(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+
+    async def explained(_tx):
+        return {"rule": "owner", "explanation": "Подписка"}
+
+    await service.cycle(datetime.now(UTC))
+    monkeypatch.setattr(engine_role.review.deps_plan, "rule_explanation", explained)
+    await _tick()
+    assert not broker.posts and (await suggestions.seen("tx:1"))["fingerprint"].startswith("d")
+
+
+async def test_inbox_handoff_is_decided_once(sqlite_db, broker):
+    await _seed(sqlite_db)
+    broker.replies = [INCLUDE]
+    waiting = set()
+    ask = service._ask("chat:fast", "financier")
+    assert await event_review.review_events(CTX, ask, 5, waiting) == (0, 0) and waiting == {81}
+    await _tick(2)
+    assert (await _body(sqlite_db))["decision"] == "include"
+    assert await event_review.review_events(CTX, ask, 5) == (0, 0)
+    assert len(await _events()) == len(broker.posts) == 1
+    assert "secret" not in json.dumps(broker.posts)
+
+
+async def test_changed_handoff_drops_the_old_decision(sqlite_db, broker):
+    await _seed(sqlite_db)
+    ask = service._ask("chat:fast", "financier")
+
+    async def changed():
+        await sql(sqlite_db, "UPDATE event_money SET amount=70")
+
+    broker.replies, broker.before_answer = [INCLUDE, INCLUDE], changed
+    await event_review.review_events(CTX, ask, 5)
+    await _tick(2)
+    assert not await _body(sqlite_db)
+    await event_review.review_events(CTX, ask, 5)
+    await _tick(2)
+    assert (await _body(sqlite_db))["decision"] == "include" and len(broker.posts) == 2
+
+
+async def test_only_one_executor_works(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    assert await service.tick(datetime.now(UTC)) == []
+    await service.cycle(datetime.now(UTC))
+    monkeypatch.setenv("FINANCIER_ENGINE", "off")
+    await _tick(2, intake=True)
+    assert (await _events())[0]["state"] == "queued" and not broker.posts
+
+
+async def test_unfinished_work_moves_both_ways(sqlite_db, monkeypatch, broker):
+    """An operation older than the daily window: only the marks of the previous executor can lead to it."""
+    await _one_operation(sqlite_db, monkeypatch)
+    monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW + timedelta(days=5))
+    async with sqlite_db() as s:
+        await repo.upsert(s, resume.KIND, "tx:1", {"steps": [{"id": 51}], "workflow": "financier"})
+    await service.cycle(datetime.now(UTC))
+    async with sqlite_db() as s:
+        assert await repo.get_body(s, resume.KIND, "tx:1", lock=False) is None
+    assert len(await _events()) == 1 and await resume.pending_transactions() == [1]
+
+    monkeypatch.setenv("FINANCIER_ENGINE", "off")
+
+    async def ask(_messages):
+        return DONE, {"model": "old"}
+
+    monkeypatch.setattr(service.agent, "broker_ask", lambda *_: _Old(ask))
+    assert await service.tick(datetime.now(UTC)) == ["daily"]
+    assert (await suggestions.seen("tx:1"))["outcome"] == "done" and await resume.pending_transactions() == []
+
+    monkeypatch.setenv("FINANCIER_ENGINE", "on")
+    await _tick(2, intake=True)
+    assert (await _events())[0]["state"] == "done" and not broker.posts
+
+
+class _Old(resume.Broker):
+    def __init__(self, reply):
+        super().__init__(self._send, "chat:fast", "financier")
+        self.reply = reply
+
+    async def _send(self, **options):
+        return await self.reply(options["messages"])
+
+
+async def test_backlog_keeps_free_keys_and_remembers_the_group(sqlite_db, monkeypatch, broker):
+    monkeypatch.setenv("FINANCIER_BACKLOG", "on")
+    await _one_operation(sqlite_db, monkeypatch)
+    await sql(sqlite_db, "DELETE FROM event_money")
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
+    monkeypatch.setattr(engine_role.review, "plan_item_for", lambda *_: None)
+    tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
+    group = engine_role.backlog_queue.group_of(tx)
+    policy = await engine_role.review.finance_policy()
+    found = await engine_role.review.assess(tx, CTX)
+    gate = engine_role.review.Gate(1)
+
+    async def similar(_refs, _tx):
+        return {"count": 1, "tx_ids": [1], "first_day": TODAY}
+
+    monkeypatch.setattr(engine_role.backlog_queue, "similar", similar)
+    with pytest.raises(resume.Deferred):
+        await engine_role.review.review_tx(tx, CTX, service._ask("chat:fast", resume.BACKLOG), gate)
+    assert not found.evidence and gate.busy == {group}
+    assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
+    broker.replies = [DONE]
+    await _tick(2)
+    assert (broker.posts[0]["key_tier"], broker.posts[0]["workflow"]) == ("free", resume.BACKLOG)
+    assert (await suggestions.seen(group))["fingerprint"] == engine_role.rules_version(policy)

@@ -21,6 +21,7 @@ from dashboard.console.financier import (
 )
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast
+from dashboard.console.financier.handoff import Handoff
 from dashboard.console.financier.review import review_tx, tx_print
 from dashboard.console.financier.tools import Ctx, plain
 
@@ -45,18 +46,12 @@ async def _review(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None) -> dict[s
         return {"pending": True}
     except Exception as exc:  # noqa: BLE001 — одна операция не должна ронять прогон; тип ошибки — в журнал
         log.warning("financier: tx %s: %s", tx["id"], type(exc).__name__)
-        subject = f"tx:{tx['id']}"
-        known = await suggestions.seen(subject)
-        if known and known["outcome"] == "done":
-            subject = f"retry:{subject}"
-        await suggestions.remember(subject, tx_print(tx), "error")
+        await suggestions.remember(await suggestions.failure_subject(tx["id"]), tx_print(tx), "error")
         return None
 
 
 async def _gave_up(tx_id: int) -> bool:
-    memory = await suggestions.seen(f"tx:{tx_id}")
-    if memory and memory["outcome"] == "done":
-        memory = await suggestions.seen(f"retry:tx:{tx_id}")
+    memory = await suggestions.seen(await suggestions.failure_subject(tx_id))
     return memory is None or memory["attempts"] >= suggestions.MAX_ATTEMPTS
 
 
@@ -122,7 +117,7 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
             blocked = True
         if not blocked:
             cursor = tx["id"]
-    if isinstance(ask, resume.Broker):
+    if isinstance(ask, (resume.Broker, Handoff)):
         # Outstanding submissions survive the 48-hour cutoff and the nightly pass.
         for tx_id in await resume.pending_transactions():
             if tx_id not in done:

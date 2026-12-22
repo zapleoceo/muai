@@ -52,5 +52,6 @@ def test_compose_has_same_switches_for_both_processes():
         block = compose.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
         for switch in ('FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"', 'FINANCIER: "${FINANCIER:-off}"',
                        'FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"',
+                       'FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"',
                        'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
             assert switch in block

@@ -35,6 +35,7 @@ class Ctx:
     tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
     reconciliation: dict[str, Any] | None = None
     similar: dict[str, Any] | None = None  # похожие операции, к которым относится тот же ответ
+    writes: list[dict[str, Any]] | None = None  # движок: предложения копятся здесь и пишутся вместе с итогом
 
 
 Handler = Callable[[Ctx, dict[str, Any]], Awaitable[Any]]
@@ -117,15 +118,27 @@ async def _plan_open(c: Ctx, a: dict[str, Any]) -> Any:
     return feed if isinstance(feed, Unavailable) else [plan_fields(i) for i in feed]
 
 
+async def _propose(c: Ctx, kind: str, key: str, payload: dict[str, Any], **fields: Any) -> Any:
+    write = {"kind": kind, "key": key, "payload": payload, **fields}
+    if c.writes is None:
+        return await (suggestions.ask_owner(fields["tx_id"], payload) if kind == "question" else suggestions.suggest(**write))
+    free = await suggestions.available(**write)
+    if free is True and kind != "question" and any((w["kind"], w["key"]) == (kind, key) for w in c.writes):
+        return False
+    if free is True:
+        c.writes.append(plain(write))
+    return free
+
+
 async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
     feed = await _plan_feed(c)
     item = None if isinstance(feed, Unavailable) else next((i for i in feed if i["id"] == int(a["item_id"])), None)
     if item is None:
         raise OutOfScope
-    return await suggestions.suggest("plan_paid", f"{tx['id']}:{item['id']}", {"title": item.get("title"),
-                                     "why": str(a.get("why") or "")[:500]}, tx_id=tx["id"], target_id=item["id"],
-                                     confidence=float(a.get("confidence") or 0.5))
+    return await _propose(c, "plan_paid", f"{tx['id']}:{item['id']}",
+                          {"title": item.get("title"), "why": str(a.get("why") or "")[:500]},
+                          tx_id=tx["id"], target_id=item["id"], confidence=float(a.get("confidence") or 0.5))
 
 
 async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
@@ -135,14 +148,14 @@ async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     payload: dict[str, Any] = {"explanation": str(a["explanation"])[:2000]}
     if c.similar:
         payload["similar"] = c.similar
-    return await suggestions.suggest("explanation", str(tx["id"]), payload,
-                                     tx_id=tx["id"], confidence=float(a.get("confidence") or 0.5))
+    return await _propose(c, "explanation", str(tx["id"]), payload,
+                          tx_id=tx["id"], confidence=float(a.get("confidence") or 0.5))
 
 
 async def _suggest_obligation(c: Ctx, a: dict[str, Any]) -> Any:
     fields = ("direction", "kind", "title", "currency", "total_amount", "terms", "schedule")
-    return await suggestions.suggest("obligation", str(a["origin_ref"]), {k: a[k] for k in fields if k in a},
-                                     tx_id=c.tx_id, confidence=float(a.get("confidence") or 0.5))
+    return await _propose(c, "obligation", str(a["origin_ref"]), {k: a[k] for k in fields if k in a},
+                          tx_id=c.tx_id, confidence=float(a.get("confidence") or 0.5))
 
 
 async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
@@ -155,7 +168,7 @@ async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
         payload["vera_reconciliation"] = c.reconciliation
     if c.similar:
         payload["similar"] = c.similar
-    return await suggestions.ask_owner(tx["id"], payload)
+    return await _propose(c, "question", str(tx["id"]), payload, tx_id=tx["id"])
 
 
 _WHY = {"why": "почему", "confidence": "0..1"}

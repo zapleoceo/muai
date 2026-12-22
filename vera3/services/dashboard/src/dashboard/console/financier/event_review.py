@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import agent, deps_ledger, resume
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.event_queue import KIND, LABELS, decisions, handoffs
+from dashboard.console.financier.handoff import EVENT, Handoff
 from dashboard.console.financier.minimal import event_fields, tx_fields
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
@@ -25,6 +27,7 @@ from dashboard.console.financier.suggestions import (
 )
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.studio_team import repo
+from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 _PROMPT = """Ты Финансист. Реши, учитывать ли событие в финансах проекта. Проведённая операция
@@ -33,7 +36,8 @@ _PROMPT = """Ты Финансист. Реши, учитывать ли собы
 и reason (короткая причина или вопрос владельцу на русском, без личных данных и реквизитов)."""
 
 
-async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask) -> tuple[str, str] | None:
+async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | list[dict[str, str]] | None:
+    """Решение по коду, запрос к модели без общей инструкции агента или None, если операция недоступна."""
     if not policy.allowed:
         return "clarify", "К какому проекту отнести финансовое событие?"
     tx = None
@@ -48,9 +52,11 @@ async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask) -> tuple[
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],
                "owner_answer": redact_view(answer)[:500] if answer else None}
-    system = "\n".join((TEMPLATES["finance"], _PROMPT, policy.prompt))
-    reply, _ = await ask([{"role": "system", "content": system},
-                          {"role": "user", "content": json.dumps(payload, default=str, ensure_ascii=False)}])
+    return [{"role": "system", "content": f"{_PROMPT}\n{policy.prompt}"},
+            {"role": "user", "content": json.dumps(payload, default=str, ensure_ascii=False)}]
+
+
+def verdict(reply: str) -> tuple[str, str]:
     data = json.loads(reply)
     if (not isinstance(data, dict) or data.get("decision") not in LABELS
             or not isinstance(data.get("reason"), str) or not data["reason"].strip()):
@@ -58,9 +64,25 @@ async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask) -> tuple[
     return data["decision"], redact_view(" ".join(data["reason"].split()))[:300]
 
 
-async def _store(row: dict, policy: Policy, previous: dict, result: tuple[str, str] | None) -> bool:
+def _input(row: dict, policy: Policy) -> str:
+    return fingerprint(row["revision"], policy.receipt)
+
+
+async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask | Handoff) -> tuple[str, str] | None:
+    asked = await question(row, policy, ctx)
+    if not isinstance(asked, list):
+        return asked
+    if isinstance(ask, Handoff):
+        await ask.put(EVENT, f"event:{row['event_id']}:{_input(row, policy)}", {"event_id": row["event_id"]})
+        raise resume.Deferred
+    system, user = asked
+    reply, _ = await ask([{**system, "content": f"{TEMPLATES['finance']}\n{system['content']}"}, user])
+    return verdict(reply)
+
+
+async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str] | None) -> bool:
     ident = row["event_id"]
-    async with get_session() as db:
+    async with st._use() as db:
         current = await handoffs(db, ids=[ident], lock=True)
         if not current or current[0]["revision"] != row["revision"]:
             return False
@@ -86,6 +108,32 @@ def _same(row: dict, policy: Policy, old: dict) -> bool:
     return old.get("revision") == row["revision"] and old.get("policy") == policy.receipt
 
 
+@dataclass(frozen=True)
+class Handover:
+    """Событие, его правила и прежнее решение на момент чтения."""
+
+    row: dict
+    policy: Policy
+    previous: dict
+
+    @property
+    def input(self) -> str:
+        return _input(self.row, self.policy)
+
+    @property
+    def decided(self) -> bool:
+        return bool(_same(self.row, self.policy, self.previous) and self.previous.get("decision"))
+
+
+async def handover(event_id: int) -> Handover | None:
+    async with get_session() as db:
+        found = await handoffs(db, ids=[event_id])
+        docs = await decisions(db, found)
+    if not found:
+        return None
+    return Handover(found[0], await load_policy(found[0]["project"], "finance"), docs.get(event_id, {}))
+
+
 def _wanted(row: dict, policy: Policy, old: dict, retry: bool) -> bool:
     """Дневной проход берёт события до предела попыток, очередь старых (`retry`) — те, что исчерпали его сутки назад."""
     same = _same(row, policy, old)
@@ -96,7 +144,7 @@ def _wanted(row: dict, policy: Policy, old: dict, retry: bool) -> bool:
     return retry and utc_naive_now() - datetime.fromisoformat(old["at"]) >= RETRY_AFTER
 
 
-async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] | None = None, *,
+async def review_events(ctx: Ctx, ask: agent.Ask | Handoff, limit: int, waiting: set[int] | None = None, *,
                         retry: bool = False) -> tuple[int, int]:
     """Scan in pages so a delayed receipt or a retry below the bank cursor is still processed.
 
@@ -133,13 +181,13 @@ async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] 
                 context = fingerprint(row["revision"], policy.receipt, sorted(ctx.refs))
                 async with resume.checkpoint(ask, key, context) as bound:
                     result = await _decide(row, policy, ctx, bound)
-                    if result and await _store(row, policy, old, result):
+                    if result and await save(row, policy, old, result):
                         handled += 1
             except resume.Deferred:
                 waiting.add(row["event_id"])
             except Exception as exc:  # noqa: BLE001
                 log.warning("financier: event %s: %s", row["event_id"], type(exc).__name__)
-                await _store(row, policy, old, None)
+                await save(row, policy, old, None)
                 failed += 1
                 if retry:
                     return handled, failed
