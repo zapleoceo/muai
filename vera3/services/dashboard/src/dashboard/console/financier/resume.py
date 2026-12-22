@@ -20,6 +20,7 @@ from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.studio_team import repo
 
 KIND = "finance_broker_job"
+BACKLOG = "financier-backlog"
 TIMEOUT = timedelta(minutes=30)
 POLL_SECONDS = 15
 _CLOCK = re.compile(r"^Сейчас \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\.\n(?=Событие \()")
@@ -38,10 +39,12 @@ async def _forget(subject: str) -> None:
         await db.execute(delete(Doc).where(Doc.kind == KIND, Doc.id == subject))
 
 
-async def pending_transactions() -> list[int]:
+async def pending_transactions(workflow: str | None = None) -> list[int]:
+    """Незавершённые операции очереди старых (`workflow=BACKLOG`) либо всех остальных проходов."""
     async with get_session() as db:
         rows = await db.execute(select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.like("tx:%")))
-        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")]
+        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")
+                and (body.get("workflow") == BACKLOG) == (workflow == BACKLOG)]
 
 
 def _stable(messages: list[dict]) -> list[dict]:

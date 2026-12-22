@@ -1,0 +1,113 @@
+"""Проход по очереди старых операций: ограниченная пачка, сначала код, затем модель, без записи денег."""
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from vera_shared.inbox.policy import load_policy
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.financier import (
+    agent,
+    backlog_queue,
+    deps_ledger,
+    event_queue,
+    resume,
+    suggestions,
+)
+from dashboard.console.financier.gate import NO_DATA, Gate, group_of, rules_version
+from dashboard.console.financier.review import assess, review_tx, tx_print
+from dashboard.console.financier.tools import Ctx
+
+log = logging.getLogger(__name__)
+
+BATCH = 50
+MODEL_REVIEWS = 5
+FRESH = timedelta(days=2)
+
+
+async def _one(ctx: Ctx, tx_id: int) -> dict[str, Any] | None:
+    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+    return found[0] if isinstance(found, list) and found else None
+
+
+async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> str:
+    try:
+        context = suggestions.fingerprint(sorted(ctx.refs), tx_print(tx))
+        async with resume.checkpoint(ask, f"tx:{tx['id']}", context) as bound:
+            out = await review_tx(tx, ctx, bound, gate)
+    except resume.Deferred:
+        return "pending"
+    except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
+        log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
+        subject = f"tx:{tx['id']}"
+        known = await suggestions.seen(subject)
+        if known and known["outcome"] == "done":
+            subject = f"retry:{subject}"
+        await suggestions.remember(subject, tx_print(tx), "error")
+        return "failed"
+    return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
+
+
+async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any] | None:
+    """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
+    if not await backlog_queue.ready():
+        return None
+    now = utc_naive_now()
+    policy = await load_policy("personal", "finance")
+    version, before = rules_version(policy), await backlog_queue.state()
+    cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS)
+    waiting = await resume.pending_transactions(resume.BACKLOG)
+    elsewhere = set(await resume.pending_transactions())
+    queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
+                                    limit=BATCH)
+    result: Counter[str] = Counter()
+    for tx_id in [*waiting, *(i for i in queue if i not in waiting and i not in elsewhere)]:
+        tx = await _one(ctx, tx_id)
+        if tx is None:
+            continue
+        result[await _step(tx, ctx, ask, gate)] += 1
+        if tx_id in queue:
+            cursor = tx_id
+    body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
+            **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": await event_queue.progress()}
+    await backlog_queue.save_state(body)
+    return body
+
+
+async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
+    """Сбой очереди виден в её состоянии и не мешает ночному проходу."""
+    try:
+        await backlog_pass(ctx, ask)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("financier backlog: %s", type(exc).__name__)
+        if await backlog_queue.ready():
+            await backlog_queue.save_state({**await backlog_queue.state(), "failed_at": utc_naive_now().isoformat(),
+                                            "error_kind": type(exc).__name__})
+
+
+async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
+    """Отчёт по всей очереди только кодом: ничего не пишет и не зовёт модель. Отдаёт числа без содержания."""
+    version = rules_version(await load_policy("personal", "finance"))
+    outcome: Counter[str] = Counter()
+    groups: set[str] = set()
+    ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000)
+    for tx_id in ids:
+        tx = await _one(ctx, tx_id)
+        if tx is None:
+            continue
+        found = await assess(tx, ctx)
+        group = group_of(tx)
+        if found.out["explained"]:
+            outcome["explained"] += 1
+        elif found.evidence:
+            outcome["plan" if found.item else "receipt" if found.linked else f"vera_{found.vera['status']}"] += 1
+        elif group:
+            outcome["group"] += 1
+            groups.add(group)
+        else:
+            outcome[NO_DATA] += 1
+    return {"queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
+            **await backlog_queue.progress(ctx.refs, version, now)}

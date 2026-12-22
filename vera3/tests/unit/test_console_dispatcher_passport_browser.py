@@ -168,7 +168,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
     async def financier(route):
         await route.fulfill(json={"enabled": True, "available": True, "alive": True, "model": "finance-fixture",
-                                  "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57"})
+                                  "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57",
+                                  "backlog": {"at": "2026-12-20T03:19:58", "total": 83, "done": 78, "left": 5,
+                                              "reasons": {"new": 3, "rules": 2}, "result": {"no_data": 74},
+                                              "rules_version": "0a1b2c3d",
+                                              "events": {"total": 42, "done": 0, "waiting_owner": 42, "left": 0}}})
 
     vera = {"agent": "vera", "session": None}
     dispatcher = {"agent": "dispatcher", "session": None}
@@ -396,6 +400,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(finance_card.get_by_text("Финансист", exact=True)).to_be_visible()
         await finance_card.locator(":scope > summary").click()
         await expect(finance_card.get_by_text("finance-fixture", exact=True)).to_be_visible()
+        for fact in ("78 из 83", "5 · ещё не разбирались: 3, сменились правила: 2", "0a1b2c3d"):
+            await expect(finance_card.get_by_text(fact, exact=True)).to_be_visible()
+        await expect(finance_card.get_by_text("нет данных для вывода: 74", exact=False)).to_be_visible()
         await expect(finance_card.get_by_role("button", name="Открыть Финансы")).to_be_visible()
         await finance_card.locator(":scope > summary").click()
         assert not await page.locator("[data-section=department], [data-section=duties]").count()

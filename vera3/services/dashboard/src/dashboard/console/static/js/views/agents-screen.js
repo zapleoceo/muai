@@ -115,6 +115,22 @@ export function dispatcherCard(d, now, chain = null) {
 
 const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
+const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
+  explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
+const BACKLOG_RESULT = {reviewed:"разобрано моделью", known_group:"по известной группе", no_data:"нет данных для вывода", explained:"объяснены",
+  unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
+const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
+
+function backlogFacts(b) {
+  if (!b?.at) return [];
+  return [["Разобрано операций", `${b.done} из ${b.total}`],
+    ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
+    ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
+    ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
+    ["Версия правил", b.rules_version],
+    ...(b.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [])];
+}
+
 function financierCard(financier, open, saved, inline = false) {
   if (!financier) return null;
   const state = !financier.enabled ? "Выключен" : !financier.available ? "Журнал недоступен"
@@ -127,8 +143,9 @@ function financierCard(financier, open, saved, inline = false) {
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
-      ["Операций в очереди", financier.available ? String(financier.queue) : "Нет данных"],
+      ["Входящих в очереди", financier.available ? String(financier.queue) : "Нет данных"],
       ["Открытых предложений", financier.available ? String(financier.open_suggestions) : "Нет данных"],
+      ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
     ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));

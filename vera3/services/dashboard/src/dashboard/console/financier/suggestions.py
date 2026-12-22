@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import insert, select, update
@@ -20,6 +21,7 @@ from dashboard.console.financier.tables import seen_table, suggestions_table
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
+RETRY_AFTER = timedelta(hours=24)
 NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
 
 
@@ -108,19 +110,26 @@ async def seen(subject: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def _core(print_: str) -> str:
+    # Перед отпечатком может стоять отметка способа разбора (`d:` или `m<версия правил>:`), вход она не меняет.
+    return print_.rsplit(":", 1)[-1]
+
+
 def settled(memory: dict[str, Any] | None, print_: str) -> bool:
     """Разбирать снова не нужно: тот же вход уже разобран, или сбоев с ним больше предела."""
-    if memory is None or memory["fingerprint"] != print_:
+    if memory is None or _core(memory["fingerprint"]) != _core(print_):
         return False
     return memory["outcome"] == "done" or memory["attempts"] >= MAX_ATTEMPTS
 
 
-async def remember(subject: str, print_: str, outcome: str) -> None:
+async def remember(subject: str, print_: str, outcome: str, *, at: datetime | None = None) -> None:
+    """`at` — начало разбора: сведения, пришедшие во время него, остаются поводом для пересмотра."""
     if not await has_table("financier_seen"):
         return
     before = await seen(subject)
     attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
-    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome, "updated_at": utc_naive_now()}
+    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome,
+              "updated_at": at or utc_naive_now()}
     async with get_session() as s:
         if before is None:
             await s.execute(insert(seen_table).values(subject=subject, **values))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -17,7 +18,11 @@ from dashboard.console.financier import agent, deps_ledger, resume
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.event_queue import KIND, LABELS, decisions, handoffs
 from dashboard.console.financier.minimal import event_fields, tx_fields
-from dashboard.console.financier.suggestions import MAX_ATTEMPTS, fingerprint
+from dashboard.console.financier.suggestions import (
+    MAX_ATTEMPTS,
+    RETRY_AFTER,
+    fingerprint,
+)
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.studio_team import repo
 
@@ -81,6 +86,13 @@ def _same(row: dict, policy: Policy, old: dict) -> bool:
     return old.get("revision") == row["revision"] and old.get("policy") == policy.receipt
 
 
+def _resting(old: dict) -> bool:
+    """После предела попыток событие ждёт паузу и возвращается в очередь: отказ модели его не теряет."""
+    at = old.get("at")
+    return (old.get("attempts", 0) >= MAX_ATTEMPTS and bool(at)
+            and utc_naive_now() - datetime.fromisoformat(at) < RETRY_AFTER)
+
+
 async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] | None = None) -> tuple[int, int]:
     """Scan in pages so a delayed receipt or a retry below the bank cursor is still processed."""
     handled = failed = 0
@@ -107,7 +119,7 @@ async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] 
                 policies[project] = await load_policy(project, "finance")
             policy = policies[project]
             old = docs.get(row["event_id"], {})
-            if _same(row, policy, old) and (old.get("decision") or old.get("attempts", 0) >= MAX_ATTEMPTS):
+            if _same(row, policy, old) and (old.get("decision") or _resting(old)):
                 continue
             try:
                 key = f"event:{row['event_id']}"

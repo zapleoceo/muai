@@ -8,15 +8,17 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from vera_shared.inbox.policy import load_policy
+from vera_shared.inbox.policy import Policy, load_policy
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import agent, deps, deps_plan, resume, suggestions
 from dashboard.console.financier.deps import Unavailable
+from dashboard.console.financier.gate import KNOWN, MODEL, WAIT, Gate, rules_version
 from dashboard.console.financier.matching import plan_item_for
 from dashboard.console.financier.minimal import plan_fields, tx_fields
 from dashboard.console.financier.tools import Ctx, plain
@@ -31,8 +33,15 @@ def tx_print(tx: dict[str, Any]) -> str:
                                    tx.get("description"))
 
 
-async def _plan_candidate(tx: dict[str, Any], ctx: Ctx, out: dict[str, Any]) -> Any:
-    feed = await deps_plan.open_plan(ctx.refs, ctx.today - PLAN_HORIZON, ctx.today + PLAN_HORIZON)
+def _tx_day(tx: dict[str, Any]) -> date:
+    day = tx.get("day") or tx["at"].date()
+    return date.fromisoformat(day) if isinstance(day, str) else day
+
+
+async def _plan_candidate(tx: dict[str, Any], out: dict[str, Any], ctx: Ctx) -> Any:
+    # Окно считается от даты операции: старая операция сверяется со своим платежом, ответ со временем не меняется.
+    day = _tx_day(tx)
+    feed = await deps_plan.open_plan(ctx.refs, day - PLAN_HORIZON, day + PLAN_HORIZON)
     if isinstance(feed, Unavailable):
         out["missing"].append(feed.dep)
         return None
@@ -57,9 +66,7 @@ async def _vera_check(tx: dict[str, Any], out: dict[str, Any]) -> tuple[list[dic
              "window": "operation", "days_each_side": 3, "matches": len(events), "confirmed": 0}
     if events:
         return [], events, check
-    day = tx.get("day") or at.date()
-    if isinstance(day, str):
-        day = date.fromisoformat(day)
+    day = _tx_day(tx)
     start = day.replace(day=1)
     end = start + timedelta(days=monthrange(day.year, day.month)[1])
     context = await deps.money_near(amount, currency, at, tx_id=tx["id"], period=(start, end))
@@ -94,9 +101,26 @@ async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], 
     return sum(1 for m in made if m is True)
 
 
-async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
+@dataclass
+class Assessment:
+    """Итог проверок кодом. Ничего не записано, модель не вызвана."""
+
+    out: dict[str, Any]
+    policy: Policy
+    item: Any
+    linked: list[dict[str, Any]]
+    events: list[dict[str, Any]]
+    vera: dict[str, Any]
+    print: str
+
+    @property
+    def evidence(self) -> bool:
+        return bool(self.item or self.linked or self.events)
+
+
+async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
-                           "agent": None, "model": None, "missing": []}
+                           "agent": None, "model": None, "missing": [], "reason": None}
     policy = await load_policy("personal", "finance")
     if not policy.allowed:
         raise RuntimeError("finance policy unavailable")
@@ -104,33 +128,65 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None) 
     if isinstance(rule, Unavailable):
         out["missing"].append(rule.dep)
     out["explained"] = isinstance(rule, dict)
-    item = await _plan_candidate(tx, ctx, out)
+    item = await _plan_candidate(tx, out, ctx)
     linked, events, vera = await _vera_check(tx, out)
-    receipt_ids = {e["event_id"] for e in linked}
     full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], vera,
                                    sorted(e["event_id"] for e in events),
                                    sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
                                            str(e.get("currency")), str(e.get("origin"))) for e in linked))
+    if out["explained"]:
+        full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
+    return Assessment(out, policy, item, linked, events, vera, full)
+
+
+async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask, found: Assessment,
+                 similar: dict[str, Any] | None) -> None:
+    event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked)),
+             "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
+    if similar:
+        event["similar_transactions"] = {k: v for k, v in similar.items() if k != "tx_ids"}
+    if isinstance(ask, resume.Broker):
+        ask.context = suggestions.fingerprint(ask.context, found.print, found.linked)
+    scoped = replace(ctx, tx_id=tx["id"], reconciliation=plain(found.vera), similar=plain(similar))
+    result = await agent.run(plain(event), scoped, ask, rules=found.policy.prompt)
+    if result.outcome != "done" or not result.summary.strip():
+        raise RuntimeError("financier model review did not produce a result")
+    found.out["agent"], found.out["model"] = result.outcome, result.model
+    found.out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
+
+
+async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
+                    gate: Gate | None = None) -> dict[str, Any]:
+    started = utc_naive_now()
+    found = await assess(tx, ctx)
+    out, receipt_ids = found.out, {e["event_id"] for e in found.linked}
     subject = f"tx:{tx['id']}"
     previous = await suggestions.seen(subject)
-    if suggestions.settled(previous, full):
+    if suggestions.settled(previous, found.print):
         out["skipped"] = True
-        await suggestions.remember_receipts(tx["id"], receipt_ids, full)
+        if gate is not None and previous["outcome"] == "done":
+            await suggestions.remember(subject, previous["fingerprint"], "done", at=started)
+        await suggestions.remember_receipts(tx["id"], receipt_ids, found.print)
         return out
-    out["suggested"] = await _suggest(tx, item, events if vera.get("window") == "operation" else [], out["explained"])
+    out["suggested"] = await _suggest(tx, found.item, found.events if found.vera.get("window") == "operation" else [],
+                                      out["explained"])
+    mark = "d"
     if not out["explained"] and ask is not None:
-        event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(linked)),
-                 "candidate_plan_item": plan_fields(item), "vera_reconciliation": vera}
-        if isinstance(ask, resume.Broker):
-            ask.context = suggestions.fingerprint(ask.context, full, linked)
-        result = await agent.run(plain(event), replace(ctx, tx_id=tx["id"], reconciliation=plain(vera)),
-                                 ask, rules=policy.prompt)
-        if result.outcome != "done" or not result.summary.strip():
-            raise RuntimeError("financier model review did not produce a result")
-        out["agent"], out["model"] = result.outcome, result.model
-        out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
-    await suggestions.remember(subject, full, "done")
-    await suggestions.remember_receipts(tx["id"], receipt_ids, full)
+        decision, similar = await gate.decide(tx, ctx.refs, found) if gate else (MODEL, None)
+        out["reason"] = None if decision == MODEL else decision
+        if decision == WAIT:
+            return out
+        if decision == MODEL:
+            if gate:
+                async with gate.model(found):
+                    await _judge(tx, ctx, ask, found, similar)
+            else:
+                await _judge(tx, ctx, ask, found, similar)
+        if decision in (MODEL, KNOWN):
+            mark = f"m{rules_version(found.policy)}"
+    print_ = f"{mark}:{found.print}"
+    await suggestions.remember(subject, print_, "done", at=started)
+    await suggestions.remember_receipts(tx["id"], receipt_ids, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
     return out
