@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from dashboard.console import studio_broker
-from dashboard.console.department import roles, store, worker
+from dashboard.console.department import role_worker, roles, store, worker
 from dashboard.console.financier import (
     agent,
     card,
@@ -122,6 +122,7 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
     system = post["messages"][0]["content"]
     assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
     assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office", "financier", 800)
+    assert "key_tier" not in post
     assert "скрин перевода" not in json.dumps(post, ensure_ascii=False)
 
 
@@ -277,6 +278,43 @@ async def test_inbox_handoff_is_decided_once(sqlite_db, broker):
     assert "secret" not in json.dumps(broker.posts)
 
 
+async def test_a_retried_handoff_uses_free_keys_only(sqlite_db, broker):
+    await _seed(sqlite_db)
+    for _ in range(suggestions.MAX_ATTEMPTS):
+        now = await event_review.handover(81)
+        await event_review.save(now.row, now.policy, now.previous, None)
+    old = {**(await _body(sqlite_db)), "at": (NOW - timedelta(days=30)).isoformat()}
+    async with sqlite_db() as s:
+        await repo.upsert(s, event_review.KIND, "81", old)
+    assert await event_review.review_events(CTX, service._ask("chat:fast", "financier"), 5) == (0, 0)
+    assert await _events() == []
+    broker.replies = [INCLUDE]
+    await event_review.review_events(CTX, service._ask("chat:fast", resume.BACKLOG), 5, retry=True)
+    await _tick(2)
+    assert [post["key_tier"] for post in broker.posts] == ["free"]
+    assert (await _body(sqlite_db))["decision"] == "include"
+
+
+async def test_only_the_backlog_names_a_key_tier():
+    for backlog, tier in ((True, "free"), (False, None)):
+        request = engine_role._request({"backlog": backlog}, [{"role": "user", "content": "x"}], {})
+        assert request.options.get("key_tier") == tier
+
+
+async def test_the_engine_refuses_a_paid_key():
+    request = roles.Request([{"role": "user", "content": "x"}], {"key_tier": "paid"})
+    with pytest.raises(ValueError, match="paid"):
+        await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
+
+
+async def test_the_dashboard_registers_the_role_switched_off(monkeypatch):
+    from dashboard import app  # noqa: F401 — registration happens on import
+
+    monkeypatch.delenv("FINANCIER_ENGINE", raising=False)
+    monkeypatch.setenv("FINANCIER", "on")
+    assert roles.ROLES["finance"] is engine_role.ROLE and not engine_role.ROLE.enabled()
+
+
 async def test_changed_handoff_drops_the_old_decision(sqlite_db, broker):
     await _seed(sqlite_db)
     ask = service._ask("chat:fast", "financier")
@@ -356,7 +394,7 @@ async def test_backlog_keeps_free_keys_and_remembers_the_group(sqlite_db, monkey
         await engine_role.review.review_tx(tx, CTX, service._ask("chat:fast", resume.BACKLOG), gate)
     assert not found.evidence and gate.busy == {group}
     assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
-    broker.replies = [DONE]
-    await _tick(2)
-    assert (broker.posts[0]["key_tier"], broker.posts[0]["workflow"]) == ("free", resume.BACKLOG)
+    broker.replies = ['{"tool":"tx.get","args":{}}', DONE]
+    await _tick(4)
+    assert [(post["key_tier"], post["workflow"]) for post in broker.posts] == [("free", resume.BACKLOG)] * 2
     assert (await suggestions.seen(group))["fingerprint"] == engine_role.rules_version(policy)

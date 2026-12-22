@@ -19,8 +19,10 @@ from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
 from dashboard.console import office_pm, office_telemetry, prompt_nightly
+from dashboard.console.department import roles
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.finance import service as finance_service
+from dashboard.console.financier import engine_role as financier_role
 from dashboard.console.financier import flag as financier_flag
 from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
@@ -94,6 +96,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_watchdog(watchdog)
         await close_engine()
 
+
+roles.register(financier_role.ROLE)
 
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
 if console_only():

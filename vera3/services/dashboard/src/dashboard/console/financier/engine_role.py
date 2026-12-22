@@ -2,7 +2,7 @@
 
 `prepare` and `apply` may repeat and write nothing. A proposal passes the same checks as before and is stored in
 `Done.effect` together with the review mark. The role is private: the engine erases the texts at the end, and the
-outcome and the reasons written here name no person and no sum. The role is registered in a separate step.
+outcome and the reasons written here name no person and no sum.
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
 def _request(data: Row, messages: list[Row], memo: Row) -> roles.Request:
     options: Row = {"response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0}
     if data["backlog"]:
-        options |= {"workflow": resume.BACKLOG, "key_tier": "free"}  # no paid key on any step
+        options |= {"workflow": resume.BACKLOG, "key_tier": "free"}  # the Broker takes no paid key on any step
     return roles.Request(messages, options, memo)
 
 
