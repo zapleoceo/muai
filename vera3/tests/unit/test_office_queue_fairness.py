@@ -83,13 +83,17 @@ async def test_live_input_gap_visible_before_card_and_retry_is_unique(sqlite_db)
     assert not (await recovery.backlog())["items"]
 
 
-@pytest.mark.parametrize("mode", ["available", "absent", "dependency", "owner"])
+@pytest.mark.parametrize("mode", ["available", "absent", "dependency", "owner", "expired", "live", "unknown"])
 async def test_overdue_block_requests_evidence_only(sqlite_db, mode):
     now = utc_naive_now()
     key = "blocked-review"
     row = task(key, status="blocked", waiting_reason="private facts", waiting_until=now - timedelta(hours=2),
                next_checkpoint_at=now + timedelta(hours=1))
     row.project, row.auto_pickup = "Vera", False
+    if mode in {"expired", "live", "unknown"}:
+        row.lease_holder, row.holder_session, row.fencing_token = "claude", "Former", 7
+        if mode != "unknown":
+            row.lease_until = now + timedelta(hours=-1 if mode == "expired" else 1)
     if mode == "dependency":
         row.depends_on = ["not-done"]
     if mode == "owner":
@@ -113,13 +117,20 @@ async def test_overdue_block_requests_evidence_only(sqlite_db, mode):
     async with sqlite_db() as db:
         current = await db.get(RoomTaskRow, ("main", key))
         assert current.status == "blocked" and current.waiting_reason == "private facts"
-        assert not current.auto_pickup and current.responsible == "Acer_Inbox" and not current.lease_holder
+        assert not current.auto_pickup and current.responsible == "Acer_Inbox"
+        if mode in {"expired", "live", "unknown"}:
+            assert (current.lease_holder, current.holder_session, current.fencing_token) == ("claude", "Former", 7)
+            assert current.lease_until == row.lease_until
+        else:
+            assert not current.lease_holder
         messages = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == key)))
         reviews = [e.data for e in await db.scalars(select(RoomTaskEventRow)) if (e.data or {}).get("block_review")]
-        assert len(reviews) == (0 if mode == "owner" else 1)
-        if mode == "available":
+        assert len(reviews) == (0 if mode in {"owner", "live", "unknown"} else 1)
+        if mode in {"available", "expired"}:
             assert len(messages) == 1 and messages[0].status == "request"
             assert reviews[0]["reviewer"] in {"FirstReview", "SecondReview"}
             assert messages[0].body.startswith(reviews[0]["reviewer"]) and "private facts" not in messages[0].body
+        elif mode in {"live", "unknown"}:
+            assert not messages
         elif mode != "owner":
             assert not messages and not reviews[0]["reviewer"]
