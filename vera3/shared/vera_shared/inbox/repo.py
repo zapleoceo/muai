@@ -52,6 +52,7 @@ def _item(row: Item) -> InboxItem:
         decided_at=row.decided_at,
         decided_by=(row.decided_by if (row.decided_by or "").startswith("owner:")
                     else receipt.get("dispatcher_by") or row.decided_by),
+        model_served=receipt.get("dispatcher_model_served"),
         decision_ms=row.decision_ms,
         sla_state=row.sla_state,
         job_state=row.job_state,

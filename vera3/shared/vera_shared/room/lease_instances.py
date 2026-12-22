@@ -35,6 +35,26 @@ class RegistrationConflict(ValueError):
     """A named session already exists. Only its own handle can resume it."""
 
 
+async def _lock_session(s: AsyncSession, principal: str, key: str) -> None:
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"room-executor-session:{principal}:{key}"})
+
+
+async def _lock_label(s: AsyncSession, principal: str, key: str) -> None:
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"room-name:{principal}:{key}"})
+
+
+async def lock_names(s: AsyncSession, principal: str, session: str | None, label: str | None) -> None:
+    """The locks of a registration under these names, in the same order."""
+    if session:
+        await _lock_session(s, principal, session.casefold())
+    if label and label.strip():
+        await _lock_label(s, principal, " ".join(label.casefold().split()))
+
+
 async def _check_name(s, principal, label, own=None, *, legacy=False):
     if not label or not label.strip():
         return
@@ -47,9 +67,7 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
     from vera_shared.office.pm_presence import PULSE_TTL_S, SYNC_GRACE, detached, sync_due
 
     key = " ".join(label.casefold().split())
-    if s.get_bind().dialect.name == "postgresql":
-        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                        {"key": f"room-name:{principal}:{key}"})
+    await _lock_label(s, principal, key)
     now = utc_naive_now()
     since = now - timedelta(seconds=PULSE_TTL_S)
     i = RoomLeaseInstanceRow
@@ -167,9 +185,7 @@ async def _bind_session(s: AsyncSession, principal: str, session: str | None,
         return bound
     # A shared principal can have several instances. Serialize first binding
     # using the same case-insensitive label that the console uses to look up names.
-    if s.get_bind().dialect.name == "postgresql":
-        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                        {"key": f"room-executor-session:{principal}:{key}"})
+    await _lock_session(s, principal, key)
     i = RoomLeaseInstanceRow
     q = select(i.client_info).where(i.principal == principal,
                                     i.client_info[SESSION_KEY].as_string().is_not(None))

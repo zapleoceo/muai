@@ -14,6 +14,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope
 from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox.store import RECEIPT
 from dashboard.console.studio_team import repo as store
 from dashboard.console.studio_team import state as st
 
@@ -159,6 +160,13 @@ def finish_input(item: Item, state: str, **facts: object) -> None:
         return
     item.body = {k: v for k, v in item.body.items() if k not in {"manual_review", "error", "failures"}}
     finish(item, state, **facts)
+
+
+async def settle(ident: int, outcome: tuple[str, str]) -> None:
+    """A skipped input must not keep a provisional receipt. Caller holds the Studio lock."""
+    receipt = await st.find(RECEIPT, str(ident))
+    if receipt and receipt.get("decision") == "pending" and not receipt.get("task_id"):
+        await st.put(RECEIPT, str(ident), {**receipt, "decision": outcome[0], "reason": outcome[1]})
 
 
 async def retry(kind: str, ticket: Row, error: Exception) -> None:

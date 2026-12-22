@@ -20,7 +20,7 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import common_pool, device_route, pm_access, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
@@ -256,8 +256,11 @@ async def _publish(row: dict) -> None:
         configured = await pm_access.configured(db, project)
         private = routing_gate.private_project(project) and not configured
         required_access = live["trusted"] or configured or private
+        pool = await common_pool.evidence(db, project, key)
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
-                                           access_required=required_access, private_pool=private)
+                                           access_required=required_access, private_pool=private,
+                                           common_pool=bool(pool) and not device_route.mentioned(
+                                               live["title"], live["goal"]))
         target = next((name for name in routes if name != selection.PM), None)
         if not target:
             raise _Waiting
@@ -275,7 +278,7 @@ async def _publish(row: dict) -> None:
                                    "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
         now = utc_naive_now()
         task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, routes[target].principal, now)
+        await delivery.issue_initial_pm(db, task, routes[target].principal, now, pool=pool)
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:
@@ -286,6 +289,11 @@ async def _publish(row: dict) -> None:
                 label = "Прямое поручение" if row["trusted"] else "Внутренняя оценка"
                 await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
         await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+
+
+# There is no Room card yet, so nobody can be assigned.
+_DEVICE = ("В поручении названо устройство, поэтому общему пулу оно не выдаётся. "
+           "Карточка появится, когда освободится своя сессия проекта из постоянного списка.")
 
 
 class _Waiting(Exception):
@@ -326,6 +334,9 @@ async def tick() -> bool:
             reason = pm_models.waiting()
             if row["trusted"]:
                 reason += " Требуется действующий доступ к проекту и его рабочему месту, если оно настроено."
+            async with st._use() as db:
+                if await common_pool.device_closed(db, row["project"], row["title"], row["goal"]):
+                    reason += " " + _DEVICE
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():

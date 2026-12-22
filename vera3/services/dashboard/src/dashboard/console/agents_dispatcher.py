@@ -24,6 +24,7 @@ from dashboard.console.agents_contracts import (
     DispatcherMode,
 )
 from dashboard.console.inbox.marks import decision_samples
+from dashboard.console.inbox.served_model import confirmed_model
 from dashboard.console.ports import NotAvailable
 from dashboard.console.sla import percentile
 from dashboard.console.studio_team import state as studio
@@ -148,16 +149,18 @@ async def dispatcher_card(s: AsyncSession, now: datetime) -> DispatcherCard:
     due = len(items)
     within = sum(ok for _, _, ok in items)
     attempts = select(Attempt.model, Attempt.at, Attempt.queue).where(Attempt.outcome.in_(OK_OUTCOMES))
-    model_served = None
-    if latest_item is not None:
-        reported = await s.scalar(select(Item.kv_receipt["dispatcher_model_served"]).where(Item.id == latest_item))
-        model_served = _label(reported, 128)
     if runtime.get("mode") == "live":
         attempts = attempts.where(Attempt.item_id == latest_item, Attempt.queue == runtime.get("queue_name"))
     elif runtime.get("mode") == "legacy":
         attempts = attempts.join(Item, Item.id == Attempt.item_id).where(
             Attempt.at >= since, Item.decided_by == LEGACY_DISPATCHER)
     last_ok = (await s.execute(attempts.order_by(Attempt.at.desc(), Attempt.n.desc()).limit(1))).first()
+    model_served = None
+    if latest_item is not None and (receipt := (await s.execute(
+            select(Item.kv_receipt["dispatcher_model_served"].label("served"), Item.decided_at)
+            .where(Item.id == latest_item))).first()):
+        model_served = confirmed_model(_label(receipt.served, 128), last_ok.at if last_ok else None,
+                                       receipt.decided_at)
     if not runtime.get("pulse_at") and not runtime.get("mode"):
         pulse = await s.scalar(select(func.max(Attempt.at)))
         runtime.update(pulse_at=pulse, pulse_source="inbox_attempts" if pulse else "none")

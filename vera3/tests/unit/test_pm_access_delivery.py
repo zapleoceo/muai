@@ -5,7 +5,8 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console.inbox import delivery, selection
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import listen, listening, subscription
+from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from test_office_pm import retry
@@ -15,6 +16,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
@@ -74,7 +76,8 @@ async def test_project_grant_reroutes_without_waking_old_sessions(sqlite_db, mon
     await pm.tick()
     wait = await st.require(pm.KIND, key)
     assert wait["state"] == "retry" and "доступ" in wait["reason"]
-    await add(sqlite_db, here("Live", "claude"), _profile("Live", SONNET, "claude"))
+    await add(sqlite_db, here("Live", "claude"),
+              listening(_profile("Live", SONNET, "claude"), utc_naive_now()))
     await retry(key)
     ready = await st.require(pm.KIND, key)
     assert ready["responsible"] == "Live" and ready["executor_principal"] == "claude"
@@ -94,7 +97,7 @@ async def test_rank_and_decline(sqlite_db, monkeypatch):
     await add(sqlite_db, _grant(1, "dot"))
     for name, runtime, minutes in (("Acer_Panel", "aibroker-paid", 2),
                                    ("Quick", "aibroker-paid", 0), ("Local", "Room MCP", 3)):
-        await add(sqlite_db, _profile(name, SONNET), here(name, minutes=minutes))
+        await add(sqlite_db, listening(_profile(name, SONNET), utc_naive_now()), here(name, minutes=minutes))
         await add(sqlite_db, _reg(name, runtime))
     key = await pm.enqueue(task_id="decline-demo", title="Пульт", goal="Добавить поле",
                            project="Vera", trusted=True)
@@ -162,6 +165,7 @@ async def test_pm_retries_the_only_executor_after_a_new_signal(sqlite_db, monkey
 async def test_server_routes_existing_vera_card_to_a_granted_session(sqlite_db):
     instance = await register_instance(principal="claude", label="NewVeraExecutor",
                                        session="NewVeraExecutor", client_info={"executor_model": SONNET})
+    await listen(sqlite_db, "NewVeraExecutor")
     now = utc_naive_now()
     key = "existing-vera"
     await add(sqlite_db, _grant(1, "claude"), here("NewVeraExecutor", "claude"), RoomTaskRow(
@@ -222,6 +226,7 @@ async def test_server_retries_a_personal_card_when_its_granted_executor_reconnec
         fresh.message_id = "reconnected"
         fresh.created_at = now + timedelta(seconds=30)
         db.add(fresh)
+        listening(await db.scalar(select(Instance).where(Instance.label == name)), fresh.created_at)
         await db.flush()
         await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
         assert row.responsible == name and not row.lease_holder

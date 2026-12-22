@@ -1,9 +1,10 @@
 """PM dispatches overdue work without a second human reminder or fake acceptance."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from dashboard import pm_supervision
-from dashboard.console.inbox import delivery_recovery, jobs
+from dashboard.console.inbox import delivery_recovery, jobs, pickup_backoff
+from office_pm_helpers import listen
 from sqlalchemy import select
 from test_inbox_delivery_recovery import event, task
 from test_inbox_dispatch import add
@@ -48,6 +49,7 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
     now = utc_naive_now()
     name = "InboxReplacement"
     await register_instance(principal="claude", label=name, session=name, client_info={"executor_model": SONNET})
+    await listen(sqlite_db, name)
     row = task("verify")
     row.project = "personal"
     row.auto_pickup = mode != "manual"
@@ -76,3 +78,30 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
             assert ticket.body["recipient"] == "claude"
         else:
             assert ticket.body == body
+
+
+@pytest.mark.parametrize(("misses", "pause"), [(1, timedelta(minutes=15)), (3, timedelta(hours=2))])
+async def test_exhausted_card_is_reviewed_less_often(sqlite_db, misses, pause):
+    await configure()
+    name = "Silent"
+    joined = await register_instance(principal="claude", label=name, session=name,
+                                     client_info={"executor_model": SONNET})
+    now = utc_naive_now()
+    row = task("review")
+    row.project, row.responsible = "Vera", SERVER_DISPATCHER
+    await add(sqlite_db, row, event("review", "created", id=50),
+              Grant(room="main", project="vera", version=1, principals=["claude"], changed_by="owner", reason="test"),
+              Item(kind=jobs.DELIVERY, id="50", body={
+                  "room": "main", "task": "review", "at": jobs.stamp(now), "state": "waiting_executor",
+                  "target": SERVER_DISPATCHER, pickup_backoff.MISSES: {name: {
+                      "count": misses, "at": jobs.stamp(now - timedelta(minutes=1)),
+                      "binding": [joined["instance_id"], joined["epoch"]]}}}))
+    before = utc_naive_now()
+    assert await delivery_recovery.recheck_delivery("main", "review", dispatch=True)
+    after = utc_naive_now()
+    async with sqlite_db() as db:
+        ticket = await db.get(Item, (jobs.DELIVERY, "50"))
+        assert ticket.body["state"] == "waiting_executor"
+        assert bool(ticket.body.get(pickup_backoff.EXHAUSTED)) == (misses == 3)
+        followup = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action"))
+        assert before + pause <= datetime.fromisoformat(followup.data["due"]) <= after + pause

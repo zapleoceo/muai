@@ -84,6 +84,19 @@ def linked_history(row: Row) -> bool:
     return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
 
 
+def skip_outcome(row: Row | None, chats: set[str]) -> tuple[str, str] | None:
+    """Final outcome for an input the dispatcher never sends to a model."""
+    if row is None:
+        return "memory", "Источник скрыт или недоступен · без разбора"
+    if work(row, chats):
+        return "work", "IT STEP · рабочие поручения ведутся в Jira"
+    if linked_history(row):
+        return "memory", "История WhatsApp · без автоматического поручения"
+    if not visible(row):
+        return "memory", "Исходящее или служебное сообщение · без разбора"
+    return None
+
+
 def classify(row: Row, chats: set[str], rules: AreaRules | None = None) -> tuple[str, str]:
     if work(row, chats, rules):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"

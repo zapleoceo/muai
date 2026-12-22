@@ -231,7 +231,7 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 - `room_task_update` принимает ещё `next_action`, `priority` (0..3) и `refs` — список
   `{kind, ref, excerpt}`: `kind` из `REF_KINDS` (jira, url, event, chunk; voice_event, voice_command, source — срочная просьба голосом, см. voice-commands.md), `ref` 1..500,
   `excerpt` ≤ 300 символов, не более `MAX_REFS`=20; `validate_refs` отвергает всё
-  остальное. Refs — только указатели: по ним ничего не читается из памяти и журналов.
+  остальное (`InvalidRefs`, клиенту — `invalid_refs: <правило>` без повтора переданного значения). Refs — только указатели: по ним ничего не читается из памяти и журналов.
   Правка этих полей без `note`/`status` остаётся `heartbeat`.
 - `room_task_history(task_id, since_id=None, limit=100)` — события задачи по возрастанию
   id (`list_events(since_id=…)`); имя выбрано вместо `room_task_events`, чтобы не
@@ -304,7 +304,8 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   `room_task_progress`, `room_task_update` с `note`/`status`, `release` и новый захват.
 - `room_task_update` принимает `project` (`[A-Za-z0-9_.-]{1,64}`), `depends_on` (до 20
   `task_id`, без самой задачи и повторов) и `auto_pickup`; проверка — `validate_project`,
-  `validate_depends_on`. `room_task_open` принимает те же `project`, `depends_on`,
+  `validate_depends_on` (отказ — `InvalidDependsOn`, клиенту `invalid_depends_on: <правило>`).
+  `room_task_open` принимает те же `project`, `depends_on`,
   `auto_pickup` и ещё `priority`, `next_action`, `refs` (проверка `validate_open_fields`
   при приёме). Для нового ID обязательны проект, ответственный и непустое описание
   следующего действия. Автоподбор включается явно. Если он выключен или пропущен,

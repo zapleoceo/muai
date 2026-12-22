@@ -64,6 +64,11 @@ def listening_at(info: dict, epoch: int, room: str, now: datetime) -> datetime |
     return at if at.tzinfo is None and connected("listener", at, now) else None
 
 
+def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:
+    """The session asked for common pool work in its current Room poll. Polling alone is not consent."""
+    return bool(listening_at(info, epoch, room, now) and info[LISTENER].get("pool") is True)
+
+
 def detached(info: dict, epoch: int, seen: datetime) -> bool:
     if str(info.get("archived", "")).casefold() == "true" or info.get("status") == "archived":
         return True

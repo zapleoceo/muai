@@ -462,6 +462,12 @@ async def test_dispatcher_passport_uses_last_live_receipt(sqlite_db, monkeypatch
     assert card["model_served"] == "model-that-replied"
     assert card["target_s"] == 30 and card["within"] == 0
 
+    async with sqlite_db() as s:   # тихое перечитывание: попытка новее, квитанция прежняя
+        s.add(InboxAttemptRow(item_id=item_id, n=2, queue="agent.office", provider="openai",
+                              model="codex-newer", outcome="ok", at=now + timedelta(minutes=3)))
+    card = (await _get()).json()["dispatcher"]
+    assert card["model"] == "codex-newer" and card["model_served"] is None
+
     live.update(active=False, checked_at=(now - timedelta(minutes=5)).isoformat())
     card = (await _get()).json()["dispatcher"]
     assert (card["name"], card["mode"], card["alive"]) == ("Acer_Dispatcher", "legacy", True)

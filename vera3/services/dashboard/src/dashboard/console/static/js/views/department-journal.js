@@ -5,7 +5,7 @@ import {eventName} from "./event-names.js";
 
 const states = {unmatched:"Нет исполнителя", queued:"В очереди", sending:"Отправка Брокеру", running:"В работе",
   executing:"Вызов инструментов", done:"Готово", failed:"Ошибка", cancelled:"Остановлено"};
-const toolStates = {unconfirmed:"Нет подтверждения", executing:"Выполняется", done:"Выполнено"};
+const toolStates = {unconfirmed:"Нет подтверждения", executing:"Выполняется", done:"Выполнено", failed:"Не выполнено"};
 const stages = {event:"Приём события", factory:"Подготовка данных", route:"Выбор исполнителя",
   agent:"Работа агента", tool:"Инструмент", result:"Результат", error:"Ошибка", control:"Управление"};
 const path = e => "department/events/" + encodeURIComponent(e.id);

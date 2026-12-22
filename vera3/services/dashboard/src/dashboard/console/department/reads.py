@@ -24,6 +24,7 @@ async def executors() -> st.Row:
     items = [
         {**item.model_dump(mode="json", exclude={"session"}), "session_name": item.session}
         for item in overview.executors
+        if item.online or item.tasks or item.assigned
     ]
     return {"generated_at": overview.generated_at, "items": items}
 
