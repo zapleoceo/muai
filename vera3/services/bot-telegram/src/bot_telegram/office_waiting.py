@@ -55,9 +55,12 @@ def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, s
     return "\n".join(html + rest), "\n".join(plain + rest)
 
 
-def _may_send(state: dict[str, Any], now: datetime) -> bool:
-    if now.replace(tzinfo=UTC).astimezone(ZoneInfo(DEFAULT_TZ)).hour not in DAY:
-        return False
+def awake(now: datetime) -> bool:
+    return now.replace(tzinfo=UTC).astimezone(ZoneInfo(DEFAULT_TZ)).hour in DAY
+
+
+def _general(state: dict[str, Any], now: datetime) -> bool:
+    """Between general messages only the self-pickup projects speak up, see SELF_PICKUP_AFTER."""
     if state["state"] == "rejected":
         return now >= datetime.fromisoformat(state["retry_at"])
     return now - datetime.fromisoformat(state["at"]) >= INTERVAL
@@ -71,18 +74,21 @@ async def _claim(now: datetime) -> tuple[str, str] | None:
         if item is None:
             db.add(Item(kind=KIND, id=room, body={"state": "started", "at": now.isoformat(), "cards": {}}))
             return None
-        if not _may_send(item.body, now):
+        general = _general(item.body, now)
+        if not awake(now) or item.body["state"] == "rejected" and not general:
             return None
-        told = item.body["cards"]
-        fresh, after = await waiting_cards(db, room, now, told=told, after=item.body.get("after", ""))
+        told, cursor = item.body["cards"], "after" if general else "quick_after"
+        fresh, after = await waiting_cards(db, room, now, told=told, after=item.body.get(cursor, ""),
+                                           self_pickup_only=not general)
         if not fresh:
-            if after != item.body.get("after", ""):
-                item.body = {**item.body, "after": after}
+            if after != item.body.get(cursor, ""):
+                item.body = {**item.body, cursor: after}
             return None
         unfinished = set(await db.scalars(select(Task.task_id).where(
             Task.room == room, Task.task_id.in_(list(told)), Task.status.not_in(("done", "cancelled")))))
         told = {key: fence for key, fence in told.items() if key in unfinished}
-        item.body = {"state": "sending", "at": now.isoformat(), "after": after,
+        item.body = {**item.body, "state": "sending", cursor: after,
+                     "at": now.isoformat() if general else item.body["at"],
                      "attempts": item.body.get("attempts", 0) + 1, "before": told,
                      "cards": told | {card.task_id: card.fence for card in fresh}}
         return _message(fresh, room, now)

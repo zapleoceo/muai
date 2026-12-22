@@ -41,6 +41,7 @@ def env(monkeypatch):
     monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")  # здесь проверяется раздача оферами
     monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude:{MODEL}@acc-main")
 
 

@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.task_fields import ASSIGNED
 
 CLASSES = {
@@ -165,7 +166,15 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                  and inst.epoch == identity.epoch and session in (None, "DOT") else None)
         if not private_recipient(agent, label):
             return "Личный контур: такие карточки берут только Дуэт и DOT."
-    if machine := await device_route.requested_machine(db, task):
+    machine = await device_route.requested_machine(db, task)
+    if machine and is_self_pickup(task.project):
+        # Nobody hands the card out, so there is no binding. The registered computer decides.
+        inst = await db.get(Instance, ident) if ident else None
+        own = (inst.client_info or {}).get("session") if inst else None
+        if not own or not await device_route.machine_access(
+                db, task, machine, ident, identity.epoch, own, now):
+            return "Нужна сессия на названном устройстве с подтверждённым доступом к проекту."
+    elif machine:
         binding = await device_route.current_binding(db, task)
         if (not identity or not binding or binding["device_route"] != machine
                 or binding.get("instance") != identity.instance_id

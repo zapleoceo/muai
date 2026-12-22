@@ -27,7 +27,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_access, pm_models
 from vera_shared.office.dispatch import offers_repo
-from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
@@ -118,7 +118,7 @@ async def _check_offer(s: AsyncSession, offer: OfficeOfferRow, offer_epoch: int,
         raise OfferLost("epoch mismatch")
     if offer.expires_at <= now:
         raise OfferLost("expired")
-    if not is_canary(task.project):
+    if not accepts_offers(task.project):
         raise OfferLost("canary off")
     current = await offers_repo.dispatch_epoch(s, task.room, task.task_id, create=False)
     if current != offer.offer_epoch:
