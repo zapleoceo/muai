@@ -31,6 +31,7 @@ from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -197,12 +198,12 @@ async def shared(db: AsyncSession, task: Task) -> Row | None:
     """The reason to offer this card to the common pool, or None if it stays with its own executors."""
     if task.owner or await common_pool.card_closed(db, task):
         return None
-    return common_pool.evidence(task.project, task.task_id)
+    return common_pool.evidence(task.project, task.task_id, is_personal(task))
 
 
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row) -> bool:
     """A corrected project or a device added to the text ends a request that only the old state allowed."""
-    if pm_models.private_project(task.project):
+    if is_personal(task):
         return not pm_models.private_recipient(ticket.get("recipient") or "", task.responsible)
     return bool(ticket.get("pool")) and not await shared(db, task)
 
@@ -300,7 +301,7 @@ async def _deliver_pm(db, item, task, now, policy):
         if (deadline and now >= deadline and recipient and recipient == policy.get("executor_principal")
                 and await _hold(db, item, task, now, before)):
             return False
-        reason = (pm_models.waiting(task.project) if not policy.get("manual")
+        reason = (pm_models.waiting(is_personal(task)) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
@@ -353,7 +354,7 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
         return None
     target, principal, _ = await selection.select_executor(
         task.project, "tech", policy["title"] + " " + policy["goal"],
-        require_profile=True, skip_task=task.task_id,
+        private=is_personal(task), require_profile=True, skip_task=task.task_id,
         exclude=[task.responsible] if expired and valid and not details.get("profile_lost") else [])
     if not principal or target not in known:
         if valid and expired and await _hold(db, item, task, now, details):
@@ -397,10 +398,11 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     role = profile or selection.direct_role(goal)
     specialist = "Acer_Inbox" if profile in {"ops", "personal", "reply", "finance"} else None
     grant = server_routing and await pm_access.configured(db, task.project)
-    ranked = grant or server_routing and pm_models.private_project(task.project)
+    ranked = grant or server_routing and is_personal(task)
     basis = await shared(db, task) if server_routing else None
     busy: set[str] = set()
-    find = partial(selection.pm_routes, db, now, task.project, goal, skip_task=task.task_id, busy=busy)
+    find = partial(selection.pm_routes, db, now, task.project, goal, private=is_personal(task),
+                   skip_task=task.task_id, busy=busy)
     routes = await find(specialist=specialist, common_pool=bool(basis)) if ranked else {}
     avoid: frozenset[str] = frozenset()
     facts, backoff, pool = {}, None, None
@@ -423,7 +425,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
         pool = basis if target and routes[target].pooled else None
     else:
         target, recipient, _ = await selection.select_executor(
-            task.project, role, goal, exclude=missed, skip_task=task.task_id,
+            task.project, role, goal, private=is_personal(task), exclude=missed, skip_task=task.task_id,
             require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy,
             avoid=avoid)
         if basis and not recipient:
@@ -462,7 +464,7 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
               "которые слушают Room с pool=true. Диспетчер повторит подбор.")
     if exhausted:
         reason = pickup_backoff.reason(exhausted)
-    if pm_models.private_project(task.project):
+    if is_personal(task):
         prefix = (pickup_backoff.reason(exhausted) + " " if exhausted
                   else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")
         reason = prefix + await _private_wait(db, now)
@@ -524,7 +526,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     # Server_Dispatcher is a queue, never a recipient. A dashboard worker
     # inheriting a ticket must keep the same checks and ACK clock.
     automatic = not policy and task.auto_pickup and not await pm_models.owner_assigned(db, task)
-    private = pm_models.private_project(task.project)
+    private = is_personal(task)
     grant = bool(automatic and await pm_access.configured(db, task.project))
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
     withdrawn = automatic and addressed and await _withdrawn(db, task, details)

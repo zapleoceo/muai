@@ -23,6 +23,7 @@ from vera_shared.room.attention import (
     WAITING,
 )
 from vera_shared.room.owner_block import BY_OWNER, pause_state
+from vera_shared.room.personal import is_personal
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
@@ -274,7 +275,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         question_close_version=row.fencing_token if can_close else None,
         item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),
         responsible=_text(row.responsible),
-        owner=row.owner, created_by=row.created_by, created_at=row.created_at,
+        owner=row.owner, personal=is_personal(row), created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),
         actions=_actions(item, owner_paused), events=[_event(e) for e in events],
         questions=_questions(questions))

@@ -56,7 +56,7 @@ def test_handoff_offer_wakes_although_the_sender_still_holds_the_card(sender) ->
 
 @pytest.mark.parametrize("card", [
     HELD_BY_PM, {**HELD_BY_PM, "pending_handoff_to": "codex"},
-    {**HELD_BY_PM, "pending_handoff_to": "claude", "project": "personal"}])
+    {**HELD_BY_PM, "pending_handoff_to": "claude", "personal": True}])
 def test_withdrawn_foreign_and_private_offers_do_not_wake(card) -> None:
     assert _pick(OFFER, card) == []
 
@@ -103,11 +103,11 @@ def test_unstable_card_list_stops_the_reading_instead_of_losing_the_message() ->
 @pytest.mark.parametrize("card", [
     {"responsible": "Other"}, {"holder_instance": "li_2", "responsible": SESSION},
     {"holder_session": SESSION, "status": "open"},
-    {**MINE, "project": "personal"}, {**MINE, "project": " Family "},
+    {**MINE, "personal": True}, {**MINE, "project": "family", "personal": True},
     {**MINE, "status": "done"}])
 def test_shared_token_does_not_wake_for_another_session_or_a_private_card(card) -> None:
     assert _pick({}, card) == []
-    if card.get("project", "Vera") != "Vera":  # личную карточку не открывает и прямой адрес
+    if card.get("personal"):  # личную карточку не открывает и прямой адрес
         assert _pick({"to": SESSION}, card) == []
 
 

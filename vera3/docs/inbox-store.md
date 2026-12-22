@@ -17,6 +17,8 @@ JSON-таблицы `console_studio_items` (виды `inbox_job` и `inbox_recei
   `sla_state`, состояние задания разбора `job_state`, шаги `steps` (для живой
   ленты K4, последние 20). Текст сообщения не хранится — только `summary`
   (до 300 символов) и ссылка на источник. ORM: `InboxItemRow`.
+  `personal` (миграция 124) закрывает входящее от обычных агентов, см.
+  [отметку «личное»](agent-room.md).
 - `inbox_attempts` — обращения к шагам очереди Брокера (`queue`, `step`,
   `provider`, `model`, `ms`, `outcome`, `error_kind`). ORM: `InboxAttemptRow`.
 - Переходные `kv_receipt` / `kv_job` — копия документов KV (у задания без

@@ -15,7 +15,8 @@ from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
-from vera_shared.room.source_kind import HUMAN, current_source_kind
+from vera_shared.room.personal import is_personal
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
@@ -51,7 +52,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if row is None:
                 require_not_jira_only(task_id=task_id)
                 row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
-                                  status="open", fencing_token=0, paths=paths or [])
+                                  status="open", fencing_token=0, paths=paths or [],
+                                  personal=await initial_mark(s, None, task_id, None))
                 s.add(row)
                 await record_event(s, room=room, task_id=task_id, kind="created",
                                    agent=agent, text=title)
@@ -143,9 +145,6 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if status == "in_progress" and (await owner_block(s, row)).active:
             raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
                              "status in_progress needs the owner's resolution first")
-        if (clean_project is not None and pm_models.private_project(row.project)
-                and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
-            raise TaskBusy("only the owner can move a personal or family card to another project")
         if (clean_project is not None and is_jira_only(project=clean_project)
                 and not is_jira_only(project=row.project)):
             raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
@@ -175,7 +174,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             row.priority = priority
         if clean_refs is not None:
             row.refs = clean_refs
-        if clean_project is not None:
+        if clean_project is not None and clean_project != row.project:
+            # A move never opens a card. The mark is cleared on its own, see privacy.mark_card.
+            row.personal = is_personal(row)
             row.project = clean_project
         if clean_deps is not None:
             row.depends_on = clean_deps

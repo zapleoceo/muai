@@ -116,6 +116,8 @@ export const api = {
     post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
   addNote: (room, id, text, client_id) => post(`${taskPath(room, id)}/notes`, { text, client_id }),
+  personalTask: (room, id, personal) => post(`${taskPath(room, id)}/personal`, { personal }),
+  personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
   executors: () => request("api/executors"),
   overview: () => request("api/overview"),
   desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),

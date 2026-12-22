@@ -19,6 +19,7 @@ from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import RESERVE, next_hour
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
@@ -266,6 +267,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         return None
     routes = await selection.pm_routes(
         db, now, row.project, row.title or "", skip_task=row.task_id,
+        private=is_personal(row),
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
         account=(policy or {}).get("executor_principal"))
     for name in sorted(routes, key=lambda name: name == previous):
@@ -312,11 +314,11 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
-                   and pm_models.private_project(row.project))
+                   and is_personal(row))
         if private or review and not external:
             if review and not await _deps_done(db, row):
                 parked = pm_waiting.DEPENDENCIES
-            elif private or pm_models.private_project(row.project):
+            elif private or is_personal(row):
                 parked = pm_waiting.PRIVATE
             else:
                 reviewer = await _answer_recipient(db, row, now, review=True, previous=prior.get("reviewer"))

@@ -12,9 +12,10 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
@@ -127,7 +128,7 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         if now - since < (URGENT_AFTER if task.priority <= _URGENT else NORMAL_AFTER):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(
-            key, task.fencing_token, _title(task), pm_models.private_project(task.project),
+            key, task.fencing_token, _title(task), is_personal(task),
             since, await _reason(db, task, replied))))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
     return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""

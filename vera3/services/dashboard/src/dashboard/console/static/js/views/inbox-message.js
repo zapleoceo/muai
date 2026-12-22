@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
+import { personalMark } from "./personal-mark.js";
 
 function size(bytes) {
   if (!(bytes > 0)) return "";
@@ -85,8 +86,16 @@ export function bindMessage(card, row, container, heading = null) {
         container.append(h("ul", {class:"inbox-files", "aria-label":"Вложения"},
           ...result.attachments.map((file, i) => fileView(row.id, file, i))));
       }
+      if (!result.problem && heading && !container.childNodes.length) {
+        container.append("У сообщения нет текста или вложений.");
+      }
+      if (typeof result.personal === "boolean") {
+        container.append(personalMark(result.personal, async (personal) => {
+          await api.personalEvent(row.id, personal);
+          await load();
+        }));
+      }
       if (!result.problem) {
-        if (heading && !container.childNodes.length) container.append("У сообщения нет текста или вложений.");
         return;
       }
       status.textContent = "Не удалось получить вложения.";
