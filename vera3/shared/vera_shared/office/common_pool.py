@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import pool_evidence
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
@@ -20,8 +21,9 @@ from vera_shared.office.intake_common import office_room
 # muai is the same project as vera, see inbox_project_key.
 PROJECTS = frozenset({"office", "vera", "academy"})
 _SAME = {"vera": ("vera", "muai")}
-# Voice requests have their own intake and confirmation. Incoming messages are not open yet.
-_CLOSED = ("help-", "vera-inbox-")
+# Voice requests have their own intake and confirmation.
+_VOICE = "help-"
+_INCOMING = "vera-inbox-"
 # Sessions with a known watcher. Everyone else can only join through the pool or a grant.
 DIRECTORY = dict.fromkeys({
     "Acer_Vera", "Acer_Office", "Acer_AIbroker", "Acer_Veranda", "Acer_SIM", "Acer_VeraAudio", "Acer_Inbox",
@@ -40,17 +42,32 @@ async def granted(db: AsyncSession, project: str | None) -> list[str]:
     return [name for name in names if await pm_access.configured(db, name)]
 
 
-async def evidence(db: AsyncSession, project: str | None, task_id: str) -> dict[str, Any] | None:
-    """Why the pool may take this card, or None. Checked again on every use."""
+async def evidence(db: AsyncSession, project: str | None, task_id: str,
+                   refs: Iterable[object] = ()) -> dict[str, Any] | None:
+    """Why the pool may take this card, or None. Checked again on every use.
+
+    Owner's decision of 2026-12-22: work messages are open too, but only with proof for each of them."""
     key = inbox_project_key(project)
-    if key not in PROJECTS or task_id.startswith(_CLOSED) or await granted(db, project):
+    if key not in PROJECTS or task_id.startswith(_VOICE) or await granted(db, project):
         return None
-    return {"project": key}
+    idents = await pool_evidence.linked(db, office_room(), task_id, refs)
+    if idents is None:
+        return None
+    events = {}
+    for ident in sorted(idents):
+        if not (proof := await pool_evidence.verified(db, ident, key)):
+            return None
+        events[str(ident)] = proof
+    return {"project": key, "events": events}
 
 
 async def _guarded(db: AsyncSession, task: Task) -> bool:
-    """An open offer to a pool session. Other ordinary cards keep their previous claim rules."""
-    if task.room != office_room() or pm_models.private_project(task.project) or not task.responsible:
+    """An incoming card or an open offer to a pool session. Other cards keep their previous claim rules."""
+    if task.room != office_room() or pm_models.private_project(task.project):
+        return False
+    if task.task_id.startswith(_INCOMING):
+        return True
+    if not task.responsible:
         return False
     body = Item.body
     return any(ticket.get("pool") for ticket in await db.scalars(select(body).where(
@@ -71,7 +88,7 @@ async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principa
             if not await pm_access.can_execute(db, name, inst.instance_id, now, trusted=True):
                 return False
         return True
-    return await evidence(db, task.project, task.task_id) is not None
+    return await evidence(db, task.project, task.task_id, task.refs or ()) is not None
 
 
 def _session(inst: Instance) -> str | None:

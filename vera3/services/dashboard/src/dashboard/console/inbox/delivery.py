@@ -191,7 +191,8 @@ async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: da
 
 
 async def _pooled(db: AsyncSession, task: Task) -> Row | None:
-    return None if task.owner else await common_pool.evidence(db, task.project, task.task_id)
+    return None if task.owner else await common_pool.evidence(
+        db, task.project, task.task_id, task.refs or ())
 
 
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row, *, configured: bool) -> bool:
@@ -381,7 +382,8 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
         target, recipient, _ = await selection.select_executor(
             task.project, role, goal, exclude=missed, skip_task=task.task_id,
             require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy)
-        if (server_routing and not recipient and role == "tech"
+        # The standard text of an incoming card mentions payments and replies. Its role is checked by the evidence.
+        if (server_routing and not recipient and (role == "tech" or task.task_id.startswith("vera-inbox-"))
                 and (basis := await _pooled(db, task))):
             standby = await selection.pm_routes(
                 db, now, task.project, goal, access_required=True, skip_task=task.task_id, standby=True, busy=busy)
