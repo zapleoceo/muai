@@ -204,6 +204,8 @@ Studio к модели исключены из соответствующего 
 | `roles` | Серверная роль `Role` и её регистрация `register`, постановка `enqueue`. `prepare` возвращает `Request`, `Done` или `Wait`; `apply` получает `Answer` и возвращает `Done`, `Again` или `Wait`. Записи роли идут в `Done.effect`, в одной транзакции с итогом |
 | `role_worker` | Шаг события роли `step`, приём новой работы `intake`, включённая роль `active`, тело запроса `payload`, учёт сбоя `failed`, текст причины `reason` |
 | `sending` | Ход модели: `reserve`, сохранение запроса `hold`, первый POST `deliver`, продолжение `recover`, закрытие с расходом `close`, пауза `postpone`, время `after`; `Superseded`, `KEY_LIFE`, `SILENCE`, `PAUSE`, `UNCONFIRMED`, `UNANSWERED` |
+| `studio_broker` | Общий вход в Брокер: отправка сохранённого запроса `post_job`, полный ответ `job`, готовность очереди `queue_ready`, отказ с кодом и номером прежнего запуска `BrokerError` |
+| `vera_shared.db.models_department` | Строки таблиц: `DepartmentRunRow`, `DepartmentStepRow`, `DepartmentCallRow`, `DepartmentMemoryRow`, `DepartmentPrefetchRow`, `DepartmentCursorRow` |
 | `store` | Строки события `find`, `require`, `rows`, `current`, `save`; ход `last_call`, `save_call`; память `memory`, `remember`; отпечаток `prefetched`, `save_prefetched`; позиции `cursors`, `save_cursor` |
 | `routing` | Назначения `grant`, история `record`, квитанция `receive`, поступление `accept`, повтор `retry`, расписание `due` |
 | `decision` | Формы `Action` и `Decision`, разбор `parse`, сверка `permissions`, ключ `memory_key`, запрос `submit`, проверка `validate_actions` |
