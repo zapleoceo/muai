@@ -23,6 +23,7 @@ from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.owner_task import by_owner
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
@@ -78,7 +79,8 @@ async def enqueue(*, task_id: str, project: str, title: str, goal: str, event_id
                     await st.put(KIND, other["id"], other)
                 return other["id"]
         await st.put(KIND, task_id, {"project": project, "title": title, "goal": goal, "event_id": event_id,
-                     "trusted": trusted, "priority": priority if priority is not None else 2,
+                     "trusted": trusted, "by_owner": trusted and by_owner(),
+                     "priority": priority if priority is not None else 2,
                      "at": st.clock(), "attempts": 0, "sources": [source], "state": "queued", "reason": "Готовится ТЗ PM"})
         await st.put("office_pm_goal", digest, {"task_id": task_id, "at": st.clock()})
         return task_id

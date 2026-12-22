@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import IntakeConflict, office_room
+from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
 from vera_shared.room.jira_only import JIRA_ONLY_TEXT, is_jira_only
@@ -35,6 +36,11 @@ class NewTask(BaseModel):
 
 
 @router.post("/tasks", dependencies=WRITE)
+async def create_owner_task(body: NewTask) -> dict[str, Any]:
+    with owner_acts():
+        return await create_office_task(body)
+
+
 async def create_office_task(body: NewTask) -> dict[str, Any]:
     title, goal = redact_view(body.title.strip()), redact_view(body.goal.strip())
     if not title or not goal:
@@ -70,7 +76,7 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
         try:
             made = await submit(
                 OfficePrincipal(name="office_dashboard", project=body.project), key=task_id,
-                title=title, body=goal, origin={"channel": "console"},
+                title=title, body=goal, origin=console_origin(),
                 result_recipient={"channel": "console"}, task_id=task_id,
                 priority=body.priority, suggested=target)
         except IntakeConflict as exc:

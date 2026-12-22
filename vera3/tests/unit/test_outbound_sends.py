@@ -1,0 +1,259 @@
+"""Отправка от имени владельца: чья карточка, одна проверка вторым координатором, журнал без текста."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from dashboard.console import activity_repo, studio_tasks
+from dashboard.console import office_pm as pm
+from dashboard.console.department import adapters
+from office_pm_helpers import subscription
+from sqlalchemy import select, update
+from test_inbox_dispatch import add
+from test_inbox_routing import here
+from vera_mcp import room_outgoing_tool
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.office import outbound, task_intake
+from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.outbound import DOT, DUET, Actor, Message, SendRefused
+from vera_shared.office.owner_task import console_origin, owner_acts
+from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.room import tasks
+from vera_shared.room.task_errors import TaskNotFound
+from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+ROOM = "main"
+OWNER_ID = "123456"
+BODY = "Напиши Ивану, что встреча в пять"
+TEXT = "Иван, встреча в пять"
+ADDRESS = "ivan@example.org"
+AUTHOR = Actor("claude", "dev")
+DUET_ACTOR, DOT_ACTOR = Actor(DUET), Actor("dot", "DOT")
+MESSAGE = Message("k1", "d1", "email", "Иван")
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch, sqlite_db):
+    monkeypatch.setenv("ROOM_NAMES", ROOM)
+    monkeypatch.delenv("OFFICE_ROOM", raising=False)
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", OWNER_ID)
+
+
+@contextmanager
+def through_pult_mcp():
+    marker = VIA_MCP.set(True)
+    try:
+        yield
+    finally:
+        VIA_MCP.reset(marker)
+
+
+async def card(key="c1", origin=None, principal=("office_dashboard", "Vera"), recipient=None):
+    with owner_acts():
+        origin = origin or console_origin()
+    made = await task_intake.submit(
+        OfficePrincipal(*principal), key=key, title="Встреча", body=BODY,
+        origin=origin, result_recipient=recipient or {"channel": "console"})
+    return made["task_id"]
+
+
+async def journal(task_id):
+    async with get_session() as db:
+        rows = await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == task_id, RoomTaskEventRow.kind == outbound.KIND)
+            .order_by(RoomTaskEventRow.id))
+        return [r for r in rows if (r.data or {}).get("send")]
+
+
+async def voice(suffix, *, confidence=0.99, guard="own"):
+    task_id = f"help-{suffix}"
+    await tasks.open_task(room=ROOM, task_id=task_id, agent="vera", title="Голос", project="Vera",
+                          paths=None)
+    async with get_session() as db:
+        db.add(VoiceCommandRow(command_id=suffix, task_id=task_id, instruction=BODY,
+                               spoken_at=utc_naive_now(), confidence=confidence,
+                               source={"guard": guard, "guard_version": 2}))
+    return task_id
+
+
+async def test_cards_the_owner_set_himself():
+    assert BODY in await outbound.words_of(ROOM, await card())
+    telegram = {"channel": "telegram", "chat": OWNER_ID}
+    veranda = await card("v1", {**telegram, "message": "5", "from_id": int(OWNER_ID)},
+                         ("veranda_bot", "Veranda"), {**telegram, "reply_to": "5"})
+    assert BODY in await outbound.words_of(ROOM, veranda)
+    assert await outbound.words_of(ROOM, await voice("sure")) == BODY
+
+
+async def test_other_cards_need_the_owner():
+    with through_pult_mcp():
+        by_agent = await card("pult")
+    incoming = await card("inbox", {"channel": "inbox", "message": "77"})
+    telegram = {"channel": "telegram", "chat": OWNER_ID}
+    stranger = await card("v2", {**telegram, "message": "6", "from_id": 7},
+                          ("veranda_bot", "Veranda"), {**telegram, "reply_to": "6"})
+    await tasks.open_task(room=ROOM, task_id="own", agent="dot", title="Своя", project="Vera", paths=None)
+    unsure = await voice("unsure", confidence=0.2)
+    fake = "help-nobody"
+    await tasks.open_task(room=ROOM, task_id=fake, agent="vera", title="x", project="Vera", paths=None)
+    for task_id in (by_agent, incoming, stranger, "own", unsure, fake, "missing"):
+        assert await outbound.words_of(ROOM, task_id) is None, task_id
+
+
+async def test_an_unsure_voice_counts_after_the_owner_himself_confirms_it():
+    task_id = await voice("asked", confidence=0.2)
+    async with get_session() as db:
+        await record_event(db, room=ROOM, task_id=task_id, kind="progress", agent="vera",
+                           source_kind="service", data={"ref": "source_confirmed"})
+    assert await outbound.words_of(ROOM, task_id) == BODY
+    with through_pult_mcp():
+        async with get_session() as db:
+            await record_event(db, room=ROOM, task_id=task_id, kind="answered", agent="owner",
+                               data={"qid": 1})
+    assert await outbound.words_of(ROOM, task_id) is None, "an agent answered for the owner"
+
+
+async def test_a_console_card_prepared_by_the_pm(sqlite_db, monkeypatch):
+    subscription(monkeypatch)
+    await add(sqlite_db, here("Acer_Panel"))
+    key = (await studio_tasks.create_owner_task(studio_tasks.NewTask(
+        title="Исправить пульт", goal="Проверить на телефоне", project="Vera",
+        client_id="a" * 32)))["task_id"]
+    assert await pm.tick()
+    assert "Исправить пульт" in await outbound.words_of(ROOM, key)
+    item = await pm.st.require(pm.KIND, key)
+    await pm.st.put(pm.KIND, key, {**item, "by_owner": False})
+    assert await outbound.words_of(ROOM, key) is None
+
+
+async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkeypatch):
+    subscription(monkeypatch)
+    await add(sqlite_db, here("Acer_Panel"))
+    key = (await adapters.create_task(request_id="r1", title="Исправить пульт", project="Vera",
+                                      goal="Проверить на телефоне"))["task_id"]
+    assert await pm.tick()
+    assert await outbound.words_of(ROOM, key) is None
+    assert "from_id" not in console_origin()
+
+
+async def test_one_check_by_the_other_coordinator_allows_one_send():
+    task_id = await card()
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, DUET_ACTOR)
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, DUET_ACTOR), "a repeat adds nothing"
+    with pytest.raises(SendRefused, match="check_required"):
+        await outbound.start(ROOM, task_id, "k1", DUET_ACTOR)
+    for checker, digest, reason in ((DUET_ACTOR, "d1", "author_cannot_check"),
+                                    (Actor("dot", "Helper"), "d1", "only_dot_or"),
+                                    (AUTHOR, "d1", "only_dot_or"),
+                                    (DOT_ACTOR, "other", "not_waiting")):
+        with pytest.raises(SendRefused, match=reason):
+            await outbound.check(ROOM, task_id, "k1", digest, checker, ok=True)
+    await outbound.check(ROOM, task_id, "k1", "d1", DOT_ACTOR, ok=True)
+    with pytest.raises(SendRefused, match="only_author_sends"):
+        await outbound.start(ROOM, task_id, "k1", DOT_ACTOR)
+    await outbound.start(ROOM, task_id, "k1", DUET_ACTOR)
+    with pytest.raises(SendRefused, match="check_required"):
+        await outbound.start(ROOM, task_id, "k1", DUET_ACTOR)
+    with pytest.raises(SendRefused, match="only_author_sends"):
+        await outbound.finish(ROOM, task_id, "k1", DOT_ACTOR, "sent")
+    await outbound.finish(ROOM, task_id, "k1", DUET_ACTOR, "sent", "https://t.me/c/1/2")
+    events = await journal(task_id)
+    assert [e.data["send"]["step"] for e in events] == ["prepared", "checked", "started", "sent"]
+    assert events[-1].text == "Отправлено: Иван, почта. https://t.me/c/1/2"
+    assert events[-1].data["send"]["checker"] == DOT
+
+
+async def test_unknown_outcome_blocks_a_repeat_until_settled():
+    task_id = await card()
+    await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    await outbound.check(ROOM, task_id, "k1", "d1", DUET_ACTOR, ok=True)
+    await outbound.start(ROOM, task_id, "k1", AUTHOR)
+    await outbound.finish(ROOM, task_id, "k1", AUTHOR, "unknown")
+    with pytest.raises(SendRefused, match="unknown"):
+        await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    again = Message("k2", "d1", "email", "Иван")
+    assert not await outbound.prepare(ROOM, task_id, again, AUTHOR), "the owner decides on a repeat"
+    await outbound.finish(ROOM, task_id, "k1", AUTHOR, "failed")
+    with pytest.raises(ValueError):
+        await outbound.finish(ROOM, task_id, "k1", AUTHOR, "maybe")
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+
+
+async def test_refusal_closed_card_and_old_check():
+    task_id = await card()
+    await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    await outbound.check(ROOM, task_id, "k1", "d1", DOT_ACTOR, ok=False, note="не тот получатель")
+    assert "не тот получатель" in (await journal(task_id))[-1].text
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    await outbound.check(ROOM, task_id, "k1", "d1", DOT_ACTOR, ok=True)
+    row = (await journal(task_id))[-1]
+    old = (utc_naive_now() - outbound.CHECK_LIFE - timedelta(minutes=1)).isoformat()
+    async with get_session() as db:
+        await db.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.id == row.id).values(
+            data={"send": {**row.data["send"], "at": old}}))
+    with pytest.raises(SendRefused, match="expired"):
+        await outbound.start(ROOM, task_id, "k1", AUTHOR)
+    assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    await outbound.check(ROOM, task_id, "k1", "d1", DOT_ACTOR, ok=True)
+    async with get_session() as db:
+        await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id).values(
+            status="cancelled"))
+    with pytest.raises(SendRefused, match="owner_confirmation"):
+        await outbound.start(ROOM, task_id, "k1", AUTHOR)
+    with pytest.raises(TaskNotFound):
+        await outbound.prepare(ROOM, "missing", MESSAGE, AUTHOR)
+
+
+async def test_room_tool_keeps_neither_text_nor_address(monkeypatch):
+    sessions = {"d": "DOT", "c": "dev"}
+
+    async def profile(principal, handle):
+        return {"session": sessions[handle]}
+
+    monkeypatch.setattr(room_outgoing_tool, "instance_profile", profile)
+
+    def step(name, task_id, agent="claude", instance="c", text=TEXT, **extra):
+        ctx = SimpleNamespace(request_context=SimpleNamespace(
+            request=SimpleNamespace(scope={"mcp_client": agent})))
+        return room_outgoing_tool.room_task_outgoing(
+            task_id, name, "email", ADDRESS, text, ctx, to="Иван", instance=instance, **extra)
+
+    task_id = await card()
+    ready = await step("prepare", task_id)
+    assert ready["check_enough"] and BODY in ready["owner_request"]
+    with pytest.raises(SendRefused, match="not_waiting"):
+        await step("ok", task_id, "dot", "d", text="другой текст")
+    assert (await step("ok", task_id, "dot", "d"))["checker"] == DOT
+    await step("start", task_id)
+    assert (await step("sent", task_id, link="https://example.org/m/1"))["step"] == "sent"
+    stored = json.dumps([[e.text, e.data] for e in await journal(task_id)], ensure_ascii=False)
+    assert "Иван" in stored and TEXT not in stored and ADDRESS not in stored
+
+    await tasks.open_task(room=ROOM, task_id="own", agent="dot", title="Своя", project="Vera", paths=None)
+    assert not (await step("prepare", "own"))["check_enough"]
+    with pytest.raises(SendRefused, match="owner_confirmation"):
+        await step("ok", "own", "dot", "d")
+    with pytest.raises(SendRefused, match="check_required"):
+        await step("start", "own")
+    await step("start", "own", owner_confirmed=True)
+    assert "владелец подтвердил" in (await journal("own"))[-1].text
+
+
+async def test_the_console_feed_shows_the_send_text(sqlite_db):
+    task_id = await card()
+    await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
+    async with sqlite_db() as db:
+        rows = [r async for r in activity_repo.task_events(db, ROOM, [task_id], [outbound.KIND])]
+    assert any("Готово к отправке: Иван" in (r[-1] or "") for r in rows)
+
+
+async def test_link_only_for_channels_and_supergroups():
+    assert outbound.telegram_link(-1001234567890, 7) == "https://t.me/c/1234567890/7"
+    assert outbound.telegram_link(42, 7) is None and outbound.telegram_link(-1001234567890, None) is None

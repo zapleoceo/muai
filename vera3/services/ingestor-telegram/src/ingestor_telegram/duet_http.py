@@ -18,6 +18,7 @@ from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.hub.telegram import family_agent
 
+from ingestor_telegram import duet_check
 from ingestor_telegram import duet_dialogs as telegram
 from ingestor_telegram.duet_pages import DialogPages
 
@@ -26,11 +27,13 @@ Peer = Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
 Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Cursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-Operation = Literal["chats", "history", "search", "prepare", "status"]
+Operation = Literal["chats", "history", "search", "prepare", "status", "check"]
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
 _NEXT = "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."
+_NEXT_CHECK = ("Ask the other coordinator (DOT or Claude Duet) in the card to call telegram_send_check "
+               "with this pending_id. The server sends once after his ok; poll telegram_send_status.")
 
 
 class _Arguments(BaseModel):
@@ -64,6 +67,8 @@ class _Prepare(_Arguments):
     reply_to: MessageId | None = None
     # Hub path only: a retry with the same request_id returns the first pending send.
     request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")] | None = None
+    # Hub path only: the Office card this message belongs to.
+    task_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
     @field_validator("text")
     @classmethod
@@ -78,7 +83,7 @@ class _Status(_Arguments):
 
 
 _MODELS = {"chats": _Chats, "history": _History, "search": _Search, "prepare": _Prepare,
-           "status": _Status}
+           "status": _Status, "check": duet_check.CheckSend}
 
 
 async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
@@ -124,17 +129,25 @@ async def _status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
     return _view(item)
 
 
+def _next(item: pending.Pending) -> str:
+    return _NEXT_CHECK if item.status == pending.CHECKING else _NEXT
+
+
 async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
     try:
+        checking = bool(args.task_id) and await duet_check.tie_to_card(
+            args.task_id, pending.prepare_key(family, args.request_id),
+            pending.payload_hash(args.chat_id, args.reply_to, args.text),
+            preview["chat_title"], family_agent(family))
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,
-                                    args.request_id)
+                                    args.request_id, checking=checking)
     except pending.SecretMissing:
         raise usage.Denied(503, "owner_approval_unconfigured") from None
     except pending.RequestIdReused:
         raise usage.Denied(409, "request_id_reused") from None
     return {**_view(item), "preview": {**preview, "reply_to": args.reply_to, "text": args.text},
-            "next": _NEXT}
+            "next": _next(item)}
 
 
 async def _replayed(args: _Prepare, family: str) -> dict[str, Any] | None:
@@ -152,7 +165,7 @@ async def _replayed(args: _Prepare, family: str) -> dict[str, Any] | None:
         raise usage.Denied(409, "request_id_reused") from None
     preview = {"chat_id": item.chat_id, "chat_title": item.chat_title, "reply_to": item.reply_to,
                "text": args.text}
-    return {**_view(item), "preview": preview, "next": _NEXT}
+    return {**_view(item), "preview": preview, "next": _next(item)}
 
 
 class _Voided(usage.Denied):
@@ -167,7 +180,7 @@ def _approval_ok(header: str | None) -> bool:
 
 
 async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str, Any]:
-    """Send one owner-approved row; every outcome clears its text."""
+    """Send one row approved by the owner or by a recorded check; every outcome clears its text."""
     item = await pending.take_approved(pending_id)
     if item is None:
         raise usage.Denied(409, "not_approved_or_revoked")
@@ -179,6 +192,15 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         await pending.settle(item.id, "rejected")
         await usage.record_owner_send(item.chat_id, item.id, "rejected", None)
         raise usage.Denied(409, "pending_tampered_or_unbound")
+    try:
+        card = await duet_check.begin(item)
+    except Exception as exc:
+        await pending.settle(item.id, "failed")
+        await usage.record_owner_send(item.chat_id, item.id, "failed", None)
+        if isinstance(exc, usage.Denied):
+            raise
+        raise usage.Denied(503, "card_journal_unavailable") from None
+
     async def last_check() -> None:
         voided = await pending.final_check(item.id)
         if voided is not None:
@@ -192,13 +214,16 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         status = exc.status_name if isinstance(exc, _Voided) else "failed"
         await pending.settle(item.id, status)
         await usage.record_owner_send(item.chat_id, item.id, status, None)
+        await duet_check.journal(card, item, status)
         raise exc from None
     except Exception:
         await pending.settle(item.id, "unknown")
         await usage.record_owner_send(item.chat_id, item.id, "unknown", None)
+        await duet_check.journal(card, item, "unknown")
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
     await pending.settle(item.id, "sent", message_id)
     await usage.record_owner_send(item.chat_id, item.id, "sent", message_id)
+    await duet_check.journal(card, item, "sent", message_id)
     return {"pending_id": item.id, "status": "sent", "message_id": message_id}
 
 
@@ -221,6 +246,20 @@ def router(client: TelegramClient) -> APIRouter:
             log.info("telegram_duet execute: %s", exc.reason)
             raise HTTPException(exc.status, exc.reason) from None
 
+    async def _checked(args: duet_check.CheckSend, who: str | usage.HubCaller,
+                       audit_id: int) -> dict[str, Any]:
+        """No timeout around it: an ok goes on to the send, like the owner's button."""
+        if not isinstance(who, usage.HubCaller):
+            raise usage.Denied(403, "insufficient_scope")
+        try:
+            result = await duet_check.check_send(
+                args, who.agent, lambda pending_id: execute_approved(client, pending_id))
+        except usage.Denied:
+            await usage.finish(audit_id, "denied")
+            raise
+        await usage.finish(audit_id, "done")
+        return result
+
     async def serve(operation: str, who: str | usage.HubCaller, request: Request) -> dict[str, Any]:
         try:
             initial = await usage.check_scope(who, operation)
@@ -231,9 +270,13 @@ def router(client: TelegramClient) -> APIRouter:
             if isinstance(args, _Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
                 # Hub sends must carry a request_id; the OAuth connector never has one.
                 raise usage.Denied(422, "invalid_arguments")
+            if isinstance(args, _Prepare) and args.task_id and args.request_id is None:
+                raise usage.Denied(422, "invalid_arguments")
             if isinstance(args, _Prepare) and (seen := await _replayed(args, initial.family_id)):
                 return seen  # a retry costs no quota and never touches Telegram
             audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None))
+            if isinstance(args, duet_check.CheckSend):
+                return await _checked(args, who, audit_id)
             try:
                 async with asyncio.timeout(25):
                     result = await _execute(client, args, pages, initial)
@@ -260,6 +303,8 @@ def router(client: TelegramClient) -> APIRouter:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "invalid_grant")
+        if operation == "check":
+            raise HTTPException(403, "insufficient_scope")
         return await serve(operation, token, request)
 
     @routes.post("/hub/{operation}", include_in_schema=False)
