@@ -136,7 +136,8 @@ Studio к модели исключены из соответствующего 
 |---|---|
 | `api` | `department`, `Duty`, `Grants`, `Incoming`, `Manual`, `save_duty`, `save_grants`, `receive`, `manual`, `event_detail`, `route_again`, `stop_event` |
 | `listener`, `listener_repo` | Каталог `events`, начальная позиция `prepare`, чтение `poll`, границы `head`, `writers`, `page` |
-| `routing` | Назначения `grant`, история `record`, поступление `accept`, повтор `retry`, расписание `due` |
+| `roles` | Серверная роль `Role` и её регистрация `register`, постановка `enqueue`. `prepare` возвращает `Request`, `Done` или `Wait`; `apply` получает `Answer` и возвращает `Done`, `Again` или `Wait`. Записи роли идут в `Done.effect`, в одной транзакции с итогом |
+| `routing` | Назначения `grant`, история `record`, квитанция `receive`, поступление `accept`, повтор `retry`, расписание `due` |
 | `decision` | Формы `Action` и `Decision`, разбор `parse`, сверка `permissions`, ключ `memory_key`, запрос `submit`, проверка `validate_actions` |
 | `worker`, `mcp` | Цикл `tick`, сервер `server`, операция `call` |
 | `economy` | Экономный режим: проверка списка `reads`, очистка `stable`, отпечаток `fingerprint`, ключ `memo_key`, подсказка `note`; `MEMO`, `LIMIT`, `ROUNDS`, `UNCHANGED`, `EXHAUSTED` |
