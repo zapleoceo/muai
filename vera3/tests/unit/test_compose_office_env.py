@@ -46,8 +46,8 @@ def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> No
     assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
 
 
-def test_pm_switch_is_the_same_for_the_bot_and_the_dashboard_and_off_by_default() -> None:
+def test_pm_switch_is_the_same_everywhere_and_off_by_default() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     users = {name for name, cfg in services.items() if "PM_ENGINE" in (cfg.get("environment") or {})}
-    assert users == {"bot-telegram", "dashboard"}
+    assert users == {"bot-telegram", "dashboard", "mcp"}
     assert {services[name]["environment"]["PM_ENGINE"] for name in users} == {"${PM_ENGINE:-off}"}

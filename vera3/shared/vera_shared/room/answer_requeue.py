@@ -2,7 +2,7 @@
 
 Зовётся из `questions.answer` в той же транзакции, под блокировкой строки задачи.
 Новых карточек не создаёт; паузу, отсрочку и чужое ожидание владельца не снимает.
-Ответ PM только возвращает карточку в очередь: приоритет, автоподбор и ожидание владельца меняет лишь владелец.
+Ответ PM или агента только возвращает карточку в очередь: приоритет, автоподбор и ожидание владельца меняет лишь владелец.
 """
 from __future__ import annotations
 
@@ -75,8 +75,8 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *,
     if await attestation_for(s, row.room, row.task_id) or await _open_questions(s, row):
         return False
     now = utc_naive_now()
-    from_pm = by == pm_engine.PM
-    if from_pm:
+    instead = pm_engine.stand_in(by)
+    if instead:
         if owner_wait(row):
             return False
     else:
@@ -92,11 +92,11 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *,
     prior = row.status
     row.status, row.owner, row.updated_at = "open", None, now
     row.lease_holder, row.lease_until, row.pending_handoff_to = None, None, None
-    if not from_pm:
+    if not instead:
         row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
                        fencing_token=row.fencing_token,
-                       text=f"{'PM' if from_pm else 'Владелец'} ответил, карточка снова в очереди",
-                       data={"requeue": PM_REQUEUE if from_pm else ANSWER_REQUEUE, "qid": qid, "was": prior},
+                       text=f"{instead or 'Владелец'} ответил, карточка снова в очереди",
+                       data={"requeue": PM_REQUEUE if instead else ANSWER_REQUEUE, "qid": qid, "was": prior},
                        source_kind=SERVICE)
     return True

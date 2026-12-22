@@ -84,6 +84,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
     until = row.waiting_until if state in (UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
+    if item.attention.question_with:
+        until = None  # the open question matters more than an older deadline
     reason = item.attention_reason
     if until and until > now and not asks and not item.attention.owner_paused:
         reason = _text(row.waiting_reason) or "Причина ожидания не указана"
@@ -94,7 +96,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         attention_reason=reason,
         waiting_until=until, wait_elapsed=not asks and not item.attention.owner_paused and until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
-        asks_owner=asks, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,
+        asks_owner=asks, question_with=item.attention.question_with, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,
         snoozed_until=item.attention.snoozed_until, next_checkpoint_at=row.next_checkpoint_at,
         age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),

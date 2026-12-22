@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 from vera_shared.db.engine import get_session
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pm_engine import PM
+from vera_shared.office.pm_engine import stand_in
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import activity_repo
@@ -49,8 +49,6 @@ LABELS = {
     "ci_failed": "Проверки сборки не прошли",
 }
 
-PM_ANSWERED = "PM ответил"
-
 
 class ActivityItem(BaseModel):
     id: int
@@ -82,6 +80,11 @@ def _preview(value: str | None) -> str | None:
     return value
 
 
+def _label(kind: str, agent: str | None) -> str:
+    instead = stand_in(agent) if kind == "answered" else None
+    return f"{instead} ответил" if instead else LABELS[kind]
+
+
 async def activity_view() -> ActivityView:
     rules, room = load_rules(), office_room()
     # Не читаем переписку, учётные записи и payload. Область считаем один раз на карточку
@@ -110,7 +113,7 @@ async def activity_view() -> ActivityView:
                 items.append(ActivityItem(
                     id=ident, at=at.replace(tzinfo=UTC), room=room, task_id=task_id,
                     title=_preview(_clean(task.title)) or task_id, kind=kind,
-                    label=PM_ANSWERED if kind == "answered" and agent == PM else LABELS[kind], agent=agent, session=session, text=_preview(text)))
+                    label=_label(kind, agent), agent=agent, session=session, text=_preview(text)))
                 if len(items) == LIMIT:
                     break
     return ActivityView(generated_at=datetime.now(UTC), items=items)

@@ -121,7 +121,7 @@ def test_direct_address_wakes_without_a_card_but_the_principal_address_does_not(
     ({"status": "question"}, True), ({"status": "blocked", "in_reply_to": 4}, True),
     ({"status": "info"}, True), ({"status": "info", "in_reply_to": 4}, False),
     ({"status": "ack"}, False), ({"status": "done"}, False), ({"status": "in_progress"}, False),
-    ({"from": "pm", "status": "info", "in_reply_to": 4}, True),
+    ({"from": "pm", "message_id": "task-a-9", "status": "info", "in_reply_to": 4}, True),
     ({"from": "owner", "status": "info", "in_reply_to": 4}, True)])
 def test_replies_and_receipts_do_not_wake_but_the_owner_answer_does(message, wakes) -> None:
     assert bool(_pick(message, MINE)) is wakes

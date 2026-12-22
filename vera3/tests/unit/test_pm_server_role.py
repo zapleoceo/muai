@@ -10,7 +10,7 @@ from dashboard.console import (
     pm_questions,
     pm_server_role,
 )
-from dashboard.console.department import roles
+from dashboard.console.department import roles, store
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
 from sqlalchemy import select
@@ -120,6 +120,7 @@ async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatc
     await pm_questions.intake()
     await _finish(await _run(next(iter(engine.values())), answer))
     assert await _state(qid) == state and await _answers() == []
+    assert (await st.require(pm_engine.MARK, str(qid))).get("owner_only", False) == (state == "owner")
 
 
 async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
@@ -128,7 +129,7 @@ async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, mon
     await pm_questions.intake()
     event = next(iter(engine.values())) | {"failures": 1}
     await _finish(await pm_server_role.prepare(event))
-    assert await _state(qid) == "owner"
+    assert await _state(qid) == "owner" and not (await st.require(pm_engine.MARK, str(qid)))["owner_only"]
 
 
 async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
@@ -237,3 +238,13 @@ async def test_bad_brief_changed_rules_and_no_executor(sqlite_db, engine, monkey
 async def test_the_role_is_off_and_not_registered(monkeypatch):
     monkeypatch.delenv("PM_ENGINE", raising=False)
     assert not pm_server_role.ROLE.enabled() and pm_engine.PM not in roles.ROLES
+
+
+async def test_the_real_engine_takes_the_question_with_the_rank_of_the_card(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setitem(roles.ROLES, pm_engine.PM, pm_server_role.ROLE)
+    qid = await _ask(priority=0)
+    await pm_server_role.intake()
+    row, = await store.rows(states=("queued",))
+    assert row["role"] == "pm" and row["rank"] == 0 and row["data"]["payload"] == {"qid": qid}
+    assert row["kind"] == "question"

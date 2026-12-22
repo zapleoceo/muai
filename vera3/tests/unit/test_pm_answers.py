@@ -18,6 +18,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
 from vera_shared.room import owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY
+from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
 
@@ -58,7 +59,7 @@ async def test_pm_returns_the_card_without_the_rights_of_the_owner(sqlite_db):
     assert "не согласие владельца" in note.body and note.from_agent == "pm"
     async with get_session() as db:
         assert await db.scalar(select(owner_block.answer_requeued(RoomTaskRow.room, RoomTaskRow.task_id)))
-        assert question_view.only_pm_answered(await question_view.list_questions(db, R, T))
+        assert question_view.answered_instead(await question_view.list_questions(db, R, T)) == "PM"
 
 
 async def test_the_owner_still_raises_the_card(sqlite_db):
@@ -82,7 +83,7 @@ async def test_the_same_words_of_the_owner_are_a_new_answer(sqlite_db):
         await _answer(qid, by)
     assert [a.answered_by for a in await _all(RoomTaskAnswerRow)] == ["pm", "owner"]
     async with get_session() as db:
-        assert not question_view.only_pm_answered(await question_view.list_questions(db, R, T))
+        assert not question_view.answered_instead(await question_view.list_questions(db, R, T))
 
 
 @pytest.mark.parametrize("by,lifted", [("pm", False), ("owner", True)])
@@ -94,9 +95,90 @@ async def test_only_the_owner_confirms_a_voice_task(sqlite_db, by, lifted):
     assert await hold.lift_hold(R, T, "Сделать") is lifted
 
 
-async def test_the_feed_names_pm_and_does_not_count_it_as_an_executor(sqlite_db):
+@pytest.mark.parametrize("by,label", [("pm", "PM ответил"), ("claude-duet", "claude-duet ответил"),
+                                      ("owner", "Владелец ответил"), ("dot-attested", "Владелец ответил")])
+def test_the_feed_names_who_answered(by, label):
+    assert activity._label("answered", by) == label and activity._label("done", by) == activity.LABELS["done"]
     assert "pm" in writer_kind.NOT_EXECUTORS
-    assert activity.LABELS["answered"] == "Владелец ответил" and activity.PM_ANSWERED == "PM ответил"
+
+
+async def test_an_agent_answer_follows_the_rules_of_pm(sqlite_db):
+    qid = await _ask()
+    await _answer(qid, "claude-duet")
+    row, = await _all(RoomTaskRow)
+    assert row.status == "open" and row.priority == 2 and not row.auto_pickup
+    answered, = [e for e in await _all(RoomTaskEventRow) if e.kind == "answered"]
+    assert answered.agent == "claude-duet" and answered.source_kind == "agent"
+    assert "не согласие владельца" in (await _all(RoomMessageRow))[-1].body
+    with pytest.raises(questions.QuestionState):
+        await _answer(qid, "dot", "Иначе")
+    await _answer(qid, "owner")  # the same words, now a decision
+    assert [a.answered_by for a in await _all(RoomTaskAnswerRow)] == ["claude-duet", "owner"]
+    assert (await _all(RoomTaskRow))[0].priority == ANSWERED_PRIORITY
+
+
+async def test_an_agent_does_not_lift_a_wait_for_the_owner(sqlite_db):
+    await _answer(await _ask(waiting_decision_owner="owner", waiting_reason="выбор"), "claude-duet")
+    row, = await _all(RoomTaskRow)
+    assert row.status == "blocked" and row.waiting_decision_owner == "owner"
+
+
+@pytest.mark.parametrize("by", ["pm", "claude-duet", "owner"])
+async def test_the_hourly_report_does_not_turn_an_answer_into_consent(sqlite_db, by):
+    from dashboard.office_hourly_service import build_report
+
+    await _answer(await _ask(), by)
+    now = utc_naive_now() + timedelta(seconds=1)
+    rows, asked, events = [await _all(model) for model in (RoomTaskRow, Question, RoomTaskEventRow)]
+    report = build_report(rows, {(R, T): await _attention(now)}, asked, events, now)
+    assert report.cards and not [e for e in report.results if e.kind == "answered"]
+    shown = " ".join(str(card.info) for card in report.cards)
+    assert "ладелец ответил" not in shown and "согласи" not in shown
+
+
+async def _attention(now=None):
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (R, T))
+        return (await attention_map(db, [row], now or utc_naive_now()))[R, T]
+
+
+async def test_the_card_says_who_has_the_question(sqlite_db, monkeypatch):
+    qid = await _ask()
+    monkeypatch.delenv("PM_ENGINE", raising=False)
+    await _mark(qid, "pm")
+    assert (await _attention()).state == "needs_owner"
+    monkeypatch.setenv("PM_ENGINE", "on")
+    seen = await _attention()
+    assert seen.state == "waiting" and seen.question_with == "PM" and seen.label_ru.startswith("вопрос у PM")
+    now = utc_naive_now()
+    assert (await _attention(now + timedelta(minutes=4))).state == "needs_owner"
+    await _mark(qid, "private", until=pm_engine.private_until(now))
+    assert (await _attention(now + timedelta(minutes=9))).question_with == "Duet и Dot"
+    assert (await _attention(now + timedelta(minutes=11))).state == "needs_owner"
+    await _mark(qid, "owner")
+    assert (await _attention()).state == "needs_owner"
+
+
+async def test_one_question_with_the_owner_is_enough(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    await _mark(await _ask(), "pm")
+    async with get_session() as db:
+        db.add(Question(room=R, task_id=T, asked_by="claude", question="Ещё?", status="open", asked_at=utc_naive_now()))
+        await db.flush()
+        second = await db.scalar(select(Question.qid).order_by(Question.qid.desc()))
+    await _mark(second, "owner")
+    assert (await _attention()).state == "needs_owner"
+
+
+@pytest.mark.parametrize("engine,signal,kind", [("on", None, "agent"), ("off", "question", "owner")])
+async def test_the_board_shows_the_holder(sqlite_db, monkeypatch, engine, signal, kind):
+    from dashboard.console.queue_view import board_view
+
+    monkeypatch.setenv("PM_ENGINE", engine)
+    await _mark(await _ask(), "pm")
+    item, = (await board_view(utc_naive_now())).items
+    assert item.owner_signal == signal and item.asks_owner == (engine == "off") and item.waits_for.kind == kind
+    assert item.question_with == ("PM" if engine == "on" else None)
 
 
 async def _old(qid, minutes):

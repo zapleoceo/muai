@@ -94,4 +94,4 @@ async def test_the_executor_sees_who_answered(sqlite_db, by, words):
                                 fencing_token=token, question="continue?")
     await questions.answer(room="main", task_id="reply", qid=asked["qid"], text="yes", by=by)
     reason = (await visit(handle))["reason"]
-    assert words in reason and ("не заменяет согласие" in reason) == (by == "pm")
+    assert words in reason and ("не согласие владельца" in reason) == (by == "pm")

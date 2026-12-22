@@ -13,6 +13,8 @@ from typing import Any
 from vera_shared.redact_view import redact_tree
 
 VIA_MCP: ContextVar[bool] = ContextVar("via_pult_mcp", default=False)
+#: Name of the calling agent. Only the signed envelope sets it, never the request itself. None: the owner's own login.
+ACTOR: ContextVar[str | None] = ContextVar("pult_actor", default=None)
 PATH = "/internal/pult-mcp"
 MAX_BYTES = 384 * 1024
 WINDOW = 30

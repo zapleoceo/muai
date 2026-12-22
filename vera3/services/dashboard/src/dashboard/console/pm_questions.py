@@ -49,15 +49,18 @@ def _first(task: Task, question: Question) -> str:
                                    work=_work(task), owner_wait=owner_wait(task))
 
 
-async def _mark(question: Question, state: str, **more: str) -> None:
+async def _mark(question: Question, state: str, **more: str | bool) -> None:
     await st.put(pm_engine.MARK, str(question.qid),
                  {"state": state, "at": st.clock(), "task_id": question.task_id, **more})
 
 
-async def _pass_on(db: AsyncSession, question: Question, to: str) -> None:
-    """Join the open transaction. The bot takes the question for the owner by the mark."""
+async def _pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False) -> None:
+    """Join the open transaction. The bot takes the question for the owner by the mark.
+
+    owner_only: the model left it to the owner, so an agent cannot close it either.
+    """
     if to != pm_role.PRIVATE:
-        await _mark(question, pm_role.OWNER)
+        await _mark(question, pm_role.OWNER, owner_only=owner_only)
         return
     await _mark(question, pm_role.PRIVATE, until=pm_engine.private_until(utc_naive_now()))
     # The question itself is in the card. Its text is not repeated: the matter may be private.
@@ -117,11 +120,11 @@ async def _pending(qid: int) -> tuple[Task, Question] | None:
         return (task, question) if task and task.status not in _FINAL else None
 
 
-def _to(qid: int, to: str, reason: str) -> roles.Done:
+def _to(qid: int, to: str, reason: str, *, owner_only: bool = False) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _open(db, qid):
-                await _pass_on(db, found[1], to)
+                await _pass_on(db, found[1], to, owner_only=owner_only)
 
     return roles.Done(reason, effect)
 
@@ -147,7 +150,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done:
     qid = event["data"]["payload"]["qid"]
     verdict = pm_role.question_verdict(answer.text)
     if verdict.to != pm_role.PM:
-        return _to(qid, verdict.to, "PM передал вопрос дальше")
+        return _to(qid, verdict.to, "PM передал вопрос дальше", owner_only=True)
 
     async def effect() -> None:
         async with st._use() as db:

@@ -13,9 +13,14 @@ from sqlalchemy import ColumnElement, String, and_, cast, or_
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 
 PM = "pm"  # `answered_by` of the role. Never counts as the owner.
+#: Answers with the force of the owner or of an outside customer: `voice_help.attest` and `office.intake_answer`.
+_OTHER = ("owner", "dot-attested")
+_CUSTOMER = "svc-"
 MARK = "office_pm_question"  # who has the question now, one document per qid
 DELIVERY = "office_tg_question"  # the bot has claimed the question for the owner
 WITH_PM, WITH_PRIVATE, WITH_OWNER, CLOSED = "pm", "private", "owner", "closed"
+#: How the holders are named on the board.
+HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot"}
 #: PM answers in this time or the owner gets the question, so a stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
 #: The same for a private matter or a dispute that waits for Duet or DOT.
@@ -24,6 +29,20 @@ PRIVATE_WINDOW = timedelta(minutes=10)
 
 def enabled() -> bool:
     return os.environ.get("PM_ENGINE", "off").strip().lower() == "on"
+
+
+def stand_in(by: str | None) -> str | None:
+    """Who answered instead of the owner, as shown to people. None: the owner, a confirmed voice or a customer."""
+    if not by or by in _OTHER or by.startswith(_CUSTOMER):
+        return None
+    return "PM" if by == PM else by
+
+
+def holder(state: str | None, until: str | None, asked_at: datetime, now: datetime) -> str:
+    """The same rule as `owner_turn` for one open question: who has it now."""
+    if state == WITH_PRIVATE:
+        return WITH_PRIVATE if (until or "") > now.isoformat(timespec="seconds") else WITH_OWNER
+    return WITH_PM if state in (None, WITH_PM) and asked_at > now - WINDOW else WITH_OWNER
 
 
 def mark_of(mark: Any) -> ColumnElement[bool]:

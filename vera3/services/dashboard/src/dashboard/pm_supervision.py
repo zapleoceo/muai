@@ -19,7 +19,7 @@ from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.messages import add_message
-from vera_shared.room.question_view import only_pm_answered
+from vera_shared.room.question_view import answered_instead
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
@@ -157,6 +157,8 @@ def _expired_block(row: Task, label: Attention, prior: dict[str, Any], now: date
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
     if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
         return None
+    if label.question_with:
+        return None  # PM, Duet or DOT has the question for a few minutes, then it goes to the owner
     if _owner_review(row, label):
         return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
@@ -355,14 +357,14 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             action = ("Повторный подбор без подтверждения. Проверь связь исполнителя и лимиты. "
                       "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
         if stage == "answered" and not external:
-            from_pm = only_pm_answered(await answered_questions(db, row))
+            instead = answered_instead(await answered_questions(db, row))
             if addressed := await _answer_recipient(db, row, now):
                 target, recipient, _ = addressed
                 message_status = "request"
-                action = (f"{'PM' if from_pm else 'Владелец'} ответил. Проверь действующую аренду. Если она закончилась, "
+                action = (f"{instead or 'Владелец'} ответил. Проверь действующую аренду. Если она закончилась, "
                           "возьми карточку явно. Подтверди ответ в карточке и продолжи работу.")
             else:
-                action = (f"Ответ {'PM' if from_pm else 'владельца'} получен. Пока нет доступного исполнителя, который может "
+                action = (f"Ответ {instead or 'владельца'} получен. Пока нет доступного исполнителя, который может "
                           "подтвердить его. Подбери замену по правилам проекта.")
         silent = parked is not None
         if not (silent or reviewer or addressed or live):
