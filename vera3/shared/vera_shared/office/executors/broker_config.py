@@ -37,6 +37,21 @@ ACCESS_CLASS = "PgProjectAccess"
 ACCESS_ROOM = "main"
 
 
+HOST_NAME = "Hetzner"
+
+
+def model_title(model: str) -> str:
+    """gpt-6.1-sol -> GPT-6.1 Sol, claude-opus-5-6 -> Claude Opus 5.6; иначе имя как есть."""
+    head, *rest = [part for part in model.split("-") if part] or [model]
+    if head == "gpt" and rest:
+        return " ".join([f"GPT-{rest[0]}", *(part.capitalize() for part in rest[1:])])
+    if head == "claude" and rest:
+        words = [part.capitalize() for part in rest if not part[0].isdigit()]
+        version = ".".join(part for part in rest if part[0].isdigit())
+        return " ".join(["Claude", *words, *([version] if version else [])])
+    return model
+
+
 @dataclass(frozen=True)
 class BrokerWorker:
     principal: str
@@ -48,6 +63,11 @@ class BrokerWorker:
     @property
     def runtime(self) -> str:
         return f"aibroker-{self.capability.removeprefix('agent:')}"
+
+    @property
+    def display_name(self) -> str:
+        """Подпись для людей: модель и место. Права и допуски по-прежнему у principal."""
+        return f"{model_title(self.model)} · {HOST_NAME}"
 
 
 def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:

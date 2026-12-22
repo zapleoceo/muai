@@ -51,6 +51,10 @@
 
 ## Поток
 
+Имя в Офисе (`display_name`) — модель и место, например «GPT-6.1 Sol · Hetzner»: `model_title`
+переводит модель из `OFFICE_BROKER_EXECUTORS`, поэтому имя меняется вместе с ней. Допуски, tier и
+аренды по-прежнему держатся на принципале `broker-*`.
+
 `BrokerExecutors` (`broker_runner.py`) — цикл: `reconcile` по флагу, затем `tick`
 каждого `BrokerExecutor` (`broker_adapter.py`). Всё — вызовы сервисов в процессе, без MCP:
 

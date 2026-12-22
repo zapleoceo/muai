@@ -76,7 +76,7 @@ class BrokerExecutor:
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
-        issued = await register_instance(principal=w.principal, label=f"{w.runtime}@{MACHINE}",
+        issued = await register_instance(principal=w.principal, label=w.display_name,
                                          client_info={"runtime": w.runtime, "account": w.account_id})
         self.holder = LeaseHolder(w.principal, issued["instance"], issued["instance_id"],
                                   issued["epoch"], w.capability)
