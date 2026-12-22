@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.jira_only import require_not_jira_only
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import ASSIGNED, validate_open_fields
 from vera_shared.room.task_store import _locked
@@ -46,6 +47,7 @@ async def open_in_session(
     row = await _locked(db, room, task_id)
     if row is not None:
         return task_dict(row), False
+    require_not_jira_only(project, task_id)  # только новая карточка: старые читаются как раньше
     extra = validate_open_fields(
         task_id, project=project, priority=priority, auto_pickup=auto_pickup,
         depends_on=depends_on, next_action=next_action, refs=refs,
