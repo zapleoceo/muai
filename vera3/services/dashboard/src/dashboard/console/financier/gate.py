@@ -42,6 +42,8 @@ class Gate:
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None]:
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
         self.group = None if found.evidence else group_of(tx)
+        if not found.evidence and not found.searched:
+            return WAIT, None  # источник чеков недоступен: «нет данных» ещё не установлено
         if self.group is None and not found.evidence:
             return NO_DATA, None
         if self.group:

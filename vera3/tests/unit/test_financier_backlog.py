@@ -45,6 +45,7 @@ def clock(monkeypatch):
     for module in (backlog, gate, review, suggestions, passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
     return clock
 
 
@@ -88,6 +89,17 @@ async def test_old_operations_reach_review_and_repeat_changes_nothing(queue):
     again = await backlog.backlog_pass(CTX, ask)
     assert again["result"] == {} and await suggestions.count() == 0
     assert (await card.financier_card(NOW)).backlog["done"] == 3
+
+
+async def test_missing_receipt_source_keeps_operations_waiting(queue, monkeypatch):
+    monkeypatch.delenv("VERA_FINANCE_SOURCES")
+    await _add(queue, 1, name=None)
+    await _add(queue, 2)
+    ask, calls = _model(DONE)
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"wait": 2} and (state["done"], state["left"]) == (0, 2) and not calls
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"no_data": 1, "reviewed": 1}
 
 
 async def test_group_takes_one_model_call_and_one_question(queue):

@@ -117,6 +117,10 @@ class Assessment:
     def evidence(self) -> bool:
         return bool(self.item or self.linked or self.events)
 
+    @property
+    def searched(self) -> bool:
+        return self.vera["status"] != "unavailable" and self.vera.get("month_available", True)
+
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
