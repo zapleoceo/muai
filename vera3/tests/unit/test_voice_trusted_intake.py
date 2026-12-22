@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import time
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -434,6 +435,154 @@ async def test_hanging_model_does_not_delay_a_full_command(model, monkeypatch):
             await asyncio.gather(loop, return_exceptions=True)
     assert [t.task_id for t in await tasks_in(ROOM)] == ["help-vc-now"]
     assert model.await_count == 1 and (await queue_row("vc-frag")).status == "processing"
+
+
+class Gauge:
+    """Модель, которая считает одновременные вызовы."""
+
+    def __init__(self, answer=None) -> None:
+        self.answer, self.now, self.peak, self.texts = answer, 0, 0, []
+        self.gate = asyncio.Event()  # закрыт — модель молчит
+        self.gate.set()
+
+    async def call(self, *, messages, **_):
+        self.now += 1
+        self.peak = max(self.peak, self.now)
+        self.texts.append(messages[1]["content"])
+        try:
+            await self.gate.wait()
+            await asyncio.sleep(0.02)
+            if self.answer is None:
+                raise LLMCallFailed("down")
+            return self.answer
+        finally:
+            self.now -= 1
+
+
+@asynccontextmanager
+async def working(rec: Recorder):
+    """Настоящий цикл воркера. Выход — смерть процесса вместе с фоновым разбором."""
+    before = asyncio.all_tasks()
+    with patch.object(voice_worker, "ask_brain", AsyncMock()), \
+         patch.object(voice_worker, "save_event", AsyncMock()), \
+         patch.object(voice_worker, "POLL_S", 0.01):
+        loop = asyncio.create_task(voice_worker.run_forever(rec, OWNER))
+        try:
+            yield
+        finally:
+            mine = {loop, *asyncio.all_tasks()} - before
+            for task in mine:
+                task.cancel()
+            await asyncio.gather(*mine, return_exceptions=True)
+
+
+async def until(check) -> None:
+    async with asyncio.timeout(20):
+        while not await check():
+            await asyncio.sleep(0.02)
+
+
+BATCH = [f"vc-b{n}" for n in range(8)]
+
+
+async def _batch(key) -> None:
+    for n, command_id in enumerate(BATCH):
+        await send(command_id, key, instruction=f"просьба номер {n}", doubts=["mid_sentence"],
+                   session_id=f"s-{n}")
+
+
+async def test_batch_from_many_sessions_uses_one_model_call_at_a_time(model):
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    await _batch(key)
+    down = Gauge()
+    model.side_effect = down.call
+    down.gate.clear()
+    rec = Recorder()
+
+    async def carded():
+        return bool(await tasks_in(ROOM))
+
+    async def judging():
+        return down.now
+
+    async def all_tried():
+        return len(down.texts) >= len(BATCH)
+
+    async with working(rec):
+        await until(judging)
+        await send("vc-now", key, instruction=FULL)
+        await until(carded)
+        assert len(down.texts) == 1  # первый разбор ещё висит, полная команда уже с карточкой
+        busy = [(await queue_row(c)).status for c in BATCH]
+        assert sorted(busy) == ["pending"] * 7 + ["processing"]
+        down.gate.set()
+        await until(all_tried)
+        await asyncio.sleep(0.1)
+    assert down.peak == 1 and len(down.texts) == len(BATCH)  # паузы держатся, холостых вызовов нет
+    assert [t.task_id for t in await tasks_in(ROOM)] == ["help-vc-now"] and len(rec.sent) == 1
+    for n, command_id in enumerate(BATCH):
+        row = await queue_row(command_id)
+        assert (row.status, row.attempts, row.instruction) == ("pending", 0, f"просьба номер {n}")
+        await due(command_id)
+
+    up = Gauge(says("task"))
+    model.side_effect = up.call
+
+    async def all_carded():
+        return len(await tasks_in(ROOM)) == len(BATCH) + 1
+
+    async with working(rec):
+        await until(all_carded)
+        await asyncio.sleep(0.1)
+    assert up.peak == 1 and len(up.texts) == len(set(up.texts)) == len(BATCH)
+    assert len(rec.sent) == len(BATCH) + 1 and await owner_questions() == []
+
+
+async def test_busy_judge_leaves_fragments_untouched_in_the_queue(model):
+    """Место занято: обрывок не забирается, цикл видит пустую очередь и спит."""
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    await _batch(key)
+    slot = asyncio.create_task(asyncio.sleep(60))
+    try:
+        assert await voice_worker.process_one(Recorder(), OWNER, {slot}) is False
+    finally:
+        slot.cancel()
+    assert model.await_count == 0
+    for command_id in BATCH:
+        row = await queue_row(command_id)
+        assert (row.status, row.attempts, row.next_attempt_at) == ("pending", 0, None)
+
+
+async def test_restart_while_batch_is_judged_loses_nothing(model):
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    await _batch(key)
+    _set(model, side_effect=_hang)
+    rec = Recorder()
+
+    async def called():
+        return model.await_count == 1
+
+    async with working(rec):
+        await until(called)
+    states = [(await queue_row(c)).status for c in BATCH]
+    assert sorted(states) == ["pending"] * 7 + ["processing"]
+    stuck = BATCH[states.index("processing")]
+    await due(stuck, updated_at=utc_naive_now() - timedelta(minutes=STALE_MINUTES + 1))
+    assert await revive_stale() == 0
+    await due(stuck)
+    up = Gauge(says("context"))
+    model.side_effect = up.call
+
+    async def all_saved():
+        return all([(await queue_row(c)).help_state == "context" for c in BATCH])
+
+    async with working(rec):
+        await until(all_saved)
+    assert up.peak == 1 and len(up.texts) == len(BATCH)
+    assert await tasks_in(ROOM) == [] and rec.sent == []
 
 
 async def test_retry_after_crash_keeps_the_first_decision(model):

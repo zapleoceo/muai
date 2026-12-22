@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -127,15 +128,25 @@ def retry_delay(attempts: int) -> timedelta:
     return timedelta(seconds=exp_backoff(attempts, RETRY_BASE_S))
 
 
-async def claim_command() -> VoiceCommandRow | None:
+async def claim_command(
+        skip: Callable[[VoiceCommandRow], bool] | None = None) -> VoiceCommandRow | None:
+    """Взять старшее поручение, которому пора. `skip` — какие строки сейчас не брать:
+    они остаются `pending` нетронутыми и не заслоняют следующие."""
     now = utc_naive_now()
+    due = and_(VoiceCommandRow.status == "pending",
+               VoiceCommandRow.attempts < MAX_ATTEMPTS,
+               or_(VoiceCommandRow.next_attempt_at.is_(None),
+                   VoiceCommandRow.next_attempt_at <= now))
     async with get_session() as s:
+        if skip is not None:
+            rows = (await s.execute(select(VoiceCommandRow).where(due))).scalars()
+            allowed = [row.command_id for row in rows if not skip(row)]
+            if not allowed:
+                return None
+            due = and_(due, VoiceCommandRow.command_id.in_(allowed))
         chosen = (await s.execute(
             select(VoiceCommandRow.command_id)
-            .where(VoiceCommandRow.status == "pending",
-                   VoiceCommandRow.attempts < MAX_ATTEMPTS,
-                   or_(VoiceCommandRow.next_attempt_at.is_(None),
-                       VoiceCommandRow.next_attempt_at <= now))
+            .where(due)
             .order_by(VoiceCommandRow.created_at)
             .limit(1)
             .with_for_update(skip_locked=True)

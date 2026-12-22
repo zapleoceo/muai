@@ -145,9 +145,10 @@ async def process_one(send: Send, owner_id: int,
                       resolving: set[asyncio.Task[None]] | None = None) -> bool:
     """Claim one command; hold help for executor final, process ordinary memory normally.
 
-    `resolving` — фоновые разборы обрывков: молчащая модель не держит полные команды.
+    `resolving` — место фонового разбора обрывков, оно одно: пока занято, следующие обрывки
+    ждут в очереди нетронутыми, а полные команды идут мимо них.
     """
-    row = await claim_command()
+    row = await claim_command(skip=undecided if resolving else None)
     if row is None:
         return False
     try:

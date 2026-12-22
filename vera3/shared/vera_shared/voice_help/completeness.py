@@ -158,7 +158,9 @@ async def resolve(row: VoiceCommandRow, now: datetime) -> Verdict | None:
     before, earlier = await _before(row)
     tries = ((row.source or {}).get(WAIT) or {}).get("tries", 0)
     if earlier is not None:
-        due = max(earlier.next_attempt_at or now, now) + timedelta(seconds=1)
+        # Сосед в processing — его разбор оборвал перезапуск, строку вернёт `revive_stale`.
+        pause = RETRY_S if earlier.status == "processing" else 1
+        due = max(earlier.next_attempt_at or now, now) + timedelta(seconds=pause)
         await _wait(row.command_id, tries, due, now)
         return None
     # Отметка до вызова: падение процесса посреди разбора не сжигает попытки и срок.
