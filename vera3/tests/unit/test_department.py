@@ -247,3 +247,63 @@ async def test_repeat_read_after_write_uses_new_text(broker):
     result = await api.event_detail(event["id"])
     assert result["state"] == "done" and len(fake.calls) == 2
     assert [a["result"]["rev"] for a in result["actions"]] == [1, 2, 2]
+
+
+async def test_rejected_reply_is_asked_again_without_side_effects(broker):
+    fake, answers = broker
+    await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["knowledge.save"], documents=[]))
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    write = {"tool": "knowledge.save", "args": {"id": "new", "rev": 0, "title": "Итог", "text": "Текст"}}
+    answers.update({1: "просто текст", 2: {"actions": [write, {"tool": "knowledge.save", "args": {"id": "x"}}]},
+                    3: {"actions": [write]}})
+    for _ in range(5):
+        await worker.tick(schedule=False)
+    assert not await st.rows("document")
+    assert "вне формата" in fake.calls[1][1] and "Проверьте аргументы" in fake.calls[2][1]
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "done" and len(fake.calls) == 4
+    assert "Прошлый ответ не принят" not in fake.calls[3][1]
+    assert [d["rev"] for d in await st.rows("document")] == [1]
+
+
+async def test_reply_that_stays_invalid_fails_after_repairs(broker):
+    fake, answers = broker
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    answers.update(dict.fromkeys(range(1, 9), "просто текст"))
+    for _ in range(10):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "failed" and "вне формата" in result["error"]
+    assert len(fake.calls) == 1 + worker.REPAIRS
+
+
+async def test_failed_read_returns_to_agent(broker):
+    fake, answers = broker
+    await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["vera.event"], documents=[]))
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    answers[1] = {"actions": [{"tool": "vera.event", "args": {"event_id": 404}}]}
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "done" and result["actions"][0]["status"] == "failed"
+    assert "Событие не найдено" in fake.calls[1][1]
+
+
+@pytest.mark.parametrize(("code", "shown"), [
+    ("quota_exhausted", "Лимит подписки"), ("cli_failed", "(cli_failed)"), (None, "Брокер не завершил запрос")])
+async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+
+    async def failed(job, *, cancel=False):
+        return {"agent": "staff-iris", "status": "error", "error_code": code}
+    monkeypatch.setattr(studio_broker, "job_detail", failed)
+    await worker.tick(schedule=False)
+    await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "failed" and shown in result["error"]
