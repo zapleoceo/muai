@@ -16,6 +16,10 @@ CI runs and production checks in `note`. The same immutable done event stores
 the two fields separately in `data.owner_result` and `text`. Existing clients
 can still close a task without supplying the optional field.
 
+A voice request (`help-…`) is the exception to delivery on request: its sender
+delivers `owner_result` as the promised answer. The technical `note` is never
+sent. See [voice-preliminary.md](voice-preliminary.md).
+
 ## Delivery on request only
 
 Ordinary task completion stays in the card. The trigger keeps a pending
