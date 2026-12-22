@@ -21,6 +21,8 @@ MCP `room_task_intake` (Duet, Dot, сессии Claude/Codex), `POST /office/v1/
 `{"task_id": null, "client_task_id": …, "status": "jira_only", "revision": 0,
 "created": false}` (`intake_create.JIRA_ONLY_STATUS`); повтор даёт тот же ответ, вход
 считается обработанным. Тесты: `tests/unit/test_room_jira_only.py`.
+Пульт проверяет проект до приёма: новая задача с проектом IT STEP получает 409 с тем же текстом, квитанция не
+пишется. Перевод входящего IT STEP в карточку тоже отклоняется с 409.
 
 Общий протокол ответственности, решений и проверки результата:
 [coordination-protocol.md](coordination-protocol.md). `delivered_revision` подтверждает
