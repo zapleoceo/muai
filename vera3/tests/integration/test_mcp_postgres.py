@@ -364,7 +364,11 @@ async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monk
     async def fake_embed(_text):
         return [[1.0, 0.0, 0.0]]
 
+    async def same(_new, _old):
+        return True
+
     monkeypatch.setattr(rem, "embed", fake_embed)
+    monkeypatch.setattr(rem.judge, "same_fact", same)
     first = await rem.remember_fact("Дима выбрал вариант A", "decision", "ctx", ["t"])
     assert first.deduped is False and first.event_id
 
@@ -392,7 +396,11 @@ async def test_remember_dedups_against_old_and_agent_facts(pg_db, monkeypatch):
     async def fake_embed(_text):
         return [[1.0, 0.0, 0.0]]
 
+    async def same(_new, _old):
+        return True
+
     monkeypatch.setattr(rem, "embed", fake_embed)
+    monkeypatch.setattr(rem.judge, "same_fact", same)
     old = await rem.remember_fact("Виза Димы до марта")
     async with get_session() as s:
         await s.execute(text(
@@ -414,7 +422,11 @@ async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeyp
     async def fake_embed(_text):
         return [[1.0, 0.0, 0.0]]
 
+    async def same(_new, _old):
+        return True
+
     monkeypatch.setattr(rem, "embed", fake_embed)
+    monkeypatch.setattr(rem.judge, "same_fact", same)
     first = await write_tools.remember("Офис на Бали в Чангу", _Ctx())
     moved = await write_tools.remember("Офис на Бали переехал в Убуд", _Ctx())
     assert moved["dedup_reason"] == "updated" and moved["event_id"] == first["event_id"]
