@@ -235,7 +235,9 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
                     or poll.get("epoch") != inst.epoch or poll.get("reported") is not True):
                 continue
         elif label not in fixed and not manual:
-            if not configured or label in PRINCIPALS:
+            # Nobody watches Room for a session outside the fixed directory. A recent
+            # message does not prove that it will see a pickup request.
+            if not configured or label in PRINCIPALS or (label, principal) not in listening:
                 continue
             inst = await db.get(Instance, ident)
             if not inst or inst.client_info.get("session") != label:

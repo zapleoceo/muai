@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision
 from dashboard.console.inbox import delivery_recovery, jobs
+from office_pm_helpers import listen
 from sqlalchemy import select
 from test_inbox_delivery_recovery import event, task
 from test_inbox_dispatch import add
@@ -48,6 +49,7 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
     now = utc_naive_now()
     name = "InboxReplacement"
     await register_instance(principal="claude", label=name, session=name, client_info={"executor_model": SONNET})
+    await listen(sqlite_db, name)
     row = task("verify")
     row.project = "personal"
     row.auto_pickup = mode != "manual"

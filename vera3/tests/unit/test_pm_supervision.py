@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.watchdog_blocked import dispatch_blocked
+from office_pm_helpers import listen
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -149,7 +150,9 @@ async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite
     await add(sqlite_db, here(name), OfficeProjectGrantRow(
         room="main", project="vera", principals=["dot"], version=1,
         changed_by="owner", reason="synthetic"))
-    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=3)) == [key]
+    later = utc_naive_now() + timedelta(minutes=3)
+    await listen(sqlite_db, name, later - timedelta(seconds=30))
+    assert await pm.reconcile_office(later) == [key]
     async with get_session() as db:
         msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
         row = await db.get(RoomTaskRow, ("main", key))

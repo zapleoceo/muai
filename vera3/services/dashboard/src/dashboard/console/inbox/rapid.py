@@ -54,6 +54,7 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
+ANSWER_ATTEMPTS = 3
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -360,8 +361,16 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 choice = row.get("_project_choice")
                 detail = ("проект пока не определён" if choice and choice.question
                           else "диспетчер уточняет маршрут")
-                decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
-                extra.update(clarification=True, review=False)
+                # Model outages take the pending branch below. Only an unusable answer spends an attempt.
+                tried = job.body.get("answer_attempts", 0) + 1
+                job.body = {**job.body, "answer_attempts": tried}
+                if tried < ANSWER_ATTEMPTS:
+                    decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
+                    extra.update(clarification=True, review=False)
+                else:
+                    reason = f"Ответ получен, но применить его не удалось: {detail}. Создайте карточку вручную."
+                    extra.update(clarification=True, review=True, answer_unresolved=True,
+                                 dispatcher_reaction="needs_owner")
             else:
                 extra.update(await gate.question(db, row, result))
                 reason = extra["reason"]

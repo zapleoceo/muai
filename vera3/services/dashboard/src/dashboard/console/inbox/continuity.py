@@ -49,8 +49,9 @@ async def _restore(ident, now):
         receipt = await st.find(repo.RECEIPT, key) or {}
         answered = _answered(question, ident)
         repeated = (answered and job.get("clarification") is True and receipt.get("decision") == "memory"
-                    and receipt.get("review") is True and receipt.get("dispatcher_reaction") == "needs_owner"
-                    and not job.get("answer_repaired"))
+                    and receipt.get("review") is True
+                    and receipt.get("dispatcher_reaction") in (None, "needs_owner")
+                    and not receipt.get("answer_unresolved") and not job.get("answer_repaired"))
         if (not repeated and (receipt.get("decision") != "pending" or receipt.get("review")
                               or job.get("state") in {"existing", "decided"})):
             return False
@@ -80,7 +81,7 @@ async def _restore(ident, now):
             body["clarification"] = True
         if repeated or job.get("answer_repaired"):
             body["answer_repaired"] = True
-        if answered and receipt.get("dispatcher_reaction") == "needs_owner":
+        if repeated or answered and receipt.get("dispatcher_reaction") == "needs_owner":
             clean = {k: v for k, v in receipt.items() if k not in {"dispatcher_reaction", "question"}}
             await st.put(repo.RECEIPT, key, {**clean, "decision": "pending", "review": False,
                          "clarification": True, "reason": "Ответ получен. Повторная проверка Офисом."})
@@ -99,7 +100,9 @@ async def restore_pending(after: int = 0) -> int:
     key = cast(Event.id, String)
     repeated = ((receipt.body["decision"].as_string() == "memory")
                 & receipt.body["review"].as_boolean().is_(True)
-                & (receipt.body["dispatcher_reaction"].as_string() == "needs_owner")
+                & or_(receipt.body["dispatcher_reaction"].as_string().is_(None),
+                      receipt.body["dispatcher_reaction"].as_string() == "needs_owner")
+                & receipt.body["answer_unresolved"].as_boolean().is_not(True)
                 & job.body["clarification"].as_boolean().is_(True)
                 & job.body["answer_repaired"].as_boolean().is_not(True))
     async with get_session() as db:

@@ -25,7 +25,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import delivery, history_scope, jobs
+from dashboard.console.inbox import delivery, history_scope, jobs, pickup_backoff
 from dashboard.console.studio_team import repo
 
 PAGE = 16
@@ -59,7 +59,8 @@ async def _dispatch(db, job, task, now):
     await db.flush()
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
-    due = now + timedelta(minutes=15)
+    # The worker still rechecks an exhausted card quietly. Do not repeat the same report every 15 minutes.
+    due = now + (timedelta(hours=2) if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
     if state == "sent" and job.body.get("deadline"):
         due = datetime.fromisoformat(job.body["deadline"])
     if offer:
@@ -97,17 +98,20 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                                   for ref in task.refs or [] if isinstance(ref, dict)))
         if not (task.auto_pickup or legacy_default) or await pm_models.owner_assigned(db, task):
             return False
-        if history_scope.protected_facts({"project": task.project}):
+        if not job:
+            job = await db.get(Item, key)
+        # A ticket exists only for a card that was already issued live. Re-arming it is not a replay
+        # of history, so the project boundary applies only to cards without a ticket of their own.
+        issued = bool(job and (job.body.get("room"), job.body.get("task")) == (room, task_id))
+        if not issued and history_scope.protected_facts({"project": task.project}):
             return False
         refs = {str(ref.get("ref")) for ref in task.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
         if task_id.startswith("vera-inbox-"):
             refs.add(task_id.removeprefix("vera-inbox-"))
         if refs:
             ids = [int(ref) for ref in refs if ref.isdecimal() and len(ref) < 20 and int(ref) < 2**63]
-            if len(ids) != len(refs) or await history_scope.excluded(db, ids):
+            if len(ids) != len(refs) or not issued and await history_scope.excluded(db, ids):
                 return False
-        if not job:
-            job = await db.get(Item, key)
         if job:
             body = job.body
             if dispatch and body.get("state") in {"sent", "queued", "waiting_model", "waiting_executor"}:
@@ -138,7 +142,10 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
             db.add(job)
         # Attempts n, n+1 and n+2 belong to the old delivery. Reusing a message ID
         # would silently deduplicate the new pickup against the previous executor.
-        job.body = {"id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
+        # An accepted card starts a new series. After a pause the unanswered one continues.
+        kept = {} if job.body.get("state") == "accepted" else {
+            name: job.body[name] for name in (pickup_backoff.MISSES, pickup_backoff.NOTIFIED) if name in job.body}
+        job.body = {**kept, "id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
                     "attempt": job.body.get("attempt", 0) + 3}
         jobs.finish(job, "queued", due=utc_naive_now())
         if dispatch:

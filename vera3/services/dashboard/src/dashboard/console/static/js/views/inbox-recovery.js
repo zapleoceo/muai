@@ -37,7 +37,7 @@ export function recovery(root, ctx) {
             }
           }}, entry.can_retry ? "Повторить разбор" : "Разбор приостановлен");
         const row = h("p", {}, h("a", {href: "#event:" + entry.event_id}, "№" + entry.event_id),
-          " · " + entry.reason + " ", action);
+          " · " + entry.reason + " ", !entry.final && action);
         list.append(row);
       }
       if (cursor) list.append(h("button", {type: "button", onclick: () => {

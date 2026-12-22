@@ -3,7 +3,14 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import repo, stuck_view
-from dashboard.console.inbox import delivery, delivery_recovery, feed, jobs, selection
+from dashboard.console.inbox import (
+    delivery,
+    delivery_recovery,
+    feed,
+    jobs,
+    pickup_backoff,
+    selection,
+)
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_inbox_dispatch import add
@@ -175,6 +182,25 @@ async def test_paused_dispatcher_and_excluded_history_never_replay(sqlite_db, mo
     assert cursor == "excluded" and not await st.find(jobs.DELIVERY, "1")
     assert await delivery_recovery.recover_deliveries(cursor) == "free"
     assert (await st.find(jobs.DELIVERY, "2"))["state"] == "queued"
+
+
+@pytest.mark.parametrize("project", ["SIM", "Veranda"])
+@pytest.mark.parametrize("state", ["protected", "accepted"])
+async def test_live_card_of_a_protected_project_gets_its_delivery_back(sqlite_db, project, state):
+    await configure()
+    live, foreign = task("live"), task("foreign")
+    live.project = foreign.project = project
+    misses = {"Solo": {"count": 2, "at": jobs.stamp(utc_naive_now()), "binding": ["Solo", 1]}}
+    await add(sqlite_db, live, event("live", "created", id=94), foreign, event("foreign", "created", id=95))
+    await st.put(jobs.DELIVERY, "94", {"id": "94", "room": "main", "task": "live", "state": state,
+                                      "attempt": 3, pickup_backoff.MISSES: misses})
+    # A ticket of another card is not proof that this card was issued live.
+    other = await st.put(jobs.DELIVERY, "95", {"id": "95", "room": "main", "task": "another", "state": state})
+    await delivery_recovery.recover_deliveries()
+    ticket = await st.find(jobs.DELIVERY, "94")
+    assert ticket["state"] == "queued" and ticket["due"] and ticket["attempt"] == 6
+    assert ticket.get(pickup_backoff.MISSES) == (misses if state == "protected" else None)
+    assert await st.find(jobs.DELIVERY, "95") == other
 
 
 async def test_unanswered_automatic_delivery_uses_free_receiver_and_releases_old_slot(sqlite_db):

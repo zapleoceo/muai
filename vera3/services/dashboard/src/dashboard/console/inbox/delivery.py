@@ -39,7 +39,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox import jobs, selection
+from dashboard.console.inbox import jobs, pickup_backoff, selection
 from dashboard.console.inbox.policy import Row
 from dashboard.pm_recovery import recover as recover_wait
 
@@ -156,7 +156,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         agent="office_dashboard", source_kind="service",
         data={"responsible": task.responsible, "next_checkpoint_at": task.next_checkpoint_at.isoformat()},
     )
-    item.body = {key: value for key, value in item.body.items() if key not in {"escalated_at", "reason"}}
+    item.body = {key: value for key, value in item.body.items() if key not in {"escalated_at", "reason", pickup_backoff.EXHAUSTED}}
     jobs.finish(
         item, "sent", target=task.responsible, due=now + CHECK,
         recipient=recipient or PRINCIPALS.get(task.responsible),
@@ -204,14 +204,17 @@ async def _deliver_pm(db, item, task, now, policy):
                  or automatic and target == details.get("target"))):
         missed[target] = deadline
     # A live session can miss one delivery while it is busy. Let new activity
-    # after the missed deadline re-enable it once the cooldown has elapsed.
+    # after the missed deadline re-enable it once its growing cooldown has elapsed.
+    backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
     missed = {
-        label: at for label, at in missed.items()
-        if label not in routes or now < at + ACK or not routes[label].seen_at or routes[label].seen_at <= at
+        label: at for label, at in (missed | backoff.blocked).items()
+        if label in backoff.blocked or label not in routes or not routes[label].seen_at
+        or routes[label].seen_at <= at
     }
     expired = set(missed)
     retry_context = {"unanswered": sorted(expired),
-                     "unanswered_at": {label: jobs.stamp(at) for label, at in missed.items()}}
+                     "unanswered_at": {label: jobs.stamp(at) for label, at in missed.items()},
+                     pickup_backoff.MISSES: backoff.misses}
     if unchanged and target not in expired and details["state"] != "waiting_model":
         if not deadline:
             attempt = details.get("attempt", 0)
@@ -232,6 +235,8 @@ async def _deliver_pm(db, item, task, now, policy):
             return False
         reason = (pm_models.waiting() if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
+        if backoff.exhausted:
+            reason = pickup_backoff.reason(backoff.exhausted)
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
         if automatic:
@@ -242,13 +247,15 @@ async def _deliver_pm(db, item, task, now, policy):
                 pm = await db.get(Item, ("office_pm", task.task_id))
                 pm.body = {**pm.body, "responsible": SERVER_DISPATCHER,
                            "executor_principal": None, "executor_model": None}
+            if target != SERVER_DISPATCHER or backoff.exhausted and details.get("reason") != reason:
                 await record_event(
                     db, room=task.room, task_id=task.task_id, kind="metadata_updated",
                     agent="office_dashboard", source_kind="service", text=reason,
                     data={"responsible": SERVER_DISPATCHER, "delivery": "waiting_model"},
                 )
             pending = {k: v for k, v in details.items() if k not in {"deadline", "sent_at", "recipient"}}
-            item.body = {**pending, "target": SERVER_DISPATCHER}
+            item.body = await pickup_backoff.settle(
+                db, task, {**pending, "target": SERVER_DISPATCHER}, backoff.exhausted)
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
         return automatic and is_canary(task.project)
@@ -309,7 +316,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
             missed.setdefault(name, deadline or datetime.fromisoformat(details["at"]))
     if (deadline and deadline <= now and task.responsible == details.get("target")
             and task.responsible and task.responsible not in DISPATCHERS):
-        missed.setdefault(task.responsible, deadline)
+        missed[task.responsible] = deadline
 
     goal = " ".join(part for part in (task.title, task.next_action) if part)
     profile = selection.inbox_profile(task)
@@ -321,11 +328,15 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
                                         access_required=True, skip_task=task.task_id,
                                         specialist=specialist, private_pool=private_pool)
               if access_required or private_pool else {})
-    missed = {name: at for name, at in missed.items()
-              if not server_routing or now < at + ACK or (
-                  access_required and (name not in routes or not routes[name].seen_at
-                                       or routes[name].seen_at <= at))}
-    item.body = {**details, "unanswered": sorted(missed),
+    facts = {}
+    if server_routing:
+        backoff = await pickup_backoff.assess(db, task, details, missed, now)
+        missed = {name: at for name, at in (missed | backoff.blocked).items()
+                  if name in backoff.blocked or (
+                      access_required and (name not in routes or not routes[name].seen_at
+                                           or routes[name].seen_at <= at))}
+        facts = {pickup_backoff.MISSES: backoff.misses, pickup_backoff.EXHAUSTED: backoff.exhausted}
+    item.body = {**details, **facts, "unanswered": sorted(missed),
                  "unanswered_at": {name: jobs.stamp(at) for name, at in missed.items()}}
     if access_required or private_pool:
         target = next((name for name in routes if name not in missed), None)
@@ -368,13 +379,18 @@ async def _private_wait(db, task, now):
 
 
 async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
+    exhausted = item.body.get(pickup_backoff.EXHAUSTED) or []
     reason = ("Получатель не подтвердил приём. Диспетчер повторит подбор."
               if item.body.get("unanswered") else
               "Сейчас нет свободного исполнителя на связи. Диспетчер повторит подбор.")
+    if exhausted:
+        reason = pickup_backoff.reason(exhausted)
     if task.project and await pm_access.configured(db, task.project):
         reason += " Для этого проекта нужен действующий доступ."
     if pm_models.private_project(task.project):
-        reason = ("Получатель не подтвердил приём. " if item.body.get("unanswered") else "") + await _private_wait(db, task, now)
+        prefix = (pickup_backoff.reason(exhausted) + " " if exhausted
+                  else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")
+        reason = prefix + await _private_wait(db, task, now)
         reason += " Нужен Дуэт, DOT или отдельный исполнитель с допуском. Общая учётная запись dot не подходит."
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
@@ -383,7 +399,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
             agent="office_dashboard", source_kind="service", text=reason,
             data={"responsible": SERVER_DISPATCHER, "delivery": "server_dispatcher"},
         )
-    item.body = {k: v for k, v in item.body.items() if k not in {"deadline", "sent_at", "recipient"}}
+    pending = {k: v for k, v in item.body.items() if k not in {"deadline", "sent_at", "recipient"}}
+    item.body = await pickup_backoff.settle(db, task, pending, exhausted)
     jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER, reason=reason,
                 due=now + timedelta(seconds=30))
     return is_canary(task.project)

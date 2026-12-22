@@ -7,7 +7,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.registry import registry_repo
 from vera_shared.room.task_events import record_event
 
-from dashboard.console.inbox import delivery, jobs, selection
+from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 
 
 async def deliver_device(db, item, task, now, machine):
@@ -27,11 +27,14 @@ async def deliver_device(db, item, task, now, machine):
             missed[ident, epoch] = until
     if previous and expired:
         missed[previous["instance"], previous["epoch"]] = retry_at
+    backoff = await pickup_backoff.assess(
+        db, task, info, {previous["responsible"]: datetime.fromisoformat(info["deadline"])}
+        if previous and expired else {}, now)
     ready = {}
     for ident, (principal, label, _) in profiles.items():
         reg = regs.get(ident)
         if (not reg or label not in routes or routes[label].principal != principal
-                or (ident, reg.epoch) in missed
+                or (ident, reg.epoch) in missed or label in backoff.blocked
                 or not await device_route.machine_access(
                     db, task, machine, ident, reg.epoch, label, now)):
             continue
@@ -41,14 +44,18 @@ async def deliver_device(db, item, task, now, machine):
         jobs.finish(item, "sent", due=now + delivery.CHECK)
         return
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
-    item.body = {**info, "device_missed": [[*pair, until] for pair, until in missed.items()]}
+    item.body = {**info, "device_missed": [[*pair, until] for pair, until in missed.items()],
+                 pickup_backoff.MISSES: backoff.misses}
     target = next((label for label in routes if label in ready), None)
     if not target:
         reason = ("Нет подтверждения приёма. Проверьте подключение исполнителя к Офису."
                   if missed else "Нет свободного слушателя с подтверждённым доступом. "
                   "Подключите исполнителя на нужном устройстве и подтвердите рабочую папку.")
+        if backoff.exhausted:
+            reason = pickup_backoff.reason(backoff.exhausted)
         if machine == "?":
             reason = "Указаны разные устройства. Уточните одно устройство для исполнения."
+        item.body = await pickup_backoff.settle(db, task, item.body, backoff.exhausted)
         task.responsible = SERVER_DISPATCHER
         if previous or info.get("reason") != reason:
             await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",

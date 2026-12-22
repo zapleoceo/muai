@@ -4,6 +4,23 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from dashboard.console import office_pm
+from sqlalchemy import select
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import pm_presence
+from vera_shared.timeutil import utc_naive_now
+
+
+def listening(instance, at, room="main"):
+    """Mark a verified Room poll. A message alone does not make a session a listener."""
+    info = instance.client_info
+    instance.client_info = {**info, pm_presence.LISTENER: {
+        "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat()}}
+    return instance
+
+
+async def listen(sqlite_db, label, at=None):
+    async with sqlite_db() as db:
+        listening(await db.scalar(select(Instance).where(Instance.label == label)), at or utc_naive_now())
 
 
 def subscription(monkeypatch, *, registered=True):

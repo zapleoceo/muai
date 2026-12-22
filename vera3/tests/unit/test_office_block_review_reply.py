@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
+from office_pm_helpers import listening
 from sqlalchemy import select
 from test_inbox_delivery_recovery import event, task
 from test_inbox_dispatch import add
@@ -24,6 +25,7 @@ async def routeable_reviewers(sqlite_db, at, registrations):
         for name, instance_id in registrations.items():
             registration = await db.get(RoomLeaseInstanceRow, instance_id)
             registration.last_seen_at = at - timedelta(seconds=2)
+            listening(registration, at - timedelta(seconds=1))
             ping = here(name)
             ping.message_id = f"presence-{name}-{at.isoformat()}"
             ping.created_at = at - timedelta(seconds=1)
