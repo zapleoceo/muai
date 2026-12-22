@@ -48,9 +48,9 @@ async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tas
     ])
     monkeypatch.setattr(routes, "get_overview", AsyncMock(return_value=overview))
 
-    assert [item["session_name"] for item in (await read("office.executors"))["items"]] == [
-        "online", "holding", "assigned",
-    ]
+    result = await read("office.executors")
+    assert [item["session_name"] for item in result["items"]] == ["online", "holding", "assigned"]
+    assert result["hidden_offline"] == 1
 
 
 async def test_site_status_and_analytics(monkeypatch):

@@ -405,6 +405,8 @@ async def test_changed_instructions_are_named_in_the_pull_request(github, answer
     (body,) = bodies
     assert body == pull_request_body("t1", notice)
     assert ("инструкции для агентов" in body) is (notice is not None)
+    assert f"карточка `{public_ref('t1')}`" in body and "нужна проверка перед слиянием." in body
+    assert OWNER not in body and "DOT" not in body
 
 
 async def test_card_and_release_request_name_the_changed_instructions(
