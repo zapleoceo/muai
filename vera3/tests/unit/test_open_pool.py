@@ -31,7 +31,8 @@ async def _join(sqlite_db, principal, name, *, missing=None):
     async with sqlite_db() as db:
         inst = await db.get(Instance, joined["instance_id"])
         info = {**inst.client_info, "rules_version": office_rules.VERSION, "rules_digest": office_rules.DIGEST,
-                "rules_epoch": inst.epoch, pm_presence.POLL_KEY: {"epoch": inst.epoch, "reported": True}}
+                "rules_epoch": inst.epoch, pm_presence.POLL_KEY: {
+                    "epoch": inst.epoch, "reported": True, "due": "9999"}}
         if missing == "rules":
             info["rules_version"] -= 1
         if missing == "passport":

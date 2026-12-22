@@ -53,7 +53,7 @@ async def test_dispatch_to_live_session(sqlite_db, monkeypatch, project):
     name = "Dev_Terra"
     with writing_as(AGENT):
         handle = await _register(monkeypatch, session=name)
-        await room_inbox_wait(ctx(), instance=handle, session=name, timeout_s=1)
+        await room_inbox_wait(ctx(), instance=handle, session=name, timeout_s=1, pool=True)
         now = utc_naive_now()
         async with sqlite_db() as db:
             task = Task(room="main", task_id="work", title="Build", project=project, auto_pickup=True,
